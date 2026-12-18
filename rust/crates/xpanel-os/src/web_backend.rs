@@ -5,7 +5,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use xpanel_core::{
-    Account, ApacheMpm, Engine, ErrorCode, FpmMode, Limit, PhpHandler, Result, SiteType,
+    Account, ApacheMpm, Engine, ErrorCode, FpmMode, Limit, OsFamily, PhpHandler, Result, SiteType,
     XpanelError,
 };
 
@@ -23,10 +23,9 @@ use crate::validate::{
 };
 use crate::web::{
     ACCOUNT_PAGE_ALIAS, AccountPageKind, SiteGroup, SiteMode, XP_APACHE_LOG_DIR,
-    XP_DEFAULT_SITE_DIR, XP_FPM_CONF_DIR, XP_FPM_LOG_DIR, account_page_dir, group_sites, site_mode,
-    system_php_lib_dir,
+    XP_DEFAULT_SITE_DIR, account_page_dir, group_sites, site_mode, system_php_lib_dir,
 };
-use crate::{InstallOptions, RenderedFile, SupportedOs};
+use crate::{InstallOptions, RenderedFile, SupportedOs, account_config, account_logs};
 
 pub const FPM_PING_PATH: &str = "/xpanel-fpm-ping";
 pub const APACHE_AUTH_LOG: &str = "/var/log/xpanel/apache/auth.log";
@@ -52,47 +51,31 @@ pub fn fpm_unit_name(username: &str, version: &str) -> String {
     format!("xpanel-php-fpm-{username}-{version}.service")
 }
 
-pub fn fpm_account_log_dir(username: &str) -> Result<String> {
-    let u = validate_username(username)?;
-    Ok(format!("{XP_FPM_LOG_DIR}/{u}"))
-}
-
 pub fn fpm_paths(username: &str, version: &str) -> Result<FpmPaths> {
     let user = validate_username(username)?;
     let v = assert_php_version(version)?;
     let runtime_directory = format!("xpanel-fpm/{user}-{v}");
-    let logs_directory = format!("xpanel/php-fpm/{user}");
+    let log_dir = account_logs::part_dir(&user, account_logs::Part::PhpFpm);
     let socket_dir = format!("/run/{runtime_directory}");
     Ok(FpmPaths {
         unit: fpm_unit_name(&user, v),
-        config: format!("{XP_FPM_CONF_DIR}/{v}/{user}.conf"),
-        pool: format!("{XP_FPM_CONF_DIR}/{v}/{user}.pool.conf"),
+        config: account_config::fpm_config(&user, v),
+        pool: account_config::fpm_pool(&user, v),
         runtime_directory,
         socket_dir: socket_dir.clone(),
         socket: format!("{socket_dir}/php-fpm.sock"),
-        logs_directory: logs_directory.clone(),
-        log_dir: format!("/var/log/{logs_directory}"),
+        logs_directory: log_dir
+            .strip_prefix("/var/log/")
+            .unwrap_or(&log_dir)
+            .to_string(),
+        log_dir,
     })
-}
-
-pub fn fpm_conf_dir(version: &str) -> Result<String> {
-    Ok(format!(
-        "{XP_FPM_CONF_DIR}/{}",
-        assert_php_version(version)?
-    ))
 }
 
 pub fn fpm_pid_path(user: &str, version: &str) -> Result<String> {
     Ok(format!(
         "{}/php-fpm.pid",
         fpm_paths(user, version)?.socket_dir
-    ))
-}
-
-pub fn fpm_error_log(user: &str, version: &str) -> Result<String> {
-    Ok(format!(
-        "{}/{version}.error.log",
-        fpm_paths(user, version)?.log_dir
     ))
 }
 
@@ -402,7 +385,7 @@ pub fn render_fpm_master(
     let _ = os.php_fpm_binary(v)?;
     let paths = fpm_paths(user, v)?;
     let pid = fpm_pid_path(user, v)?;
-    let err = fpm_error_log(user, v)?;
+    let err = account_logs::fpm_error_log(user, v)?;
     let lines = [
         format!(
             "; Managed by xPanel: PHP {v} FPM master for {user}; runs as {user} in xpanel-{}.slice",
@@ -428,41 +411,16 @@ pub fn render_fpm_master(
 pub fn fpm_instance_dirs(account: &Account, version: &str) -> Result<Vec<HostAction>> {
     assert_account(account)?;
     let user = &account.username;
-    let v = assert_php_version(version)?;
-    let conf_dir = fpm_conf_dir(v)?;
-    let paths = fpm_paths(user, v)?;
-    Ok(vec![
-        HostAction::EnsureDir {
-            path: XP_FPM_CONF_DIR.to_string(),
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-        HostAction::EnsureDir {
-            path: conf_dir,
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-        HostAction::EnsureDir {
-            path: XP_FPM_LOG_DIR.to_string(),
-            mode: 0o755,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        },
-        HostAction::EnsureDir {
-            path: paths.log_dir,
-            mode: 0o750,
-            owner: user.clone(),
-            group: user.clone(),
-        },
-        HostAction::EnsureDir {
-            path: format!("{}/tmp", account.home),
-            mode: 0o700,
-            owner: user.clone(),
-            group: user.clone(),
-        },
-    ])
+    assert_php_version(version)?;
+    let mut dirs = account_config::dirs(user, account_config::Part::PhpFpm);
+    dirs.extend(account_logs::fpm_dirs(user));
+    dirs.push(HostAction::EnsureDir {
+        path: format!("{}/tmp", account.home),
+        mode: 0o700,
+        owner: user.clone(),
+        group: user.clone(),
+    });
+    Ok(dirs)
 }
 
 pub fn fpm_config_test(
@@ -750,6 +708,23 @@ pub fn render_apache_post_vhost_include(
     }))
 }
 
+/// The one file that loads every account's virtual hosts. It sorts after `000-xpanel-base.conf`,
+/// whose default host stays the first on the backend address and answers unbound names.
+pub fn apache_accounts_include_file(os: &XpanelOsProfile) -> Result<RenderedFile> {
+    let dir = assert_safe_abs_path(&os.paths.apache_vhost_dir, "Apache vhost dir")?;
+    let mut lines = vec!["# Managed by xPanel: the virtual hosts of every account".to_string()];
+    lines.extend(
+        account_config::APACHE_INCLUDES
+            .iter()
+            .map(|glob| format!("IncludeOptional {glob}")),
+    );
+    Ok(RenderedFile {
+        path: format!("{dir}/xpanel-accounts.conf"),
+        content: format!("{}\n", lines.join("\n")),
+        mode: 0o644,
+    })
+}
+
 pub fn apache_config_test(os: &XpanelOsProfile) -> Result<ConfigTest> {
     let ctl = assert_safe_abs_path(&os.paths.apache_ctl, "apachectl")?;
     Ok(ConfigTest {
@@ -779,7 +754,7 @@ pub struct ApacheVhostOptions {
 
 pub fn apache_vhost_file_name(g: &SiteGroup) -> String {
     if g.wildcards.is_empty() {
-        format!("xpanel-site-{}.conf", g.main.name)
+        format!("site-{}.conf", g.main.name)
     } else {
         let depth = g
             .wildcards
@@ -788,7 +763,7 @@ pub fn apache_vhost_file_name(g: &SiteGroup) -> String {
             .max()
             .unwrap_or(0);
         format!(
-            "xpanel-wild-{:03}-{}.conf",
+            "wild-{:03}-{}.conf",
             WILDCARD_ORDER_BASE.saturating_sub(depth),
             g.main.name
         )
@@ -1047,7 +1022,7 @@ fn render_group_vhost(
         "VirtualHost",
         &body,
     ));
-    let dir = assert_safe_abs_path(&os.paths.apache_vhost_dir, "Apache vhost dir")?;
+    let dir = account_config::part_dir(&account.username, account_config::Part::Apache);
     Ok(RenderedFile {
         path: format!("{dir}/{}", apache_vhost_file_name(g)),
         content: format!("{}\n", lines.join("\n")),
@@ -2000,10 +1975,17 @@ pub fn render_ols_listener(settings: &ServerSettings, maps: &[OlsListenerMap]) -
     ))
 }
 
-pub fn render_ols_server_base(settings: &ServerSettings) -> Result<String> {
+pub fn render_ols_server_base(settings: &ServerSettings, os: &XpanelOsProfile) -> Result<String> {
     assert_ols_engine(settings)?;
+    // The unprivileged identity the OpenLiteSpeed packages run their workers as.
+    let group = match os.family {
+        OsFamily::Debian => "nogroup",
+        OsFamily::Rhel => "nobody",
+    };
     let mut lines = vec![
         "# Managed by xPanel: OpenLiteSpeed behind the Nginx edge".to_string(),
+        ols_kv("user", "nobody")?,
+        ols_kv("group", group)?,
         ols_kv("useIpInProxyHeader", "2")?,
     ];
     lines.extend(ols_block(
@@ -2011,6 +1993,37 @@ pub fn render_ols_server_base(settings: &ServerSettings) -> Result<String> {
         &[ols_kv("allow", "ALL, 127.0.0.1T, ::1T")?],
     ));
     Ok(format!("{}\n", lines.join("\n")))
+}
+
+/// `httpd_config.conf`: the server base, the loopback listener mapping every account site, and
+/// each account's lsphp processors and virtual hosts. It replaces the packaged file, so the
+/// sample listener and vhost of the package never serve.
+pub fn render_ols_server_config(
+    settings: &ServerSettings,
+    os: &XpanelOsProfile,
+    accounts: &[OlsAccountRender],
+) -> Result<RenderedFile> {
+    let ols_root = assert_safe_abs_path(&os.paths.ols_root, "OpenLiteSpeed root")?;
+    let maps: Vec<OlsListenerMap> = accounts.iter().flat_map(|a| a.maps.clone()).collect();
+    let mut parts = vec![render_ols_server_base(settings, os)?.trim_end().to_string()];
+    if !maps.is_empty() {
+        parts.push(render_ols_listener(settings, &maps)?.trim_end().to_string());
+    }
+    parts.extend(accounts.iter().map(|a| a.server.trim_end().to_string()));
+    Ok(RenderedFile {
+        path: format!("{ols_root}/conf/httpd_config.conf"),
+        content: format!("{}\n", parts.join("\n\n")),
+        mode: 0o644,
+    })
+}
+
+/// `lshttpd -t` loads the whole server configuration and exits non-zero on any error.
+pub fn ols_config_test(os: &XpanelOsProfile) -> Result<ConfigTest> {
+    let ols_root = assert_safe_abs_path(&os.paths.ols_root, "OpenLiteSpeed root")?;
+    Ok(ConfigTest {
+        name: "openlitespeed".to_string(),
+        argv: vec![format!("{ols_root}/bin/lshttpd"), "-t".to_string()],
+    })
 }
 
 // ---- Concrete `ServiceConfigRenderer` -----------------------------------------------------------
@@ -2026,5 +2039,327 @@ impl crate::ServiceConfigRenderer for XpanelServiceConfigRenderer {
     ) -> Result<Vec<RenderedFile>> {
         let profile = profile_for_supported_os(os)?;
         install_files(&profile, opts, None)
+    }
+}
+
+#[cfg(test)]
+mod ols_tests {
+    use super::*;
+    use crate::SupportedOsId;
+    use crate::types::FpmSettings;
+    use xpanel_core::{AccountStatus, DomainKind, ShellAccess};
+
+    fn debian() -> XpanelOsProfile {
+        profile_for_supported_os(&SupportedOs {
+            family: OsFamily::Debian,
+            id: SupportedOsId::Ubuntu,
+            version_id: "24.04".to_string(),
+            major: 24,
+            codename: "noble".to_string(),
+        })
+        .unwrap()
+    }
+
+    fn settings(engine: Engine) -> ServerSettings {
+        ServerSettings {
+            hostname: "srv.example.test".to_string(),
+            nameservers: vec!["ns1.example.test".to_string()],
+            admin_email: "ops@example.test".to_string(),
+            engine,
+            apache_mpm: ApacheMpm::Itk,
+            panel_port: 2087,
+            ssh_port: 22,
+            nginx: Default::default(),
+            apache: Default::default(),
+            backend_port: 8080,
+            backend_tls_port: 8443,
+            default_site: None,
+            default_php_version: None,
+            php_function_exceptions: None,
+            php_ini: None,
+            php_pool_defaults: None,
+            web: None,
+            ftp: None,
+            ssh: None,
+            default_ttl: None,
+        }
+    }
+
+    fn alice() -> Account {
+        Account {
+            id: "acc_1".to_string(),
+            username: "alice".to_string(),
+            uid: 1001,
+            gid: 1001,
+            home: "/home/alice".to_string(),
+            primary_domain: "example.com".to_string(),
+            plan_id: "plan_1".to_string(),
+            owner_id: None,
+            status: AccountStatus::Active,
+            suspend_reason: None,
+            contact_email: "alice@example.com".to_string(),
+            ipv4: "192.0.2.10".to_string(),
+            ipv6: None,
+            shell: ShellAccess::None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn the_fpm_master_logs_into_the_accounts_own_log_folder() {
+        let master = render_fpm_master(&alice(), "8.3", &debian()).unwrap();
+        assert!(
+            master
+                .content
+                .contains("\nerror_log = /var/log/xpanel/accounts/alice/php-fpm/8.3.error.log\n")
+        );
+        let dirs: Vec<(String, u32, String)> = fpm_instance_dirs(&alice(), "8.3")
+            .unwrap()
+            .into_iter()
+            .filter_map(|a| match a {
+                HostAction::EnsureDir {
+                    path, mode, owner, ..
+                } => Some((path, mode, owner)),
+                _ => None,
+            })
+            .collect();
+        assert!(dirs.contains(&(
+            "/var/log/xpanel/accounts/alice/php-fpm".to_string(),
+            0o750,
+            "alice".to_string()
+        )));
+        assert!(
+            !dirs
+                .iter()
+                .any(|d| d.0.starts_with("/var/log/xpanel/php-fpm"))
+        );
+    }
+
+    fn domain(id: &str, name: &str, kind: DomainKind, root: &str, version: &str) -> Domain {
+        Domain {
+            id: id.to_string(),
+            account_id: "acc_1".to_string(),
+            name: name.to_string(),
+            kind,
+            parent_id: None,
+            doc_root: root.to_string(),
+            site_type: SiteType::Php,
+            upstream: None,
+            redirect: None,
+            php: PhpSettings {
+                version: version.to_string(),
+                handler: PhpHandler::Lsphp,
+                fpm: FpmSettings {
+                    max_children: 4,
+                    ..Default::default()
+                },
+                ini: BTreeMap::from([("memory_limit".to_string(), "256M".to_string())]),
+            },
+            wildcard: false,
+            certificate_id: None,
+            suspended: false,
+            expires_at: None,
+            path_quota_mb: Limit::Unlimited,
+            index_files: None,
+            ipv4: None,
+            ipv6: None,
+            proxy: None,
+            force_https: None,
+            site: None,
+        }
+    }
+
+    fn account_render() -> OlsAccountRender {
+        let domains = [
+            domain(
+                "d1",
+                "example.com",
+                DomainKind::Primary,
+                "/home/alice/public_html",
+                "8.3",
+            ),
+            domain(
+                "d2",
+                "old.example",
+                DomainKind::Addon,
+                "/home/alice/old",
+                "7.4",
+            ),
+        ];
+        render_ols_account(
+            &alice(),
+            &domains,
+            &settings(Engine::Openlitespeed),
+            &debian(),
+            &OlsPhpOptions::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_server_config_maps_each_site_on_loopback_and_runs_lsphp_as_the_account() {
+        let os = debian();
+        let file =
+            render_ols_server_config(&settings(Engine::Openlitespeed), &os, &[account_render()])
+                .unwrap();
+        assert_eq!(file.path, "/usr/local/lsws/conf/httpd_config.conf");
+        assert_eq!(file.mode, 0o644);
+        let processor = |tag: &str| {
+            format!(
+                "extprocessor lsphp-alice-{tag} {{
+  type                    lsapi
+  address                 uds://tmp/lshttpd/xpanel-alice-{tag}.sock
+  maxConns                4
+  env                     PHP_LSAPI_CHILDREN=4
+  env                     PHP_LSAPI_MAX_REQUESTS=500
+  env                     LSAPI_MAX_IDLE=10
+  env                     TMPDIR=/home/alice/tmp
+  initTimeout             60
+  retryTimeout            0
+  persistConn             1
+  respBuffer              0
+  autoStart               2
+  path                    /usr/local/lsws/lsphp{tag}/bin/lsphp
+  backlog                 100
+  instances               1
+  extUser                 alice
+  extGroup                alice
+  priority                0
+}}
+"
+            )
+        };
+        let vhost = |name: &str| {
+            format!(
+                "virtualhost {name} {{
+  vhRoot                  /home/alice
+  configFile              /usr/local/lsws/conf/vhosts/{name}/vhconf.conf
+  allowSymbolLink         2
+  enableScript            1
+  restrained              1
+  setUIDMode              2
+}}
+"
+            )
+        };
+        let expected = format!(
+            "# Managed by xPanel: OpenLiteSpeed behind the Nginx edge
+user                    nobody
+group                   nogroup
+useIpInProxyHeader      2
+accessControl {{
+  allow                   ALL, 127.0.0.1T, ::1T
+}}
+
+listener xpanel-backend {{
+  address                 127.0.0.1:8080
+  secure                  0
+  map                     example.com example.com, www.example.com
+  map                     old.example old.example, www.old.example
+}}
+
+# Managed by xPanel: account alice
+{}
+{}
+{}
+{}",
+            processor("74"),
+            processor("83"),
+            vhost("example.com"),
+            vhost("old.example"),
+        );
+        assert_eq!(file.content, expected);
+        // A server without sites keeps the base and no listener.
+        let empty = render_ols_server_config(&settings(Engine::Openlitespeed), &os, &[]).unwrap();
+        assert!(!empty.content.contains("listener"));
+        assert_eq!(
+            ols_config_test(&os).unwrap().argv,
+            ["/usr/local/lsws/bin/lshttpd", "-t"]
+        );
+    }
+
+    #[test]
+    fn each_vhconf_serves_the_docroot_through_the_account_lsphp_processor() {
+        let r = account_render();
+        let main = &r.vhconfs[0];
+        assert_eq!(
+            main.path,
+            "/usr/local/lsws/conf/vhosts/example.com/vhconf.conf"
+        );
+        let c = &main.content;
+        assert!(c.starts_with("# Managed by xPanel: example.com (account alice)\n"));
+        for line in [
+            "docRoot                 /home/alice/public_html",
+            "vhDomain                example.com",
+            "vhAliases               www.example.com",
+            "  add                     lsapi:lsphp-alice-83 php",
+            "  php_admin_value open_basedir \"/home/alice:/home/alice/tmp\"",
+            "  php_value memory_limit \"256M\"",
+            "  autoLoadHtaccess        1",
+        ] {
+            assert!(c.lines().any(|l| l == line), "{line} missing in\n{c}");
+        }
+        assert!(
+            r.vhconfs[1]
+                .content
+                .contains("add                     lsapi:lsphp-alice-74 php")
+        );
+    }
+
+    #[test]
+    fn the_renderers_refuse_the_apache_engine_and_apache_handlers() {
+        let os = debian();
+        let apache = settings(Engine::Apache);
+        assert_eq!(
+            render_ols_server_config(&apache, &os, &[])
+                .unwrap_err()
+                .code,
+            ErrorCode::EngineUnavailable
+        );
+        let mut fpm = domain(
+            "d1",
+            "example.com",
+            DomainKind::Primary,
+            "/home/alice/public_html",
+            "8.3",
+        );
+        fpm.php.handler = PhpHandler::Fpm;
+        let err = render_ols_account(
+            &alice(),
+            &[fpm],
+            &settings(Engine::Openlitespeed),
+            &os,
+            &OlsPhpOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::EngineUnavailable);
+        // A name that would close the block is refused before it reaches the listener.
+        let bad = OlsListenerMap {
+            vhost: "a.example".to_string(),
+            names: vec!["a.example, evil.example".to_string()],
+        };
+        assert_eq!(
+            render_ols_listener(&settings(Engine::Openlitespeed), &[bad])
+                .unwrap_err()
+                .code,
+            ErrorCode::Validation
+        );
+    }
+
+    #[test]
+    fn the_installer_names_the_missing_litespeed_repository() {
+        let opts = InstallOptions {
+            engine: Engine::Openlitespeed,
+            php_versions: vec!["8.3".to_string()],
+            with_mail: false,
+            with_dns: false,
+            with_ftp: false,
+            apache_mpm: None,
+            with_mod_security: None,
+        };
+        let err = crate::profiles::install_plan(&debian(), &opts, None).unwrap_err();
+        assert_eq!(err.code, ErrorCode::EngineUnavailable);
+        assert_eq!(err.detail["reason"], "host_gated");
+        assert!(err.message.contains("LiteSpeed repository"));
     }
 }

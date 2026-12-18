@@ -1,15 +1,17 @@
 import { Code2, Save } from 'lucide-react'
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   formatApiError,
@@ -61,60 +63,47 @@ export function AutoresponderPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [view, setView] = useState<VacationResponse | null>(null)
+  const { data: view, loading, error, reload: loadVacation } = useLiveResource((signal) =>
+    apiGet<VacationResponse>('/api/webmail/vacation', { signal }),
+  )
+  const loadError = error ? formatApiError(error, locale) : null
 
-  const [enabled, setEnabled] = useState(false)
-  const [subject, setSubject] = useState('Out of Office')
-  const [body, setBody] = useState('I am currently away from my email.')
-  const [htmlBody, setHtmlBody] = useState('')
-  const [startLocal, setStartLocal] = useState('')
-  const [endLocal, setEndLocal] = useState('')
-  const [replyIntervalHours, setReplyIntervalHours] = useState('24')
+  const savedVacation = useMemo(() => {
+    if (!view) return null
+    const vac = view.vacation
+    return {
+      enabled: vac ? vac.enabled : false,
+      subject: vac ? vac.subject : 'Out of Office',
+      body: vac ? vac.body : 'I am currently away from my email.',
+      htmlBody: vac ? vac.htmlBody : '',
+      startLocal: vac ? isoToLocalInput(vac.startDate) : '',
+      endLocal: vac ? isoToLocalInput(vac.endDate) : '',
+      replyIntervalHours: vac ? String(vac.replyIntervalHours) : '24',
+      revision: view.revision,
+    }
+  }, [view])
+  const vacationForm = useLiveForm(savedVacation, {
+    enabled: false,
+    subject: 'Out of Office',
+    body: 'I am currently away from my email.',
+    htmlBody: '',
+    startLocal: '',
+    endLocal: '',
+    replyIntervalHours: '24',
+    revision: '',
+  })
+  const { enabled, subject, body, htmlBody, startLocal, endLocal, replyIntervalHours } = vacationForm.values
+  const setEnabled = (value: boolean) => vacationForm.set('enabled', value)
+  const setSubject = (value: string) => vacationForm.set('subject', value)
+  const setBody = (value: string) => vacationForm.set('body', value)
+  const setHtmlBody = (value: string) => vacationForm.set('htmlBody', value)
+  const setStartLocal = (value: string) => vacationForm.set('startLocal', value)
+  const setEndLocal = (value: string) => vacationForm.set('endLocal', value)
+  const setReplyIntervalHours = (value: string) => vacationForm.set('replyIntervalHours', value)
 
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [sieveOpen, setSieveOpen] = useState(false)
-
-  const applyResponse = useCallback((res: VacationResponse) => {
-    setView(res)
-    const vac = res.vacation
-    if (vac) {
-      setEnabled(vac.enabled)
-      setSubject(vac.subject)
-      setBody(vac.body)
-      setHtmlBody(vac.htmlBody)
-      setStartLocal(isoToLocalInput(vac.startDate))
-      setEndLocal(isoToLocalInput(vac.endDate))
-      setReplyIntervalHours(String(vac.replyIntervalHours))
-    } else {
-      setEnabled(false)
-      setSubject('Out of Office')
-      setBody('I am currently away from my email.')
-      setHtmlBody('')
-      setStartLocal('')
-      setEndLocal('')
-      setReplyIntervalHours('24')
-    }
-  }, [])
-
-  const loadVacation = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<VacationResponse>('/api/webmail/vacation')
-      applyResponse(res)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [applyResponse, locale])
-
-  useEffect(() => {
-    void loadVacation()
-  }, [loadVacation])
 
   const handleSave = async (e?: FormEvent) => {
     e?.preventDefault()
@@ -167,7 +156,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
 
     setSaving(true)
     try {
-      const updated = await apiPut<VacationResponse>('/api/webmail/vacation', {
+      await apiPut<VacationResponse>('/api/webmail/vacation', {
         enabled,
         subject: trimmedSubject,
         body,
@@ -175,9 +164,10 @@ export function AutoresponderPage(props: WorkspacePageProps) {
         startDate,
         endDate,
         replyIntervalHours: interval,
-        expectedRevision: view.revision,
+        expectedRevision: vacationForm.values.revision,
       })
-      applyResponse(updated)
+      vacationForm.markSaved()
+      await loadVacation()
       pushToast({ title: bi(locale, 'Autoresponder saved', 'تم حفظ الرد التلقائي'), tone: 'ok' })
     } catch (err) {
       setSaveError(formatApiError(err, locale))
@@ -226,6 +216,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
           />
           <CardBody>
             <form className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
+              <LiveFormNotice form={vacationForm} />
               {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
               <Switch
@@ -366,7 +357,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
       >
         <pre
           dir="ltr"
-          className="m-0 max-h-96 overflow-auto rounded-control bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono"
+          className="max-h-96 overflow-auto rounded-control bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono"
         >
           {view?.vacation?.compiledSieve ?? ''}
         </pre>

@@ -1,5 +1,5 @@
 import { Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -55,6 +55,9 @@ export function EventDrawer({
   const { pushToast } = useToast()
 
   const writableCalendars = useMemo(() => calendars.filter(cal => cal.canWrite), [calendars])
+  // The fields are seeded when the drawer opens; a live refetch of the calendars must not reset edits.
+  const calendarsRef = useRef({ calendars, writableCalendars })
+  calendarsRef.current = { calendars, writableCalendars }
 
   const [calendarId, setCalendarId] = useState('')
   const [summary, setSummary] = useState('')
@@ -97,6 +100,7 @@ export function EventDrawer({
       setReminder(parsed.reminder)
       setNotes(parsed.notes)
     } else {
+      const { calendars, writableCalendars } = calendarsRef.current
       const preferred =
         writableCalendars.find(cal => cal.id === initialCalendarId) ??
         writableCalendars[0] ??
@@ -116,7 +120,7 @@ export function EventDrawer({
       setReminder('none')
       setNotes('')
     }
-  }, [open, editingEvent, initialCalendarId, initialDate, writableCalendars, calendars])
+  }, [open, editingEvent, initialCalendarId, initialDate])
 
   const selectedCalendar = useMemo(
     () => calendars.find(cal => cal.id === calendarId) ?? null,
@@ -192,7 +196,7 @@ export function EventDrawer({
         dtstart: parsedDates.dtstart,
         dtend: parsedDates.dtend,
         timezone,
-        expectedRevision: selectedCalendar.revision,
+        expectedRevision: editingEvent ? editingEvent.calendar.revision : selectedCalendar.revision,
       }
       const res = editingEvent
         ? await updateCalendarEvent(editingEvent.calendar.id, editingEvent.event.id, payload)

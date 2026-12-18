@@ -1,5 +1,5 @@
 import { KeyRound, Link2, Plus, RefreshCw, RotateCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
   Bdi,
@@ -22,6 +22,7 @@ import {
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { CopyTextButton, parseApiError, useDomainHeader } from './shared.tsx'
 import type { DynamicDnsEntry, DynamicDnsResponse, WorkspacePageProps } from './types.ts'
@@ -35,9 +36,13 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
-  const [view, setView] = useState<DynamicDnsResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const {
+    data: view,
+    loading,
+    error: viewError,
+    reload: loadView,
+  } = useLiveResource((signal) => apiGet<DynamicDnsResponse>('/api/account/dynamic-dns', { signal }))
+  const loadError = viewError ? parseApiError(viewError, t('states.errorDefaultBody')).message : null
 
   // Create Drawer
   const [createOpen, setCreateOpen] = useState(false)
@@ -46,6 +51,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
   const [recordType, setRecordType] = useState<'A' | 'AAAA'>('A')
   const [description, setDescription] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
+  const [createRevision, setCreateRevision] = useState('')
   const [creating, setCreating] = useState(false)
 
   // Issued secret / URL preview Dialog
@@ -59,32 +65,15 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
   const [rotateTarget, setRotateTarget] = useState<DynamicDnsEntry | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<DynamicDnsEntry | null>(null)
 
-  const loadView = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<DynamicDnsResponse>('/api/account/dynamic-dns')
-      setView(data)
-      setZone(prev => (prev && data.zones.some(z => z.name === prev) ? prev : (data.zones[0]?.name ?? '')))
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadView()
-  }, [loadView])
-
   const openCreateDrawer = useCallback(() => {
     setZone(view?.zones[0]?.name ?? '')
     setHostname('')
     setRecordType('A')
     setDescription('')
     setFormError(null)
+    setCreateRevision(view?.revision ?? '')
     setCreateOpen(true)
-  }, [view?.zones])
+  }, [view?.zones, view?.revision])
 
   const handleCreate = async () => {
     if (!view) return
@@ -97,13 +86,13 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
     setFormError(null)
     try {
       const res = await apiPost<DynamicDnsResponse>('/api/account/dynamic-dns', {
-        expectedRevision: view.revision,
+        expectedRevision: createRevision,
         zone,
         hostname: host,
         type: recordType,
         description: description.trim(),
       })
-      setView(res)
+      await loadView()
       setCreateOpen(false)
       if (res.issued) {
         setPreviewInfo({ id: res.issued.id, hostname: host, secret: res.issued.secret })
@@ -123,7 +112,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
     const res = await apiPost<DynamicDnsResponse>(`/api/account/dynamic-dns/${rotateTarget.id}/rotate`, {
       expectedRevision: view.revision,
     })
-    setView(res)
+    await loadView()
     if (res.issued) {
       setPreviewInfo({ id: res.issued.id, hostname: rotateTarget.hostname, secret: res.issued.secret })
     }
@@ -132,10 +121,10 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
 
   const handleDelete = async () => {
     if (!deleteTarget || !view) return
-    const res = await apiDelete<DynamicDnsResponse>(`/api/account/dynamic-dns/${deleteTarget.id}`, {
+    await apiDelete<DynamicDnsResponse>(`/api/account/dynamic-dns/${deleteTarget.id}`, {
       expectedRevision: view.revision,
     })
-    setView(res)
+    await loadView()
     pushToast({ title: copy.common.deleted, description: deleteTarget.hostname, tone: 'ok' })
   }
 

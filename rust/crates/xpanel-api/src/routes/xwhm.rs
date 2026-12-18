@@ -2,6 +2,7 @@
 //! transfer, upgrade, branding, panel, audit, and job routes.
 
 use crate::AppState;
+use crate::measured_usage;
 use crate::routes::{
     ApiError, CallerContext, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
@@ -17,7 +18,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
 use serde_json::{Map, Value, json};
-use xpanel_core::{Account, EntryPoint, ErrorCode};
+use xpanel_core::{Account, EntryPoint, ErrorCode, Principal};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -50,10 +51,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/search", get(search_get))
         .route("/api/metrics", get(metrics_export_read))
         // Setup Wizard, Server Settings, Info, Drift, Services, Generations, Reconcile, Audit & Jobs
-        .route(
-            "/api/setup/wizard",
-            get(setup_wizard_get).post(setup_wizard_post),
-        )
+        .route("/api/setup/wizard", get(setup_wizard_get))
         .route("/api/setup/wizard/complete", post(setup_wizard_complete))
         .route(
             "/api/server/settings",
@@ -72,6 +70,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/generations", get(generations_list))
         .route("/api/generations/{id}/rollback", post(generations_rollback))
+        .route(
+            "/api/generations/{id}/resolve-failed",
+            post(generations_resolve_failed),
+        )
         .route("/api/reconcile", post(reconcile_post))
         .route("/api/server/reconcile", post(reconcile_post))
         .route("/api/audit", get(audit_list))
@@ -226,12 +228,18 @@ pub fn router() -> Router<AppState> {
             "/api/firewall/rules/{id}",
             patch(firewall_rules_update).delete(firewall_rules_delete),
         )
+        .route("/api/firewall/rules/{id}/move", post(firewall_rules_move))
         .route("/api/firewall/bans", get(firewall_bans_get))
         .route("/api/firewall/bans/unban", post(firewall_bans_unban))
         .route("/api/firewall/confirm", post(firewall_confirm))
         .route("/api/firewall/export", get(firewall_export))
         .route("/api/firewall/import", post(firewall_import))
-        .route("/api/firewall/staged", get(firewall_staged_get))
+        .route(
+            "/api/firewall/staged",
+            get(firewall_staged_get)
+                .put(firewall_staged_put)
+                .delete(firewall_staged_delete),
+        )
         .route("/api/firewall/staged/apply", post(firewall_staged_apply))
         .route(
             "/api/firewall/prefix-lists/{name}",
@@ -247,17 +255,14 @@ pub fn router() -> Router<AppState> {
                 .post(security_ssh_keys_add)
                 .delete(security_ssh_keys_delete),
         )
+        .route("/api/certificate-workspace", get(certificate_workspace_get))
         .route(
-            "/api/certificate-workspace",
-            get(certificate_workspace_get).post(certificate_workspace_post),
+            "/api/certificate-workspace/install",
+            post(certificate_workspace_install),
         )
         .route(
             "/api/certificate-workspace/{*rest}",
-            get(certificate_workspace_sub_get)
-                .post(certificate_workspace_sub_post)
-                .put(certificate_workspace_sub_post)
-                .patch(certificate_workspace_sub_post)
-                .delete(certificate_workspace_sub_delete),
+            get(certificate_workspace_sub_get).delete(certificate_workspace_sub_delete),
         )
         .route("/api/server/ssl", get(server_ssl_list))
         .route("/api/server/ssl/autossl/run", post(server_autossl_run))
@@ -348,9 +353,18 @@ pub fn router() -> Router<AppState> {
             post(server_mailx_preview),
         )
         .route(
-            "/api/server/mailx-config/{*rest}",
-            get(server_mailx_config_get).post(server_mailx_config_post),
+            "/api/server/mailx-config/backups",
+            get(server_mailx_backups_list).post(server_mailx_backup_create),
         )
+        .route(
+            "/api/server/mailx-config/backups/{id}",
+            get(server_mailx_backup_get),
+        )
+        .route(
+            "/api/server/mailx-config/restore",
+            post(server_mailx_restore),
+        )
+        .route("/api/server/mailx-config/reset", post(server_mailx_reset))
         .route("/api/server/mailing-lists", get(server_mailing_lists_get))
         .route(
             "/api/server/mailing-lists/restart",
@@ -360,9 +374,14 @@ pub fn router() -> Router<AppState> {
             "/api/server/mailing-lists/{id}/password",
             put(server_mailing_lists_password),
         )
+        .route("/api/server/mail/marketing", get(server_mail_marketing_get))
         .route(
-            "/api/server/mail/{*rest}",
-            get(server_mail_sub_get).post(server_mail_sub_post),
+            "/api/server/mail/marketing/{group}/{verb}",
+            post(server_mail_marketing_post),
+        )
+        .route(
+            "/api/server/mail/outbound/holds/{action}",
+            post(server_mail_outbound_hold),
         )
         // Global Backups, Transfers, Lifecycle & Upgrade
         .route(
@@ -520,7 +539,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/server/panel/languages/{tag}/catalog",
-            put(panel_languages_catalog_put).delete(panel_languages_catalog_delete),
+            get(panel_languages_catalog_get)
+                .put(panel_languages_catalog_put)
+                .delete(panel_languages_catalog_delete),
         )
         .route(
             "/api/server/panel/languages/copies",
@@ -661,6 +682,7 @@ pub fn router() -> Router<AppState> {
             "/api/server/monitoring/{*rest}",
             get(server_monitoring_get).post(server_monitoring_post),
         )
+        .route("/api/server/schedulers", get(server_schedulers_get))
         .route(
             "/api/server/monitoring-alerts",
             get(server_monitoring_alerts_get).put(server_monitoring_alerts_put),
@@ -669,16 +691,16 @@ pub fn router() -> Router<AppState> {
             "/api/server/monitoring-alerts/{*rest}",
             get(server_monitoring_alerts_sub_get).post(server_monitoring_alerts_sub_post),
         )
+        .route("/api/server/nodes", get(server_nodes_get))
         .route(
-            "/api/server/nodes",
-            get(server_nodes_get).post(server_nodes_post),
+            "/api/server/nodes/{id}",
+            post(server_nodes_post)
+                .patch(server_nodes_patch)
+                .delete(server_nodes_delete),
         )
         .route(
-            "/api/server/nodes/{*rest}",
-            get(server_nodes_sub_get)
-                .post(server_nodes_sub_post)
-                .patch(server_nodes_sub_patch)
-                .delete(server_nodes_sub_delete),
+            "/api/server/nodes/peer/{*rest}",
+            get(server_nodes_peer).post(server_nodes_peer),
         )
         .route("/api/server/cluster", get(server_cluster_get))
         .route(
@@ -690,15 +712,30 @@ pub fn router() -> Router<AppState> {
             get(server_dns_cluster_get).put(server_dns_cluster_put),
         )
         .route(
-            "/api/server/dns-cluster/{*rest}",
-            post(server_dns_cluster_sub_post)
-                .put(server_dns_cluster_sub_put)
-                .delete(server_dns_cluster_sub_delete),
+            "/api/server/dns-cluster/members",
+            post(server_dns_cluster_member_add),
         )
         .route(
-            "/api/server/dns-tools",
-            get(server_dns_tools_get).post(server_dns_tools_post),
+            "/api/server/dns-cluster/members/{name}",
+            put(server_dns_cluster_member_update).delete(server_dns_cluster_member_remove),
         )
+        .route(
+            "/api/server/dns-cluster/members/{name}/reset",
+            post(server_dns_cluster_member_reset),
+        )
+        .route(
+            "/api/server/dns-cluster/inbound",
+            post(server_dns_cluster_inbound_issue),
+        )
+        .route(
+            "/api/server/dns-cluster/inbound/{name}",
+            delete(server_dns_cluster_inbound_revoke),
+        )
+        .route(
+            "/api/server/dns-cluster/sync",
+            post(server_dns_cluster_sync),
+        )
+        .route("/api/server/dns-tools", get(server_dns_tools_get))
         .route(
             "/api/server/dns-tools/{*rest}",
             get(server_dns_tools_sub_get).post(server_dns_tools_sub_post),
@@ -833,9 +870,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/server/announcements/{id}",
-            put(server_announcements_patch)
-                .patch(server_announcements_patch)
-                .delete(server_announcements_delete),
+            put(server_announcements_put),
         )
         .route(
             "/api/server/announcements/{id}/archive",
@@ -1407,13 +1442,14 @@ async fn server_overview(
         })
     });
 
+    // The agent checks drift live on this request: its report counts the drifted files.
     let drift_count = host_drift_val
         .as_ref()
-        .and_then(|d| d.get("count").and_then(Value::as_u64));
-    let drift_checked_at = host_drift_val
-        .as_ref()
-        .and_then(|d| d.get("checkedAt"))
-        .cloned()
+        .filter(|d| d.get("manifestMissing") != Some(&Value::Bool(true)))
+        .and_then(|d| d.get("items").and_then(Value::as_array))
+        .map(|items| items.len() as u64);
+    let drift_checked_at = drift_count
+        .map(|_| json!(crate::session::now_iso_utc()))
         .unwrap_or(Value::Null);
 
     let server_settings = snap_val
@@ -1433,8 +1469,8 @@ async fn server_overview(
         .cloned()
         .unwrap_or(Value::Null);
 
-    let active_val = active_gen.ok();
-    let rollback_val = rollback_gen.ok();
+    let active_val = active_gen.ok().and_then(|v| v.get("generation").cloned());
+    let rollback_val = rollback_gen.ok().and_then(|v| v.get("generation").cloned());
 
     Ok(json_response(json!({
         "hostname": hostname,
@@ -1471,10 +1507,42 @@ async fn resellers_usage(
         "resellers.usage.read",
     )
     .await?;
-    let res = state
-        .store_read("resellers.usage", json!({ "caller": caller }))
-        .await?;
-    Ok(json_response(res))
+    let (resellers, accounts, quota, traffic) = tokio::join!(
+        state.store_read("resellers.list", json!({})),
+        state.store_read("accounts.admin.get", json!({ "caller": caller })),
+        state.forward_agent_json(Some(&caller), Method::GET, measured_usage::QUOTA_PATH, None),
+        state.forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            measured_usage::BANDWIDTH_PATH,
+            None
+        ),
+    );
+    let ids: Vec<String> = resellers?["resellers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned))
+        .collect();
+    let owned: Vec<(Option<String>, String)> = accounts?["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            Some((
+                a["ownerId"].as_str().map(str::to_owned),
+                a["username"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    Ok(json_response(json!({
+        "resellers": measured_usage::per_reseller(
+            &ids,
+            &owned,
+            measured_usage::read_quota(quota.as_ref().ok()).as_ref(),
+            measured_usage::read_traffic(traffic.as_ref().ok()).as_ref(),
+        ),
+    })))
 }
 
 async fn server_security_access_summary(
@@ -1708,6 +1776,43 @@ async fn metrics_export_read(
         "metrics.read",
     )
     .await?;
+    let (enabled, allow) = state
+        .store_read("server.metrics_export.get", json!({}))
+        .await
+        .map(|v| {
+            let enabled = v.pointer("/config/enabled") == Some(&Value::Bool(true))
+                && v["invalid"] == Value::Bool(false);
+            let allow: Vec<String> = v
+                .pointer("/config/allow")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            (enabled, allow)
+        })?;
+    if !enabled {
+        let mut err = ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "the metrics endpoint is turned off",
+        );
+        err.detail
+            .insert("reason".to_owned(), json!("metrics_disabled"));
+        return Err(err);
+    }
+    let source =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    if !allow.is_empty()
+        && !source
+            .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| allow.contains(&ip.to_string()))
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "this source address may not read metrics",
+        ));
+    }
     let res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/monitoring/metrics", None)
         .await?;
@@ -1728,34 +1833,44 @@ async fn setup_wizard_get(
         "setup.wizard",
     )
     .await?;
-    let res = state
-        .store_read("setup.wizard.get", json!({ "caller": caller }))
-        .await?;
-    Ok(json_response(res))
+    // Setup is complete once the server settings are saved; quotas are read on the host now.
+    let (saved, quota) = tokio::join!(
+        state.store_read("server.settings.get", json!({})),
+        state.forward_agent_json(Some(&caller), Method::GET, "/host/quota/usage", None),
+    );
+    let saved = saved?;
+    let filesystem = quota
+        .as_ref()
+        .ok()
+        .and_then(|q| q.get("filesystem"))
+        .cloned();
+    let status = filesystem
+        .as_ref()
+        .and_then(|f| f.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("unavailable")
+        .to_owned();
+    let reason = match &filesystem {
+        Some(f) => f.get("reason").cloned().unwrap_or(Value::Null),
+        None => json!("quota_state_unconfirmed"),
+    };
+    Ok(json_response(json!({
+        "setupComplete": saved.get("setupComplete").cloned().unwrap_or(json!(false)),
+        "settings": saved.get("settings").cloned().unwrap_or(Value::Null),
+        "quotaInitialized": status == "enabled",
+        "quotaInitialization": {
+            "status": status,
+            "filesystem": filesystem
+                .as_ref()
+                .and_then(|f| f.get("filesystem"))
+                .cloned()
+                .unwrap_or(json!("/home")),
+            "reason": reason,
+        },
+    })))
 }
 
-async fn setup_wizard_post(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/setup/wizard",
-        "setup.wizard",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "setup.wizard.post", Value::Object(parsed))
-        .await?;
-    Ok(json_response(res))
-}
-
+/// Marks the first-run setup done once the server settings are saved; a second completion conflicts.
 async fn setup_wizard_complete(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1771,7 +1886,7 @@ async fn setup_wizard_complete(
     )
     .await?;
     let res = state
-        .store_mutate(&caller, "setup.wizard.complete", json!({}))
+        .store_mutate(&caller, "setup.wizard.completed", json!({}))
         .await?;
     Ok(json_response(res))
 }
@@ -1810,9 +1925,34 @@ async fn server_settings_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if parsed.get("engine").and_then(Value::as_str) == Some("openlitespeed") {
+        let saved = state.store_read("server.settings.get", json!({})).await?;
+        if saved["settings"]["engine"] != json!("openlitespeed") {
+            // The switch renders OpenLiteSpeed's configuration and starts it: it must be installed.
+            let ols = state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::GET,
+                    "/host/services/openlitespeed",
+                    None,
+                )
+                .await?;
+            if ols.get("installed") != Some(&Value::Bool(true)) {
+                let mut err = ApiError::unchanged(
+                    ErrorCode::EngineUnavailable,
+                    "OpenLiteSpeed is not installed on this host: build the OpenLiteSpeed stack on \
+                     the Web Stack tab first (its packages come from the LiteSpeed repository); \
+                     the server keeps serving sites with Apache",
+                );
+                err.detail.insert("reason".to_owned(), json!("host_gated"));
+                return Err(err);
+            }
+        }
+    }
     let res = state
         .store_mutate(&caller, "server.settings.put", Value::Object(parsed))
         .await?;
+    crate::server_network::ensure_primary_ipv4(&state, &caller).await?;
     Ok(json_response(res))
 }
 
@@ -2073,6 +2213,67 @@ async fn generations_rollback(
     Ok(json_response(res))
 }
 
+/// Clears a generation whose reconciliation waits for operator attention. The host checks the
+/// live files against the journal; `attestPreActions` records the operator's attestation that
+/// interrupted host prerequisites were verified.
+async fn generations_resolve_failed(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    ensure_no_query(
+        q.as_deref(),
+        "a canonical positive generation ID without selectors is required",
+    )?;
+    let gen_id: u64 = id
+        .parse()
+        .ok()
+        .filter(|&n| n >= 1 && id.as_bytes()[0] != b'0')
+        .ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Validation,
+                "a canonical positive generation ID without selectors is required",
+            )
+        })?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/generations/{gen_id}/resolve-failed"),
+        "generations.resolve_failed",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["attestPreActions"],
+        "resolving a failed generation",
+    )?;
+    let attest = match parsed.get("attestPreActions") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "attestPreActions must be true or false",
+            ));
+        }
+    };
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/generations/{gen_id}/resolve-failed"),
+            Some(json!({ "attestPreActions": attest })),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
 async fn reconcile_post(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2236,10 +2437,34 @@ async fn accounts_list(
                 "root role is required for account usage observations",
             ));
         }
-        let res = state
-            .store_read("accounts.list_with_usage", json!({ "caller": caller }))
-            .await?;
-        return Ok(json_response(res));
+        let (listed, quota, traffic) = tokio::join!(
+            state.store_read("accounts.list_scoped", json!({ "caller": caller })),
+            state.forward_agent_json(Some(&caller), Method::GET, measured_usage::QUOTA_PATH, None),
+            state.forward_agent_json(
+                Some(&caller),
+                Method::GET,
+                measured_usage::BANDWIDTH_PATH,
+                None
+            ),
+        );
+        let mut listed = listed?;
+        let rows: Vec<(String, String)> = listed["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| {
+                Some((
+                    a["id"].as_str()?.to_owned(),
+                    a["username"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        listed["accountUsage"] = Value::Object(measured_usage::per_account(
+            &rows,
+            measured_usage::read_quota(quota.as_ref().ok()).as_ref(),
+            measured_usage::read_traffic(traffic.as_ref().ok()).as_ref(),
+        ));
+        return Ok(json_response(listed));
     }
     let res = state
         .store_read("accounts.list_scoped", json!({ "caller": caller }))
@@ -2273,19 +2498,58 @@ async fn accounts_create(
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let res = state
+    let mut res = state
         .store_mutate(
             &caller,
             "accounts.create",
             json!({ "caller": caller, "body": parsed, "idempotencyKey": idempotency_key }),
         )
         .await?;
+    if let Some(account) = res.get("account").cloned() {
+        let skeleton = copy_skeleton(&state, &caller, &account).await;
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert("skeleton".to_owned(), skeleton);
+        }
+    }
     let status = if res.get("status").and_then(Value::as_str) == Some("accepted") {
         StatusCode::ACCEPTED
     } else {
         StatusCode::CREATED
     };
     Ok(json_status(res, status))
+}
+
+/// cPanel copies the skeleton at creation only: each folder and file is written as the new
+/// account through the confined file helper. A file that fails is reported; the account stays.
+async fn copy_skeleton(state: &AppState, caller: &CallerContext, account: &Value) -> Value {
+    let username = account["username"].as_str().unwrap_or_default();
+    let owner = account["ownerId"].as_str();
+    let ops = match crate::account_skeleton::copy_ops(&state.store, owner) {
+        Ok(ops) => ops,
+        Err(e) => {
+            tracing::error!(username, error = %e.message, "the account skeleton could not be read");
+            return json!({ "copied": 0, "failed": [], "error": "the skeleton could not be read" });
+        }
+    };
+    let (mut copied, mut failed) = (0, Vec::new());
+    for op in ops {
+        let file = op["op"] == "put-bytes";
+        let ok = state
+            .forward_agent_json(
+                Some(caller),
+                Method::POST,
+                &format!("/accounts/{username}/files"),
+                Some(op.clone()),
+            )
+            .await
+            .is_ok();
+        match (file, ok) {
+            (true, true) => copied += 1,
+            (true, false) => failed.push(op["path"].clone()),
+            _ => {}
+        }
+    }
+    json!({ "copied": copied, "failed": failed })
 }
 
 async fn accounts_preflight(
@@ -2304,10 +2568,13 @@ async fn accounts_preflight(
     Ok(json_response(res))
 }
 
+/// One batch of the health report: saved-state checks from the store, host checks from the
+/// agent; an agent that does not answer leaves the host checks unavailable.
 async fn accounts_health(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -2318,10 +2585,34 @@ async fn accounts_health(
         "accounts.health",
     )
     .await?;
-    let res = state
-        .store_read("accounts.health", json!({ "caller": caller }))
+    let mut report = state
+        .store_read(
+            "accounts.health",
+            json!({ "caller": caller, "query": q.unwrap_or_default() }),
+        )
         .await?;
-    Ok(json_response(res))
+    let names = crate::account_health::batch_usernames(&report);
+    let host = if names.is_empty() {
+        Some(json!({ "accounts": [] }))
+    } else {
+        match state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                "/host/accounts/health",
+                Some(json!({ "accounts": names })),
+            )
+            .await
+        {
+            Ok(host) => Some(host),
+            Err(e) => {
+                tracing::warn!(error = ?e, "account health host checks could not be read");
+                None
+            }
+        }
+    };
+    crate::account_health::complete(&mut report, host.as_ref(), crate::session::now_iso_utc());
+    Ok(json_response(report))
 }
 
 async fn accounts_repair_preview(
@@ -2375,7 +2666,13 @@ async fn accounts_repair_run(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    // A queued ownership job is accepted, not done; a re-render alone has finished.
+    let status = if res["job"].is_null() {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok(json_status(res, status))
 }
 
 async fn accounts_admin_get(
@@ -2514,23 +2811,234 @@ async fn accounts_bandwidth_reset(
     Ok(json_response(res))
 }
 
+/// One request terminates at most this many accounts.
+const ACCOUNT_BULK_LIMIT: usize = 25;
+const BULK_REFUSALS: [&str; 9] = [
+    "VALIDATION",
+    "NOT_FOUND",
+    "FORBIDDEN",
+    "UNAUTHENTICATED",
+    "CONFLICT",
+    "LIMIT_EXCEEDED",
+    "OVERSELL_BLOCKED",
+    "SELF_LOCKOUT",
+    "PRECONDITION_FAILED",
+];
+
+/// WHM bulk termination: each account runs the single-account termination in turn, under its own
+/// access check and typed username confirmation. A failure that may have changed state stops the
+/// run; the accounts after it are not attempted.
 async fn accounts_bulk_terminate(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    require_entry_point(&state, EntryPoint::Xwhm)?;
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let parsed = parse_json_object(&body)?;
-    verify_bulk_account_targets(&state, &caller, &parsed).await?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "accounts.bulk.terminate",
-            json!({ "caller": caller, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    reject_unknown_keys(&parsed, &["accounts"], "bulk account termination")?;
+    let invalid = |m: &str| ApiError::unchanged(ErrorCode::Validation, m.to_owned());
+    let items = parsed
+        .get("accounts")
+        .and_then(Value::as_array)
+        .filter(|a| (1..=ACCOUNT_BULK_LIMIT).contains(&a.len()))
+        .ok_or_else(|| invalid("1..25 accounts are required"))?;
+    let mut targets: Vec<(String, String)> = Vec::with_capacity(items.len());
+    for item in items {
+        let obj = item
+            .as_object()
+            .filter(|o| o.len() == 2)
+            .ok_or_else(|| invalid("each account needs its id and typed username confirmation"))?;
+        let (Some(id), Some(confirm)) = (
+            obj.get("id").and_then(Value::as_str),
+            obj.get("confirmUsername").and_then(Value::as_str),
+        ) else {
+            return Err(invalid(
+                "each account needs its id and typed username confirmation",
+            ));
+        };
+        if !is_canonical_uuid(id) {
+            return Err(invalid("account id must be a lowercase UUID"));
+        }
+        if targets.iter().any(|(t, _)| t == id) {
+            return Err(invalid("each account may be listed once"));
+        }
+        targets.push((id.to_owned(), confirm.to_owned()));
+    }
+    let mut results = Vec::with_capacity(targets.len());
+    let mut stopped = false;
+    for (id, confirm) in targets {
+        if stopped {
+            results.push(bulk_result(&id, "not-attempted", None));
+            continue;
+        }
+        let outcome = async {
+            let target = state
+                .assert_can_access_account(&caller, &id, "account.delete", false)
+                .await?;
+            if confirm != target.username {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "confirmation must match the account username",
+                ));
+            }
+            terminate_account(&state, &caller, &target).await
+        }
+        .await;
+        results.push(bulk_outcome(&id, outcome, &mut stopped));
+    }
+    Ok(json_response(bulk_reply("terminate", stopped, results)))
+}
+
+/// One account's bulk result. A refusal changed nothing; anything else may have changed state,
+/// needs review and stops the run.
+fn bulk_outcome(id: &str, outcome: Result<Value, ApiError>, stopped: &mut bool) -> Value {
+    match outcome {
+        Ok(_) => bulk_result(id, "applied", None),
+        Err(err) => {
+            let flag = |k: &str| err.detail.get(k) == Some(&Value::Bool(true));
+            let refused = err.detail.get("stateChanged") == Some(&Value::Bool(false))
+                || (!flag("stateChanged")
+                    && !flag("verificationRequired")
+                    && !flag("unknownOutcome")
+                    && BULK_REFUSALS.contains(&err.code.as_str()));
+            *stopped |= !refused;
+            bulk_result(
+                id,
+                if refused {
+                    "refused"
+                } else {
+                    "review-required"
+                },
+                Some(&err),
+            )
+        }
+    }
+}
+
+fn bulk_reply(action: &str, stopped: bool, results: Vec<Value>) -> Value {
+    let count = |o: &str| results.iter().filter(|r| r["outcome"] == o).count();
+    let summary = json!({
+        "applied": count("applied"),
+        "refused": count("refused"),
+        "reviewRequired": count("review-required"),
+        "notAttempted": count("not-attempted"),
+    });
+    json!({
+        "action": action,
+        "status": if stopped { "stopped" } else { "completed" },
+        "results": results,
+        "summary": summary,
+    })
+}
+
+/// WHM bulk suspend and unsuspend: each account runs the single-account change in turn under
+/// its own access check. A failure that may have changed state stops the run.
+async fn accounts_bulk_suspension(
+    state: &AppState,
+    caller: &CallerContext,
+    action: &str,
+    parsed: &Map<String, Value>,
+) -> Result<Response, ApiError> {
+    let allowed: &[&str] = if action == "suspend" {
+        &["operationId", "accounts", "reason"]
+    } else {
+        &["operationId", "accounts"]
+    };
+    reject_unknown_keys(parsed, allowed, "bulk account suspension")?;
+    let invalid = |m: &str| ApiError::unchanged(ErrorCode::Validation, m.to_owned());
+    if !parsed
+        .get("operationId")
+        .and_then(Value::as_str)
+        .is_some_and(is_canonical_uuid)
+    {
+        return Err(invalid("operationId must be a lowercase UUID"));
+    }
+    let reason = match parsed.get("reason") {
+        None => None,
+        Some(Value::String(r))
+            if !r.trim().is_empty()
+                && r.chars().count() <= 512
+                && !r.contains(['\r', '\n', '\0']) =>
+        {
+            Some(r.trim().to_owned())
+        }
+        Some(_) => {
+            return Err(invalid(
+                "the suspension reason must be one line of at most 512 characters",
+            ));
+        }
+    };
+    let items = parsed
+        .get("accounts")
+        .and_then(Value::as_array)
+        .filter(|a| (1..=ACCOUNT_BULK_LIMIT).contains(&a.len()))
+        .ok_or_else(|| invalid("1..25 accounts are required"))?;
+    let mut ids: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let id = item
+            .as_object()
+            .filter(|o| o.len() == 1)
+            .and_then(|o| o.get("id"))
+            .and_then(Value::as_str)
+            .filter(|id| is_canonical_uuid(id))
+            .ok_or_else(|| invalid("each account needs exactly its lowercase UUID id"))?;
+        if ids.iter().any(|t| t == id) {
+            return Err(invalid("each account may be listed once"));
+        }
+        ids.push(id.to_owned());
+    }
+    let (access, op) = if action == "suspend" {
+        ("account.suspend", "accounts.suspend")
+    } else {
+        ("account.unsuspend", "accounts.unsuspend")
+    };
+    let body = match &reason {
+        Some(r) => json!({ "reason": r }),
+        None => json!({}),
+    };
+    let mut results = Vec::with_capacity(ids.len());
+    let mut stopped = false;
+    for id in ids {
+        if stopped {
+            results.push(bulk_result(&id, "not-attempted", None));
+            continue;
+        }
+        let outcome = async {
+            let target = state
+                .assert_can_access_account(caller, &id, access, false)
+                .await?;
+            state
+                .store_mutate(
+                    caller,
+                    op,
+                    json!({ "caller": caller, "accountId": target.id, "body": body }),
+                )
+                .await
+        }
+        .await;
+        results.push(bulk_outcome(&id, outcome, &mut stopped));
+    }
+    Ok(json_response(bulk_reply(action, stopped, results)))
+}
+
+fn bulk_result(account_id: &str, outcome: &str, err: Option<&ApiError>) -> Value {
+    let reason = err
+        .and_then(|e| e.detail.get("reason"))
+        .and_then(Value::as_str)
+        .filter(|r| {
+            r.len() <= 64
+                && r.starts_with(|c: char| c.is_ascii_lowercase())
+                && r.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        });
+    json!({
+        "accountId": account_id,
+        "outcome": outcome,
+        "code": err.map(|e| e.code.clone()),
+        "reason": reason,
+    })
 }
 
 async fn accounts_bulk_action(
@@ -2551,6 +3059,10 @@ async fn accounts_bulk_action(
     }
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let parsed = parse_json_object(&body)?;
+    if matches!(action.as_str(), "suspend" | "unsuspend") {
+        require_entry_point(&state, EntryPoint::Xwhm)?;
+        return accounts_bulk_suspension(&state, &caller, &action, &parsed).await;
+    }
     verify_bulk_account_targets(&state, &caller, &parsed).await?;
     let res = state
         .store_mutate(
@@ -2663,13 +3175,15 @@ async fn accounts_web_templates_delete(
     Path(kind): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
             &caller,
             "accounts.web_templates.delete",
-            json!({ "caller": caller, "kind": kind }),
+            json!({ "caller": caller, "kind": kind, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -2756,6 +3270,17 @@ async fn accounts_delete(
             "confirmation must match the account username",
         ));
     }
+    Ok(json_response(
+        terminate_account(&state, &caller, &target).await?,
+    ))
+}
+
+/// Removes the account from the saved state, then its home, databases and users from the host.
+pub(crate) async fn terminate_account(
+    state: &AppState,
+    caller: &CallerContext,
+    target: &Account,
+) -> Result<Value, ApiError> {
     let dbs: Vec<String> = state
         .store
         .list_databases(Some(&target.id))
@@ -2772,34 +3297,39 @@ async fn accounts_delete(
         .collect();
     let res = state
         .store_mutate(
-            &caller,
+            caller,
             "accounts.delete",
             json!({ "caller": caller, "accountId": target.id, "confirmUsername": target.username }),
         )
         .await?;
-    if state.config.agent_socket_path.exists()
-        && let Err(err) = state
-            .forward_agent_json(
-                None,
-                Method::POST,
-                &format!("/host/accounts/{}/cleanup", target.username),
-                Some(json!({
-                    "uid": target.uid,
-                    "home": target.home,
-                    "databases": dbs,
-                    "dbUsers": db_users,
-                })),
-            )
-            .await
+    if let Err(mut err) = state
+        .forward_agent_json(
+            None,
+            Method::POST,
+            &format!("/host/accounts/{}/cleanup", target.username),
+            Some(json!({
+                "uid": target.uid,
+                "home": target.home,
+                "databases": dbs,
+                "dbUsers": db_users,
+            })),
+        )
+        .await
     {
         tracing::error!(
             username = %target.username,
             error = ?err,
             "account host cleanup failed after account deletion"
         );
+        err.message = format!(
+            "The account was removed from the panel but removing it from the server failed: {}",
+            err.message
+        );
+        err.detail
+            .insert("stateChanged".to_owned(), Value::Bool(true));
         return Err(err);
     }
-    Ok(json_response(res))
+    Ok(res)
 }
 
 async fn accounts_suspend(
@@ -3397,10 +3927,108 @@ async fn resellers_email(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if let Some(k) = parsed
+        .keys()
+        .find(|k| !["subject", "body"].contains(&k.as_str()))
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            format!("unknown field {k}"),
+        ));
+    }
+    let subject = parsed
+        .get("subject")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if subject.is_empty() || subject.chars().count() > 200 || subject.contains(['\r', '\n', '\0']) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "subject must be one line of 1-200 characters",
+        ));
+    }
+    let text = parsed
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if text.trim().is_empty() || text.chars().count() > 20_000 || text.contains('\0') {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "body must be 1-20000 characters",
+        ));
+    }
+    let listed = state.store_read("resellers.list", json!({})).await?;
+    let mut recipients = Vec::new();
+    let mut without_contact = Vec::new();
+    for r in listed["resellers"].as_array().into_iter().flatten() {
+        let username = r["username"].as_str().unwrap_or_default();
+        match r["contactEmail"].as_str().filter(|e| !e.is_empty()) {
+            Some(to) => recipients.push(json!({ "username": username, "to": to })),
+            None => without_contact.push(username.to_owned()),
+        }
+    }
+    if recipients.is_empty() {
+        let mut err = ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "no reseller has a contact email address",
+        );
+        err.detail
+            .insert("reason".to_owned(), json!("reseller_contact_unavailable"));
+        err.detail
+            .insert("withoutContact".to_owned(), json!(without_contact));
+        return Err(err);
+    }
+    // One message per reseller, so no reseller learns another one's address.
     let res = state
-        .store_mutate(&caller, "resellers.email", Value::Object(parsed))
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/resellers/email",
+            Some(json!({ "subject": subject, "text": text, "recipients": recipients })),
+        )
         .await?;
-    Ok(json_response(res))
+    let sent = res["sent"].clone();
+    let failed = res["failed"].clone();
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "reseller.email.sent".to_owned(),
+                target: "resellers:all".to_owned(),
+                detail: [
+                    ("subject".to_owned(), json!(subject)),
+                    ("sent".to_owned(), sent.clone()),
+                    (
+                        "failed".to_owned(),
+                        json!(
+                            failed
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|f| f["username"].clone())
+                                .collect::<Vec<_>>()
+                        ),
+                    ),
+                    ("withoutContact".to_owned(), json!(without_contact)),
+                ]
+                .into(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+    let out = json!({ "sent": sent, "failed": failed, "withoutContact": without_contact });
+    let none_sent = out["sent"].as_array().is_none_or(Vec::is_empty);
+    Ok(json_status(
+        out,
+        if none_sent {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        },
+    ))
 }
 
 async fn resellers_web_stats_get(
@@ -3592,10 +4220,37 @@ async fn ips_list(
             "resellers cannot inspect another owner's IP allocation",
         ));
     }
+    if !query_map.is_empty() {
+        let plan_id = query_map.get("planId").filter(|id| is_canonical_uuid(id));
+        let owner = query_map.get("ownerId");
+        let (Some("allocation"), Some(plan_id), true) = (
+            query_map.get("view").map(String::as_str),
+            plan_id,
+            owner.is_none_or(|o| is_canonical_uuid(o)),
+        ) else {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "allocation preview requires a canonical planId and optional ownerId UUID",
+            ));
+        };
+        // A reseller always previews its own allocation.
+        let owner = if caller.is_reseller() {
+            Some(caller.principal_id().to_owned())
+        } else {
+            owner.cloned()
+        };
+        let res = state
+            .store_read(
+                "ips.allocation",
+                json!({ "planId": plan_id, "ownerId": owner }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
     let res = state
         .store_read(
             "ips.list",
-            json!({ "caller": caller, "query": q.unwrap_or_default() }),
+            json!({ "resellerId": caller.is_reseller().then(|| caller.principal_id()) }),
         )
         .await?;
     Ok(json_response(res))
@@ -3704,7 +4359,7 @@ async fn ips_change_many(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "ips.change_many", Value::Object(parsed))
+        .store_mutate(&caller, "ips.change_many", json!({ "body": parsed }))
         .await?;
     Ok(json_response(res))
 }
@@ -3726,7 +4381,7 @@ async fn ips_migrate(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "ips.migrate", Value::Object(parsed))
+        .store_mutate(&caller, "ips.migrate", json!({ "body": parsed }))
         .await?;
     Ok(json_response(res))
 }
@@ -3745,9 +4400,8 @@ async fn ips_rebuild(
         "ips.write",
     )
     .await?;
-    let res = state
-        .store_mutate(&caller, "ips.rebuild", json!({}))
-        .await?;
+    let res =
+        crate::server_network::mutate(&state, &caller, "ips.rebuild", json!({}), None).await?;
     Ok(json_response(res))
 }
 
@@ -3823,9 +4477,7 @@ async fn domains_bulk_actions(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "domains.bulk_actions", Value::Object(parsed))
-        .await?;
+    let res = crate::domain_ops::bulk_actions(&state, &caller, Value::Object(parsed)).await?;
     Ok(json_response(res))
 }
 
@@ -3946,8 +4598,16 @@ async fn dns_dnssec_get(
         false,
     )
     .await?;
+    let reply = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/host/dns/dnssec/{zone}"),
+            Some(json!({ "op": "read" })),
+        )
+        .await?;
     let res = state
-        .store_read("dns.dnssec.get", json!({ "caller": caller, "zone": zone }))
+        .store_read("dns.dnssec.get", json!({ "zone": zone, "reply": reply }))
         .await?;
     Ok(json_response(res))
 }
@@ -3975,13 +4635,38 @@ async fn dns_dnssec_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    let request = state
+        .store_read(
+            "dns.dnssec.request",
+            json!({ "zone": zone, "body": parsed }),
+        )
+        .await?;
+    // The agent runs pdnsutil and reads the key store back; the rollover record follows it.
+    let reply = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/host/dns/dnssec/{zone}"),
+            Some(request.clone()),
+        )
+        .await?;
     let res = state
         .store_mutate(
             &caller,
             "dns.dnssec.post",
-            json!({ "caller": caller, "zone": zone, "body": parsed }),
+            json!({ "zone": zone, "request": request, "reply": reply }),
         )
-        .await?;
+        .await
+        .map_err(|mut e| {
+            e.message = format!(
+                "The DNSSEC change was applied but its record could not be saved: {}",
+                e.message
+            );
+            e.detail.insert("stateChanged".into(), Value::Bool(true));
+            e.detail
+                .insert("verificationRequired".into(), Value::Bool(true));
+            e
+        })?;
     Ok(json_response(res))
 }
 
@@ -4039,10 +4724,9 @@ async fn dns_zone_file_preview(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(
-            &caller,
+        .store_read(
             "dns.zone_file.preview",
-            json!({ "caller": caller, "zone": zone, "body": parsed }),
+            json!({ "zone": zone, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -4133,21 +4817,80 @@ async fn dns_email_auth_batch(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/dns/email-auth/batch",
-        "dns.email_auth.batch",
-    )
-    .await?;
+    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
+    let caller = state
+        .authenticate_request(&headers, meta.as_deref())
+        .await?;
     let parsed = parse_json_object(&body)?;
+    let requested: Vec<String> = match parsed.get("domains") {
+        Some(Value::Array(list)) if !list.is_empty() => list
+            .iter()
+            .map(|d| {
+                d.as_str()
+                    .ok_or(())
+                    .and_then(|d| normalize_domain_name(d).map_err(|_| ()))
+            })
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::Validation, "domains must be domain names")
+            })?,
+        // no list repairs every hosted domain, which only root may ask for
+        _ => {
+            if !caller.is_root() {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "choose the domains to repair",
+                ));
+            }
+            let listed = state.store_read("domains.list", json!({})).await?;
+            listed["domains"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|z| z["name"].as_str().map(str::to_owned))
+                .collect()
+        }
+    };
+    if requested.len() > 500 {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "at most 500 domains can be repaired at once",
+        ));
+    }
+    let mut material = Map::new();
+    for domain in &requested {
+        authorize_dns_zone_access(
+            &state,
+            &caller,
+            domain,
+            "dns.email_auth.batch",
+            &["zone-editor"],
+            None,
+            false,
+        )
+        .await?;
+        // the agent reads the signing key on disk; no key material comes from the request
+        let key = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::GET,
+                &format!("/host/dkim-public?domain={domain}"),
+                None,
+            )
+            .await
+            .map_err(|_| {
+                ApiError::unchanged(
+                    ErrorCode::PreconditionFailed,
+                    "verified DKIM signing material is unavailable",
+                )
+            })?;
+        material.insert(domain.clone(), key);
+    }
     let res = state
         .store_mutate(
             &caller,
             "dns.email_auth.batch",
-            json!({ "caller": caller, "body": parsed }),
+            json!({ "body": { "domains": requested, "ipv4": parsed.get("ipv4"), "material": material } }),
         )
         .await?;
     Ok(json_response(res))
@@ -4171,24 +4914,79 @@ async fn dns_cleanup(
     Ok(json_response(res))
 }
 
+async fn firewall_read(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    path: &str,
+    op: &str,
+) -> Result<Response, ApiError> {
+    require_root_admin(state, headers, meta, &Method::GET, path, "firewall.read").await?;
+    let ip = state.extract_client_ip_with_meta(headers, meta.and_then(|m| m.remote_addr));
+    Ok(json_response(
+        crate::firewall_workspace::read(state, ip, op).await?,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn firewall_change(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    method: Method,
+    path: &str,
+    op: &str,
+    params: Value,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(state, headers, meta, &method, path, "firewall.write").await?;
+    let ip = state.extract_client_ip_with_meta(headers, meta.and_then(|m| m.remote_addr));
+    let (status, body) = crate::firewall_workspace::mutate(state, &caller, ip, op, params).await?;
+    Ok(json_status(body, status))
+}
+
+fn optional_json_object(body: &Bytes) -> Result<Value, ApiError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(json!({}));
+    }
+    Ok(Value::Object(parse_json_object(body)?))
+}
+
 async fn firewall_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    firewall_read(&state, &headers, meta.as_deref(), "/api/firewall", "view").await
+}
+
+async fn firewall_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    firewall_read(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::GET,
-        "/api/firewall",
-        "firewall.read",
+        "/api/firewall/export",
+        "export",
     )
-    .await?;
-    let res = state
-        .store_read("firewall.get", json!({ "caller": caller }))
-        .await?;
-    Ok(json_response(res))
+    .await
+}
+
+async fn firewall_staged_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    firewall_read(
+        &state,
+        &headers,
+        meta.as_deref(),
+        "/api/firewall/staged",
+        "staged",
+    )
+    .await
 }
 
 async fn firewall_policy_put(
@@ -4197,20 +4995,17 @@ async fn firewall_policy_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let body = optional_json_object(&body)?;
+    firewall_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::PUT,
+        Method::PUT,
         "/api/firewall/policy",
-        "firewall.write",
+        "policy",
+        json!({ "body": body }),
     )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "firewall.policy.put", Value::Object(parsed))
-        .await?;
-    Ok(json_response(res))
+    .await
 }
 
 async fn firewall_rules_create(
@@ -4219,20 +5014,17 @@ async fn firewall_rules_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let body = optional_json_object(&body)?;
+    firewall_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::POST,
+        Method::POST,
         "/api/firewall/rules",
-        "firewall.write",
+        "rules.create",
+        json!({ "body": body }),
     )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "firewall.rules.create", Value::Object(parsed))
-        .await?;
-    Ok(json_status(res, StatusCode::CREATED))
+    .await
 }
 
 async fn firewall_rules_update(
@@ -4242,24 +5034,18 @@ async fn firewall_rules_update(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let body = optional_json_object(&body)?;
+    let path = format!("/api/firewall/rules/{id}");
+    firewall_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::PATCH,
-        &format!("/api/firewall/rules/{id}"),
-        "firewall.write",
+        Method::PATCH,
+        &path,
+        "rules.update",
+        json!({ "id": id, "body": body }),
     )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "firewall.rules.update",
-            json!({ "id": id, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    .await
 }
 
 async fn firewall_rules_delete(
@@ -4267,20 +5053,134 @@ async fn firewall_rules_delete(
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let body = optional_json_object(&body)?;
+    let path = format!("/api/firewall/rules/{id}");
+    firewall_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::DELETE,
-        &format!("/api/firewall/rules/{id}"),
-        "firewall.write",
+        Method::DELETE,
+        &path,
+        "rules.delete",
+        json!({ "id": id, "body": body }),
     )
-    .await?;
-    let res = state
-        .store_mutate(&caller, "firewall.rules.delete", json!({ "id": id }))
-        .await?;
-    Ok(json_response(res))
+    .await
+}
+
+async fn firewall_rules_move(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let body = optional_json_object(&body)?;
+    let path = format!("/api/firewall/rules/{id}/move");
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::POST,
+        &path,
+        "rules.move",
+        json!({ "id": id, "body": body }),
+    )
+    .await
+}
+
+async fn firewall_confirm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let body = optional_json_object(&body)?;
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::POST,
+        "/api/firewall/confirm",
+        "confirm",
+        json!({ "body": body }),
+    )
+    .await
+}
+
+async fn firewall_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let body = optional_json_object(&body)?;
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::POST,
+        "/api/firewall/import",
+        "import",
+        json!({ "body": body }),
+    )
+    .await
+}
+
+async fn firewall_staged_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let body = optional_json_object(&body)?;
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::PUT,
+        "/api/firewall/staged",
+        "staged.put",
+        json!({ "body": body }),
+    )
+    .await
+}
+
+async fn firewall_staged_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::DELETE,
+        "/api/firewall/staged",
+        "staged.delete",
+        json!({}),
+    )
+    .await
+}
+
+async fn firewall_staged_apply(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let body = optional_json_object(&body)?;
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::POST,
+        "/api/firewall/staged/apply",
+        "staged.apply",
+        json!({ "body": body }),
+    )
+    .await
 }
 
 async fn firewall_bans_get(
@@ -4330,106 +5230,6 @@ async fn firewall_bans_unban(
     Ok(json_response(res))
 }
 
-async fn firewall_confirm(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/firewall/confirm",
-        "firewall.write",
-    )
-    .await?;
-    let res = state
-        .store_mutate(&caller, "firewall.confirm", json!({}))
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn firewall_export(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/firewall/export",
-        "firewall.read",
-    )
-    .await?;
-    let res = state.store_read("firewall.export", json!({})).await?;
-    Ok(json_response(res))
-}
-
-async fn firewall_import(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/firewall/import",
-        "firewall.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "firewall.import", Value::Object(parsed))
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn firewall_staged_get(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/firewall/staged",
-        "firewall.read",
-    )
-    .await?;
-    let res = state.store_read("firewall.staged.get", json!({})).await?;
-    Ok(json_response(res))
-}
-
-async fn firewall_staged_apply(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/firewall/staged/apply",
-        "firewall.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "firewall.staged.apply", Value::Object(parsed))
-        .await?;
-    Ok(json_response(res))
-}
-
 fn validate_prefix_list_name(name: &str) -> Result<(), ApiError> {
     if name.is_empty()
         || name.len() > 64
@@ -4475,24 +5275,18 @@ async fn firewall_prefix_list_put(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     validate_prefix_list_name(&name)?;
-    let caller = require_root_admin(
+    let body = optional_json_object(&body)?;
+    let path = format!("/api/firewall/prefix-lists/{name}");
+    firewall_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::PUT,
-        &format!("/api/firewall/prefix-lists/{name}"),
-        "firewall.write",
+        Method::PUT,
+        &path,
+        "prefix_lists.put",
+        json!({ "name": name, "body": body }),
     )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "firewall.prefix_lists.put",
-            json!({ "name": name, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    .await
 }
 
 async fn firewall_prefix_list_delete(
@@ -4500,25 +5294,21 @@ async fn firewall_prefix_list_delete(
     Path(name): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     validate_prefix_list_name(&name)?;
-    let caller = require_root_admin(
+    let body = optional_json_object(&body)?;
+    let path = format!("/api/firewall/prefix-lists/{name}");
+    firewall_change(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::DELETE,
-        &format!("/api/firewall/prefix-lists/{name}"),
-        "firewall.write",
+        Method::DELETE,
+        &path,
+        "prefix_lists.delete",
+        json!({ "name": name, "body": body }),
     )
-    .await?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "firewall.prefix_lists.delete",
-            json!({ "name": name }),
-        )
-        .await?;
-    Ok(json_response(res))
+    .await
 }
 
 async fn security_workspace_get(
@@ -4607,9 +5397,15 @@ async fn security_ssh_keys_add(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "security.ssh_keys.add", Value::Object(parsed))
-        .await?;
+    let res = host_change(
+        &state,
+        &caller,
+        Method::POST,
+        "/host/security/ssh/keys",
+        Value::Object(parsed),
+        "security.ssh_keys.added",
+    )
+    .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
 
@@ -4629,9 +5425,15 @@ async fn security_ssh_keys_delete(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "security.ssh_keys.delete", Value::Object(parsed))
-        .await?;
+    let res = host_change(
+        &state,
+        &caller,
+        Method::DELETE,
+        "/host/security/ssh/keys",
+        Value::Object(parsed),
+        "security.ssh_keys.removed",
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -4643,32 +5445,6 @@ async fn certificate_workspace_get(
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
     let res = state
         .store_read("certificate_workspace.get", json!({ "caller": caller }))
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn certificate_workspace_post(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/certificate-workspace",
-        "server.ssl.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "certificate_workspace.post",
-            json!({ "caller": caller, "body": parsed }),
-        )
         .await?;
     Ok(json_response(res))
 }
@@ -4689,29 +5465,30 @@ async fn certificate_workspace_sub_get(
     Ok(json_response(res))
 }
 
-async fn certificate_workspace_sub_post(
+/// Installs a certificate on a domain of an account the caller administers: root for every
+/// account, a reseller for its own.
+async fn certificate_workspace_install(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/certificate-workspace/{rest}"),
-        "server.ssl.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    let mut parsed = parse_json_object(&body)?;
+    let username = match parsed.remove("username") {
+        Some(Value::String(u)) => u,
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "username is required",
+            ));
+        }
+    };
+    let account = state
+        .assert_can_access_account(&caller, &username, "ssl.install", false)
+        .await?;
     let res = state
-        .store_mutate(
-            &caller,
-            "certificate_workspace.sub",
-            json!({ "caller": caller, "path": rest, "body": parsed }),
-        )
+        .install_domain_certificate(&caller, &account, parsed)
         .await?;
     Ok(json_response(res))
 }
@@ -4721,21 +5498,21 @@ async fn certificate_workspace_sub_delete(
     Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::DELETE,
-        &format!("/api/certificate-workspace/{rest}"),
-        "server.ssl.write",
-    )
-    .await?;
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    if !is_canonical_uuid(&rest) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "certificate not found",
+        ));
+    }
+    let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
             &caller,
             "certificate_workspace.delete",
-            json!({ "caller": caller, "id": rest, "path": rest }),
+            json!({ "id": rest, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -4805,12 +5582,19 @@ async fn server_ssl_cert_install(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let prepared = state
         .forward_agent_json(
             Some(&caller),
             Method::POST,
             &format!("/host/ssl/certificates/{id}/install"),
             Some(Value::Object(parsed)),
+        )
+        .await?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "server.ssl.service_certificate",
+            json!({ "certificate": prepared.get("certificate") }),
         )
         .await?;
     Ok(json_response(res))
@@ -4921,6 +5705,7 @@ async fn server_ssl_delete(
     Path((kind, id)): Path<(String, String)>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     if !matches!(kind.as_str(), "keys" | "csrs" | "certificates") {
         return Err(ApiError::unchanged(
@@ -4937,12 +5722,13 @@ async fn server_ssl_delete(
         "server.ssl.delete",
     )
     .await?;
+    let parsed = parse_json_object(&body)?;
     let res = state
         .forward_agent_json(
             Some(&caller),
             Method::DELETE,
             &format!("/host/ssl/{kind}/{id}"),
-            None,
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -5038,9 +5824,21 @@ async fn server_ssh_get(
         "server.ssh.read",
     )
     .await?;
-    let res = state
+    let mut res = state
         .store_read("server.ssh.get", json!({ "caller": caller }))
         .await?;
+    // The host facts come from the agent; when it cannot read them the page shows none.
+    if let Ok(host) = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            "/host/security/ssh/counters",
+            None,
+        )
+        .await
+    {
+        res["host"] = host;
+    }
     Ok(json_response(res))
 }
 
@@ -5060,9 +5858,10 @@ async fn server_ssh_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.ssh.put", Value::Object(parsed))
-        .await?;
+    // The trusted transport peer, never a browser-supplied header.
+    let client_ip =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    let res = crate::server_ssh::put(&state, &caller, client_ip, &Value::Object(parsed)).await?;
     Ok(json_response(res))
 }
 
@@ -5082,9 +5881,7 @@ async fn server_ssh_login_alarm_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.ssh.login_alarm", Value::Object(parsed))
-        .await?;
+    let res = crate::server_ssh::login_alarm(&state, &caller, &Value::Object(parsed)).await?;
     Ok(json_response(res))
 }
 
@@ -5104,14 +5901,7 @@ async fn server_ssh_service_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            "/host/ssh/service",
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let res = crate::server_ssh::service(&state, &caller, &Value::Object(parsed)).await?;
     Ok(json_response(res))
 }
 
@@ -5209,13 +5999,84 @@ async fn server_mail_log_delivery(
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    let res = state
-        .store_read(
-            "server.mail_log.delivery",
-            json!({ "caller": caller, "query": q.unwrap_or_default() }),
-        )
+    let (window, rest) = crate::mail_reports::split_query(
+        q.as_deref().unwrap_or(""),
+        &[
+            "since",
+            "until",
+            "sender",
+            "recipient",
+            "domain",
+            "status",
+            "dsn",
+            "show_deliveries",
+        ],
+        time::OffsetDateTime::now_utc(),
+    )?;
+    let mut show = true;
+    let path = {
+        let mut query = url::form_urlencoded::Serializer::new(window);
+        for (k, v) in &rest {
+            match (k.as_str(), v.as_str()) {
+                ("show_deliveries", "0") => show = false,
+                ("show_deliveries", "1") => {}
+                ("show_deliveries", _) => {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::Validation,
+                        "show_deliveries must be 0 or 1",
+                    ));
+                }
+                _ => {
+                    query.append_pair(k, v);
+                }
+            }
+        }
+        format!("/host/mail/log?{}", query.finish())
+    };
+    // A reseller reads through the API's own identity; only its domains' messages come back.
+    let owned: Option<Vec<String>> = if caller.is_root() {
+        None
+    } else {
+        let scope = state
+            .store_read("server.mail_log.domains", json!({ "caller": caller }))
+            .await?;
+        Some(serde_json::from_value(scope["domains"].clone()).unwrap_or_default())
+    };
+    // The agent reads the server log for root only: a reseller's read, already narrowed to its
+    // own domains, is made under the root principal.
+    let reader = if caller.is_root() {
+        caller.clone()
+    } else {
+        let db = state.require_db()?;
+        let root = tokio::task::spawn_blocking(move || {
+            xpanel_db::repos::principals::find_principal_by_username(&db, "root")
+        })
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed"))?
+        .map_err(ApiError::from_xpanel)?
+        .filter(|p| !p.disabled && p.kind == xpanel_db::repos::principals::PrincipalKind::Root)
+        .ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::ServiceUnavailable,
+                "the root principal is unavailable",
+            )
+        })?;
+        CallerContext {
+            principal: Principal::Root {
+                id: root.id,
+                username: root.username,
+            },
+            ..caller.clone()
+        }
+    };
+    let view = state
+        .forward_agent_json(Some(&reader), Method::GET, &path, None)
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(crate::mail_reports::delivery(
+        view,
+        show,
+        owned.as_deref(),
+    )?))
 }
 
 async fn server_mail_log_monitor(
@@ -5233,16 +6094,20 @@ async fn server_mail_log_monitor(
         "mail.log.monitor",
     )
     .await?;
-    let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
-    let res = state
+    let (window, _) = crate::mail_reports::split_query(
+        q.as_deref().unwrap_or(""),
+        &["since", "until"],
+        time::OffsetDateTime::now_utc(),
+    )?;
+    let view = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
-            &format!("/host/mail/log{suffix}"),
+            &format!("/host/mail/log?{window}"),
             None,
         )
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(crate::mail_reports::monitor(view)?))
 }
 
 async fn server_mail_quality_get(
@@ -5281,10 +6146,18 @@ async fn server_mail_quality_check(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let targets = state
         .store_read(
             "server.mail_quality.check",
             json!({ "caller": caller, "body": parsed }),
+        )
+        .await?;
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/mail-quality/check",
+            Some(targets),
         )
         .await?;
     Ok(json_response(res))
@@ -5294,6 +6167,7 @@ async fn server_mail_maintenance_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(query): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -5304,8 +6178,12 @@ async fn server_mail_maintenance_get(
         "mail.maintenance.read",
     )
     .await?;
+    let path = match query.filter(|q| !q.is_empty()) {
+        Some(q) => format!("/host/mail/maintenance?{q}"),
+        None => "/host/mail/maintenance".to_owned(),
+    };
     let res = state
-        .forward_agent_json(Some(&caller), Method::GET, "/host/mail/maintenance", None)
+        .forward_agent_json(Some(&caller), Method::GET, &path, None)
         .await?;
     Ok(json_response(res))
 }
@@ -5352,12 +6230,37 @@ async fn server_mail_maintenance_jobs_post(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(
-            &caller,
-            "server.mail_maintenance.jobs.create",
-            json!({ "caller": caller, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/mail/maintenance/jobs",
+            Some(Value::Object(parsed.clone())),
         )
         .await?;
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "mail.maintenance.job".to_owned(),
+                target: format!("job:{}", res["job"]["id"].as_str().unwrap_or_default()),
+                detail: [
+                    (
+                        "operation".to_owned(),
+                        parsed.get("operation").cloned().unwrap_or(Value::Null),
+                    ),
+                    (
+                        "mailboxes".to_owned(),
+                        parsed.get("mailboxes").cloned().unwrap_or(Value::Null),
+                    ),
+                ]
+                .into(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
     Ok(json_status(res, StatusCode::CREATED))
 }
 
@@ -5385,57 +6288,85 @@ async fn server_mail_maintenance_repair(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    Ok(json_status(res, StatusCode::ACCEPTED))
+}
+
+/// The agent's report over the window; `view` is accepted on the sent summary only.
+async fn mail_log_report(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    path: &str,
+    q: Option<&str>,
+) -> Result<(Value, bool), ApiError> {
+    let caller = require_root_admin(
+        state,
+        headers,
+        meta,
+        &Method::GET,
+        path,
+        "mail.reports.read",
+    )
+    .await?;
+    let allowed: &[&str] = if path.ends_with("/sent-summary") {
+        &["since", "until", "view"]
+    } else {
+        &["since", "until"]
+    };
+    let (window, rest) = crate::mail_reports::split_query(
+        q.unwrap_or(""),
+        allowed,
+        time::OffsetDateTime::now_utc(),
+    )?;
+    let current = rest.iter().any(|(k, v)| k == "view" && v == "current");
+    let report = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/mail/log/report?{window}"),
+            None,
+        )
+        .await?;
+    Ok((report, current))
 }
 
 async fn server_mail_reports_relayers(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let (report, _) = mail_log_report(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::GET,
         "/api/server/mail-reports/relayers",
-        "mail.reports.read",
+        q.as_deref(),
     )
     .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::GET,
-            "/host/mail/reports/relayers",
-            None,
-        )
-        .await?;
-    Ok(json_response(res))
+    Ok(json_response(crate::mail_reports::relayers(report)?))
 }
 
 async fn server_mail_reports_sent_summary(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let (report, current) = mail_log_report(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::GET,
         "/api/server/mail-reports/sent-summary",
-        "mail.reports.read",
+        q.as_deref(),
     )
     .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::GET,
-            "/host/mail/reports/sent-summary",
-            None,
-        )
+    let limits = state
+        .store_read("server.mail_reports.send_limits.get", json!({}))
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(crate::mail_reports::sent_summary(
+        report, limits, current,
+    )?))
 }
 
 async fn server_mail_reports_send_limits_get(
@@ -5516,6 +6447,7 @@ async fn server_mail_server_page(
     Path(page): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -5526,13 +6458,47 @@ async fn server_mail_server_page(
         "mail.server.read",
     )
     .await?;
-    let res = state
-        .store_read(
-            "server.mail_server.page",
-            json!({ "caller": caller, "page": page }),
+    if !["server", "routing", "outbound"].contains(&page.as_str()) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "unknown mail server page",
+        ));
+    }
+    if q.is_some() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "mail server pages do not accept selectors",
+        ));
+    }
+    // Without the agent nothing is observed or rendered, so no setting row is claimed.
+    let mut view = match state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/mail/server/{page}"),
+            None,
         )
-        .await?;
-    Ok(json_response(res))
+        .await
+    {
+        Ok(v) if v["page"] == page.as_str() => v,
+        _ => json!({
+            "page": page, "host": "not-connected", "observedAt": null,
+            "sources": { "postfix": "unavailable", "master": "unavailable", "dovecot": "unavailable", "desired": "unavailable" },
+            "settings": [], "services": [],
+        }),
+    };
+    let (domains, truncated) = if page == "routing" {
+        let saved = state
+            .store_read("server.mail_server.routing", json!({}))
+            .await?;
+        (saved["domains"].clone(), saved["truncated"].clone())
+    } else {
+        (json!([]), json!(false))
+    };
+    view["domains"] = domains;
+    view["truncated"] = truncated;
+    view["editable"] = json!(true);
+    Ok(json_response(view))
 }
 
 async fn server_mailx_apply(
@@ -5551,10 +6517,12 @@ async fn server_mailx_apply(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.mailx.apply", Value::Object(parsed))
+    state
+        .store_mutate(&caller, "server.mailx.apply", json!({ "body": parsed }))
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(
+        json!({ "application": crate::mail_policy::applied(None) }),
+    ))
 }
 
 async fn server_mailx_get(
@@ -5578,7 +6546,7 @@ async fn server_mailx_get(
             json!({ "caller": caller, "section": section }),
         )
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(mailx_observed(&state, &caller, res).await))
 }
 
 async fn server_mailx_put(
@@ -5598,14 +6566,26 @@ async fn server_mailx_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let mut res = state
         .store_mutate(
             &caller,
             "server.mailx.put",
             json!({ "section": section, "body": parsed }),
         )
         .await?;
-    Ok(json_response(res))
+    // the generation applied (a rolled-back apply came back as an error above)
+    if res["stateChanged"] == true {
+        res["application"] = crate::mail_policy::applied(Some(&section));
+    }
+    Ok(json_response(mailx_observed(&state, &caller, res).await))
+}
+
+/// A mail policy section view with the agent's observation of the host.
+async fn mailx_observed(state: &AppState, caller: &CallerContext, view: Value) -> Value {
+    let observed = state
+        .forward_agent_json(Some(caller), Method::GET, "/host/mailx/state", None)
+        .await;
+    crate::mail_policy::with_host(view, observed.map_err(|_| ()))
 }
 
 async fn server_mailx_preview(
@@ -5634,35 +6614,49 @@ async fn server_mailx_preview(
     Ok(json_response(res))
 }
 
-async fn server_mailx_config_get(
+async fn server_mailx_backups_list(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let _caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
         &Method::GET,
-        &format!("/api/server/mailx-config/{rest}"),
+        "/api/server/mailx-config/backups",
         "mailx.config.read",
     )
     .await?;
     let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::GET,
-            &format!("/host/mailx-config/{rest}"),
-            None,
-        )
+        .store_read("server.mailx.backups.list", json!({}))
         .await?;
     Ok(json_response(res))
 }
 
-async fn server_mailx_config_post(
+async fn server_mailx_backup_get(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let _caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        &format!("/api/server/mailx-config/backups/{id}"),
+        "mailx.config.read",
+    )
+    .await?;
+    let res = state
+        .store_read("server.mailx.backups.get", json!({ "id": id }))
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn server_mailx_backup_create(
+    State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
@@ -5672,20 +6666,63 @@ async fn server_mailx_config_post(
         &headers,
         meta.as_deref(),
         &Method::POST,
-        &format!("/api/server/mailx-config/{rest}"),
+        "/api/server/mailx-config/backups",
+        "mailx.config.write",
+    )
+    .await?;
+    let _ = parse_json_object(&body)?;
+    let res = state
+        .store_mutate(&caller, "server.mailx.backups.create", json!({}))
+        .await?;
+    Ok(json_status(res, StatusCode::CREATED))
+}
+
+/// Restore and reset save the replaced policy, then the generation applies it (a rolled-back
+/// apply comes back as an error).
+async fn server_mailx_replace(
+    state: AppState,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+    action: &str,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/server/mailx-config/{action}"),
         "mailx.config.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/host/mailx-config/{rest}"),
-            Some(Value::Object(parsed)),
+    let mut res = state
+        .store_mutate(
+            &caller,
+            &format!("server.mailx.{action}"),
+            json!({ "body": parsed }),
         )
         .await?;
+    res["application"] = crate::mail_policy::applied(None);
     Ok(json_response(res))
+}
+
+async fn server_mailx_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    server_mailx_replace(state, headers, meta, body, "restore").await
+}
+
+async fn server_mailx_reset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    server_mailx_replace(state, headers, meta, body, "reset").await
 }
 
 async fn server_mailing_lists_get(
@@ -5755,45 +6792,194 @@ async fn server_mailing_lists_password(
         "mail.mailing_lists.password",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let password = crate::mail_routing::list_password_of(&parsed).map_err(ApiError::from_xpanel)?;
+    let hash = crate::auth::hash_password_argon2id(password).await?;
     let res = state
         .store_mutate(
             &caller,
             "server.mailing_lists.password",
-            json!({ "id": id, "body": parsed }),
+            json!({ "id": id, "passwordHash": hash }),
         )
         .await?;
     Ok(json_response(res))
 }
 
-async fn server_mail_sub_get(
+async fn server_mail_marketing_get(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let _caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
         &Method::GET,
-        &format!("/api/server/mail/{rest}"),
-        "mail.server.read",
+        "/api/server/mail/marketing",
+        "mail.marketing.read",
     )
     .await?;
+    ensure_no_query(q.as_deref(), "this route takes no selectors")?;
     let res = state
-        .store_read(
-            "server.mail.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
-        )
+        .store_read("server.mail_marketing.get", json!({}))
         .await?;
     Ok(json_response(res))
 }
 
-async fn server_mail_sub_post(
+/// Campaign workspace changes. The test message and the invalid-domain scan need the host: the
+/// test goes through the local MTA, the scan asks DNS for each subscriber domain.
+async fn server_mail_marketing_post(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
+    Path((group, verb)): Path<(String, String)>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let op = format!("{group}/{verb}");
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/server/mail/marketing/{op}"),
+        "mail.marketing.write",
+    )
+    .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    if !parsed["expectedRevision"].is_string() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "the exact observed revision is required",
+        ));
+    }
+    match op.as_str() {
+        "templates/preview" => {
+            let res = state
+                .store_read(
+                    "server.mail_marketing.message",
+                    json!({ "op": op, "body": parsed }),
+                )
+                .await?;
+            Ok(json_response(res))
+        }
+        "campaigns/test" => {
+            let m = state
+                .store_read(
+                    "server.mail_marketing.message",
+                    json!({ "op": op, "body": parsed }),
+                )
+                .await?;
+            let res = state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::POST,
+                    "/host/announcements/email",
+                    Some(json!({
+                        "fromName": m["fromName"],
+                        "fromAddress": m["fromAddress"],
+                        "subject": m["subject"],
+                        "body": m["text"],
+                        "recipients": [{ "username": "test", "email": m["to"] }],
+                    })),
+                )
+                .await?;
+            let accepted = res["sent"]
+                .as_array()
+                .is_some_and(|sent| sent.iter().any(|r| r["address"] == m["to"]));
+            if !accepted {
+                let mut e = ApiError::unchanged(
+                    ErrorCode::ServiceUnavailable,
+                    "the local mail server did not accept the test message",
+                );
+                e.detail.insert("reason".to_owned(), json!("mail_refused"));
+                return Err(e);
+            }
+            let _ = state
+                .emit_audit(
+                    xpanel_db::NewAuditEntry {
+                        actor: caller.username().to_owned(),
+                        action: "mail.marketing.campaigns_test".to_owned(),
+                        target: format!(
+                            "mail-campaign:{}",
+                            parsed["id"].as_str().unwrap_or_default()
+                        ),
+                        detail: Default::default(),
+                        outcome: xpanel_core::AuditOutcome::Ok,
+                        principal_id: Some(caller.principal_id().to_owned()),
+                        ip: None,
+                    },
+                    None,
+                )
+                .await;
+            let res = state
+                .store_read("server.mail_marketing.get", json!({}))
+                .await?;
+            Ok(json_response(res))
+        }
+        "suppressed/scan" => {
+            let domains = state
+                .store_read("server.mail_marketing.scan_domains", json!({}))
+                .await?;
+            let checked = domains.as_array().map_or(0, Vec::len);
+            let dead = if checked == 0 {
+                json!([])
+            } else {
+                state
+                    .forward_agent_json(
+                        Some(&caller),
+                        Method::POST,
+                        "/host/mail-quality/no-mail",
+                        Some(json!({ "domains": domains })),
+                    )
+                    .await?["dead"]
+                    .take()
+            };
+            let res = state
+                .store_mutate(
+                    &caller,
+                    "mail.marketing.suppressed_scan",
+                    json!({ "body": parsed, "dead": dead }),
+                )
+                .await?;
+            Ok(json_response(res))
+        }
+        _ => {
+            let starts = state
+                .store_read(
+                    "server.mail_marketing.starts_sending",
+                    json!({ "op": op, "body": parsed }),
+                )
+                .await?
+                == json!(true);
+            if starts {
+                // The host must be able to send before anything is saved as sending.
+                state
+                    .forward_agent_json(
+                        Some(&caller),
+                        Method::POST,
+                        "/host/mail/marketing/prepare",
+                        Some(json!({})),
+                    )
+                    .await?;
+            }
+            let res = state
+                .store_mutate(
+                    &caller,
+                    &format!("mail.marketing.{group}_{verb}"),
+                    json!({ "body": parsed, "origin": state.public_origin() }),
+                )
+                .await?;
+            Ok(json_response(res))
+        }
+    }
+}
+
+/// Lifts one outbound hold (the mail policy is applied without it), then releases or deletes the
+/// messages Postfix held for it. Done only when the queue, read back, holds none of them.
+async fn server_mail_outbound_hold(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
@@ -5803,19 +6989,102 @@ async fn server_mail_sub_post(
         &headers,
         meta.as_deref(),
         &Method::POST,
-        &format!("/api/server/mail/{rest}"),
-        "mail.server.write",
+        &format!("/api/server/mail/outbound/holds/{action}"),
+        "mail.outbound.manage",
     )
     .await?;
+    if action != "release" && action != "delete" {
+        return Err(ApiError::unchanged(ErrorCode::NotFound, "not found"));
+    }
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.mail.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
-        )
+    let Some(key) = parsed
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|_| parsed.len() == 1)
+    else {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "name the held sender",
+        ));
+    };
+    let lifted = state
+        .store_mutate(&caller, "server.mail_outbound.lift", json!({ "key": key }))
         .await?;
-    Ok(json_response(res))
+    let senders = lifted["senders"].as_array().cloned().unwrap_or_default();
+    let result = if senders.is_empty() {
+        Ok(json!({ "matched": 0, "remaining": 0 }))
+    } else {
+        state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                "/host/mail/queue/held",
+                Some(json!({ "senders": senders, "action": action })),
+            )
+            .await
+    };
+    let done = result.as_ref().is_ok_and(|r| r["remaining"] == 0);
+    let observed = result.as_ref().ok();
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: format!(
+                    "mail.outbound.{}",
+                    if action == "release" {
+                        "released"
+                    } else {
+                        "deleted"
+                    }
+                ),
+                target: format!("{}:{key}", lifted["scope"].as_str().unwrap_or("mailbox")),
+                detail: [
+                    (
+                        "matched".to_owned(),
+                        observed.map_or(Value::Null, |r| r["matched"].clone()),
+                    ),
+                    (
+                        "remaining".to_owned(),
+                        observed.map_or(Value::Null, |r| r["remaining"].clone()),
+                    ),
+                ]
+                .into(),
+                outcome: if done {
+                    xpanel_core::AuditOutcome::Ok
+                } else {
+                    xpanel_core::AuditOutcome::Failed
+                },
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+    // The hold is lifted either way; only the held messages may still need review.
+    let mut review = match result {
+        Ok(r) if done => {
+            return Ok(json_response(
+                json!({ "key": key, "action": action, "matched": r["matched"] }),
+            ));
+        }
+        Ok(_) => ApiError::unchanged(
+            ErrorCode::ServiceUnavailable,
+            "held messages require review in the mail queue",
+        ),
+        Err(e) => e,
+    };
+    review
+        .detail
+        .insert("stateChanged".to_owned(), Value::Bool(true));
+    if review.code == ErrorCode::ServiceUnavailable.as_str() {
+        review
+            .detail
+            .insert("verificationRequired".to_owned(), Value::Bool(true));
+        review
+            .detail
+            .insert("unknownOutcome".to_owned(), Value::Bool(true));
+    }
+    Err(review)
 }
 
 async fn backups_destinations_list(
@@ -5946,41 +7215,82 @@ async fn backups_snapshots_list(
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     forbid_mailbox_principal(&caller, "mailbox accounts cannot access backup snapshots")?;
-    let allowed_ids: Option<Vec<String>> = if caller.is_root() {
-        None
-    } else if caller.is_reseller() {
-        Some(reseller_owned_account_ids(&state, &caller).await?)
-    } else if let Some(aid) = caller.account_id() {
+    if let Some(aid) = caller.account_id().filter(|_| caller.is_user()) {
         let acct = state
             .assert_can_access_account(&caller, aid, "backup.snapshot.list", true)
             .await?;
         state
             .assert_account_features(&caller, &acct, &["backup", "backup-restoration"])
             .await?;
-        Some(vec![acct.id])
-    } else {
+    } else if !caller.is_root() && !caller.is_reseller() {
         return Err(ApiError::unchanged(
             ErrorCode::Forbidden,
             "account scope required",
         ));
-    };
-    let mut res = state
+    }
+    let account_filter = q.as_deref().and_then(|q| {
+        q.split('&')
+            .find_map(|kv| kv.strip_prefix("accountId="))
+            .map(str::to_owned)
+    });
+    let visible = state
         .store_read(
-            "backups.snapshots.list",
-            json!({ "caller": caller, "query": q.unwrap_or_default() }),
+            "backups.snapshots.accounts",
+            json!({ "caller": caller, "accountId": account_filter }),
         )
         .await?;
-    if let Some(ids) = allowed_ids
-        && let Some(obj) = res.as_object_mut()
-        && let Some(Value::Array(items)) = obj.get_mut("snapshots")
-    {
-        items.retain(|s| {
-            s.get("accountId")
-                .and_then(Value::as_str)
-                .is_some_and(|aid| ids.iter().any(|x| x == aid))
-        });
+    // The archives on disk, as the agent lists them for each account the caller may see.
+    let mut snapshots = Vec::new();
+    for acct in visible["accounts"].as_array().into_iter().flatten() {
+        let (Some(id), Some(username)) = (acct["id"].as_str(), acct["username"].as_str()) else {
+            continue;
+        };
+        let listed = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::GET,
+                &format!("/accounts/{username}/backups"),
+                None,
+            )
+            .await?;
+        for archive in listed["backups"].as_array().into_iter().flatten() {
+            let Some(file) = archive["file"].as_str() else {
+                continue;
+            };
+            snapshots.push(json!({
+                "id": file,
+                "accountId": id,
+                "username": username,
+                "kind": "account",
+                "file": file,
+                "sizeBytes": archive["bytes"],
+                "createdAt": archive_created_at(file),
+            }));
+        }
     }
-    Ok(json_response(res))
+    Ok(json_response(json!({ "snapshots": snapshots })))
+}
+
+/// The UTC time in an archive name (`...-YYYYMMDDTHHMMSSZ.tar.*`) as RFC 3339.
+pub(crate) fn archive_created_at(file: &str) -> Value {
+    let stem = file
+        .strip_suffix(".tar.gz")
+        .or_else(|| file.strip_suffix(".tar.zst"))
+        .unwrap_or(file);
+    stem.split('-')
+        .rev()
+        .find(|p| p.len() == 16 && p.as_bytes()[8] == b'T' && p.ends_with('Z'))
+        .map_or(Value::Null, |t| {
+            json!(format!(
+                "{}-{}-{}T{}:{}:{}Z",
+                &t[0..4],
+                &t[4..6],
+                &t[6..8],
+                &t[9..11],
+                &t[11..13],
+                &t[13..15]
+            ))
+        })
 }
 
 async fn backups_snapshots_create(
@@ -5994,7 +7304,7 @@ async fn backups_snapshots_create(
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     forbid_mailbox_principal(&caller, "mailbox accounts cannot create backup snapshots")?;
-    let mut parsed = parse_json_object(&body)?;
+    let parsed = parse_json_object(&body)?;
     let target_ref = parsed
         .get("accountId")
         .or_else(|| parsed.get("account"))
@@ -6011,56 +7321,64 @@ async fn backups_snapshots_create(
             .assert_account_features(&caller, &acct, &["backup"])
             .await?;
     }
-    parsed.insert("accountId".to_owned(), Value::String(acct.id));
+    let exclude_mail = parsed.get("includeMail").and_then(Value::as_bool) == Some(false);
+    let exclude_databases = parsed.get("includeDatabases").and_then(Value::as_bool) == Some(false);
     let res = state
-        .store_mutate(
-            &caller,
-            "backups.snapshots.create",
-            json!({ "caller": caller, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/accounts/{}/backups", acct.username),
+            Some(json!({ "excludeMail": exclude_mail, "excludeDatabases": exclude_databases })),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
 
+/// Restores chosen paths of one account archive (`{id}` is its file name) through the same agent
+/// file-restore path as `/api/backups/files/{username}/restore`.
 async fn backups_snapshots_restore_file(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
     forbid_mailbox_principal(&caller, "mailbox accounts cannot restore backup snapshots")?;
-    if !caller.is_root() {
-        let snap_list = state
-            .store_read("backups.snapshots.list", json!({ "caller": caller }))
+    let visible = state
+        .store_read("backups.snapshots.accounts", json!({ "caller": caller }))
+        .await?;
+    // The longest matching name wins, so `ab` never claims an archive of `abc`.
+    let owner = visible
+        .get("accounts")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(|x| x.get("username").and_then(Value::as_str))
+                .filter(|u| id.starts_with(&format!("xpanel-backup-{u}-")))
+                .max_by_key(|u| u.len())
+        })
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "backup snapshot not found"))?
+        .to_owned();
+    let acct = state
+        .assert_can_access_account(&caller, &owner, "backup.restore_file", true)
+        .await?;
+    if caller.is_user() {
+        state
+            .assert_account_features(&caller, &acct, &["backup-restoration"])
             .await?;
-        let snap_aid = snap_list
-            .get("snapshots")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .find(|x| x.get("id").and_then(Value::as_str) == Some(id.as_str()))
-            })
-            .and_then(|x| x.get("accountId").and_then(Value::as_str))
-            .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "backup snapshot not found"))?
-            .to_owned();
-        let acct = state
-            .assert_can_access_account(&caller, &snap_aid, "backup.restore_file", true)
-            .await?;
-        if caller.is_user() {
-            state
-                .assert_account_features(&caller, &acct, &["backup-restoration"])
-                .await?;
-        }
     }
+    let mut parsed = parse_json_object(&body)?;
+    parsed.insert("file".to_owned(), json!(id));
     let res = state
-        .store_mutate(
-            &caller,
-            "backups.snapshots.restore_file",
-            json!({ "caller": caller, "id": id }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/accounts/{}/backups/files/restore", acct.username),
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -6080,10 +7398,71 @@ async fn backups_workspace_get(
         "backups.workspace.read",
     )
     .await?;
+    let observed = observe_backup_runs(&state, &caller).await;
     let res = state
-        .store_read("backups.workspace.get", json!({ "caller": caller }))
+        .store_read(
+            "backups.workspace.get",
+            json!({ "caller": caller, "_observedRuns": observed }),
+        )
         .await?;
     Ok(json_response(res))
+}
+
+/// The agent's backup run view, or null when the agent does not answer.
+async fn observe_backup_runs(state: &AppState, caller: &CallerContext) -> Value {
+    state
+        .forward_agent_json(Some(caller), Method::GET, "/host/backups/runs", None)
+        .await
+        .unwrap_or(Value::Null)
+}
+
+/// `POST /api/backups/workspace/runs`: backs up the schedule's accounts now.
+async fn backups_workspace_run_now(
+    state: &AppState,
+    caller: &CallerContext,
+    body: &Map<String, Value>,
+) -> Result<Response, ApiError> {
+    let workspace = state
+        .store_read(
+            "backups.workspace.get",
+            json!({ "caller": caller, "_observedRuns": Value::Null }),
+        )
+        .await?;
+    let runs = state
+        .forward_agent_json(Some(caller), Method::GET, "/host/backups/runs", None)
+        .await?;
+    if body.get("expectedRevision") != workspace.get("revision")
+        || body.get("expectedRunsRevision") != runs.get("revision")
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Conflict,
+            "The backup settings or runs changed since they were loaded; reload and try again",
+        ));
+    }
+    let usernames: Vec<Value> = match workspace.pointer("/schedule/selectedAccounts") {
+        Some(Value::Array(names)) => names.clone(),
+        _ => workspace
+            .get("accounts")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.get("username").cloned())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let res = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/backups/runs",
+            Some(json!({ "usernames": usernames })),
+        )
+        .await?;
+    Ok(json_status(
+        json!({ "runId": res.get("runId"), "state": res.get("state") }),
+        StatusCode::ACCEPTED,
+    ))
 }
 
 async fn backups_workspace_sub_get(
@@ -6102,13 +7481,88 @@ async fn backups_workspace_sub_get(
         "backups.workspace.read",
     )
     .await?;
+    if rest == "credentials" {
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::GET,
+                "/host/backups/credentials",
+                None,
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    // The agent lists, plans and measures the archives at the destination itself.
+    if let Some((id, action @ ("retention" | "space"))) = backup_destination_action(&rest) {
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::GET,
+                &format!("/host/backups/destinations/{id}/{action}"),
+                None,
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    let observed = observe_backup_runs(&state, &caller).await;
+    // Without the agent's profiles no destination can be tested; the view says so.
+    let profiles = if rest == "destination-lifecycle" {
+        state
+            .forward_agent_json(
+                Some(&caller),
+                Method::GET,
+                "/host/backups/credentials",
+                None,
+            )
+            .await
+            .ok()
+            .and_then(|v| v.get("profiles").cloned())
+            .unwrap_or_else(|| json!([]))
+    } else {
+        json!([])
+    };
     let res = state
         .store_read(
             "backups.workspace.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default(), "_observedRuns": observed, "_profiles": profiles }),
         )
         .await?;
     Ok(json_response(res))
+}
+
+/// `destinations/<id>/<action>` with a plain destination id.
+fn backup_destination_action(rest: &str) -> Option<(&str, &str)> {
+    let (id, action) = rest.strip_prefix("destinations/")?.split_once('/')?;
+    let plain =
+        (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    plain.then_some((id, action))
+}
+
+/// The destination's current target digest, so the agent probes exactly what was read.
+async fn backup_destination_digest(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    body: &Map<String, Value>,
+) -> Result<String, ApiError> {
+    let view = state
+        .store_read(
+            "backups.workspace.dispatch",
+            json!({ "caller": caller, "method": "GET", "path": "destination-lifecycle", "_observedRuns": Value::Null }),
+        )
+        .await?;
+    if body.get("expectedRevision") != view.get("revision") {
+        return Err(ApiError::unchanged(
+            ErrorCode::Conflict,
+            "backup settings changed; read them again",
+        ));
+    }
+    view["destinations"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == id))
+        .and_then(|r| r["targetDigest"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "destination not found"))
 }
 
 async fn backups_workspace_sub_post(
@@ -6128,6 +7582,54 @@ async fn backups_workspace_sub_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if rest == "runs" {
+        return backups_workspace_run_now(&state, &caller, &parsed).await;
+    }
+    if rest == "credentials" {
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                "/host/backups/credentials",
+                Some(Value::Object(parsed)),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    if let Some((id, "retention")) = backup_destination_action(&rest) {
+        backup_destination_digest(&state, &caller, id, &parsed).await?;
+        let digest = parsed
+            .get("expectedPlanDigest")
+            .and_then(Value::as_str)
+            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| {
+                ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "the reviewed plan digest is required",
+                )
+            })?;
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                &format!("/host/backups/destinations/{id}/retention"),
+                Some(json!({ "expectedPlanDigest": digest })),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    if let Some((id, "test")) = backup_destination_action(&rest) {
+        let digest = backup_destination_digest(&state, &caller, id, &parsed).await?;
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                &format!("/host/backups/destinations/{id}/test"),
+                Some(json!({ "expectedTargetDigest": digest })),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
     let res = state
         .store_mutate(
             &caller,
@@ -6197,6 +7699,7 @@ async fn backups_workspace_sub_delete(
     Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -6207,11 +7710,12 @@ async fn backups_workspace_sub_delete(
         "backups.workspace.write",
     )
     .await?;
+    let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
             &caller,
             "backups.workspace.dispatch",
-            json!({ "caller": caller, "method": "DELETE", "path": rest }),
+            json!({ "caller": caller, "method": "DELETE", "path": rest, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
@@ -6246,9 +7750,11 @@ async fn backups_files_user_get(
         .assert_can_access_account(&caller, &username, "backups.files.read", false)
         .await?;
     let res = state
-        .store_read(
-            "backups.files.list",
-            json!({ "caller": caller, "accountId": account.id, "username": account.username }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/backups/files/list", account.username),
+            None,
         )
         .await?;
     Ok(json_response(res))
@@ -6326,7 +7832,10 @@ async fn backups_components_action(
 ) -> Result<Response, ApiError> {
     require_entry_point(&state, EntryPoint::Xwhm)?;
     if !is_valid_username(&username)
-        || !matches!(action.as_str(), "inventory" | "preview" | "restore")
+        || !matches!(
+            action.as_str(),
+            "inventory" | "preview" | "restore" | "parts"
+        )
     {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
@@ -6340,6 +7849,9 @@ async fn backups_components_action(
         .assert_can_access_account(&caller, &username, "backup.components", false)
         .await?;
     let parsed = parse_json_object(&body)?;
+    if action == "parts" {
+        return restore_backup_parts(&state, &caller, &acc, parsed).await;
+    }
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -6349,6 +7861,146 @@ async fn backups_components_action(
         )
         .await?;
     Ok(json_response(res))
+}
+
+/// Databases are loaded by the agent; zones are saved state: the agent reads and validates their
+/// archived saved records, which are saved here over the account's current zones of the same
+/// name, so the reconciler renders and serves them (a failed apply comes back as an error).
+async fn restore_backup_parts(
+    state: &AppState,
+    caller: &CallerContext,
+    acc: &Account,
+    mut parsed: Map<String, Value>,
+) -> Result<Response, ApiError> {
+    let names = |key: &str| -> Result<Vec<String>, ApiError> {
+        match parsed.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    ApiError::unchanged(ErrorCode::Validation, format!("{key} must be names"))
+                }),
+            Some(_) => Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                format!("{key} must be a list"),
+            )),
+        }
+    };
+    let (databases, zones) = (names("databases")?, names("zones")?);
+    if databases.is_empty() && zones.is_empty() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "choose at least one database or zone",
+        ));
+    }
+    let agent_path = format!("/accounts/{}/backups/components", acc.username);
+    let mut restored_zones = Vec::new();
+    if !zones.is_empty() {
+        let saved = state
+            .store_read("dns.zones.list", json!({ "accountId": acc.id }))
+            .await?;
+        // Each owned zone with the revision its save must match.
+        let owned: Vec<(&str, &Value)> = saved["zones"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|z| z["accountId"] == json!(acc.id))
+            .filter_map(|z| Some((z["name"].as_str()?, &z["revision"])))
+            .collect();
+        let missing: Vec<&String> = zones
+            .iter()
+            .filter(|z| !owned.iter().any(|(n, _)| n == z))
+            .collect();
+        if !missing.is_empty() {
+            let mut err = ApiError::unchanged(
+                ErrorCode::PreconditionFailed,
+                "a selected zone does not exist now; create it again before restoring it",
+            );
+            err.detail.insert("parts".into(), json!(missing));
+            return Err(err);
+        }
+        let read = state
+            .forward_agent_json(
+                Some(caller),
+                Method::POST,
+                &format!("{agent_path}/zones"),
+                Some(json!({
+                    "file": parsed.get("file"),
+                    "expectedArchiveSha256": parsed.get("expectedArchiveSha256"),
+                    "zones": zones,
+                })),
+            )
+            .await?;
+        for zone in read["zones"].as_array().into_iter().flatten() {
+            let name = zone["name"].as_str().unwrap_or_default();
+            let Some((_, revision)) = owned
+                .iter()
+                .find(|(n, _)| *n == name && zones.iter().any(|z| z == n))
+            else {
+                continue;
+            };
+            let saved = state
+                .store_mutate(
+                    caller,
+                    "dns.zones.put",
+                    json!({
+                        "caller": caller,
+                        "zone": name,
+                        "body": {
+                            "records": zone["records"],
+                            "expectedZoneRevision": revision,
+                        },
+                    }),
+                )
+                .await;
+            if let Err(mut e) = saved {
+                if !restored_zones.is_empty() {
+                    e.detail.insert("stateChanged".into(), json!(true));
+                    e.detail
+                        .insert("restoredZones".into(), json!(restored_zones));
+                }
+                return Err(e);
+            }
+            restored_zones.push(name.to_owned());
+        }
+    }
+    let mut restored_databases = Vec::new();
+    if !databases.is_empty() {
+        parsed.insert("zones".into(), json!([]));
+        let res = state
+            .forward_agent_json(
+                Some(caller),
+                Method::POST,
+                &format!("{agent_path}/parts"),
+                Some(Value::Object(parsed.clone())),
+            )
+            .await;
+        match res {
+            Ok(v) => restored_databases = names_of(&v["restored"]["databases"]),
+            Err(mut e) => {
+                if !restored_zones.is_empty() {
+                    e.detail.insert("stateChanged".into(), json!(true));
+                    e.detail
+                        .insert("restoredZones".into(), json!(restored_zones));
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(json_response(json!({
+        "file": parsed.get("file"),
+        "restored": { "databases": restored_databases, "zones": restored_zones },
+    })))
+}
+
+fn names_of(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str().map(str::to_owned))
+        .collect()
 }
 
 async fn backups_account_get(
@@ -6453,11 +8105,58 @@ async fn transfers_credentials_create(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["label", "token", "expectedRevision"],
+        "a transfer credential",
+    )?;
+    let label = parsed
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    xpanel_state::validate::assert_line(label, 80, "credential label", false)
+        .map_err(ApiError::from_xpanel)?;
+    if label.contains(['<', '>']) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "the credential label must be 1 to 80 characters of plain text",
+        ));
+    }
+    // A source xPanel API token: `xp_` and 32 random bytes in base64url.
+    let token = parsed
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|t| {
+            t.strip_prefix("xp_").is_some_and(|rest| {
+                rest.len() == 43
+                    && rest
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+        })
+        .ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Validation,
+                "paste the complete xPanel API token issued on the source server",
+            )
+        })?;
+    // The token is stored sealed with the server secret; only its fingerprint is ever shown.
+    let sealed = crate::session::seal_secret_blob(
+        "transfer-credential-seal",
+        token.as_bytes(),
+        state.server_secret(),
+    )?;
     let res = state
         .store_mutate(
             &caller,
             "transfers.credentials.create",
-            Value::Object(parsed),
+            json!({ "body": {
+                "label": label,
+                "fingerprint": crate::session::sha256_hex(token)[..16],
+                "sealedToken": hex::encode(sealed),
+                "expectedRevision": parsed.get("expectedRevision"),
+            } }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
@@ -6468,6 +8167,7 @@ async fn transfers_credentials_delete(
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -6478,8 +8178,18 @@ async fn transfers_credentials_delete(
         "transfers.credentials.delete",
     )
     .await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["expectedRevision"],
+        "removing a transfer credential",
+    )?;
     let res = state
-        .store_mutate(&caller, "transfers.credentials.delete", json!({ "id": id }))
+        .store_mutate(
+            &caller,
+            "transfers.credentials.delete",
+            json!({ "id": id, "body": parsed }),
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -6498,10 +8208,77 @@ async fn transfers_source_inventory(
         "transfers.source.inventory",
     )
     .await?;
+    let disk = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/monitoring/disk", None)
+        .await?;
     let res = state
-        .store_read("transfers.source.inventory", json!({ "caller": caller }))
+        .store_read("transfers.source.inventory", json!({ "disk": disk }))
         .await?;
     Ok(json_response(res))
+}
+
+/// A source package route: root, through an API token holding the scope the route policy names
+/// (`lifecycle:read`), since the manifest is signed with that token. Answers the caller and the
+/// token.
+async fn require_source_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    method: &Method,
+    path: &str,
+) -> Result<(CallerContext, String), ApiError> {
+    let caller = require_root_admin(
+        state,
+        headers,
+        meta,
+        method,
+        path,
+        "transfers.source.package",
+    )
+    .await?;
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let (Some(token), Some(_)) = (token, caller.api_token_id.as_ref()) else {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "transfer packages are read with a root API token",
+        ));
+    };
+    // The token's scope was checked against the route policy when it authenticated.
+    Ok((caller, token.to_owned()))
+}
+
+/// The host package task behind `id`, when it packages `username`.
+async fn source_package_task(
+    state: &AppState,
+    caller: &CallerContext,
+    username: &str,
+    id: &str,
+) -> Result<Value, ApiError> {
+    let missing = || ApiError::unchanged(ErrorCode::NotFound, "source package not found");
+    if !is_valid_username(username) || !is_canonical_uuid(id) {
+        return Err(missing());
+    }
+    let read = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            &format!("/transfers/tasks/{id}"),
+            None,
+        )
+        .await?;
+    let task = read["task"].clone();
+    if task["kind"] != "package" || task["username"] != username {
+        return Err(missing());
+    }
+    Ok(task)
 }
 
 async fn transfers_source_package_create(
@@ -6511,31 +8288,48 @@ async fn transfers_source_package_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    if !is_valid_username(&username) {
+    let path = format!("/api/transfers/source/accounts/{username}/package");
+    let (caller, _) =
+        require_source_caller(&state, &headers, meta.as_deref(), &Method::POST, &path).await?;
+    // A live transfer's packages record what they hold, so the final one carries only what
+    // changed since its `base`.
+    let options = parse_json_object(&body)?;
+    let mut task = json!({ "kind": "package", "username": username });
+    match (options.get("live"), options.get("base"), options.len()) {
+        (None, None, 0) => {}
+        (Some(Value::Bool(true)), None, 1) => task["live"] = json!(true),
+        (Some(Value::Bool(true)), Some(Value::String(base)), 2)
+            if uuid::Uuid::parse_str(base).is_ok_and(|u| u.hyphenated().to_string() == *base) =>
+        {
+            task["live"] = json!(true);
+            task["base"] = json!(base);
+        }
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "a package request takes only live and the package it follows",
+            ));
+        }
+    }
+    let known = is_valid_username(&username)
+        && state
+            .store
+            .get_account(&username)
+            .map_err(ApiError::from_xpanel)?
+            .is_some_and(|a| a.status != xpanel_core::AccountStatus::Terminating);
+    if !known {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "account not found",
         ));
     }
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/transfers/source/accounts/{username}/package"),
-        "transfers.source.package",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
     let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/transfers/source/accounts/{username}/package"),
-            Some(Value::Object(parsed)),
-        )
+        .forward_agent_json(Some(&caller), Method::POST, "/transfers/tasks", Some(task))
         .await?;
-    Ok(json_status(res, StatusCode::CREATED))
+    Ok(json_status(
+        json!({ "package": res["task"]["id"] }),
+        StatusCode::ACCEPTED,
+    ))
 }
 
 async fn transfers_source_package_get(
@@ -6544,29 +8338,24 @@ async fn transfers_source_package_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    if !is_valid_username(&username) || !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "source package not found",
-        ));
-    }
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/transfers/source/accounts/{username}/package/{id}"),
-        "transfers.source.package",
-    )
-    .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::GET,
-            &format!("/transfers/source/accounts/{username}/package/{id}"),
-            None,
-        )
-        .await?;
+    let path = format!("/api/transfers/source/accounts/{username}/package/{id}");
+    let (caller, token) =
+        require_source_caller(&state, &headers, meta.as_deref(), &Method::GET, &path).await?;
+    let task = source_package_task(&state, &caller, &username, &id).await?;
+    let res = match task["state"].as_str() {
+        Some("queued" | "running") => json!({ "state": "running" }),
+        Some("succeeded") => {
+            let manifest =
+                crate::transfer_runs::source_manifest(&state.store, &username, &id, &task)
+                    .map_err(ApiError::from_xpanel)?;
+            let signature = crate::transfer_runs::sign_manifest(&token, &manifest);
+            json!({ "state": "ready", "manifest": manifest, "signature": signature })
+        }
+        _ => json!({
+            "state": "failed",
+            "error": task["error"].as_str().unwrap_or("the package task did not finish"),
+        }),
+    };
     Ok(json_response(res))
 }
 
@@ -6576,30 +8365,19 @@ async fn transfers_source_package_delete(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    if !is_valid_username(&username) || !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "source package not found",
-        ));
-    }
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::DELETE,
-        &format!("/api/transfers/source/accounts/{username}/package/{id}"),
-        "transfers.source.package",
-    )
-    .await?;
-    let res = state
+    let path = format!("/api/transfers/source/accounts/{username}/package/{id}");
+    let (caller, _) =
+        require_source_caller(&state, &headers, meta.as_deref(), &Method::DELETE, &path).await?;
+    source_package_task(&state, &caller, &username, &id).await?;
+    state
         .forward_agent_json(
             Some(&caller),
             Method::DELETE,
-            &format!("/transfers/source/accounts/{username}/package/{id}"),
+            &format!("/transfers/tasks/{id}"),
             None,
         )
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(json!({ "discarded": true })))
 }
 
 async fn transfers_source_package_artifact(
@@ -6608,26 +8386,21 @@ async fn transfers_source_package_artifact(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    if !is_valid_username(&username) || !is_canonical_uuid(&id) {
+    let path = format!("/api/transfers/source/accounts/{username}/package/{id}/{artifact}");
+    let (caller, _) =
+        require_source_caller(&state, &headers, meta.as_deref(), &Method::GET, &path).await?;
+    source_package_task(&state, &caller, &username, &id).await?;
+    if artifact != crate::transfer_runs::ARCHIVE {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "source package artifact not found",
         ));
     }
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/transfers/source/accounts/{username}/package/{id}/{artifact}"),
-        "transfers.source.package",
-    )
-    .await?;
     state
         .forward_agent_raw(
             Some(&caller),
             Method::GET,
-            &format!("/transfers/source/accounts/{username}/package/{id}/{artifact}"),
+            &format!("/transfers/packages/{id}/{artifact}"),
             None,
             None,
         )
@@ -6674,13 +8447,13 @@ async fn transfers_convert_addon_action(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            &format!("transfers.convert_addon.{action}"),
-            Value::Object(parsed),
-        )
-        .await?;
+    let res = if action == "preview" {
+        state
+            .store_read("transfers.convert_addon.preview", json!({ "body": parsed }))
+            .await?
+    } else {
+        crate::account_moves::apply(&state, &caller, parsed).await?
+    };
     Ok(json_response(res))
 }
 
@@ -6721,7 +8494,11 @@ async fn transfers_sessions_create(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "transfers.sessions.create", Value::Object(parsed))
+        .store_mutate(
+            &caller,
+            "transfers.sessions.create",
+            json!({ "body": parsed }),
+        )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
@@ -6749,13 +8526,31 @@ async fn transfers_sessions_update(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "transfers.sessions.update",
-            json!({ "id": id, "body": parsed }),
-        )
-        .await?;
+    let res = match parsed.get("action").and_then(Value::as_str) {
+        Some("discover") => {
+            crate::transfer_sessions::discover(&state, &caller, &id, &Value::Object(parsed)).await?
+        }
+        Some("run") => {
+            let res =
+                crate::transfer_runs::start(&state, &caller, &id, &Value::Object(parsed)).await?;
+            return Ok(json_status(res, StatusCode::ACCEPTED));
+        }
+        Some("stop") => crate::transfer_runs::stop(&state.store, &id, &Value::Object(parsed))
+            .map_err(ApiError::from_xpanel)?,
+        Some("revert-preview" | "revert") => {
+            crate::live_transfer::revert_cutover(&state, &caller, &id, &Value::Object(parsed))
+                .await?
+        }
+        _ => {
+            state
+                .store_mutate(
+                    &caller,
+                    "transfers.sessions.update",
+                    json!({ "id": id, "body": parsed }),
+                )
+                .await?
+        }
+    };
     Ok(json_response(res))
 }
 
@@ -6806,12 +8601,14 @@ async fn transfers_cpanel_imports_create(
         .store_mutate(
             &caller,
             "transfers.cpanel_imports.create",
-            Value::Object(parsed),
+            json!({ "body": parsed }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
 
+/// Fetches a cPanel account over SSH. Without a confirmed host key nothing is saved: the
+/// answer lists the keys the source presents, for root to compare and confirm.
 async fn transfers_cpanel_imports_ssh(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -6828,14 +8625,59 @@ async fn transfers_cpanel_imports_ssh(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let confirmed = parsed
+        .get("hostKeyFingerprint")
+        .and_then(Value::as_str)
+        .is_some_and(|f| !f.trim().is_empty());
+    if !confirmed {
+        reject_unknown_keys(
+            &parsed,
+            &[
+                "host",
+                "port",
+                "cpanelUser",
+                "targetUsername",
+                "hostKeyFingerprint",
+            ],
+            "an SSH host key scan",
+        )?;
+        let scanned = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                "/transfers/ssh-host-keys",
+                Some(json!({ "host": parsed.get("host"), "port": parsed.get("port") })),
+            )
+            .await?;
+        return Ok(json_response(json!({
+            "hostKeys": scanned.get("hostKeys").cloned().unwrap_or_else(|| json!([])),
+            "stateChanged": false,
+        })));
+    }
+    let mut res = state
         .store_mutate(
             &caller,
-            "transfers.cpanel_imports.ssh",
-            Value::Object(parsed),
+            "transfers.cpanel_imports.fetch",
+            json!({ "body": parsed }),
         )
         .await?;
-    Ok(json_response(res))
+    let id = res["cpanelImport"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let source = res.as_object_mut().and_then(|o| o.remove("source"));
+    match source {
+        Some(source) if !id.is_empty() => {
+            tokio::spawn(crate::cpanel_imports::fetch(
+                state.clone(),
+                caller,
+                id,
+                source,
+            ));
+        }
+        _ => crate::cpanel_imports::stop(&id),
+    }
+    Ok(json_status(res, StatusCode::CREATED))
 }
 
 async fn transfers_cpanel_imports_put(
@@ -6861,13 +8703,20 @@ async fn transfers_cpanel_imports_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let mut res = state
         .store_mutate(
             &caller,
             "transfers.cpanel_imports.put",
             json!({ "id": id, "body": parsed }),
         )
         .await?;
+    // The last chunk sealed the archive: the host reads it in the background.
+    if res.get("complete").and_then(Value::as_bool) == Some(true) {
+        tokio::spawn(crate::cpanel_imports::inspect(state.clone(), caller, id));
+    }
+    if let Some(obj) = res.as_object_mut() {
+        obj.remove("complete");
+    }
     Ok(json_response(res))
 }
 
@@ -6894,14 +8743,44 @@ async fn transfers_cpanel_imports_patch(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "transfers.cpanel_imports.patch",
-            json!({ "id": id, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    let op = match parsed.get("action").and_then(Value::as_str) {
+        Some("discard") => "transfers.cpanel_imports.discard",
+        Some("import") => "transfers.cpanel_imports.import",
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "action must be import or discard",
+            ));
+        }
+    };
+    let params = json!({ "id": id, "body": parsed });
+    if op == "transfers.cpanel_imports.discard" {
+        return Ok(json_response(
+            state.store_mutate(&caller, op, params).await?,
+        ));
+    }
+    match state.store_mutate(&caller, op, params).await {
+        Ok(res) => {
+            tokio::spawn(crate::cpanel_imports::restore(state.clone(), caller, id));
+            Ok(json_status(
+                json!({ "cpanelImport": res["cpanelImport"] }),
+                StatusCode::ACCEPTED,
+            ))
+        }
+        // The account was saved but the host did not apply it: remove it, then say so.
+        Err(mut err) if err.detail.get("stateChanged") == Some(&Value::Bool(true)) => {
+            crate::cpanel_imports::rollback(&state, &caller, &id, err.message.clone()).await;
+            crate::cpanel_imports::stop(&id);
+            err.message = format!(
+                "{}; see the import record for whether the partial account was removed",
+                err.message
+            );
+            err.detail
+                .insert("verificationRequired".to_owned(), Value::Bool(true));
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 async fn transfers_ssh_key(
@@ -6967,7 +8846,7 @@ async fn lifecycle_cpanel_import(
     detail.insert("nativeApplied".to_owned(), Value::Bool(false));
     Err(ApiError::with_detail(
         ErrorCode::PreconditionFailed,
-        "cPanel import requires retained verified archive custody and a qualified execution adapter",
+        "use the cPanel import workspace at /api/transfers/cpanel-imports; client-supplied lifecycle events cannot authorize an import",
         detail,
     ))
 }
@@ -7441,6 +9320,7 @@ async fn panel_branding_asset_put(
     Path(asset): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     if !matches!(asset.as_str(), "logo" | "favicon") {
@@ -7449,7 +9329,7 @@ async fn panel_branding_asset_put(
             "branding asset not found",
         ));
     }
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -7458,9 +9338,30 @@ async fn panel_branding_asset_put(
         "panel.branding.write",
     )
     .await?;
-    state
-        .handle_hook_op("panel-branding-upload", &headers, "", body, Some(&asset))
-        .await
+    // The body is the raw image; its revision comes in the query.
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let expected = url::form_urlencoded::parse(q.unwrap_or_default().as_bytes())
+        .find(|(k, _)| k == "expectedRevision")
+        .map(|(_, v)| v.into_owned());
+    use base64::Engine as _;
+    let res = state
+        .store_mutate(
+            &caller,
+            "panel.branding.asset_put",
+            json!({
+                "asset": asset,
+                "contentType": content_type,
+                "data": base64::engine::general_purpose::STANDARD.encode(&body),
+                "expectedRevision": expected,
+            }),
+        )
+        .await?;
+    Ok(json_response(res))
 }
 
 async fn panel_branding_asset_delete(
@@ -7540,14 +9441,71 @@ async fn panel_languages_put(
     Ok(json_response(res))
 }
 
+/// The catalog in effect for one locale: a PO attachment, or `{locale, filename, catalog}` when
+/// the client asks for JSON.
+async fn panel_languages_catalog_get(
+    State(state): State<AppState>,
+    Path(tag): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let _caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        &format!("/api/server/panel/languages/{tag}/catalog"),
+        "panel.languages.read",
+    )
+    .await?;
+    if !crate::panel_languages::valid_tag(&tag) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "no such locale on this panel",
+        ));
+    }
+    let res = state
+        .store_read("panel.languages.catalog_read", json!({ "tag": tag }))
+        .await?;
+    let wants_json = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("application/json"));
+    if wants_json {
+        return Ok(json_response(res));
+    }
+    let filename = res["filename"].as_str().unwrap_or_default().to_owned();
+    let mut out = Response::new(axum::body::Body::from(
+        res["catalog"].as_str().unwrap_or_default().to_owned(),
+    ));
+    let h = out.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/x-gettext-translation; charset=utf-8"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(v) = header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(out)
+}
+
 async fn panel_languages_catalog_put(
     State(state): State<AppState>,
     Path(tag): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -7556,9 +9514,42 @@ async fn panel_languages_catalog_put(
         "panel.languages.write",
     )
     .await?;
-    state
-        .handle_hook_op("panel-language-catalog-put", &headers, "", body, Some(&tag))
-        .await
+    // The body is the raw PO file; its revision comes in the query.
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(
+        content_type.as_str(),
+        "text/x-gettext-translation" | "text/x-po" | "text/plain"
+    ) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "the catalog must be sent as text/x-gettext-translation",
+        ));
+    }
+    if body.len() > xpanel_core::i18n::MAX_CATALOG_BYTES {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "the catalog is too large",
+        ));
+    }
+    let catalog = std::str::from_utf8(&body).map_err(|_| {
+        ApiError::unchanged(ErrorCode::Validation, "the catalog must be UTF-8 text")
+    })?;
+    let expected = url::form_urlencoded::parse(q.unwrap_or_default().as_bytes())
+        .find(|(k, _)| k == "expectedRevision")
+        .map(|(_, v)| v.into_owned());
+    let res = state
+        .store_mutate(
+            &caller,
+            "panel.languages.catalog_upload",
+            json!({ "tag": tag, "catalog": catalog, "expectedRevision": expected }),
+        )
+        .await?;
+    Ok(json_response(res))
 }
 
 async fn panel_languages_catalog_delete(
@@ -7566,6 +9557,7 @@ async fn panel_languages_catalog_delete(
     Path(tag): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -7580,7 +9572,7 @@ async fn panel_languages_catalog_delete(
         .store_mutate(
             &caller,
             "panel.languages.catalog_delete",
-            json!({ "tag": tag }),
+            json!({ "tag": tag, "body": Value::Object(parse_json_object(&body)?) }),
         )
         .await?;
     Ok(json_response(res))
@@ -7617,6 +9609,7 @@ async fn panel_languages_copy_delete(
     Path(tag): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -7631,7 +9624,7 @@ async fn panel_languages_copy_delete(
         .store_mutate(
             &caller,
             "panel.languages.copy_delete",
-            json!({ "tag": tag }),
+            json!({ "tag": tag, "body": Value::Object(parse_json_object(&body)?) }),
         )
         .await?;
     Ok(json_response(res))
@@ -7851,9 +9844,15 @@ async fn panel_developer_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "developer.admin.post", Value::Object(parsed))
-        .await?;
+    let res = crate::api_shell::read(
+        &state,
+        &caller,
+        crate::api_shell::DeveloperSurface::Administrator,
+        &headers,
+        meta.as_deref(),
+        &parsed,
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -7913,13 +9912,15 @@ async fn panel_developer_call(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "developer.call",
-            json!({ "surface": "xwhm", "caller": caller, "body": parsed }),
-        )
-        .await?;
+    let res = crate::api_shell::call(
+        &state,
+        &caller,
+        xpanel_cli::functions::CliApiCommand::Xwhmapi,
+        &headers,
+        meta.as_deref(),
+        &parsed,
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -7965,12 +9966,56 @@ async fn panel_integrations_post(
     Ok(json_response(res))
 }
 
+/// The agent's `{ fingerprint, createdAt, createdBy }` of the root-only webhook signing key.
+async fn notification_signing_key(
+    state: &AppState,
+    caller: &CallerContext,
+) -> Result<Value, ApiError> {
+    let res = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            "/host/notifications/signing-key",
+            None,
+        )
+        .await?;
+    Ok(res["signingKey"].clone())
+}
+
+async fn notifications_audit(
+    state: &AppState,
+    caller: &CallerContext,
+    action: &str,
+    detail: Map<String, Value>,
+    ok: bool,
+) -> Result<(), ApiError> {
+    state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: action.to_owned(),
+                target: "panel:notifications".to_owned(),
+                detail: detail.into_iter().collect(),
+                outcome: if ok {
+                    xpanel_core::AuditOutcome::Ok
+                } else {
+                    xpanel_core::AuditOutcome::Failed
+                },
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await
+}
+
 async fn panel_notifications_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -7979,8 +10024,13 @@ async fn panel_notifications_get(
         "panel.notifications.read",
     )
     .await?;
+    ensure_no_query(
+        q.as_deref(),
+        "notification settings do not accept selectors",
+    )?;
+    let key = notification_signing_key(&state, &caller).await?;
     let res = state
-        .store_read("panel.notifications.get", json!({}))
+        .store_read("panel.notifications.get", json!({ "signingKey": key }))
         .await?;
     Ok(json_response(res))
 }
@@ -8000,13 +10050,26 @@ async fn panel_notifications_put(
         "panel.notifications.write",
     )
     .await?;
+    if body.len() > 16 * 1024 {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "the request body is too large",
+        ));
+    }
     let parsed = parse_json_object(&body)?;
+    let key = notification_signing_key(&state, &caller).await?;
     let res = state
-        .store_mutate(&caller, "panel.notifications.put", Value::Object(parsed))
+        .store_mutate(
+            &caller,
+            "panel.notifications.put",
+            json!({ "body": parsed, "signingKey": key }),
+        )
         .await?;
     Ok(json_response(res))
 }
 
+/// `webhook-key` creates the signing key and shows it this once, `test` sends one message on every
+/// saved channel and reports each outcome, `reset` removes the saved settings.
 async fn panel_notifications_action(
     State(state): State<AppState>,
     Path(action): Path<String>,
@@ -8023,14 +10086,104 @@ async fn panel_notifications_action(
         "panel.notifications.action",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
+    if action == "reset" {
+        let parsed = parse_json_object(&body)?;
+        let key = notification_signing_key(&state, &caller).await?;
+        let res = state
+            .store_mutate(
+                &caller,
+                "panel.notifications.reset",
+                json!({ "body": parsed, "signingKey": key }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    if !matches!(action.as_str(), "webhook-key" | "test") {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "notification action not found",
+        ));
+    }
+    if !body.is_empty() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "this action does not accept a body",
+        ));
+    }
+    if action == "webhook-key" {
+        let created = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                "/host/notifications/signing-key",
+                Some(json!({ "createdBy": caller.username() })),
+            )
+            .await?;
+        let key = json!({
+            "fingerprint": created["fingerprint"],
+            "createdAt": created["createdAt"],
+            "createdBy": created["createdBy"],
+        });
+        let mut detail = Map::new();
+        detail.insert("fingerprint".to_owned(), created["fingerprint"].clone());
+        notifications_audit(
+            &state,
             &caller,
-            "panel.notifications.action",
-            json!({ "action": action, "body": parsed }),
+            "server.notifications.webhook_key_created",
+            detail,
+            true,
         )
         .await?;
+        let mut res = state
+            .store_read("panel.notifications.get", json!({ "signingKey": key }))
+            .await?;
+        res["createdSigningKey"] = created["key"].clone();
+        return Ok(json_response(res));
+    }
+    let sent = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/notifications/test",
+            Some(json!({})),
+        )
+        .await?;
+    let results = sent["results"].as_array().cloned().unwrap_or_default();
+    let delivered = !results.is_empty() && results.iter().all(|r| r["error"].is_null());
+    let mut detail = Map::new();
+    detail.insert("results".to_owned(), Value::Array(results.clone()));
+    notifications_audit(
+        &state,
+        &caller,
+        "server.notifications.tested",
+        detail,
+        delivered,
+    )
+    .await?;
+    if !delivered {
+        let failed: Vec<String> = results
+            .iter()
+            .filter(|r| !r["error"].is_null())
+            .map(|r| {
+                format!(
+                    "{} ({})",
+                    r["channel"].as_str().unwrap_or_default(),
+                    r["error"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        let mut err = ApiError::unchanged(
+            ErrorCode::EngineUnavailable,
+            format!("the test did not reach {}", failed.join(", ")),
+        );
+        err.detail.insert("test".to_owned(), sent);
+        return Err(err);
+    }
+    let key = notification_signing_key(&state, &caller).await?;
+    let mut res = state
+        .store_read("panel.notifications.get", json!({ "signingKey": key }))
+        .await?;
+    res["test"] = sent;
     Ok(json_response(res))
 }
 
@@ -8048,10 +10201,58 @@ async fn panel_access_get(
         "server.panel_access.read",
     )
     .await?;
-    let res = state
+    let mut res = state
         .store_read("panel_access.get", json!({ "caller": caller }))
         .await?;
+    // The binding is root-only host state; without the agent the page shows it as unknown.
+    res["host"] = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/panel-access", None)
+        .await
+        .unwrap_or(Value::Null);
     Ok(json_response(res))
+}
+
+/// The public port this request reached: the Host header the management nginx checked
+/// against the saved binding before proxying.
+fn request_public_port(headers: &HeaderMap) -> Result<u16, ApiError> {
+    headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.rsplit_once(':'))
+        .and_then(|(_, port)| port.parse().ok())
+        .ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Validation,
+                "open WHM through its public address to change the panel binding",
+            )
+        })
+}
+
+async fn panel_binding_audit(
+    state: &AppState,
+    caller: &CallerContext,
+    action: &str,
+    detail: Value,
+) {
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: action.to_owned(),
+                target: "server:panel-access".to_owned(),
+                detail: detail
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
 }
 
 async fn panel_access_put(
@@ -8091,9 +10292,56 @@ async fn panel_access_gate_put(
         "server.panel_access.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    if parsed.len() != 5 {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "only entrance, response, basicAuth, stopped and expectedRevision are accepted",
+        ));
+    }
+    reject_unknown_keys(
+        &parsed,
+        &[
+            "entrance",
+            "response",
+            "basicAuth",
+            "stopped",
+            "expectedRevision",
+        ],
+        "the panel gate",
+    )?;
+    // The password is hashed here and never stored or returned; none keeps the saved hash.
+    if let Some(Value::Object(basic)) = parsed.get_mut("basicAuth") {
+        if basic.len() != 3 {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "basic authentication needs a username, a password and entry points",
+            ));
+        }
+        reject_unknown_keys(
+            basic,
+            &["username", "password", "listeners"],
+            "basic authentication",
+        )?;
+        match basic.remove("password") {
+            Some(Value::Null) => {}
+            Some(Value::String(p)) if p.is_empty() => {}
+            Some(Value::String(p))
+                if p.len() >= 8 && p.len() <= 1024 && !p.contains(['\r', '\n', '\0']) =>
+            {
+                let hash = crate::auth::hash_password_argon2id(&p).await?;
+                basic.insert("passwordHash".to_owned(), Value::String(hash));
+            }
+            _ => {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "the basic authentication password must be one line of 8 to 1024 bytes",
+                ));
+            }
+        }
+    }
     let res = state
-        .store_mutate(&caller, "panel_access.gate.put", Value::Object(parsed))
+        .store_mutate(&caller, "panel_access.gate.put", json!({ "body": parsed }))
         .await?;
     Ok(json_response(res))
 }
@@ -8102,9 +10350,8 @@ async fn panel_access_entrance_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -8113,11 +10360,13 @@ async fn panel_access_entrance_post(
         "server.panel_access.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "panel_access.entrance", Value::Object(parsed))
-        .await?;
-    Ok(json_response(res))
+    // Only a suggestion: the path is saved with the gate. It ends in a digit, as the gate requires.
+    let mut digit = [0u8; 1];
+    rand::RngExt::fill(&mut rand::rng(), &mut digit);
+    let stem = crate::auth::random_token_b64url(9).replace(['-', '_'], "x");
+    Ok(json_response(
+        json!({ "path": format!("{stem}{}", digit[0] % 10) }),
+    ))
 }
 
 async fn panel_access_binding_put(
@@ -8136,10 +10385,29 @@ async fn panel_access_binding_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if parsed.len() != 2 || !parsed.contains_key("ports") || !parsed.contains_key("hosts") {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "only ports and hosts are accepted",
+        ));
+    }
+    let port = request_public_port(&headers)?;
     let res = state
-        .store_mutate(&caller, "panel_access.binding.put", Value::Object(parsed))
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/panel-access/apply",
+            Some(json!({ "binding": parsed, "caller": { "listener": "xwhm", "port": port } })),
+        )
         .await?;
-    Ok(json_response(res))
+    panel_binding_audit(
+        &state,
+        &caller,
+        "server.panel_access.binding_applied",
+        json!({ "ports": parsed["ports"], "hosts": parsed["hosts"], "deadline": res["deadline"] }),
+    )
+    .await;
+    Ok(json_status(res, StatusCode::ACCEPTED))
 }
 
 async fn panel_access_binding_action(
@@ -8161,14 +10429,38 @@ async fn panel_access_binding_action(
         "server.panel_access.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
+    if !parse_json_object(&body)?.is_empty() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "no fields are accepted",
+        ));
+    }
+    let confirm = action == "confirm";
+    // Only a session on the new binding confirms; the agent compares the port it reached.
+    let payload = if confirm {
+        json!({ "caller": { "listener": "xwhm", "port": request_public_port(&headers)? } })
+    } else {
+        json!({})
+    };
     let res = state
-        .store_mutate(
-            &caller,
-            &format!("panel_access.binding.{action}"),
-            Value::Object(parsed),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/host/panel-access/{action}"),
+            Some(payload),
         )
         .await?;
+    panel_binding_audit(
+        &state,
+        &caller,
+        if confirm {
+            "server.panel_access.binding_confirmed"
+        } else {
+            "server.panel_access.binding_reverted"
+        },
+        json!({}),
+    )
+    .await;
     Ok(json_response(res))
 }
 
@@ -8209,14 +10501,25 @@ async fn panel_access_temporary_create(
         "server.panel_access.temp_login",
     )
     .await?;
+    // A borrowed or token session never issues more sessions of the root it acts for.
+    if caller.session_id.is_none() || caller.impersonator.is_some() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "an interactive signed-in session is required",
+        ));
+    }
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let mut res = state
         .store_mutate(
             &caller,
             "panel_access.temporary.create",
             Value::Object(parsed),
         )
         .await?;
+    // The link names the listener that issued it.
+    if let (Some(origin), Some(path)) = (state.public_origin(), res["url"].as_str()) {
+        res["url"] = Value::String(format!("{origin}{path}"));
+    }
     Ok(json_status(res, StatusCode::CREATED))
 }
 
@@ -8308,6 +10611,38 @@ async fn tweak_settings_put(
     Ok(json_response(res))
 }
 
+/// A host-only change: no saved state, so the agent's answer (or error) is the outcome and the
+/// audit record is written here.
+async fn host_change(
+    state: &AppState,
+    caller: &CallerContext,
+    method: Method,
+    agent_path: &str,
+    body: Value,
+    action: &str,
+) -> Result<Value, ApiError> {
+    let res = state
+        .forward_agent_json(Some(caller), method, agent_path, Some(body))
+        .await;
+    let mut detail = std::collections::BTreeMap::new();
+    let outcome = crate::audit_outcome(&res, &mut detail);
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: action.to_owned(),
+                target: "server".to_owned(),
+                detail,
+                outcome,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+    res
+}
+
 async fn root_password_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -8344,9 +10679,15 @@ async fn root_password_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.root_password.put", Value::Object(parsed))
-        .await?;
+    let res = host_change(
+        &state,
+        &caller,
+        Method::POST,
+        "/host/identity/root-password",
+        Value::Object(parsed),
+        "server.root_password.update",
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -8472,14 +10813,15 @@ async fn server_sec_post(
     } else {
         format!("/host/security-tools/{rest}")
     };
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &agent_path,
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let res = host_change(
+        &state,
+        &caller,
+        Method::POST,
+        &agent_path,
+        Value::Object(parsed),
+        &security_tools_action(&rest),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -8521,14 +10863,15 @@ async fn server_sec_put(
     } else {
         format!("/host/security-tools/{rest}")
     };
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::PUT,
-            &agent_path,
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let res = host_change(
+        &state,
+        &caller,
+        Method::PUT,
+        &agent_path,
+        Value::Object(parsed),
+        &security_tools_action(&rest),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -8569,8 +10912,30 @@ async fn server_sec_delete(
     };
     let res = state
         .forward_agent_json(Some(&caller), Method::DELETE, &agent_path, None)
-        .await?;
-    Ok(json_response(res))
+        .await;
+    let mut detail = std::collections::BTreeMap::new();
+    let outcome = crate::audit_outcome(&res, &mut detail);
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: security_tools_action(&rest),
+                target: "server".to_owned(),
+                detail,
+                outcome,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+    Ok(json_response(res?))
+}
+
+/// The audit action of a security tool change, named by its path (WAF rules, deploy, discard...).
+fn security_tools_action(rest: &str) -> String {
+    let sub = rest.strip_prefix("security-tools/").unwrap_or(rest);
+    format!("server.security_tools.{}", sub.replace('/', "."))
 }
 
 async fn server_php_get(
@@ -8591,12 +10956,25 @@ async fn server_php_get(
     .await?;
     if matches!(
         rest.as_str(),
-        "fpm-summary" | "settings" | "handlers" | "default-version"
+        "fpm-summary" | "settings" | "handlers" | "default-version" | "ini" | "pool-defaults"
     ) {
         let res = state
             .store_read(
                 "server.php.dispatch",
                 json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    if rest == "manage" {
+        // The host observation, merged with the saved PHP settings.
+        let observed = state
+            .forward_agent_json(Some(&caller), Method::GET, "/host/php/manage", None)
+            .await?;
+        let res = state
+            .store_read(
+                "server.php.dispatch",
+                json!({ "caller": caller, "path": "manage", "_observedPhp": observed }),
             )
             .await?;
         return Ok(json_response(res));
@@ -8634,7 +11012,16 @@ async fn server_php_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    if matches!(rest.as_str(), "settings" | "handlers" | "default-version") {
+    if rest == "ini/preview" {
+        let res = state
+            .store_read(
+                "server.php.dispatch",
+                json!({ "caller": caller, "path": rest, "body": parsed }),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    if matches!(rest.as_str(), "assign" | "ini/apply" | "exceptions") {
         let res = state
             .store_mutate(
                 &caller,
@@ -8672,7 +11059,7 @@ async fn server_php_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    if matches!(rest.as_str(), "settings" | "handlers" | "default-version") {
+    if matches!(rest.as_str(), "default-version" | "pool-defaults") {
         let res = state
             .store_mutate(
                 &caller,
@@ -8693,11 +11080,13 @@ async fn server_php_put(
     Ok(json_response(res))
 }
 
+/// Only a function exception is removed here (`exceptions/{account}`); it is desired state.
 async fn server_php_delete(
     State(state): State<AppState>,
     Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -8708,15 +11097,217 @@ async fn server_php_delete(
         "server.php.write",
     )
     .await?;
+    if !rest.starts_with("exceptions/") {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "PHP settings path not found",
+        ));
+    }
+    let parsed = parse_json_object(&body)?;
     let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::DELETE,
-            &format!("/host/php/{rest}"),
-            None,
+        .store_mutate(
+            &caller,
+            "server.php.dispatch",
+            json!({ "caller": caller, "method": "DELETE", "path": rest, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
+}
+
+/// Server database pages whose state the panel keeps. Everything else belongs to the host and
+/// goes to the agent.
+async fn server_databases_state(
+    state: &AppState,
+    caller: &CallerContext,
+    method: &Method,
+    rest: &str,
+    body: &Map<String, Value>,
+) -> Option<Result<Value, ApiError>> {
+    let mutate = |op: &'static str| {
+        state.store_mutate(caller, op, json!({ "body": Value::Object(body.clone()) }))
+    };
+    Some(match (method.as_str(), rest) {
+        ("GET", "access-hosts") => {
+            state
+                .store_read("server.databases.access_hosts.get", json!({}))
+                .await
+        }
+        ("PUT", "access-hosts") => mutate("server.databases.access_hosts.put").await,
+        ("POST", "access-hosts/push") => mutate("server.databases.access_hosts.push").await,
+        ("GET", "settings") => {
+            state
+                .store_read("server.databases.settings.get", json!({}))
+                .await
+        }
+        ("PUT", "settings") => mutate("server.databases.settings.put").await,
+        ("GET", "postgresql") => postgresql_view(state, caller).await,
+        ("POST", "ownership") => mutate("server.databases.ownership").await,
+        // The map reads stored password hashes from the host; they never leave the API.
+        (_, "ownership/inspect") => Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "database route not found",
+        )),
+        ("GET", "phpmyadmin-access") => phpmyadmin_access(state, caller, None).await,
+        ("PUT", "phpmyadmin-access") => phpmyadmin_access(state, caller, Some(body)).await,
+        ("POST", "postgresql/roles") => mutate("server.databases.postgresql.roles").await,
+        ("POST", "postgresql/superuser-password") => superuser_password(state, caller, body).await,
+        ("POST", "services/mongodb/import") => crate::server_databases::mongodb_upload_start(
+            &state.store,
+            &Value::Object(body.clone()),
+        )
+        .map_err(ApiError::from_xpanel),
+        ("PUT", r) if r.starts_with("services/mongodb/import/") => {
+            mongodb_upload(state, caller, &r["services/mongodb/import/".len()..], body).await
+        }
+        _ => return None,
+    })
+}
+
+/// One chunk of a MongoDB archive; the last one hands the archive to the agent, which proves it
+/// is a mongodump archive before it joins the backups.
+async fn mongodb_upload(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    body: &Map<String, Value>,
+) -> Result<Value, ApiError> {
+    let (reply, done) =
+        crate::server_databases::mongodb_upload_put(&state.store, id, &Value::Object(body.clone()))
+            .map_err(ApiError::from_xpanel)?;
+    let Some(done) = done else {
+        return Ok(reply);
+    };
+    let res = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/databases/services/mongodb/import",
+            Some(done),
+        )
+        .await;
+    if res.is_err() {
+        crate::server_databases::mongodb_upload_discard(&state.store, id);
+    }
+    let mut detail = std::collections::BTreeMap::new();
+    let outcome = crate::audit_outcome(&res, &mut detail);
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "server.databases.services.mongodb.import".to_owned(),
+                target: "database:server".to_owned(),
+                detail,
+                outcome,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+    let backup = res?;
+    Ok(json!({ "received": reply["received"], "complete": true, "backup": backup }))
+}
+
+/// phpMyAdmin access: the saved settings with what the host offers. A save is applied to the host
+/// before the reply; a new access password leaves here only as its SHA-512-crypt hash.
+async fn phpmyadmin_access(
+    state: &AppState,
+    caller: &CallerContext,
+    body: Option<&Map<String, Value>>,
+) -> Result<Value, ApiError> {
+    let host = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            "/host/databases/phpmyadmin-access",
+            None,
+        )
+        .await?;
+    let Some(body) = body else {
+        return state
+            .store_read(
+                "server.databases.phpmyadmin_access.get",
+                json!({ "host": host }),
+            )
+            .await;
+    };
+    let mut body = body.clone();
+    let hash = match body.get("basicAuthPassword") {
+        Some(Value::String(pw))
+            if (8..=1024).contains(&pw.len()) && !pw.chars().any(char::is_control) =>
+        {
+            Some(crate::auth::sha512_crypt_hash(pw))
+        }
+        None | Some(Value::Null) => None,
+        Some(_) => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "passwords are 8 to 1024 bytes on one line",
+            ));
+        }
+    };
+    if body.contains_key("basicAuthPassword") {
+        body.insert("basicAuthPassword".to_owned(), Value::Null);
+    }
+    state
+        .store_mutate(
+            caller,
+            "server.databases.phpmyadmin_access.put",
+            json!({ "body": Value::Object(body), "host": host, "passwordHash": hash }),
+        )
+        .await
+}
+
+/// The host reports the PostgreSQL service; the saved state names the accounts without a role.
+async fn postgresql_view(state: &AppState, caller: &CallerContext) -> Result<Value, ApiError> {
+    let mut view = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            "/host/databases/postgresql",
+            None,
+        )
+        .await?;
+    let without_role = state
+        .store_read("server.databases.postgresql.without_role", json!({}))
+        .await?;
+    view["accountsWithoutRole"] = without_role;
+    Ok(view)
+}
+
+/// The password goes to the host with its SCRAM verifier: the server stores the verifier and
+/// root's `.pgpass` the password.
+async fn superuser_password(
+    state: &AppState,
+    caller: &CallerContext,
+    body: &Map<String, Value>,
+) -> Result<Value, ApiError> {
+    let password = body
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|_| body.len() == 1)
+        .ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Validation, "exactly password is required")
+        })?;
+    let verifier =
+        xpanel_os::pg_scram::checked_verifier(password).map_err(ApiError::from_xpanel)?;
+    state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/databases/postgresql/superuser-password",
+            Some(json!({ "password": password, "verifier": verifier })),
+        )
+        .await
+}
+
+fn server_databases_agent_path(rest: &str, suffix: &str) -> String {
+    match rest.strip_prefix("profiles") {
+        Some(tail) if tail.is_empty() || tail.starts_with('/') => {
+            format!("/host/db-profiles{tail}{suffix}")
+        }
+        _ => format!("/host/databases/{rest}{suffix}"),
+    }
 }
 
 async fn server_databases_get(
@@ -8735,23 +11326,74 @@ async fn server_databases_get(
         "server.databases.read",
     )
     .await?;
+    if let Some(res) =
+        server_databases_state(&state, &caller, &Method::GET, &rest, &Map::new()).await
+    {
+        return Ok(json_response(res?));
+    }
     let suffix = q
         .as_deref()
         .filter(|s| !s.is_empty())
         .map(|s| format!("?{s}"))
         .unwrap_or_default();
-    let agent_path = if rest == "profiles" || rest.starts_with("profiles/") {
-        format!(
-            "/host/db-profiles{}{suffix}",
-            rest.strip_prefix("profiles").unwrap_or("")
-        )
-    } else {
-        format!("/host/databases/{rest}{suffix}")
-    };
     let res = state
-        .forward_agent_json(Some(&caller), Method::GET, &agent_path, None)
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &server_databases_agent_path(&rest, &suffix),
+            None,
+        )
         .await?;
     Ok(json_response(res))
+}
+
+async fn server_databases_write(
+    state: AppState,
+    method: Method,
+    rest: String,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &method,
+        &format!("/api/server/databases/{rest}"),
+        "server.databases.write",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    if let Some(res) = server_databases_state(&state, &caller, &method, &rest, &parsed).await {
+        return Ok(json_response(res?));
+    }
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            method,
+            &server_databases_agent_path(&rest, ""),
+            Some(Value::Object(parsed)),
+        )
+        .await;
+    // Host-only changes leave no saved state behind, so the audit record is written here.
+    let mut detail = std::collections::BTreeMap::new();
+    let outcome = crate::audit_outcome(&res, &mut detail);
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: format!("server.databases.{}", rest.replace('/', ".")),
+                target: "database:server".to_owned(),
+                detail,
+                outcome,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+    Ok(json_response(res?))
 }
 
 async fn server_databases_post(
@@ -8761,33 +11403,7 @@ async fn server_databases_post(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/server/databases/{rest}"),
-        "server.databases.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let agent_path = if rest == "profiles" || rest.starts_with("profiles/") {
-        format!(
-            "/host/db-profiles{}",
-            rest.strip_prefix("profiles").unwrap_or("")
-        )
-    } else {
-        format!("/host/databases/{rest}")
-    };
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &agent_path,
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    Ok(json_response(res))
+    server_databases_write(state, Method::POST, rest, headers, meta, body).await
 }
 
 async fn server_databases_put(
@@ -8797,33 +11413,7 @@ async fn server_databases_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::PUT,
-        &format!("/api/server/databases/{rest}"),
-        "server.databases.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let agent_path = if rest == "profiles" || rest.starts_with("profiles/") {
-        format!(
-            "/host/db-profiles{}",
-            rest.strip_prefix("profiles").unwrap_or("")
-        )
-    } else {
-        format!("/host/databases/{rest}")
-    };
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::PUT,
-            &agent_path,
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    Ok(json_response(res))
+    server_databases_write(state, Method::PUT, rest, headers, meta, body).await
 }
 
 async fn server_software_get(
@@ -8847,17 +11437,6 @@ async fn server_software_get(
         .filter(|s| !s.is_empty())
         .map(|s| format!("?{s}"))
         .unwrap_or_default();
-    if rest == "containers/log-stream" {
-        return state
-            .forward_agent_raw(
-                Some(&caller),
-                Method::GET,
-                &format!("/host/software/containers/log-stream{suffix}"),
-                None,
-                None,
-            )
-            .await;
-    }
     let agent_path = if rest == "center" || rest.starts_with("center/") {
         format!(
             "/host/software-center{}{suffix}",
@@ -8904,6 +11483,32 @@ async fn server_software_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if rest == "one-click/deploy" {
+        // The install of a signed release into any account site, as that account.
+        let mut job = Value::Object(parsed);
+        job["action"] = json!("install");
+        let out =
+            crate::site_software::run_job(&state, &caller, "/host/site-software/jobs", job.clone())
+                .await;
+        let mut detail =
+            json!({ "domainId": job["domainId"], "path": job["path"], "version": job["version"] });
+        if let Err(e) = &out {
+            detail["error"] = crate::audit_error(e);
+        }
+        site_software_audit(
+            &state,
+            &caller,
+            "server.one_click.job_submitted",
+            &format!(
+                "site-software:{}",
+                job["appId"].as_str().unwrap_or_default()
+            ),
+            out.is_ok(),
+            detail,
+        )
+        .await;
+        return Ok(json_response(out?));
+    }
     let agent_path = if rest == "center" || rest.starts_with("center/") {
         format!(
             "/host/software-center{}",
@@ -8942,6 +11547,7 @@ async fn server_software_center_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -8952,8 +11558,14 @@ async fn server_software_center_get(
         "server.software.read",
     )
     .await?;
+    let suffix = q.map(|q| format!("?{q}")).unwrap_or_default();
     let res = state
-        .forward_agent_json(Some(&caller), Method::GET, "/host/software-center", None)
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/software-center{suffix}"),
+            None,
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -9044,9 +11656,26 @@ async fn server_host_tools_get(
     Ok(json_response(res))
 }
 
-async fn server_host_tools_post(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
+/// The audit action of a dynamic DNS change, with its target; other host tools audit elsewhere.
+fn host_tool_audit(method: &Method, rest: &str, res: &Value) -> Option<(&'static str, String)> {
+    let id = rest.strip_prefix("ddns/").filter(|id| *id != "check");
+    let action = match (method.as_str(), rest, id) {
+        ("PUT", "ddns-settings", _) => {
+            return Some(("server.ddns.updated", "server:ddns".to_owned()));
+        }
+        ("POST", "ddns", _) => "server.ddns_record.created",
+        ("PUT", _, Some(_)) => "server.ddns_record.updated",
+        ("DELETE", _, Some(_)) => "server.ddns_record.removed",
+        _ => return None,
+    };
+    let id = id.or_else(|| res.get("id").and_then(Value::as_str))?;
+    Some((action, format!("ddns_record:{id}")))
+}
+
+async fn server_host_tools_write(
+    state: AppState,
+    method: Method,
+    rest: String,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
@@ -9055,21 +11684,51 @@ async fn server_host_tools_post(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::POST,
+        &method,
         &format!("/api/server/host-tools/{rest}"),
         "server.host_tools.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
+    let parsed = if body.iter().all(u8::is_ascii_whitespace) {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
     let res = state
         .forward_agent_json(
             Some(&caller),
-            Method::POST,
+            method.clone(),
             &format!("/host/{rest}"),
             Some(Value::Object(parsed)),
         )
         .await?;
+    if let Some((action, target)) = host_tool_audit(&method, &rest, &res) {
+        let _ = state
+            .emit_audit(
+                xpanel_db::NewAuditEntry {
+                    actor: caller.username().to_owned(),
+                    action: action.to_owned(),
+                    target,
+                    detail: Default::default(),
+                    outcome: xpanel_core::AuditOutcome::Ok,
+                    principal_id: Some(caller.principal_id().to_owned()),
+                    ip: None,
+                },
+                None,
+            )
+            .await;
+    }
     Ok(json_response(res))
+}
+
+async fn server_host_tools_post(
+    State(state): State<AppState>,
+    Path(rest): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    server_host_tools_write(state, Method::POST, rest, headers, meta, body).await
 }
 
 async fn server_host_tools_put(
@@ -9079,25 +11738,7 @@ async fn server_host_tools_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::PUT,
-        &format!("/api/server/host-tools/{rest}"),
-        "server.host_tools.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::PUT,
-            &format!("/host/{rest}"),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    Ok(json_response(res))
+    server_host_tools_write(state, Method::PUT, rest, headers, meta, body).await
 }
 
 async fn server_host_tools_delete(
@@ -9105,25 +11746,9 @@ async fn server_host_tools_delete(
     Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::DELETE,
-        &format!("/api/server/host-tools/{rest}"),
-        "server.host_tools.write",
-    )
-    .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::DELETE,
-            &format!("/host/{rest}"),
-            None,
-        )
-        .await?;
-    Ok(json_response(res))
+    server_host_tools_write(state, Method::DELETE, rest, headers, meta, body).await
 }
 
 async fn server_monitoring_get(
@@ -9195,6 +11820,27 @@ async fn server_monitoring_post(
             &format!("/host/monitoring/{rest}"),
             Some(Value::Object(parsed)),
         )
+        .await?;
+    Ok(json_response(res))
+}
+
+/// The agent's background schedulers: last run, next run, outcome and last error of each.
+async fn server_schedulers_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/schedulers",
+        "server.monitoring.read",
+    )
+    .await?;
+    let res = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/schedulers", None)
         .await?;
     Ok(json_response(res))
 }
@@ -9282,13 +11928,26 @@ async fn server_monitoring_alerts_sub_post(
         "server.monitoring.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.monitoring_alerts.sub",
-            json!({ "path": rest, "body": parsed }),
+    if rest != "evaluate" {
+        return Err(ApiError::unchanged(ErrorCode::NotFound, "route not found"));
+    }
+    if !body.is_empty() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "evaluation does not accept a body",
+        ));
+    }
+    // The agent reads the host, records the evaluation and delivers its notices.
+    state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/monitoring-alerts/evaluate",
+            Some(json!({})),
         )
+        .await?;
+    let res = state
+        .store_read("server.monitoring_alerts.get", json!({}))
         .await?;
     Ok(json_response(res))
 }
@@ -9298,7 +11957,7 @@ async fn server_nodes_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -9307,12 +11966,13 @@ async fn server_nodes_get(
         "server.nodes.read",
     )
     .await?;
-    let res = state.store_read("server.nodes.list", json!({})).await?;
-    Ok(json_response(res))
+    Ok(json_response(crate::server_nodes::read_view(&state)?))
 }
 
+/// Creating a link code, linking and verifying: each talks to the peer over the pinned channel.
 async fn server_nodes_post(
     State(state): State<AppState>,
+    Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
@@ -9322,71 +11982,45 @@ async fn server_nodes_post(
         &headers,
         meta.as_deref(),
         &Method::POST,
-        "/api/server/nodes",
+        &format!("/api/server/nodes/{id}"),
         "server.nodes.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.nodes.post", Value::Object(parsed))
-        .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let res = match id.as_str() {
+        "invitations" => {
+            let v = crate::server_nodes::invite(&state, &caller, &parsed).await?;
+            return Ok(json_status(v, StatusCode::CREATED));
+        }
+        "link" => {
+            let v = crate::server_nodes::link(&state, &caller, &parsed).await?;
+            return Ok(json_status(v, StatusCode::CREATED));
+        }
+        "verify" => crate::server_nodes::verify(&state, &caller, &parsed).await?,
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::NotFound,
+                "unknown node route",
+            ));
+        }
+    };
     Ok(json_response(res))
 }
 
-async fn server_nodes_sub_get(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/server/nodes/{rest}"),
-        "server.nodes.read",
-    )
-    .await?;
-    let res = state
-        .store_read(
-            "server.nodes.dispatch",
-            json!({ "method": "GET", "path": rest }),
-        )
-        .await?;
-    Ok(json_response(res))
+fn node_path_id(id: &str) -> Result<(), ApiError> {
+    if crate::server_nodes::is_node_id(id) {
+        Ok(())
+    } else {
+        Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "the node is not linked",
+        ))
+    }
 }
 
-async fn server_nodes_sub_post(
+async fn server_nodes_patch(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/server/nodes/{rest}"),
-        "server.nodes.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.nodes.dispatch",
-            json!({ "method": "POST", "path": rest, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn server_nodes_sub_patch(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
+    Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
@@ -9396,44 +12030,69 @@ async fn server_nodes_sub_patch(
         &headers,
         meta.as_deref(),
         &Method::PATCH,
-        &format!("/api/server/nodes/{rest}"),
+        &format!("/api/server/nodes/{id}"),
         "server.nodes.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.nodes.dispatch",
-            json!({ "method": "PATCH", "path": rest, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    node_path_id(&id)?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    Ok(json_response(
+        crate::server_nodes::patch(&state, &caller, &id, &parsed).await?,
+    ))
 }
 
-async fn server_nodes_sub_delete(
+/// Unlinks a node: the peer is told first, or `force` unlinks without it.
+async fn server_nodes_delete(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
+    Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
         &Method::DELETE,
-        &format!("/api/server/nodes/{rest}"),
+        &format!("/api/server/nodes/{id}"),
         "server.nodes.write",
     )
     .await?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.nodes.dispatch",
-            json!({ "method": "DELETE", "path": rest }),
-        )
-        .await?;
-    Ok(json_response(res))
+    node_path_id(&id)?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    Ok(json_response(
+        crate::server_nodes::unlink(&state, &caller, &id, &parsed).await?,
+    ))
+}
+
+/// Calls from a linked node, authenticated by the link token alone (scope `nodes`).
+async fn server_nodes_peer(
+    State(state): State<AppState>,
+    Path(rest): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &method,
+        &format!("/api/server/nodes/peer/{rest}"),
+        "server.nodes.peer",
+    )
+    .await?;
+    if body.len() > 2 * 1024 * 1024 + 4096 {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "the request body is too large",
+        ));
+    }
+    let parsed = Value::Object(parse_json_object(&body)?);
+    Ok(json_response(
+        crate::server_nodes::peer(&state, &caller, &rest, &method, &parsed).await?,
+    ))
 }
 
 async fn server_cluster_get(
@@ -9441,7 +12100,7 @@ async fn server_cluster_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -9450,10 +12109,12 @@ async fn server_cluster_get(
         "server.cluster.read",
     )
     .await?;
-    let res = state.store_read("server.cluster.get", json!({})).await?;
-    Ok(json_response(res))
+    Ok(json_response(
+        crate::config_cluster::view(&state.store).map_err(ApiError::from_xpanel)?,
+    ))
 }
 
+/// `versions` (create), `versions/{n}/push` and `versions/{n}/rollback`.
 async fn server_cluster_sub_post(
     State(state): State<AppState>,
     Path(rest): Path<String>,
@@ -9470,17 +12131,34 @@ async fn server_cluster_sub_post(
         "server.cluster.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.cluster.dispatch",
-            json!({ "method": "POST", "path": rest, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let parts: Vec<&str> = rest.split('/').collect();
+    let number = |n: &str| {
+        n.parse::<u64>()
+            .ok()
+            .filter(|v| (1..=999_999_999).contains(v) && !n.starts_with('0'))
+            .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cluster version not found"))
+    };
+    match parts.as_slice() {
+        ["versions"] => {
+            let v = crate::config_cluster::create_version(&state, &caller, &parsed).await?;
+            Ok(json_status(v, StatusCode::CREATED))
+        }
+        ["versions", n, "push"] => {
+            let v = crate::config_cluster::push(&state, &caller, number(n)?, &parsed).await?;
+            Ok(json_status(v, StatusCode::ACCEPTED))
+        }
+        ["versions", n, "rollback"] => Ok(json_response(
+            crate::config_cluster::rollback_member(&state, &caller, number(n)?, &parsed).await?,
+        )),
+        _ => Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "unknown cluster route",
+        )),
+    }
 }
 
+/// `members`: the linked nodes that receive pushes.
 async fn server_cluster_sub_put(
     State(state): State<AppState>,
     Path(rest): Path<String>,
@@ -9497,15 +12175,16 @@ async fn server_cluster_sub_put(
         "server.cluster.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.cluster.dispatch",
-            json!({ "method": "PUT", "path": rest, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    if rest != "members" {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "unknown cluster route",
+        ));
+    }
+    let parsed = Value::Object(parse_json_object(&body)?);
+    Ok(json_response(
+        crate::config_cluster::put_members(&state, &caller, &parsed).await?,
+    ))
 }
 
 async fn server_dns_cluster_get(
@@ -9513,7 +12192,7 @@ async fn server_dns_cluster_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -9525,7 +12204,83 @@ async fn server_dns_cluster_get(
     let res = state
         .store_read("server.dns_cluster.get", json!({}))
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(
+        dns_cluster_observed(&state, &caller, res).await,
+    ))
+}
+
+/// The saved view with what the host agent observed; an agent that does not answer leaves
+/// `observation: unavailable`.
+async fn dns_cluster_observed(state: &AppState, caller: &CallerContext, view: Value) -> Value {
+    let host = state
+        .forward_agent_json(Some(caller), Method::GET, "/host/dns-cluster", None)
+        .await
+        .ok();
+    crate::dns_cluster::with_runtime(view, host.as_ref())
+}
+
+/// A saved member with its token unsealed, in the shape the host agent takes; for one request.
+fn dns_cluster_wire(state: &AppState, member: &Value) -> Result<Value, ApiError> {
+    let sealed = member["tokenSealed"].as_str().unwrap_or("");
+    let mut wire = member.clone();
+    if let Some(o) = wire.as_object_mut() {
+        o.remove("tokenSealed");
+        o.remove("createdAt");
+        o.insert(
+            "token".into(),
+            json!(crate::dns_cluster::unseal_token(
+                sealed,
+                state.server_secret()
+            )?),
+        );
+    }
+    Ok(wire)
+}
+
+async fn dns_cluster_saved(state: &AppState) -> Result<crate::dns_cluster::Saved, ApiError> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || crate::dns_cluster::saved(&store))
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "store read failed"))?
+        .map_err(ApiError::from_xpanel)
+}
+
+async fn dns_cluster_audit(state: &AppState, caller: &CallerContext, action: &str, detail: Value) {
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: format!("server.dns_cluster.{action}"),
+                target: "dns:cluster".to_owned(),
+                detail: detail
+                    .as_object()
+                    .map(|o| o.clone().into_iter().collect())
+                    .unwrap_or_default(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+}
+
+async fn dns_cluster_root(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    method: &Method,
+    path: &str,
+) -> Result<CallerContext, ApiError> {
+    require_root_admin(
+        state,
+        headers,
+        meta,
+        method,
+        path,
+        "server.dns_cluster.write",
+    )
+    .await
 }
 
 async fn server_dns_cluster_put(
@@ -9534,13 +12289,12 @@ async fn server_dns_cluster_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let caller = dns_cluster_root(
         &state,
         &headers,
         meta.as_deref(),
         &Method::PUT,
         "/api/server/dns-cluster",
-        "server.dns_cluster.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
@@ -9550,83 +12304,298 @@ async fn server_dns_cluster_put(
     Ok(json_response(res))
 }
 
-async fn server_dns_cluster_sub_post(
+async fn server_dns_cluster_inbound_issue(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let caller = dns_cluster_root(
         &state,
         &headers,
         meta.as_deref(),
         &Method::POST,
-        &format!("/api/server/dns-cluster/{rest}"),
-        "server.dns_cluster.write",
+        "/api/server/dns-cluster/inbound",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
             &caller,
-            "server.dns_cluster.dispatch",
-            json!({ "method": "POST", "path": rest, "body": parsed }),
+            "server.dns_cluster.inbound.issue",
+            Value::Object(parsed),
         )
         .await?;
     Ok(json_response(res))
 }
 
-async fn server_dns_cluster_sub_put(
+async fn server_dns_cluster_inbound_revoke(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
+    Path(name): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let caller = dns_cluster_root(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::PUT,
-        &format!("/api/server/dns-cluster/{rest}"),
-        "server.dns_cluster.write",
+        &Method::DELETE,
+        &format!("/api/server/dns-cluster/inbound/{name}"),
     )
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
             &caller,
-            "server.dns_cluster.dispatch",
-            json!({ "method": "PUT", "path": rest, "body": parsed }),
+            "server.dns_cluster.inbound.revoke",
+            json!({ "name": name, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
 }
 
-async fn server_dns_cluster_sub_delete(
+/// Proves the member's address, pin and token through the host agent, then saves it with the
+/// token sealed. Nothing is saved when the member does not answer as itself.
+async fn server_dns_cluster_member_add(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let caller = dns_cluster_root(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/dns-cluster/members",
+    )
+    .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let member = crate::dns_cluster::new_member(&parsed).map_err(ApiError::from_xpanel)?;
+    state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/dns-cluster/hello",
+            Some(json!({ "member": member })),
+        )
+        .await?;
+    let sealed = crate::dns_cluster::seal_token(
+        member["token"].as_str().unwrap_or(""),
+        state.server_secret(),
+    )?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "server.dns_cluster.member.add",
+            json!({
+                "name": member["name"], "address": member["address"], "port": member["port"],
+                "pin": member["pin"], "role": member["role"], "tokenSealed": sealed,
+                "expectedRevision": parsed["expectedRevision"],
+            }),
+        )
+        .await?;
+    Ok(json_response(
+        dns_cluster_observed(&state, &caller, res).await,
+    ))
+}
+
+/// A role change is saved; a new pin or token is proved through the host agent first, so it
+/// never replaces one that works with one that does not.
+async fn server_dns_cluster_member_update(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = dns_cluster_root(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::PUT,
+        &format!("/api/server/dns-cluster/members/{name}"),
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let keys = ["role", "pin", "token", "expectedRevision"];
+    if parsed.len() != keys.len() || !keys.iter().all(|k| parsed.contains_key(*k)) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "unsupported request fields",
+        ));
+    }
+    let mut sealed = Value::Null;
+    if !parsed["pin"].is_null() || !parsed["token"].is_null() {
+        let saved = dns_cluster_saved(&state).await?;
+        let mut wire = dns_cluster_wire(
+            &state,
+            &crate::dns_cluster::saved_member(&saved, &name).map_err(ApiError::from_xpanel)?,
+        )?;
+        if !parsed["pin"].is_null() {
+            wire["pin"] = json!(
+                xpanel_os::dns_cluster::member_pin(&parsed["pin"])
+                    .map_err(ApiError::from_xpanel)?
+            );
+        }
+        if !parsed["token"].is_null() {
+            let token = xpanel_os::dns_cluster::member_token(&parsed["token"])
+                .map_err(ApiError::from_xpanel)?;
+            sealed = json!(crate::dns_cluster::seal_token(
+                &token,
+                state.server_secret()
+            )?);
+            wire["token"] = json!(token);
+        }
+        state
+            .forward_agent_json(
+                Some(&caller),
+                Method::POST,
+                "/host/dns-cluster/hello",
+                Some(json!({ "member": wire })),
+            )
+            .await?;
+    }
+    let res = state
+        .store_mutate(
+            &caller,
+            "server.dns_cluster.member.update",
+            json!({ "name": name, "body": {
+                "role": parsed["role"], "pin": parsed["pin"], "tokenSealed": sealed,
+                "expectedRevision": parsed["expectedRevision"],
+            } }),
+        )
+        .await?;
+    Ok(json_response(
+        dns_cluster_observed(&state, &caller, res).await,
+    ))
+}
+
+async fn server_dns_cluster_member_remove(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = dns_cluster_root(
         &state,
         &headers,
         meta.as_deref(),
         &Method::DELETE,
-        &format!("/api/server/dns-cluster/{rest}"),
-        "server.dns_cluster.write",
+        &format!("/api/server/dns-cluster/members/{name}"),
     )
     .await?;
+    let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
             &caller,
-            "server.dns_cluster.dispatch",
-            json!({ "method": "DELETE", "path": rest }),
+            "server.dns_cluster.member.remove",
+            json!({ "name": name, "body": parsed }),
         )
         .await?;
     Ok(json_response(res))
+}
+
+/// Clears a member's failures (an automatically disabled member runs again) and checks it once
+/// over its pinned channel, so the page shows its state now.
+async fn server_dns_cluster_member_reset(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = dns_cluster_root(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/server/dns-cluster/members/{name}/reset"),
+    )
+    .await?;
+    let saved = dns_cluster_saved(&state).await?;
+    let member = crate::dns_cluster::saved_member(&saved, &name).map_err(ApiError::from_xpanel)?;
+    let out = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/dns-cluster/reset",
+            Some(json!({ "member": dns_cluster_wire(&state, &member)?, "failureThreshold": saved.threshold })),
+        )
+        .await?;
+    dns_cluster_audit(
+        &state,
+        &caller,
+        "member_reset",
+        json!({ "member": member["name"], "state": out["state"] }),
+    )
+    .await;
+    let res = state
+        .store_read("server.dns_cluster.get", json!({}))
+        .await?;
+    Ok(json_response(
+        dns_cluster_observed(&state, &caller, res).await,
+    ))
+}
+
+/// Pushes this server's zones to the members, or pulls theirs here, through the host agent with
+/// the members' tokens unsealed for this request. Answers what each member did.
+async fn server_dns_cluster_sync(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = dns_cluster_root(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/dns-cluster/sync",
+    )
+    .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let (mut request, member) =
+        crate::dns_cluster::sync_request(&parsed).map_err(ApiError::from_xpanel)?;
+    let saved = dns_cluster_saved(&state).await?;
+    if !saved.enabled {
+        let mut err = ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "DNS clustering is turned off",
+        );
+        err.detail
+            .insert("reason".into(), json!("cluster_disabled"));
+        return Err(err);
+    }
+    let chosen = match &member {
+        Some(n) => {
+            vec![crate::dns_cluster::saved_member(&saved, n).map_err(ApiError::from_xpanel)?]
+        }
+        None => saved.members.clone(),
+    };
+    let wire = chosen
+        .iter()
+        .map(|m| dns_cluster_wire(&state, m))
+        .collect::<Result<Vec<_>, _>>()?;
+    request["members"] = json!(wire);
+    request["failureThreshold"] = json!(saved.threshold);
+    let out = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/dns-cluster/sync",
+            Some(request.clone()),
+        )
+        .await?;
+    dns_cluster_audit(
+        &state,
+        &caller,
+        "synced",
+        json!({ "mode": request["mode"], "zone": request["zone"], "member": member, "forced": request["force"] }),
+    )
+    .await;
+    Ok(json_response(out))
 }
 
 async fn server_dns_tools_get(
@@ -9644,28 +12613,6 @@ async fn server_dns_tools_get(
     )
     .await?;
     let res = state.store_read("server.dns_tools.get", json!({})).await?;
-    Ok(json_response(res))
-}
-
-async fn server_dns_tools_post(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/server/dns-tools",
-        "server.dns_tools.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.dns_tools.post", Value::Object(parsed))
-        .await?;
     Ok(json_response(res))
 }
 
@@ -9713,15 +12660,24 @@ async fn server_dns_tools_sub_post(
         "server.dns_tools.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/host/dns-tools/{rest}"),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let res = match rest.as_str() {
+        "ttl/preview" => {
+            state
+                .store_read("server.dns_tools.ttl_preview", json!({ "body": parsed }))
+                .await?
+        }
+        "ttl/apply" => {
+            state
+                .store_mutate(
+                    &caller,
+                    "server.dns_tools.ttl_apply",
+                    json!({ "body": parsed }),
+                )
+                .await?
+        }
+        _ => return Err(ApiError::unchanged(ErrorCode::NotFound, "unknown DNS tool")),
+    };
     Ok(json_response(res))
 }
 
@@ -9760,12 +12716,24 @@ async fn server_dns_ops_get(
         "server.dns_ops.read",
     )
     .await?;
-    let res = state
-        .store_read(
-            "server.dns_ops.dispatch",
-            json!({ "caller": caller, "method": "GET", "action": action }),
-        )
-        .await?;
+    let res = match action.as_str() {
+        "cleanup" => {
+            state
+                .forward_agent_json(Some(&caller), Method::GET, "/host/dns-ops/cleanup", None)
+                .await?
+        }
+        "mail-auth" => {
+            state
+                .store_read("server.dns_ops.mail_auth.get", json!({}))
+                .await?
+        }
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::NotFound,
+                "unknown DNS operation",
+            ));
+        }
+    };
     Ok(json_response(res))
 }
 
@@ -9785,14 +12753,71 @@ async fn server_dns_ops_post(
         "server.dns_ops.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.dns_ops.dispatch",
-            json!({ "caller": caller, "method": "POST", "action": action, "body": parsed }),
-        )
-        .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let res = match action.as_str() {
+        "hostname-a-record" => {
+            let mut res = state
+                .store_mutate(
+                    &caller,
+                    "server.dns_ops.hostname_record",
+                    json!({ "body": parsed }),
+                )
+                .await?;
+            // The saved record is applied; the local listener must now answer with it.
+            let host = res["hostname"].as_str().unwrap_or_default().to_owned();
+            let answer = state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::GET,
+                    &format!("/host/dns-ops/lookup?name={host}"),
+                    None,
+                )
+                .await
+                .ok();
+            res["verified"] = json!(answer.and_then(|a| {
+                a["addresses"]
+                    .as_array()
+                    .map(|l| l.iter().any(|v| *v == res["ip"]))
+            }));
+            res
+        }
+        "cleanup" => {
+            let res = state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::POST,
+                    "/host/dns-ops/cleanup",
+                    Some(json!({})),
+                )
+                .await?;
+            let _ = state
+                .emit_audit(
+                    xpanel_db::NewAuditEntry {
+                        actor: caller.username().to_owned(),
+                        action: "server.dns_cleanup.done".to_owned(),
+                        target: "server:dns".to_owned(),
+                        detail: [("cleaned".to_owned(), res["cleaned"].clone())].into(),
+                        outcome: xpanel_core::AuditOutcome::Ok,
+                        principal_id: Some(caller.principal_id().to_owned()),
+                        ip: None,
+                    },
+                    None,
+                )
+                .await;
+            res
+        }
+        "mail-auth" => {
+            state
+                .store_mutate(&caller, "server.dns_ops.mail_auth", json!({}))
+                .await?
+        }
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::NotFound,
+                "unknown DNS operation",
+            ));
+        }
+    };
     Ok(json_response(res))
 }
 
@@ -9869,11 +12894,13 @@ async fn server_security_tools_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    // The agent owns the security tool policies; it checks the revision and saves them.
     let res = state
-        .store_mutate(
-            &caller,
-            "server.security_tools.put",
-            json!({ "path": rest, "body": parsed }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::PUT,
+            &format!("/host/security-tools/{rest}"),
+            Some(Value::Object(parsed)),
         )
         .await?;
     Ok(json_response(res))
@@ -9938,6 +12965,8 @@ async fn server_notification_templates_get(
     Ok(json_response(res))
 }
 
+/// `save` and `reset` change one event's templates; `preview` fills one with sample values;
+/// `test` sends that preview to the server's administrator address through the local MTA.
 async fn server_notification_templates_action(
     State(state): State<AppState>,
     Path(action): Path<String>,
@@ -9960,15 +12989,61 @@ async fn server_notification_templates_action(
         "server.notifications.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            &format!("server.notification_templates.{action}"),
-            Value::Object(parsed),
+    if body.len() > 64 * 1024 {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "the request body is too large",
+        ));
+    }
+    let parsed = Value::Object(parse_json_object(&body)?);
+    if matches!(action.as_str(), "save" | "reset") {
+        let res = state
+            .store_mutate(
+                &caller,
+                &format!("server.notification_templates.{action}"),
+                parsed,
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
+    let rendered = state
+        .store_read("server.notification_templates.preview", parsed)
+        .await?;
+    if action == "preview" {
+        return Ok(json_response(rendered));
+    }
+    let sent = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/notifications/admin-mail",
+            Some(json!({ "subject": rendered["subject"], "text": rendered["body"] })),
         )
         .await?;
-    Ok(json_response(res))
+    let mut detail = Map::new();
+    detail.insert("locale".to_owned(), rendered["locale"].clone());
+    state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "server.notification-templates.tested".to_owned(),
+                target: format!(
+                    "notification:{}",
+                    rendered["event"].as_str().unwrap_or_default()
+                ),
+                detail: detail.into_iter().collect(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await?;
+    Ok(json_response(json!({
+        "event": rendered["event"],
+        "locale": rendered["locale"],
+        "sentTo": sent["sentTo"],
+    })))
 }
 
 async fn server_service_manager_get(
@@ -10006,26 +13081,26 @@ async fn server_service_manager_action(
         "server.services.manage",
     )
     .await?;
+    // A unit action names the unit; a reboot carries its typed confirmation instead.
     let parsed = parse_json_object(&body)?;
-    let service_id = parsed
-        .get("id")
-        .or_else(|| parsed.get("service"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty() && !id.contains('/') && !id.contains(".."))
-        .ok_or_else(|| {
-            ApiError::unchanged(
-                ErrorCode::Validation,
-                "service id is required for service-manager action",
-            )
-        })?
-        .to_owned();
-    let agent_path = format!("/host/service-manager/{service_id}/action");
+    let mut keys: Vec<&str> = parsed.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let shape_ok = match parsed.get("action").and_then(Value::as_str) {
+        Some("reboot") => keys == ["action", "confirmation", "expectedRevision"],
+        Some(_) => keys == ["action", "expectedRevision", "unit"],
+        None => false,
+    };
+    if !shape_ok {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "a service action takes action, unit and expectedRevision; a reboot takes action, confirmation and expectedRevision",
+        ));
+    }
     let res = state
         .forward_agent_json(
             Some(&caller),
             Method::POST,
-            &agent_path,
+            "/host/service-manager/action",
             Some(Value::Object(parsed)),
         )
         .await?;
@@ -10047,7 +13122,7 @@ async fn server_web_stack_get(
     )
     .await?;
     let res = state
-        .store_read("server.web_stack.get", json!({ "caller": caller }))
+        .forward_agent_json(Some(&caller), Method::GET, "/host/web-stack", None)
         .await?;
     Ok(json_response(res))
 }
@@ -10073,12 +13148,39 @@ async fn server_web_stack_action(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(
-            &caller,
-            &format!("server.web_stack.{action}"),
-            Value::Object(parsed),
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/host/web-stack/{action}"),
+            Some(Value::Object(parsed)),
         )
         .await?;
+    if action == "apply" {
+        let _ = state
+            .emit_audit(
+                xpanel_db::NewAuditEntry {
+                    actor: caller.username().to_owned(),
+                    action: "server.web_stack.applied".to_owned(),
+                    target: format!(
+                        "web-stack:{}",
+                        res["preview"]["selection"]["profileId"]
+                            .as_str()
+                            .unwrap_or("custom")
+                    ),
+                    detail: [
+                        ("job".to_owned(), res["job"]["id"].clone()),
+                        ("packages".to_owned(), res["preview"]["packages"].clone()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    outcome: xpanel_core::AuditOutcome::Ok,
+                    principal_id: Some(caller.principal_id().to_owned()),
+                    ip: None,
+                },
+                None,
+            )
+            .await;
+    }
     Ok(json_response(res))
 }
 
@@ -10086,6 +13188,7 @@ async fn server_composer_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -10096,8 +13199,15 @@ async fn server_composer_get(
         "server.composer.read",
     )
     .await?;
+    // Only the one saved-site selector the agent accepts; it refuses anything else.
+    let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
     let res = state
-        .forward_agent_json(Some(&caller), Method::GET, "/host/composer", None)
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/composer{suffix}"),
+            None,
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -10323,13 +13433,17 @@ async fn server_default_index_sub_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.default_index.post",
-            json!({ "path": rest, "body": parsed }),
-        )
-        .await?;
+    let params = json!({ "path": rest, "body": parsed });
+    // A preview saves nothing, so it is a read.
+    let res = if rest.ends_with("/preview") {
+        state
+            .store_read("server.default_index.preview", params)
+            .await?
+    } else {
+        state
+            .store_mutate(&caller, "server.default_index.post", params)
+            .await?
+    };
     Ok(json_response(res))
 }
 
@@ -10558,7 +13672,7 @@ async fn server_trusted_proxies_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -10567,9 +13681,7 @@ async fn server_trusted_proxies_get(
         "server.trusted_proxies.read",
     )
     .await?;
-    let res = state
-        .store_read("server.trusted_proxies.get", json!({}))
-        .await?;
+    let res = crate::server_network::trusted_view(&state, &caller).await?;
     Ok(json_response(res))
 }
 
@@ -10589,9 +13701,16 @@ async fn server_trusted_proxies_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.trusted_proxies.put", Value::Object(parsed))
-        .await?;
+    let client_ip =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    let res = crate::server_network::mutate(
+        &state,
+        &caller,
+        "server.trusted_proxies.put",
+        Value::Object(parsed),
+        client_ip.as_deref(),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -10601,7 +13720,7 @@ async fn server_trusted_proxies_sub_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -10610,13 +13729,7 @@ async fn server_trusted_proxies_sub_get(
         "server.trusted_proxies.read",
     )
     .await?;
-    let res = state
-        .store_read(
-            "server.trusted_proxies.sub",
-            json!({ "caller": caller, "path": rest }),
-        )
-        .await?;
-    Ok(json_response(res))
+    Err(ApiError::unchanged(ErrorCode::NotFound, "not found"))
 }
 
 async fn server_trusted_proxies_sub_post(
@@ -10626,23 +13739,29 @@ async fn server_trusted_proxies_sub_post(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    if rest != "apply" {
+        return Err(ApiError::unchanged(ErrorCode::NotFound, "action not found"));
+    }
     let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
         &Method::POST,
-        &format!("/api/server/trusted-proxies/{rest}"),
+        "/api/server/trusted-proxies/apply",
         "server.trusted_proxies.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.trusted_proxies.sub",
-            json!({ "path": rest, "body": parsed }),
-        )
-        .await?;
+    let client_ip =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    let res = crate::server_network::mutate(
+        &state,
+        &caller,
+        "server.trusted_proxies.apply",
+        Value::Object(parsed),
+        client_ip.as_deref(),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -10682,13 +13801,16 @@ async fn server_remote_service_ips_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.remote_service_ips.put",
-            Value::Object(parsed),
-        )
-        .await?;
+    let client_ip =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    let res = crate::server_network::mutate(
+        &state,
+        &caller,
+        "server.remote_service_ips.put",
+        Value::Object(parsed),
+        client_ip.as_deref(),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -10750,10 +13872,38 @@ async fn server_integrations_test(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    let id = parsed
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| {
+            parsed.len() == 1
+                && id.len() == 20
+                && id.starts_with("whk_")
+                && id[4..]
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Validation, "a webhook endpoint id is required")
+        })?
+        .to_owned();
     let res = state
-        .store_mutate(&caller, "server.integrations.test", Value::Object(parsed))
-        .await?;
-    Ok(json_response(res))
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/integrations/test",
+            Some(json!({ "id": id })),
+        )
+        .await;
+    audit_outbound_test(
+        &state,
+        &caller,
+        "server.integrations.tested",
+        format!("webhook:{id}"),
+        &res,
+    )
+    .await;
+    Ok(json_response(res?))
 }
 
 async fn server_file_sharing_get(
@@ -10761,7 +13911,7 @@ async fn server_file_sharing_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -10770,9 +13920,28 @@ async fn server_file_sharing_get(
         "server.file_sharing.read",
     )
     .await?;
-    let res = state
+    let mut res = state
         .store_read("server.file_sharing.get", json!({}))
         .await?;
+    // The kernel export table decides which applied shares are active; an unreadable host is said so.
+    let observed = match state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/file-sharing", None)
+        .await
+    {
+        Ok(host) => host.get("observed").cloned().unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
+    res["observed"] = if observed.is_object() {
+        observed
+    } else {
+        json!({
+            "state": "unavailable",
+            "managedPresent": false,
+            "shares": [],
+            "foreignExports": [],
+            "reason": "nfs_observation_unverified",
+        })
+    };
     Ok(json_response(res))
 }
 
@@ -10814,10 +13983,27 @@ async fn server_file_sharing_apply(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let host = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/file-sharing", None)
+        .await?;
+    if host.get("installed") != Some(&Value::Bool(true)) {
+        let mut err = ApiError::unchanged(
+            ErrorCode::EngineUnavailable,
+            "the NFS server (exportfs) is not installed on this host; saved shares have not changed active exports",
+        );
+        err.detail.insert("reason".to_owned(), json!("host_gated"));
+        return Err(err);
+    }
+    let applied = state
         .store_mutate(&caller, "server.file_sharing.apply", Value::Object(parsed))
         .await?;
-    Ok(json_response(res))
+    let active = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/file-sharing", None)
+        .await?;
+    Ok(json_response(json!({
+        "active": active.get("observed").cloned().unwrap_or(Value::Null),
+        "appliedRevision": applied.get("appliedRevision").cloned().unwrap_or(Value::Null),
+    })))
 }
 
 async fn server_file_sharing_authorize(
@@ -10991,10 +14177,10 @@ async fn server_announcements_create(
         .store_mutate(
             &caller,
             "server.announcements.create",
-            Value::Object(parsed),
+            json!({ "body": parsed }),
         )
         .await?;
-    Ok(json_status(res, StatusCode::CREATED))
+    Ok(json_response(res))
 }
 
 async fn server_announcements_email(
@@ -11013,70 +14199,192 @@ async fn server_announcements_email(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &[
+            "fromName",
+            "fromAddress",
+            "subject",
+            "body",
+            "includeResellerCustomers",
+            "confirm",
+        ],
+        "message",
+    )?;
+    let invalid = |m: String| ApiError::unchanged(ErrorCode::Validation, m);
+    let line = |key: &str, what: &str, max: usize| {
+        parsed
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| {
+                !t.is_empty()
+                    && t.chars().count() <= max
+                    && !t
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| invalid(format!("{what} must be one line of 1-{max} characters")))
+    };
+    let from_address = line("fromAddress", "the sender address", 254)?;
+    if !announcement_address(&from_address) {
+        return Err(invalid("the sender address is not valid".to_owned()));
+    }
+    let text = parsed
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty() && t.chars().count() <= 20_000 && !t.contains('\0'))
+        .ok_or_else(|| invalid("the message must be 1-20000 characters".to_owned()))?
+        .to_owned();
+    let include = match parsed.get("includeResellerCustomers") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(invalid(
+                "includeResellerCustomers must be true or false".to_owned(),
+            ));
+        }
+    };
+    let from_name = line("fromName", "the sender name", 80)?;
+    let subject = line("subject", "the subject", 200)?;
+    // One recipient per account with a contact address; resellers' customers only on request.
+    let mut recipients = Vec::new();
+    let mut skipped = Vec::new();
+    for a in state
+        .store
+        .list_stored_accounts(None)
+        .map_err(ApiError::from_xpanel)?
+    {
+        if a.status == xpanel_core::AccountStatus::Terminating || !(include || a.owner_id.is_none())
+        {
+            continue;
+        }
+        match a.contact_email.trim() {
+            "" => skipped.push(a.username),
+            email => recipients.push(json!({ "username": a.username, "address": email })),
+        }
+    }
+    if recipients.is_empty() {
+        let mut detail = std::collections::BTreeMap::new();
+        detail.insert("stateChanged".to_owned(), json!(false));
+        detail.insert("reason".to_owned(), json!("contact_unavailable"));
+        detail.insert("skipped".to_owned(), json!(skipped));
+        return Err(ApiError::with_detail(
+            ErrorCode::PreconditionFailed,
+            "no account has a contact email address",
+            detail,
+        ));
+    }
+    // shortcut: one request sends in sequence and answers with the list; a job queue is needed above this bound.
+    if recipients.len() > 5000 {
+        let mut detail = std::collections::BTreeMap::new();
+        detail.insert("stateChanged".to_owned(), json!(false));
+        detail.insert("reason".to_owned(), json!("too_many_recipients"));
+        return Err(ApiError::with_detail(
+            ErrorCode::LimitExceeded,
+            "one message goes to at most 5000 accounts",
+            detail,
+        ));
+    }
+    let review = {
+        use sha2::Digest;
+        let canonical = json!([from_name, from_address, subject, text, recipients]).to_string();
+        hex::encode(sha2::Sha256::digest(canonical.as_bytes()))
+    };
+    let Some(confirm) = parsed.get("confirm") else {
+        return Ok(json_response(json!({
+            "review": review,
+            "recipients": recipients.len(),
+            "sample": recipients.iter().take(50).collect::<Vec<_>>(),
+            "skipped": skipped,
+        })));
+    };
+    if confirm.as_str() != Some(review.as_str()) {
+        let mut detail = std::collections::BTreeMap::new();
+        detail.insert("stateChanged".to_owned(), json!(false));
+        detail.insert("reason".to_owned(), json!("review_stale"));
+        return Err(ApiError::with_detail(
+            ErrorCode::Conflict,
+            "the message or its recipients changed; review it again",
+            detail,
+        ));
+    }
+    // One message per account, so no account learns another one's address.
     let res = state
-        .store_mutate(&caller, "server.announcements.email", Value::Object(parsed))
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/announcements/email",
+            Some(json!({
+                "fromName": from_name,
+                "fromAddress": from_address,
+                "subject": subject,
+                "body": text,
+                "recipients": recipients.iter().map(|r| json!({ "username": r["username"], "email": r["address"] })).collect::<Vec<_>>(),
+            })),
+        )
         .await?;
-    Ok(json_response(res))
+    let sent = res["sent"].as_array().cloned().unwrap_or_default();
+    let failed = res["failed"].as_array().cloned().unwrap_or_default();
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "server.users_email.sent".to_owned(),
+                target: "accounts:all".to_owned(),
+                detail: [
+                    ("subject".to_owned(), json!(subject)),
+                    ("sent".to_owned(), json!(sent.len())),
+                    ("failed".to_owned(), json!(failed.len())),
+                    ("skipped".to_owned(), json!(skipped.len())),
+                    ("includeResellerCustomers".to_owned(), json!(include)),
+                ]
+                .into(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+    let status = if sent.is_empty() && !failed.is_empty() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    Ok(json_status(
+        json!({ "sent": sent, "failed": failed, "skipped": skipped }),
+        status,
+    ))
 }
 
-async fn server_announcements_patch(
+/// A plain sender address: a local part without spaces, quotes or separators, and a host name.
+fn announcement_address(address: &str) -> bool {
+    let Some((local, host)) = address.split_once('@') else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    (1..=64).contains(&local.chars().count())
+        && !local
+            .chars()
+            .any(|c| c.is_whitespace() || "@<>\"',;:\\".contains(c))
+        && (1..=253).contains(&host.len())
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
+}
+
+async fn server_announcements_put(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "announcement not found",
-        ));
-    }
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::PATCH,
-        &format!("/api/server/announcements/{id}"),
-        "announcements.manage",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.announcements.update",
-            json!({ "id": id, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn server_announcements_delete(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "announcement not found",
-        ));
-    }
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::DELETE,
-        &format!("/api/server/announcements/{id}"),
-        "announcements.manage",
-    )
-    .await?;
-    let res = state
-        .store_mutate(&caller, "server.announcements.delete", json!({ "id": id }))
-        .await?;
-    Ok(json_response(res))
+    server_announcements_change(state, id, headers, meta, body, "update").await
 }
 
 async fn server_announcements_archive(
@@ -11086,27 +14394,45 @@ async fn server_announcements_archive(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    server_announcements_change(state, id, headers, meta, body, "archive").await
+}
+
+async fn server_announcements_change(
+    state: AppState,
+    id: String,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+    action: &str,
+) -> Result<Response, ApiError> {
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "announcement not found",
         ));
     }
+    let (method, path) = if action == "archive" {
+        (
+            Method::POST,
+            format!("/api/server/announcements/{id}/archive"),
+        )
+    } else {
+        (Method::PUT, format!("/api/server/announcements/{id}"))
+    };
     let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::POST,
-        &format!("/api/server/announcements/{id}/archive"),
+        &method,
+        &path,
         "announcements.manage",
     )
     .await?;
-    let mut parsed = parse_json_object(&body)?;
-    parsed.insert("status".to_owned(), Value::String("archived".to_owned()));
+    let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
             &caller,
-            "server.announcements.update",
+            &format!("server.announcements.{action}"),
             json!({ "id": id, "body": parsed }),
         )
         .await?;
@@ -11153,7 +14479,7 @@ async fn server_account_templates_create(
         .store_mutate(
             &caller,
             "server.account_templates.create",
-            Value::Object(parsed),
+            json!({ "body": parsed }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
@@ -11166,24 +14492,7 @@ async fn server_account_templates_put(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::PUT,
-        &format!("/api/server/account-templates/{id}"),
-        "server.account_templates.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.account_templates.update",
-            json!({ "id": id, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    server_account_templates_change(state, id, headers, meta, body, Method::PUT).await
 }
 
 async fn server_account_templates_delete(
@@ -11191,22 +14500,42 @@ async fn server_account_templates_delete(
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
+    server_account_templates_change(state, id, headers, meta, body, Method::DELETE).await
+}
+
+async fn server_account_templates_change(
+    state: AppState,
+    id: String,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+    method: Method,
+) -> Result<Response, ApiError> {
+    if !is_canonical_uuid(&id) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "template not found",
+        ));
+    }
     let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::DELETE,
+        &method,
         &format!("/api/server/account-templates/{id}"),
         "server.account_templates.write",
     )
     .await?;
+    let parsed = parse_json_object(&body)?;
+    let op = if method == Method::PUT {
+        "server.account_templates.update"
+    } else {
+        "server.account_templates.delete"
+    };
     let res = state
-        .store_mutate(
-            &caller,
-            "server.account_templates.delete",
-            json!({ "id": id }),
-        )
+        .store_mutate(&caller, op, json!({ "id": id, "body": parsed }))
         .await?;
     Ok(json_response(res))
 }
@@ -11262,7 +14591,7 @@ async fn server_web_stats_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -11271,7 +14600,13 @@ async fn server_web_stats_get(
         "server.web_stats.read",
     )
     .await?;
-    let res = state.store_read("server.web_stats.get", json!({})).await?;
+    let mut res = state.store_read("server.web_stats.get", json!({})).await?;
+    // The agent's run status; null when the agent cannot answer, never a guessed schedule.
+    res["host"] = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/web-stats/status", None)
+        .await
+        .unwrap_or(Value::Null);
+    res["actions"] = json!({ "save": true, "process": !res["host"].is_null() });
     Ok(json_response(res))
 }
 
@@ -11321,7 +14656,13 @@ async fn server_web_stats_process(
             Some(Value::Object(parsed)),
         )
         .await?;
-    Ok(json_response(res))
+    if res["state"] != "started" {
+        return Err(ApiError::unchanged(
+            ErrorCode::ServiceUnavailable,
+            "the agent did not confirm the statistics run",
+        ));
+    }
+    Ok(json_status(res, StatusCode::ACCEPTED))
 }
 
 async fn server_nginx_proxy_get(
@@ -11361,12 +14702,7 @@ async fn server_nginx_proxy_cache(
     .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            "/host/nginx-proxy/cache",
-            Some(Value::Object(parsed)),
-        )
+        .store_mutate(&caller, "server.nginx_proxy.cache", Value::Object(parsed))
         .await?;
     Ok(json_response(res))
 }
@@ -11411,13 +14747,8 @@ async fn server_nginx_proxy_domain_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.nginx_proxy.domain.post",
-            json!({ "domain": domain, "body": parsed }),
-        )
-        .await?;
+    let res =
+        crate::nginx_proxy::domain_change(&state, &caller, &domain, Value::Object(parsed)).await?;
     Ok(json_response(res))
 }
 
@@ -11734,10 +15065,60 @@ async fn server_error_reporting_test(
         "server.error_reporting.test",
     )
     .await?;
+    // The agent sends the synthetic event through its pinned HTTPS egress.
     let res = state
-        .store_mutate(&caller, "server.error_reporting.test", json!({}))
-        .await?;
-    Ok(json_response(res))
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/error-reporting/test",
+            Some(json!({})),
+        )
+        .await;
+    audit_outbound_test(
+        &state,
+        &caller,
+        "server.error_reporting.tested",
+        "server:error-reporting".to_owned(),
+        &res,
+    )
+    .await;
+    Ok(json_response(res?))
+}
+
+/// Records an outbound test delivery with its HTTP status, whether or not it was accepted.
+async fn audit_outbound_test(
+    state: &AppState,
+    caller: &CallerContext,
+    action: &str,
+    target: String,
+    res: &Result<Value, ApiError>,
+) {
+    let (outcome, status) = match res {
+        Ok(v) => (
+            xpanel_core::AuditOutcome::Ok,
+            v.get("status")
+                .or_else(|| v.pointer("/delivery/lastStatus"))
+                .cloned(),
+        ),
+        Err(e) => (
+            xpanel_core::AuditOutcome::Failed,
+            e.detail.get("status").cloned(),
+        ),
+    };
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: action.to_owned(),
+                target,
+                detail: [("status".to_owned(), status.unwrap_or(Value::Null))].into(),
+                outcome,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
 }
 
 async fn server_config_as_code_get(
@@ -11749,7 +15130,7 @@ async fn server_config_as_code_get(
     if action != "export" {
         return Err(ApiError::unchanged(ErrorCode::NotFound, "action not found"));
     }
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -11761,6 +15142,21 @@ async fn server_config_as_code_get(
     let res = state
         .store_read("server.config_as_code.export", json!({}))
         .await?;
+    let files = res["files"].as_object().map_or(0, Map::len);
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "server.config_as_code.exported".to_owned(),
+                target: "server:config-as-code".to_owned(),
+                detail: [("files".to_owned(), json!(files))].into(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
     Ok(json_response(res))
 }
 
@@ -11783,14 +15179,16 @@ async fn server_config_as_code_post(
         "server.config_as_code.apply",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            &format!("server.config_as_code.{action}"),
-            Value::Object(parsed),
-        )
-        .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let res = if action == "preview" {
+        state
+            .store_read("server.config_as_code.preview", parsed)
+            .await?
+    } else {
+        state
+            .store_mutate(&caller, "server.config_as_code.apply", parsed)
+            .await?
+    };
     Ok(json_response(res))
 }
 
@@ -11826,18 +15224,62 @@ async fn server_panel_backups_post(
         meta.as_deref(),
         &Method::POST,
         "/api/server/panel-backups",
-        "server.panel_backups.create",
+        "server.panel_backups.change",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            "/host/panel-backups",
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let op = parsed.get("op").and_then(Value::as_str).unwrap_or("");
+    // Restore and delete name one snapshot; the agent checks the name again before it reads it.
+    let file = || -> Result<&str, ApiError> {
+        parsed
+            .get("file")
+            .and_then(Value::as_str)
+            .filter(|f| {
+                !f.is_empty()
+                    && f.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+            .ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Validation, "a snapshot file name is required")
+            })
+    };
+    let res = match op {
+        "create" => {
+            state
+                .forward_agent_json(Some(&caller), Method::POST, "/host/panel-backups", None)
+                .await?
+        }
+        "restore" => {
+            let overwrite = parsed
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::POST,
+                    &format!("/host/panel-backups/{}/restore", file()?),
+                    Some(json!({ "overwrite": overwrite })),
+                )
+                .await?
+        }
+        "delete" => {
+            state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::DELETE,
+                    &format!("/host/panel-backups/{}", file()?),
+                    None,
+                )
+                .await?
+        }
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "op must be create, restore or delete",
+            ));
+        }
+    };
     Ok(json_response(res))
 }
 
@@ -12006,12 +15448,54 @@ async fn server_registered_apps(
     Ok(json_response(res))
 }
 
+/// The agent's signed catalog view, or `None` when the agent could not answer verifiably.
+async fn site_software_host(state: &AppState, caller: &CallerContext) -> Option<Value> {
+    let reply = state
+        .forward_agent_json(Some(caller), Method::GET, "/host/site-software", None)
+        .await
+        .ok()?;
+    crate::site_software::read_host(&reply)
+}
+
+async fn site_software_audit(
+    state: &AppState,
+    caller: &CallerContext,
+    action: &str,
+    target: &str,
+    ok: bool,
+    detail: Value,
+) {
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: action.to_owned(),
+                target: target.to_owned(),
+                detail: detail
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+                outcome: if ok {
+                    xpanel_core::AuditOutcome::Ok
+                } else {
+                    xpanel_core::AuditOutcome::Failed
+                },
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
+}
+
 async fn server_site_software_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -12020,10 +15504,11 @@ async fn server_site_software_get(
         "server.site_software.read",
     )
     .await?;
-    let res = state
+    let offer = state
         .store_read("server.site_software.get", json!({}))
         .await?;
-    Ok(json_response(res))
+    let host = site_software_host(&state, &caller).await;
+    Ok(json_response(crate::site_software::compose(offer, host)))
 }
 
 async fn server_site_software_put(
@@ -12042,10 +15527,16 @@ async fn server_site_software_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.site_software.put", Value::Object(parsed))
+    let host = site_software_host(&state, &caller).await;
+    let catalog = crate::site_software::catalog_ids(host.as_ref());
+    let offer = state
+        .store_mutate(
+            &caller,
+            "server.site_software.put",
+            json!({ "offer": parsed, "catalog": catalog }),
+        )
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(crate::site_software::compose(offer, host)))
 }
 
 async fn server_site_software_sub_get(
@@ -12053,9 +15544,8 @@ async fn server_site_software_sub_get(
     Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
-    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let _caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -12064,13 +15554,133 @@ async fn server_site_software_sub_get(
         "server.site_software.read",
     )
     .await?;
+    if rest != "instances" {
+        return Err(ApiError::from_xpanel(xpanel_core::XpanelError::new(
+            ErrorCode::NotFound,
+            "site software route not found",
+        )));
+    }
     let res = state
-        .store_read(
-            "server.site_software.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
+        .forward_agent_json(
+            Some(&_caller),
+            Method::GET,
+            "/host/site-software/instances",
+            None,
         )
         .await?;
     Ok(json_response(res))
+}
+
+/// Root's update or removal of one listed installation: the row must still be the one root
+/// reviewed (`expectedRecord`), and the change binds to the target and catalog read now.
+async fn site_software_instance_job(
+    state: &AppState,
+    caller: &CallerContext,
+    body: &Map<String, Value>,
+) -> Result<Value, ApiError> {
+    let update = body.get("action") == Some(&json!("update"));
+    let mut keys = vec!["username", "domainId", "path", "action", "expectedRecord"];
+    if update {
+        keys.push("version");
+    }
+    let text = |k: &str| body.get(k).and_then(Value::as_str);
+    if body.len() != keys.len()
+        || !keys.iter().all(|k| text(k).is_some())
+        || !matches!(text("action"), Some("update" | "remove"))
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "choose one listed installation and an update or removal",
+        ));
+    }
+    let listed = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            "/host/site-software/instances",
+            None,
+        )
+        .await?;
+    let row = listed["instances"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter().find(|r| {
+                r["username"].as_str() == text("username")
+                    && r["domainId"].as_str() == text("domainId")
+                    && r["path"].as_str() == text("path")
+            })
+        })
+        .cloned()
+        .ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::NotFound, "the installation no longer exists")
+        })?;
+    if row["revision"].as_str() != text("expectedRecord") {
+        return Err(ApiError::unchanged(
+            ErrorCode::Conflict,
+            "the installation changed; read the list again",
+        ));
+    }
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("domainId", text("domainId").unwrap_or_default())
+        .append_pair("path", text("path").unwrap_or_default())
+        .finish();
+    let target = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            &format!("/host/site-software/target?{query}"),
+            None,
+        )
+        .await?;
+    let (Some(revision), Some(catalog)) = (
+        target["revision"].as_str(),
+        target["catalogRevision"].as_str(),
+    ) else {
+        return Err(ApiError::with_detail(
+            ErrorCode::PreconditionFailed,
+            "the installation cannot be changed now",
+            [
+                ("stateChanged".to_owned(), json!(false)),
+                ("reason".to_owned(), target["reason"].clone()),
+            ]
+            .into(),
+        ));
+    };
+    let mut job = json!({
+        "domainId": row["domainId"], "path": row["path"], "action": body["action"],
+        "appId": row["appId"], "expectedRevision": revision, "expectedCatalogRevision": catalog,
+    });
+    if update {
+        job["version"] = body["version"].clone();
+    }
+    let out = crate::site_software::run_job(state, caller, "/host/site-software/jobs", job).await;
+    let mut detail = json!({ "domain": row["domain"], "path": row["path"], "appId": row["appId"], "action": body["action"] });
+    if let Err(e) = &out {
+        detail["error"] = crate::audit_error(e);
+    }
+    site_software_audit(
+        state,
+        caller,
+        "server.site_software.instance_job_submitted",
+        &format!("account:{}", row["username"].as_str().unwrap_or_default()),
+        out.is_ok(),
+        detail,
+    )
+    .await;
+    out
+}
+
+fn site_software_unverified(message: &str) -> ApiError {
+    ApiError::with_detail(
+        ErrorCode::ServiceUnavailable,
+        message,
+        [
+            ("stateChanged".to_owned(), json!(true)),
+            ("verificationRequired".to_owned(), json!(true)),
+            ("unknownOutcome".to_owned(), json!(true)),
+        ]
+        .into(),
+    )
 }
 
 async fn server_site_software_sub_post(
@@ -12090,14 +15700,113 @@ async fn server_site_software_sub_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.site_software.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
+    match rest.as_str() {
+        "catalog" => {
+            if parsed.len() != 1 || !parsed.get("envelope").is_some_and(Value::is_string) {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "exactly one signed catalog envelope is required",
+                ));
+            }
+            let reply = state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::POST,
+                    "/host/site-software/import",
+                    Some(Value::Object(parsed)),
+                )
+                .await?;
+            let outcome = reply["outcome"]
+                .as_str()
+                .filter(|o| matches!(*o, "imported" | "refused"));
+            let reason_ok = reply["reason"].is_null()
+                || reply["reason"].as_str().is_some_and(|r| {
+                    r.len() <= 64
+                        && r.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._:+-".contains(&b))
+                });
+            let (Some(outcome), Some(host), true) =
+                (outcome, crate::site_software::read_host(&reply), reason_ok)
+            else {
+                return Err(site_software_unverified(
+                    "the catalog import could not be verified; reload before retrying",
+                ));
+            };
+            let detail = if outcome == "imported" {
+                json!({ "keyId": host["catalog"]["keyId"], "sequence": host["catalog"]["sequence"],
+                    "revision": host["catalog"]["revision"],
+                    "applications": host["catalog"]["applications"].as_array().map_or(0, Vec::len) })
+            } else {
+                json!({ "reason": reply["reason"] })
+            };
+            site_software_audit(
+                &state,
+                &caller,
+                "server.site_software.catalog_imported",
+                "site-software:catalog",
+                outcome == "imported",
+                detail,
+            )
+            .await;
+            let offer = state
+                .store_read("server.site_software.get", json!({}))
+                .await?;
+            let mut view = crate::site_software::compose(offer, Some(host));
+            view["import"] = json!({ "outcome": outcome, "reason": reply["reason"] });
+            Ok(json_response(view))
+        }
+        "artifacts" => {
+            if parsed.len() != 4
+                || !["appId", "version", "offset", "contentBase64"]
+                    .iter()
+                    .all(|k| parsed.contains_key(*k))
+            {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "exactly appId, version, offset and contentBase64 are required",
+                ));
+            }
+            let (app_id, version) = (parsed["appId"].clone(), parsed["version"].clone());
+            let reply = state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::POST,
+                    "/host/site-software/artifacts",
+                    Some(Value::Object(parsed)),
+                )
+                .await?;
+            let (Some(received), Some(complete), Some(bytes)) = (
+                reply["received"].as_u64(),
+                reply["complete"].as_bool(),
+                reply["bytes"].as_u64(),
+            ) else {
+                return Err(site_software_unverified(
+                    "the upload could not be verified; read the catalog before retrying",
+                ));
+            };
+            if complete {
+                site_software_audit(
+                    &state,
+                    &caller,
+                    "server.site_software.artifact_stored",
+                    &format!("site-software:{}", app_id.as_str().unwrap_or_default()),
+                    true,
+                    json!({ "version": version, "bytes": bytes }),
+                )
+                .await;
+            }
+            Ok(json_response(
+                json!({ "received": received, "complete": complete, "bytes": bytes }),
+            ))
+        }
+        "instances/jobs" => Ok(json_response(
+            site_software_instance_job(&state, &caller, &parsed).await?,
+        )),
+        _ => Err(ApiError::from_xpanel(xpanel_core::XpanelError::new(
+            ErrorCode::NotFound,
+            "site software route not found",
+        ))),
+    }
 }
 
 async fn server_plugins_list(
@@ -12193,7 +15902,7 @@ async fn server_plugin_generator(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let _caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -12203,10 +15912,17 @@ async fn server_plugin_generator(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.plugin_generator", Value::Object(parsed))
+    let pkg = state
+        .store_read("server.plugins.generate", Value::Object(parsed))
         .await?;
-    Ok(json_response(res))
+    let name = pkg["name"].as_str().unwrap_or("plugin").to_owned();
+    let mut res = json_response(pkg);
+    if let Ok(v) = header::HeaderValue::from_str(&format!(
+        "attachment; filename=\"{name}.xpanel-plugin.json\""
+    )) {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(res)
 }
 
 async fn server_themes_list(
@@ -12214,7 +15930,7 @@ async fn server_themes_list(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -12227,6 +15943,7 @@ async fn server_themes_list(
     Ok(json_response(res))
 }
 
+/// A theme package is one JSON document of at most 64 KiB; anything else is refused unread.
 async fn server_themes_install(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -12239,12 +15956,23 @@ async fn server_themes_install(
         meta.as_deref(),
         &Method::POST,
         "/api/server/themes",
-        "server.themes.install",
+        "server.themes.update",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase());
+    if content_type.as_deref() != Some("application/json") {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "a theme package is a JSON document",
+        ));
+    }
+    let package = crate::theme_packages::parse_upload(&body).map_err(ApiError::from_xpanel)?;
     let res = state
-        .store_mutate(&caller, "server.themes.install", Value::Object(parsed))
+        .store_mutate(&caller, "server.themes.install", json!({ "body": package }))
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
 }
@@ -12261,7 +15989,7 @@ async fn server_themes_delete(
         meta.as_deref(),
         &Method::DELETE,
         &format!("/api/server/themes/{id}"),
-        "server.themes.delete",
+        "server.themes.update",
     )
     .await?;
     let res = state
@@ -12283,15 +16011,21 @@ async fn server_themes_clone(
         meta.as_deref(),
         &Method::POST,
         &format!("/api/server/themes/{id}/clone"),
-        "server.themes.clone",
+        "server.themes.update",
     )
     .await?;
+    if body.len() > 1024 {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "exactly id and name are required",
+        ));
+    }
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
             &caller,
             "server.themes.clone",
-            json!({ "id": id, "body": parsed }),
+            json!({ "id": id, "body": Value::Object(parsed) }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
@@ -12303,7 +16037,7 @@ async fn server_themes_package(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -12312,15 +16046,16 @@ async fn server_themes_package(
         "server.themes.read",
     )
     .await?;
-    state
-        .handle_hook_op(
-            "server-theme-package",
-            &headers,
-            "",
-            Bytes::new(),
-            Some(&id),
-        )
-        .await
+    let pkg = state
+        .store_read("server.themes.package", json!({ "id": id }))
+        .await?;
+    let mut res = json_response(pkg);
+    if let Ok(v) =
+        header::HeaderValue::from_str(&format!("attachment; filename=\"{id}.xpanel-theme.json\""))
+    {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(res)
 }
 
 async fn server_hooks_list(
@@ -12474,9 +16209,32 @@ async fn server_op_put_resolvers(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let mut res = state
         .store_mutate(&caller, "server.ops.resolvers.put", Value::Object(parsed))
         .await?;
+    // Saved first; the agent then renders /etc/resolv.conf and reads it back.
+    let (applied, refused) = match state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/server/resolvers/apply",
+            Some(json!({})),
+        )
+        .await
+    {
+        Ok(out) => (json!(out["applied"] == json!(true)), Value::Null),
+        Err(e) => (
+            json!(false),
+            json!(
+                e.detail
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&e.code)
+            ),
+        ),
+    };
+    res["applied"] = applied;
+    res["refused"] = refused;
     Ok(json_response(res))
 }
 
@@ -12516,14 +16274,8 @@ async fn server_domain_forwards_create(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.ops.domain_forwards.create",
-            Value::Object(parsed),
-        )
-        .await?;
-    Ok(json_status(res, StatusCode::CREATED))
+    let res = crate::domain_forwards::create(&state, &caller, Value::Object(parsed)).await?;
+    Ok(json_response(res))
 }
 
 async fn server_domain_forwards_delete(
@@ -12531,6 +16283,7 @@ async fn server_domain_forwards_delete(
     Path(domain): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let dom = normalize_domain_name(&domain)?;
     let caller = require_root_admin(
@@ -12542,13 +16295,8 @@ async fn server_domain_forwards_delete(
         "server.operations.write",
     )
     .await?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.ops.domain_forwards.delete",
-            json!({ "domain": dom }),
-        )
-        .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = crate::domain_forwards::delete(&state, &caller, &dom, Value::Object(parsed)).await?;
     Ok(json_response(res))
 }
 
@@ -12568,13 +16316,7 @@ async fn server_domain_forwards_cert(
         "server.operations.write",
     )
     .await?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.ops.domain_forwards.certificate",
-            json!({ "domain": dom }),
-        )
-        .await?;
+    let res = crate::domain_forwards::certificate(&state, &caller, &dom).await?;
     Ok(json_response(res))
 }
 
@@ -12614,13 +16356,16 @@ async fn server_role_profile_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.ops.role_profile.put",
-            Value::Object(parsed),
-        )
-        .await?;
+    let client_ip =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    let res = crate::server_network::mutate(
+        &state,
+        &caller,
+        "server.ops.role_profile.put",
+        Value::Object(parsed),
+        client_ip.as_deref(),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -12630,7 +16375,7 @@ async fn server_role_profile_review(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -12640,12 +16385,7 @@ async fn server_role_profile_review(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_read(
-            "server.ops.role_profile.review",
-            json!({ "caller": caller, "body": parsed }),
-        )
-        .await?;
+    let res = crate::server_network::review(&state, Value::Object(parsed)).await?;
     Ok(json_response(res))
 }
 
@@ -12685,13 +16425,16 @@ async fn server_service_selection_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.ops.service_selection.put",
-            Value::Object(parsed),
-        )
-        .await?;
+    let client_ip =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    let res = crate::server_network::mutate(
+        &state,
+        &caller,
+        "server.ops.service_selection.put",
+        Value::Object(parsed),
+        client_ip.as_deref(),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -12773,9 +16516,16 @@ async fn server_panel_tls_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(&caller, "server.ops.panel_tls.put", Value::Object(parsed))
-        .await?;
+    let client_ip =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    let res = crate::server_network::mutate(
+        &state,
+        &caller,
+        "server.ops.panel_tls.put",
+        Value::Object(parsed),
+        client_ip.as_deref(),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -12815,13 +16565,16 @@ async fn server_maintenance_schedule_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.ops.maintenance_schedule.put",
-            Value::Object(parsed),
-        )
-        .await?;
+    let client_ip =
+        state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    let res = crate::server_network::mutate(
+        &state,
+        &caller,
+        "server.ops.maintenance_schedule.put",
+        Value::Object(parsed),
+        client_ip.as_deref(),
+    )
+    .await?;
     Ok(json_response(res))
 }
 

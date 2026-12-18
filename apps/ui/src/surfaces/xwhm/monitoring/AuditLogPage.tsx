@@ -14,7 +14,8 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useLiveEvents, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { AuditChainSummary, AuditEntry, WorkspacePageProps } from './types.ts'
 
@@ -42,7 +43,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
     target: '',
   })
 
-  const auditResource = useApiResource<AuditResponse>(
+  const auditResource = useLiveResource<AuditResponse>(
     async (signal) => {
       const params = new URLSearchParams({ limit: '100' })
       if (appliedFilters.outcome !== 'all') params.set('outcome', appliedFilters.outcome)
@@ -52,14 +53,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
       if (beforeCursor) params.set('before', beforeCursor)
       return apiGet<AuditResponse>(`/api/audit?${params.toString()}`, { signal })
     },
-    [appliedFilters, beforeCursor],
-  )
-
-  useLiveEvents(
-    (event) => event.type.startsWith('audit.'),
-    () => {
-      if (!beforeCursor) auditResource.reload()
-    },
+    { deps: [appliedFilters, beforeCursor], topics: ['state', 'job', 'audit.entry'] },
   )
 
   const chain = auditResource.data?.chain
@@ -378,10 +372,10 @@ export default function AuditLogPage(props: WorkspacePageProps) {
             </div>
 
             <div className="space-y-2">
-              <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+              <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                 {pick(locale, 'Structured payload & chain metadata', 'البيانات المهيكلة وبيانات السلسلة')}
               </h3>
-              <pre className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap break-all">
+              <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap break-all">
                 <Bdi>{JSON.stringify(selectedEntry.detail, null, 2)}</Bdi>
               </pre>
             </div>

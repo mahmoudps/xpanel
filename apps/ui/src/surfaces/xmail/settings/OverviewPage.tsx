@@ -1,5 +1,5 @@
 import { ArrowRight, FolderOpen, Mail, RefreshCw, ShieldCheck } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -7,6 +7,7 @@ import { PageHeader } from '../../../components/PageHeader.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -57,37 +58,25 @@ interface InboxListResponse {
 export function OverviewPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [context, setContext] = useState<WebmailContextPayload | null>(null)
-  const [recentMessages, setRecentMessages] = useState<readonly RecentMessage[] | null>(null)
-
-  const loadOverview = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const ctx = await apiGet<WebmailContextPayload>(`/api/webmail/context?lang=${locale}`)
-      setContext(ctx)
+  const { data, loading, error, reload: loadOverview } = useLiveResource(
+    async (signal) => {
+      const ctx = await apiGet<WebmailContextPayload>(`/api/webmail/context?lang=${locale}`, { signal })
+      let recent: readonly RecentMessage[] | null = null
       if (!ctx.mailListFailed) {
         try {
-          const inbox = await apiGet<InboxListResponse>('/api/webmail/inbox?folder=INBOX&limit=5')
-          setRecentMessages(inbox.messages)
+          const inbox = await apiGet<InboxListResponse>('/api/webmail/inbox?folder=INBOX&limit=5', { signal })
+          recent = inbox.messages
         } catch {
-          setRecentMessages(null)
+          recent = null
         }
-      } else {
-        setRecentMessages(null)
       }
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadOverview()
-  }, [loadOverview])
+      return { context: ctx, recentMessages: recent }
+    },
+    { topics: ['state', 'job', 'mail.received', 'mail.flags', 'mail.changed'], deps: [locale] },
+  )
+  const context = data?.context ?? null
+  const recentMessages = data?.recentMessages ?? null
+  const loadError = error ? formatApiError(error, locale) : null
 
   const stats = useMemo<StatItem[]>(() => {
     if (!context) return []
@@ -243,7 +232,7 @@ export function OverviewPage(props: WorkspacePageProps) {
                       ))}
                     </div>
                   ) : (
-                    <p className="m-0 text-[13px] leading-[20px] text-muted">
+                    <p className="text-[13px] leading-[20px] text-muted">
                       {bi(locale, 'Folder counts are currently unavailable for this session.', 'عدادات المجلدات غير متاحة لهذه الجلسة حاليًا.')}
                     </p>
                   )}
@@ -253,15 +242,15 @@ export function OverviewPage(props: WorkspacePageProps) {
                       {bi(locale, 'Recent inbox messages', 'أحدث رسائل البريد الوارد')}
                     </div>
                     {recentMessages === null ? (
-                      <p className="m-0 text-[13px] leading-[20px] text-muted">
+                      <p className="text-[13px] leading-[20px] text-muted">
                         {bi(locale, 'Recent message list is unavailable in this session.', 'قائمة الرسائل الحديثة غير متاحة في هذه الجلسة.')}
                       </p>
                     ) : recentMessages.length === 0 ? (
-                      <p className="m-0 text-[13px] leading-[20px] text-muted">
+                      <p className="text-[13px] leading-[20px] text-muted">
                         {bi(locale, 'No messages in Inbox.', 'لا توجد رسائل في البريد الوارد.')}
                       </p>
                     ) : (
-                      <ul className="m-0 p-0 list-none divide-y divide-line">
+                      <ul className="p-0 list-none divide-y divide-line">
                         {recentMessages.map(msg => (
                           <li key={msg.uid} className="py-2 flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">

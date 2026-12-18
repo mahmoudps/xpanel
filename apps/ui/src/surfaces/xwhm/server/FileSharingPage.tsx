@@ -1,5 +1,5 @@
 import { Copy, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -23,6 +23,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -81,11 +82,19 @@ export default function FileSharingPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [linksData, setLinksData] = useState<ShareLinksResponse | null>(null)
-  const [nfsData, setNfsData] = useState<NfsWorkspaceResponse | null>(null)
-  const [nfsError, setNfsError] = useState<string | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const links = await apiGet<ShareLinksResponse>('/api/server/file-sharing/links', { signal })
+    try {
+      const nfs = await apiGet<NfsWorkspaceResponse>('/api/server/file-sharing', { signal })
+      return { links, nfs, nfsError: null }
+    } catch (err) {
+      return { links, nfs: null, nfsError: err }
+    }
+  })
+  const linksData = data?.links ?? null
+  const nfsData = data?.nfs ?? null
+  const nfsError = data?.nfsError ? extractErrorInfo(data.nfsError, locale).message : null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
   const [createOpen, setCreateOpen] = useState(false)
   const [filePath, setFilePath] = useState('')
@@ -98,31 +107,6 @@ export default function FileSharingPage(props: WorkspacePageProps) {
   const [nfsHost, setNfsHost] = useState('10.0.0.0/24')
   const [nfsPermission, setNfsPermission] = useState<'ro' | 'rw'>('ro')
   const [submitting, setSubmitting] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const links = await apiGet<ShareLinksResponse>('/api/server/file-sharing/links')
-      setLinksData(links)
-      try {
-        const nfs = await apiGet<NfsWorkspaceResponse>('/api/server/file-sharing')
-        setNfsData(nfs)
-        setNfsError(null)
-      } catch (err) {
-        setNfsData(null)
-        setNfsError(extractErrorInfo(err, locale).message)
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleCreateLink = async () => {
     if (!linksData) return

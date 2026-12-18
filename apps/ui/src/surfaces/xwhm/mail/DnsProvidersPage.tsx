@@ -1,5 +1,5 @@
 import { Cloud, Link2, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
@@ -9,6 +9,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -19,6 +20,7 @@ import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -94,21 +96,37 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
   )
 
   const [activeTab, setActiveTab] = useState('links')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<ProvidersResponse | null>(null)
+  const providers = useLiveResource((signal) =>
+    apiGet<ProvidersResponse>('/api/server/sec/dns-providers', { signal }),
+  )
+  const { data, loading, reload: loadProviders } = providers
+  const error = providers.error ? extractErrorMessage(providers.error, locale) : null
 
   // Connect provider dialog
-  const [connectOpen, setConnectOpen] = useState(false)
+  const [connectOpen, setConnectOpenState] = useState(false)
+  // Each dialog sends the providers revision it opened on: a concurrent change is refused, not overwritten.
+  const [connectRevision, setConnectRevision] = useState('')
+  const setConnectOpen = (open: boolean) => {
+    if (open) setConnectRevision(data?.revision ?? '')
+    setConnectOpenState(open)
+  }
   const [label, setLabel] = useState('')
   const [token, setToken] = useState('')
   const [connecting, setConnecting] = useState(false)
   const [connectError, setConnectError] = useState<string | null>(null)
 
   // Link domain dialog
-  const [linkOpen, setLinkOpen] = useState(false)
-  const [linkDomain, setLinkDomain] = useState('')
-  const [linkAccountId, setLinkAccountId] = useState('')
+  const [linkOpen, setLinkOpenState] = useState(false)
+  const [linkRevision, setLinkRevision] = useState('')
+  const setLinkOpen = (open: boolean) => {
+    if (open) setLinkRevision(data?.revision ?? '')
+    setLinkOpenState(open)
+  }
+  const [linkDomainChoice, setLinkDomain] = useState('')
+  const [linkAccountChoice, setLinkAccountId] = useState('')
+  const linkAccountId = linkAccountChoice || data?.accounts[0]?.id || ''
+  const linkDomain =
+    linkDomainChoice || data?.domains.find(d => !data.links.some(l => l.domain === d)) || ''
   const [linking, setLinking] = useState(false)
 
   // Remove confirm dialogs
@@ -116,15 +134,50 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
   const [unlinkDomain, setUnlinkDomain] = useState<ProviderLink | null>(null)
 
   // Zone inspect
-  const [inspectDomain, setInspectDomain] = useState('')
+  const [inspectDomainChoice, setInspectDomain] = useState('')
+  const inspectDomain = inspectDomainChoice || data?.links[0]?.domain || ''
   const [zoneDetail, setZoneDetail] = useState<ZoneDetailResponse | null>(null)
   const [zoneLoading, setZoneLoading] = useState(false)
 
   // Auto-DNS settings
-  const [autoDns, setAutoDns] = useState<AutoDnsResponse | null>(null)
-  const [autoEnabled, setAutoEnabled] = useState(false)
-  const [autoTtl, setAutoTtl] = useState('3600')
-  const [autoProxied, setAutoProxied] = useState(false)
+  // Loaded on first visit to the Auto-DNS tab, then kept live.
+  const [autoDnsRequested, setAutoDnsRequested] = useState(false)
+  const autoDnsResource = useLiveResource(
+    async (signal) => {
+      if (!autoDnsRequested) return null
+      try {
+        return await apiGet<AutoDnsResponse>('/api/server/sec/auto-dns', { signal })
+      } catch (err) {
+        if (!signal.aborted) {
+          pushToast({ title: bi(locale, 'Auto-DNS unavailable', 'تعذر تحميل Auto-DNS'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
+        }
+        throw err
+      }
+    },
+    { deps: [autoDnsRequested] },
+  )
+  const autoDns = autoDnsResource.data ?? null
+  const loadAutoDns = () => {
+    if (autoDnsRequested) void autoDnsResource.reload()
+    else setAutoDnsRequested(true)
+  }
+  const savedAutoDns = useMemo(
+    () =>
+      autoDns
+        ? {
+            enabled: autoDns.policy.enabled,
+            ttl: String(autoDns.policy.ttl),
+            proxied: autoDns.policy.proxied,
+            revision: autoDns.revision,
+          }
+        : null,
+    [autoDns],
+  )
+  const autoDnsForm = useLiveForm(savedAutoDns, { enabled: false, ttl: '3600', proxied: false, revision: '' })
+  const { enabled: autoEnabled, ttl: autoTtl, proxied: autoProxied } = autoDnsForm.values
+  const setAutoEnabled = (value: boolean) => autoDnsForm.set('enabled', value)
+  const setAutoTtl = (value: string) => autoDnsForm.set('ttl', value)
+  const setAutoProxied = (value: boolean) => autoDnsForm.set('proxied', value)
   const [savingAutoDns, setSavingAutoDns] = useState(false)
 
   const accountMap = useMemo(
@@ -132,57 +185,21 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     [data],
   )
 
-  const loadProviders = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<ProvidersResponse>('/api/server/sec/dns-providers', { signal })
-      setData(res)
-      setLinkAccountId(prev => prev || res.accounts[0]?.id || '')
-      const unlinked = res.domains.filter(d => !res.links.some(l => l.domain === d))
-      setLinkDomain(prev => prev || unlinked[0] || '')
-      setInspectDomain(prev => prev || res.links[0]?.domain || '')
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  const loadAutoDns = useCallback(async () => {
-    try {
-      const res = await apiGet<AutoDnsResponse>('/api/server/sec/auto-dns')
-      setAutoDns(res)
-      setAutoEnabled(res.policy.enabled)
-      setAutoTtl(String(res.policy.ttl))
-      setAutoProxied(res.policy.proxied)
-    } catch (err) {
-      pushToast({ title: bi(locale, 'Auto-DNS unavailable', 'تعذر تحميل Auto-DNS'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
-    }
-  }, [locale, pushToast])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadProviders(controller.signal)
-    return () => controller.abort()
-  }, [loadProviders])
-
   const handleConnectProvider = async () => {
     if (!data || connecting) return
     setConnecting(true)
     setConnectError(null)
     try {
-      const next = await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/accounts', {
+      await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/accounts', {
         label: label.trim(),
         token: token.trim(),
-        expectedRevision: data.revision,
+        expectedRevision: connectRevision,
       })
-      setData(next)
       setConnectOpen(false)
       setLabel('')
       setToken('')
       pushToast({ title: bi(locale, 'Cloudflare account connected', 'تم ربط حساب Cloudflare'), tone: 'ok' })
+      await loadProviders()
     } catch (err) {
       setConnectError(extractErrorMessage(err, locale).message)
     } finally {
@@ -194,14 +211,14 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     if (!data || linking || !linkDomain || !linkAccountId) return
     setLinking(true)
     try {
-      const next = await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/links', {
+      await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/links', {
         domain: linkDomain,
         accountId: linkAccountId,
-        expectedRevision: data.revision,
+        expectedRevision: linkRevision,
       })
-      setData(next)
       setLinkOpen(false)
       pushToast({ title: bi(locale, 'Domain linked to Cloudflare', 'تم ربط النطاق بـ Cloudflare'), description: linkDomain, tone: 'ok' })
+      await loadProviders()
     } catch (err) {
       pushToast({ title: bi(locale, 'Link failed', 'فشل الربط'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -239,16 +256,17 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     if (!autoDns || savingAutoDns) return
     setSavingAutoDns(true)
     try {
-      const res = await apiPut<AutoDnsResponse>('/api/server/sec/auto-dns', {
-        expectedRevision: autoDns.revision,
+      await apiPut<AutoDnsResponse>('/api/server/sec/auto-dns', {
+        expectedRevision: autoDnsForm.values.revision,
         policy: {
           enabled: autoEnabled,
           ttl: Number.parseInt(autoTtl, 10) || 3600,
           proxied: autoProxied,
         },
       })
-      setAutoDns(res)
+      autoDnsForm.markSaved()
       pushToast({ title: bi(locale, 'Auto-DNS policy saved', 'تم حفظ سياسة Auto-DNS'), tone: 'ok' })
+      await autoDnsResource.reload()
     } catch (err) {
       pushToast({ title: bi(locale, 'Failed to save Auto-DNS', 'فشل حفظ سياسة Auto-DNS'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -452,7 +470,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
               />
             </div>
           ) : (
-            <p className="m-0 text-[13px] text-muted">
+            <p className="text-[13px] text-muted">
               {bi(locale, 'Select a linked domain to inspect its Cloudflare zone and DNS records.', 'اختر نطاقاً مرتبطاً لفحص منطقة Cloudflare وسجلاتها.')}
             </p>
           )}
@@ -474,6 +492,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
           </Button>
         ) : (
           <div className="ds-form">
+            <LiveFormNotice form={autoDnsForm} />
             <Switch
               checked={autoEnabled}
               onCheckedChange={setAutoEnabled}
@@ -619,12 +638,12 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!removeAccount || !data) return
-          const next = await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/accounts/remove', {
+          await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/accounts/remove', {
             accountId: removeAccount.id,
             expectedRevision: data.revision,
           })
-          setData(next)
           pushToast({ title: bi(locale, 'Provider account removed', 'تمت إزالة حساب المزود'), tone: 'ok' })
+          await loadProviders()
         }}
       />
 
@@ -640,12 +659,12 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!unlinkDomain || !data) return
-          const next = await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/links/remove', {
+          await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/links/remove', {
             domain: unlinkDomain.domain,
             expectedRevision: data.revision,
           })
-          setData(next)
           pushToast({ title: bi(locale, 'Domain unlinked', 'تم فك ربط النطاق'), tone: 'ok' })
+          await loadProviders()
         }}
       />
     </div>

@@ -61,6 +61,8 @@ use crate::session::{
     seal_secret_blob, session_token_hash, sha256_hex, unseal_secret_blob,
 };
 use crate::{AppState, AuthContextResponse};
+use xpanel_state::StateStore;
+use xpanel_state::paths::{self, Preference, Scope};
 
 pub const MAX_PASSWORD_DERIVATIONS: usize = 1;
 pub const MAX_PENDING_PASSWORD_DERIVATIONS: usize = 16;
@@ -463,6 +465,24 @@ pub fn sha512_crypt(password: &str, salt: &str, rounds: usize) -> String {
     out
 }
 
+/// Directory Privacy and phpMyAdmin access passwords are stored as SHA-512-crypt, which Apache
+/// and nginx check through crypt(3).
+pub fn sha512_crypt_hash(password: &str) -> String {
+    let mut raw = [0u8; 16];
+    rand::RngExt::fill(&mut rand::rng(), &mut raw);
+    let salt: String = raw
+        .iter()
+        .map(|b| CRYPT_B64[(b & 63) as usize] as char)
+        .collect();
+    sha512_crypt(password, &salt, 5000)
+}
+
+/// The hash of a mail, FTP or Web Disk password. SHA-512-crypt is the one scheme every supported
+/// Dovecot and Pure-FTPd reads: EL 9's Dovecot is built without libsodium, so not ARGON2ID.
+pub fn hash_service_password(password: &str) -> String {
+    format!("{{SHA512-CRYPT}}{}", sha512_crypt_hash(password))
+}
+
 pub async fn verify_service_password(password: &str, stored_hash: &str) -> Result<bool, ApiError> {
     if !valid_password(password) {
         return Ok(false);
@@ -587,6 +607,20 @@ pub fn verify_totp_step(secret_base32: &str, code: &str, timestamp_sec: u64) -> 
     }
     let totp = build_totp(secret_base32, "user", "xPanel").ok()?;
     totp.check(clean, timestamp_sec)
+}
+
+/// Eight one-time recovery codes and the SHA-256 hashes that are stored in their place.
+pub(crate) fn new_recovery_codes() -> (Vec<String>, Vec<String>) {
+    (0..8)
+        .map(|_| {
+            let mut raw = [0u8; 5];
+            rand::rng().fill(&mut raw);
+            let code = format!("{}-{}", hex::encode(&raw[..3]), hex::encode(&raw[3..]))
+                .to_ascii_uppercase();
+            let hash = sha256_hex(&code);
+            (code, hash)
+        })
+        .unzip()
 }
 
 pub fn seal_totp_secret(secret_base32: &str, server_secret: &str) -> Result<Vec<u8>, ApiError> {
@@ -916,7 +950,7 @@ fn req_str<'a>(obj: &'a Map<String, Value>, field: &str) -> Result<&'a str, ApiE
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, format!("{field} is required")))
 }
 
-fn client_ip_or_loopback(state: &AppState, headers: &HeaderMap) -> String {
+pub(crate) fn client_ip_or_loopback(state: &AppState, headers: &HeaderMap) -> String {
     state
         .extract_client_ip(headers)
         .unwrap_or_else(|| "127.0.0.1".to_owned())
@@ -942,7 +976,7 @@ fn compute_session_expiry_iso(state: &AppState) -> (String, u64) {
     (format_ms_iso(now_ms() + abs_ms), max_age_sec)
 }
 
-fn is_password_allowed(password: &str) -> Result<(), ApiError> {
+pub(crate) fn is_password_allowed(password: &str) -> Result<(), ApiError> {
     if password.len() < 8
         || password.len() > MAX_PASSWORD_BYTES
         || password.contains('\0')
@@ -978,7 +1012,9 @@ async fn load_caller_personal_preferences(
     {
         return None;
     }
-    let key = preference_state_path(caller, "personal");
+    let key = caller_preference_path(state, caller, Preference::Personal)
+        .await
+        .ok()?;
     let val = state.read_state_json(&key).await.ok().flatten();
     Some(val.unwrap_or_else(|| {
         json!({
@@ -999,28 +1035,83 @@ async fn load_caller_admin_preferences(state: &AppState, caller: &CallerContext)
     if !caller.is_root() && !caller.is_reseller() {
         return None;
     }
-    let key = format!(
-        "extended/preferences/{}.json",
-        caller.principal_id().to_ascii_lowercase()
-    );
+    let key = caller_preference_path(state, caller, Preference::Admin)
+        .await
+        .ok()?;
     state.read_state_json(&key).await.ok().flatten()
 }
 
-pub fn preference_state_path(caller: &CallerContext, kind: &str) -> String {
+/// The file of the caller's `preference`, in the scope of the sign-in's owner: the account for
+/// an account, team member or mailbox sign-in (a mailbox in its own folder), the reseller's
+/// folder, or the server scope for root.
+pub fn preference_state_path(
+    store: &StateStore,
+    caller: &CallerContext,
+    preference: Preference,
+) -> xpanel_core::Result<String> {
+    let account = |id: &str| {
+        store.get_account_by_id(id)?.ok_or_else(|| {
+            xpanel_core::XpanelError::new(ErrorCode::NotFound, "the sign-in's account is gone")
+        })
+    };
     if let Some(ref team) = caller.team {
-        format!("extended/panel/preferences/{kind}/team-{}.json", team.id)
-    } else if let Some(ref mbx) = caller.mailbox {
-        format!(
-            "extended/panel/preferences/{kind}/mailbox-{}.json",
-            sha256_hex(&mbx.to_ascii_lowercase())
-        )
-    } else {
-        format!(
-            "extended/panel/preferences/{kind}/{}-{}.json",
-            caller.kind_str(),
-            caller.principal_id()
-        )
+        let acc = account(&team.account_id)?;
+        return Ok(paths::preference(
+            Scope::Account(&acc.username),
+            preference,
+            &team.id,
+        ));
     }
+    if let (Some(mbx), Some(aid)) = (caller.mailbox.as_deref(), caller.account_id()) {
+        let address = mbx.to_ascii_lowercase();
+        let domain = address.rsplit_once('@').map(|(_, d)| d).ok_or_else(|| {
+            xpanel_core::XpanelError::new(ErrorCode::Validation, "mailbox address has no domain")
+        })?;
+        let acc = account(aid)?;
+        return Ok(paths::mailbox_preference(
+            &acc.username,
+            domain,
+            &address,
+            preference,
+        ));
+    }
+    let pid = caller.principal_id().to_ascii_lowercase();
+    match &caller.principal {
+        xpanel_core::Principal::Root { .. } => {
+            Ok(paths::preference(Scope::Server, preference, &pid))
+        }
+        xpanel_core::Principal::Reseller { id, .. } => {
+            let reseller = store.get_reseller(id)?.ok_or_else(|| {
+                xpanel_core::XpanelError::new(ErrorCode::NotFound, "the sign-in's reseller is gone")
+            })?;
+            Ok(paths::preference(
+                Scope::Reseller(&reseller.username),
+                preference,
+                &pid,
+            ))
+        }
+        xpanel_core::Principal::User { account_id, .. } => {
+            let acc = account(account_id)?;
+            Ok(paths::preference(
+                Scope::Account(&acc.username),
+                preference,
+                &pid,
+            ))
+        }
+    }
+}
+
+async fn caller_preference_path(
+    state: &AppState,
+    caller: &CallerContext,
+    preference: Preference,
+) -> Result<String, ApiError> {
+    let store = state.store.clone();
+    let caller = caller.clone();
+    tokio::task::spawn_blocking(move || preference_state_path(&store, &caller, preference))
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "state read failed"))?
+        .map_err(ApiError::from_xpanel)
 }
 
 async fn caller_to_me_json(
@@ -1127,7 +1218,11 @@ async fn caller_to_me_json(
     Ok(out)
 }
 
-async fn check_login_lockout(state: &AppState, username: &str, ip: &str) -> Result<(), ApiError> {
+pub(crate) async fn check_login_lockout(
+    state: &AppState,
+    username: &str,
+    ip: &str,
+) -> Result<(), ApiError> {
     let Some(db) = state.db.as_ref() else {
         return Ok(());
     };
@@ -1154,7 +1249,7 @@ async fn check_login_lockout(state: &AppState, username: &str, ip: &str) -> Resu
     Ok(())
 }
 
-async fn record_failed_login(
+pub(crate) async fn record_failed_login(
     state: &AppState,
     surface: LoginSurface,
     username: &str,
@@ -1205,7 +1300,7 @@ async fn record_successful_login_attempt(
 }
 
 async fn load_public_branding(state: &AppState) -> Value {
-    let Ok(Some(raw)) = state.read_state_json("extended/panel/branding.json").await else {
+    let Ok(Some(raw)) = state.read_state_json("server/panel/branding.json").await else {
         return json!({
             "companyName": "",
             "productName": "",
@@ -1248,7 +1343,7 @@ async fn load_public_branding(state: &AppState) -> Value {
 
 async fn load_external_providers(state: &AppState) -> Vec<Value> {
     let Ok(Some(val)) = state
-        .read_state_json("extended/panel/external-auth.json")
+        .read_state_json("server/panel/external-auth.json")
         .await
     else {
         return Vec::new();
@@ -1308,11 +1403,11 @@ pub async fn handle_auth_op(
         "api-tokens-list" => handle_api_tokens_list(state, headers).await,
         "api-tokens-create" => handle_api_tokens_create(state, headers, &body).await,
         "api-tokens-revoke" => handle_api_tokens_revoke(state, headers, query, &body).await,
-        "ui-preferences-get" => handle_preferences_get(state, headers, "ui").await,
-        "ui-preferences-put" => handle_preferences_put(state, headers, "ui", &body).await,
-        "personal-preferences-get" => handle_preferences_get(state, headers, "personal").await,
+        "personal-preferences-get" => {
+            handle_preferences_get(state, headers, Preference::Personal).await
+        }
         "personal-preferences-put" => {
-            handle_preferences_put(state, headers, "personal", &body).await
+            handle_preferences_put(state, headers, Preference::Personal, &body).await
         }
         other => Err(ApiError::unchanged(
             ErrorCode::NotFound,
@@ -1350,16 +1445,10 @@ async fn handle_auth_context(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let panel_settings = state
-        .read_state_json("extended/panel/settings.json")
+        .read_state_json("server/panel/settings.json")
         .await
         .ok()
         .flatten();
-    let default_locale = panel_settings
-        .as_ref()
-        .and_then(|v| v.get("defaultLocale"))
-        .and_then(Value::as_str)
-        .unwrap_or("en")
-        .to_owned();
     let offline_mode = panel_settings
         .as_ref()
         .and_then(|v| v.get("offlineMode"))
@@ -1371,10 +1460,13 @@ async fn handle_auth_context(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let offered_locales = json!([
-        { "tag": "en", "name": "English", "nativeName": "English", "dir": "ltr", "script": "Latn" },
-        { "tag": "ar", "name": "Arabic", "nativeName": "العربية", "dir": "rtl", "script": "Arab" }
-    ]);
+    // The languages policy (Server > Languages) decides what the panels offer and their default.
+    let store = state.store.clone();
+    let (offered_locales, default_locale) =
+        tokio::task::spawn_blocking(move || crate::panel_languages::offered(&store))
+            .await
+            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "state read failed"))?
+            .map_err(ApiError::from_xpanel)?;
     let _core_shape = AuthContextResponse {
         surface,
         entry_point: surface,
@@ -1510,6 +1602,16 @@ async fn handle_auth_login(
         let mailbox_username = format!("mbx{}", &su_login_hash[..28]);
         let principal =
             find_or_provision_mailbox_principal(&db, &mailbox_username, &acct.id).await?;
+        let mfa_verified = verify_mailbox_second_factor(
+            state,
+            &db,
+            &principal,
+            &mailbox,
+            &ip,
+            totp_code,
+            recovery_code,
+        )
+        .await?;
 
         let raw_token = random_token_b64url(32);
         let token_hash = session_token_hash(&raw_token, ep);
@@ -1529,7 +1631,7 @@ async fn handle_auth_login(
                             expires_at,
                             ip: Some(ip_c),
                             user_agent: Some(ua_c),
-                            mfa_verified: true,
+                            mfa_verified,
                             impersonator: None,
                         },
                         expected_password_hash: p.password_hash,
@@ -1599,10 +1701,10 @@ async fn handle_auth_login(
             "session": {
                 "id": sess.id,
                 "expiresAt": sess.expires_at,
-                "mfaVerified": true,
+                "mfaVerified": sess.mfa_verified,
             },
             "csrfToken": csrf_token,
-            "totpEnabled": false,
+            "totpEnabled": principal.totp_enabled,
             "mfaMode": state.mfa_mode(),
             "passwordChangeRequired": false,
             "mfaEnrollmentRequired": false,
@@ -1885,6 +1987,62 @@ async fn handle_auth_login(
         StatusCode::OK,
         payload,
         cookie,
+    ))
+}
+
+/// The mailbox's TOTP or one recovery code, checked after its password was accepted. Owner
+/// decision D5: the second factor guards xMail sign-in only, so IMAP, POP3 and SMTP keep the
+/// password. An enrolled mailbox signs in only with a fresh factor; development mode turns
+/// enforcement off exactly as it does for panel principals.
+async fn verify_mailbox_second_factor(
+    state: &AppState,
+    db: &std::sync::Arc<xpanel_db::client::Db>,
+    principal: &PrincipalRecord,
+    mailbox: &str,
+    ip: &str,
+    totp_code: Option<&str>,
+    recovery_code: Option<&str>,
+) -> Result<bool, ApiError> {
+    if state.mfa_mode() == "disabled" || !principal.totp_enabled {
+        return Ok(true);
+    }
+    let sealed = principal.totp_secret_enc.as_deref().ok_or_else(|| {
+        ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "two-factor key recovery is required",
+        )
+    })?;
+    let code = totp_code.filter(|c| !c.is_empty());
+    let recovery = recovery_code.filter(|c| !c.is_empty());
+    let reason = match (code, recovery) {
+        (None, None) => {
+            let mut detail = BTreeMap::new();
+            detail.insert("mfaRequired".to_owned(), Value::Bool(true));
+            detail.insert("stateChanged".to_owned(), Value::Bool(false));
+            return Err(ApiError::with_detail(
+                ErrorCode::Unauthenticated,
+                "two-factor authentication code required",
+                detail,
+            ));
+        }
+        (Some(_), _) => "invalid_totp",
+        (None, Some(_)) => "invalid_recovery_code",
+    };
+    if consume_second_factor(state, db, &principal.id, sealed, code, recovery).await? {
+        return Ok(true);
+    }
+    record_failed_login(state, LoginSurface::Webmail, mailbox, ip, reason).await;
+    let mut detail = BTreeMap::new();
+    detail.insert("reason".to_owned(), Value::String(reason.to_owned()));
+    detail.insert("stateChanged".to_owned(), Value::Bool(false));
+    Err(ApiError::with_detail(
+        ErrorCode::Unauthenticated,
+        if code.is_some() {
+            "invalid two-factor authentication code"
+        } else {
+            "invalid recovery code"
+        },
+        detail,
     ))
 }
 
@@ -2446,7 +2604,7 @@ async fn handle_change_password(
 async fn handle_2fa_setup(
     state: &AppState,
     headers: &HeaderMap,
-    _body: &Option<Value>,
+    body: &Option<Value>,
 ) -> Result<Response, ApiError> {
     if state.mfa_mode() == "disabled" {
         return Err(ApiError::unchanged(
@@ -2484,19 +2642,17 @@ async fn handle_2fa_setup(
             "two-factor authentication is already enabled",
         ));
     }
+    let password = req_str(require_obj(body)?, "password")?;
+    if !verify_password_argon2id(password, &rec.password_hash).await? {
+        return Err(ApiError::unchanged(
+            ErrorCode::Unauthenticated,
+            "current password is required for two-factor enrollment",
+        ));
+    }
 
     let secret = generate_totp_secret();
     let sealed = seal_totp_secret(&secret, state.server_secret())?;
-    let mut recovery_codes = Vec::with_capacity(8);
-    let mut recovery_hashes = Vec::with_capacity(8);
-    for _ in 0..8 {
-        let mut raw = [0u8; 5];
-        rand::rng().fill(&mut raw);
-        let code =
-            format!("{}-{}", hex::encode(&raw[..3]), hex::encode(&raw[3..])).to_ascii_uppercase();
-        recovery_hashes.push(sha256_hex(&code));
-        recovery_codes.push(code);
-    }
+    let (recovery_codes, recovery_hashes) = new_recovery_codes();
 
     let enrollment = tokio::task::spawn_blocking({
         let db = db.clone();
@@ -2522,7 +2678,7 @@ async fn handle_2fa_setup(
         "enrollmentId": enrollment.enrollment_id,
         "secret": secret,
         "otpauthUrl": otpauth_url,
-        "qrSvg": qr_svg,
+        "qrCodeSvg": qr_svg,
         "recoveryCodes": recovery_codes,
         "expiresAt": enrollment.expires_at,
     })))
@@ -2647,37 +2803,12 @@ async fn handle_2fa_verify(
         ApiError::unchanged(ErrorCode::PreconditionFailed, "TOTP is not configured")
     })?;
 
-    let ok = if recovery_mode {
-        let rec_hash = sha256_hex(&code.trim().to_ascii_uppercase());
-        tokio::task::spawn_blocking({
-            let db = db.clone();
-            let pid_c = pid.clone();
-            let sec = sealed.clone();
-            move || consume_recovery_hash(&db, &pid_c, &rec_hash, Some(&sec))
-        })
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "recovery check failed"))?
-        .map_err(ApiError::from_xpanel)?
+    let (totp, recovery) = if recovery_mode {
+        (None, Some(code))
     } else {
-        let secret = unseal_totp_secret(sealed, state.server_secret())?;
-        let now_sec = (now_ms() / 1000).max(0) as u64;
-        let Some(step) = verify_totp_step(&secret, code, now_sec) else {
-            return Err(ApiError::unchanged(
-                ErrorCode::Unauthenticated,
-                "invalid two-factor verification code",
-            ));
-        };
-        tokio::task::spawn_blocking({
-            let db = db.clone();
-            let pid_c = pid.clone();
-            let sec = sealed.clone();
-            move || consume_totp_step(&db, &pid_c, step, &sec)
-        })
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "TOTP verify failed"))?
-        .map_err(ApiError::from_xpanel)?
+        (Some(code), None)
     };
-    if !ok {
+    if !consume_second_factor(state, &db, &pid, sealed, totp, recovery).await? {
         return Err(ApiError::unchanged(
             ErrorCode::Unauthenticated,
             "two-factor verification failed",
@@ -2692,6 +2823,38 @@ async fn handle_2fa_verify(
     .map_err(ApiError::from_xpanel)?;
 
     Ok(json_response(json!({ "ok": true, "mfaVerified": true })))
+}
+
+/// Spends one fresh TOTP step or one recovery code of the principal; false when neither proves
+/// the enrolled factor.
+pub(crate) async fn consume_second_factor(
+    state: &AppState,
+    db: &std::sync::Arc<xpanel_db::client::Db>,
+    pid: &str,
+    sealed: &[u8],
+    code: Option<&str>,
+    recovery_code: Option<&str>,
+) -> Result<bool, ApiError> {
+    let (db, pid, sealed) = (db.clone(), pid.to_owned(), sealed.to_vec());
+    let outcome = if let Some(code) = code.map(str::trim).filter(|c| !c.is_empty()) {
+        let secret = unseal_totp_secret(&sealed, state.server_secret())?;
+        let now_sec = (now_ms() / 1000).max(0) as u64;
+        let Some(step) = verify_totp_step(&secret, code, now_sec) else {
+            return Ok(false);
+        };
+        tokio::task::spawn_blocking(move || consume_totp_step(&db, &pid, step, &sealed)).await
+    } else if let Some(rec) = recovery_code.map(str::trim).filter(|c| !c.is_empty()) {
+        let rec_hash = sha256_hex(&rec.to_ascii_uppercase());
+        tokio::task::spawn_blocking(move || {
+            consume_recovery_hash(&db, &pid, &rec_hash, Some(&sealed))
+        })
+        .await
+    } else {
+        return Ok(false);
+    };
+    outcome
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "two-factor check failed"))?
+        .map_err(ApiError::from_xpanel)
 }
 
 async fn handle_2fa_disable(
@@ -2743,6 +2906,14 @@ async fn handle_2fa_disable(
             "two-factor authentication is not enabled",
         )
     })?;
+    let code = obj.get("code").and_then(Value::as_str);
+    let recovery = obj.get("recoveryCode").and_then(Value::as_str);
+    if !consume_second_factor(state, &db, &pid, &sealed, code, recovery).await? {
+        return Err(ApiError::unchanged(
+            ErrorCode::Unauthenticated,
+            "a fresh two-factor code is required",
+        ));
+    }
     let ok = tokio::task::spawn_blocking({
         let db = db.clone();
         move || disable_totp_for_session(&db, &pid, &sid, &sealed, &rec.password_hash)
@@ -2941,7 +3112,7 @@ async fn handle_oidc_start(
         .or_else(|| q.get("provider").map(String::as_str))
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "provider is required"))?;
     let providers_val = state
-        .read_state_json("extended/panel/external-auth.json")
+        .read_state_json("server/panel/external-auth.json")
         .await?
         .unwrap_or(Value::Null);
     let provider = providers_val
@@ -3722,7 +3893,7 @@ async fn handle_api_tokens_revoke(
 async fn handle_preferences_get(
     state: &AppState,
     headers: &HeaderMap,
-    kind: &str,
+    preference: Preference,
 ) -> Result<Response, ApiError> {
     let caller = state
         .authenticate(
@@ -3731,7 +3902,7 @@ async fn handle_preferences_get(
             "/api/auth/ui-preferences",
         )
         .await?;
-    let key = preference_state_path(&caller, kind);
+    let key = caller_preference_path(state, &caller, preference).await?;
     let val = state
         .read_state_json(&key)
         .await?
@@ -3742,7 +3913,7 @@ async fn handle_preferences_get(
 async fn handle_preferences_put(
     state: &AppState,
     headers: &HeaderMap,
-    kind: &str,
+    preference: Preference,
     body: &Option<Value>,
 ) -> Result<Response, ApiError> {
     let caller = state
@@ -3753,7 +3924,7 @@ async fn handle_preferences_put(
         )
         .await?;
     let obj = require_obj(body)?;
-    let key = preference_state_path(&caller, kind);
+    let key = caller_preference_path(state, &caller, preference).await?;
     let val = Value::Object(obj.clone());
     state.write_state_json(&key, &val).await?;
     Ok(json_response(val))
@@ -3763,4 +3934,23 @@ async fn handle_preferences_put(
 #[allow(dead_code)]
 fn _keep_uuid_and_parse_iso(_u: Uuid, _s: &str) -> Option<i64> {
     parse_iso_ms(_s)
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn a_service_password_hash_is_sha512_crypt_and_verifies() {
+        let hash = super::hash_service_password("Mail-pass-1");
+        assert!(hash.starts_with("{SHA512-CRYPT}$6$"), "{hash}");
+        assert!(
+            super::verify_service_password("Mail-pass-1", &hash)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !super::verify_service_password("Mail-pass-2", &hash)
+                .await
+                .unwrap()
+        );
+    }
 }

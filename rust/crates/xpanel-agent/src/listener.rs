@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use hyper::Request;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
@@ -97,7 +99,16 @@ pub async fn serve_unix_listener(
                                     strip_forged_peer_headers(&mut parts.headers);
                                     parts.extensions.insert(peer);
                                     let axum_req = Request::from_parts(parts, Body::new(body));
-                                    let resp = app.oneshot(axum_req).await?;
+                                    // A caller that gives up closes the connection, which drops this
+                                    // future; the handler runs in its own task so a host change it
+                                    // started (a reconcile mid-activate) always runs to its end.
+                                    let resp = match tokio::spawn(app.oneshot(axum_req)).await {
+                                        Ok(resp) => resp?,
+                                        Err(err) => {
+                                            tracing::error!(error = %err, "agent request task failed");
+                                            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                                        }
+                                    };
                                     Ok::<_, Infallible>(resp)
                                 }
                             });
@@ -302,6 +313,52 @@ mod tests {
 
             apply_and_verify_socket_security(&sock_path, egid, euid, true).unwrap();
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_request_runs_to_its_end_when_the_caller_hangs_up() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::AsyncWriteExt;
+        // SAFETY: no other test in this crate reads or writes this variable concurrently.
+        unsafe { std::env::set_var("XPANEL_ALLOW_DEV_OS", "1") };
+        let dir = std::env::temp_dir().join(format!("xpanel-sock-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("agent.sock");
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let router = axum::Router::new().route(
+            "/slow",
+            axum::routing::post(move || async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                flag.store(true, Ordering::SeqCst);
+                "ok"
+            }),
+        );
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let (egid, euid) = unsafe { (libc::getegid(), libc::geteuid()) };
+        let path = sock.clone();
+        let server = tokio::spawn(async move {
+            super::serve_unix_listener(&path, egid, [euid].into(), router, rx).await
+        });
+        while !sock.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let mut client = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        client
+            .write_all(b"POST /slow HTTP/1.1\r\nHost: agent\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(client);
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(
+            done.load(Ordering::SeqCst),
+            "the handler was cut off with the connection"
+        );
+        tx.send(true).unwrap();
+        let _ = server.await;
         let _ = fs::remove_dir_all(&dir);
     }
 }

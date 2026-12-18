@@ -100,9 +100,9 @@ export function ToastProvider({ children }: { readonly children: ReactNode }) {
               )}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="m-0 text-[14px] leading-[22px] font-semibold text-text">{item.title}</p>
+              <p className="text-[14px] leading-[22px] font-semibold text-text">{item.title}</p>
               {item.description && (
-                <p className="mt-0.5 mb-0 text-[13px] leading-[20px] text-text-2">{item.description}</p>
+                <p className="mt-0.5 text-[13px] leading-[20px] text-text-2">{item.description}</p>
               )}
               {item.onUndo && (
                 <div className="mt-2">

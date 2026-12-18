@@ -8,7 +8,7 @@ Run commands from the repository root using the Rust toolchain in [rust-toolchai
 cargo test --workspace
 ```
 
-`cargo test --workspace` covers all 12 crates (`xpanel-core`, `xpanel-state`, `xpanel-db`, `xpanel-os`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-agent`, `xpanel-api`, `xpanel-host-programs`, `xpanel-cli`, `xpanel-lifecycle`), including domain validation, catalog manifest parity, `flock(2)` writer fencing, SQLite strict durability/migrations, loopback HTTP/WS/CLI-socket contracts, systemd unit rendering, release verification, and `0.1.82 -> 0.1.83+` cutover/rollback unit/temp-dir tests. Passing `cargo test --workspace` proves the asserted crate behavior in disposable directories; it does not prove real hosting services, live systemd isolation, or target-host capacity.
+`cargo test --workspace` covers all 12 crates (`xpanel-core`, `xpanel-state`, `xpanel-db`, `xpanel-os`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-agent`, `xpanel-api`, `xpanel-host-programs`, `xpanel-cli`, `xpanel-lifecycle`), including domain validation, catalog manifest parity, `flock(2)` writer fencing, SQLite strict durability/migrations, loopback HTTP/WS/CLI-socket contracts, systemd unit rendering, release verification, and upgrade/rollback unit/temp-dir tests. Passing `cargo test --workspace` proves the asserted crate behavior in disposable directories; it does not prove real hosting services, live systemd isolation, or target-host capacity.
 
 ## UI build, typecheck, unit tests, and bundle budget (`@xpanel/ui`)
 
@@ -60,7 +60,7 @@ node tests/ui/playwright-spa-smoke.mjs --rust
 
 ## Native Linux and disposable-VM verification
 
-Native host verification (`scripts/verify-isolation-linux.sh`, live `scripts/install.sh`, `xpanel-ctl doctor`, `xpanel-ctl cutover-from-0.1.82`) is privileged and destructive to host state. Run it **only** on a dedicated, disposable Linux VM with booted systemd, cgroup v2 (`cpu`, `memory`, `io`, `pids`), and supported quota filesystems—never on a workstation or production host.
+Native host verification (`scripts/verify-isolation-linux.sh`, live `scripts/install.sh`, `xpanel-ctl doctor`) is privileged and destructive to host state. Run it **only** on a dedicated, disposable Linux VM with booted systemd, cgroup v2 (`cpu`, `memory`, `io`, `pids`), and supported quota filesystems—never on a workstation or production host.
 
 ## Exit status and honest interpretation
 

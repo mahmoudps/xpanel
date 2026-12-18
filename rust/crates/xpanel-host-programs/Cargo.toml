@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Host-side compiled Rust programs for BoxTrapper, mailing list gate, and host tasks."
+description = "Host-side compiled Rust programs for BoxTrapper, mailing list gate, host tasks, and the TCP bind guard."
 
 [lib]
 path = "src/lib.rs"
@@ -21,6 +21,10 @@ path = "src/bin/xpanel_list_gate.rs"
 [[bin]]
 name = "xpanel-host-task"
 path = "src/bin/xpanel_host_task.rs"
+
+[[bin]]
+name = "xpanel-bind-guard"
+path = "src/bin/xpanel_bind_guard.rs"
 
 [dependencies]
 base64.workspace = true

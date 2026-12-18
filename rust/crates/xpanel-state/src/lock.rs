@@ -324,7 +324,7 @@ impl FlockGuard {
     }
 }
 
-/// Cross-process `flock`-backed writer lock for `/var/lib/xpanel/state/`.
+/// Cross-process `flock`-backed writer lock for the desired-state root.
 #[derive(Debug, Clone)]
 pub struct WriterLock {
     state_dir: PathBuf,
@@ -804,7 +804,7 @@ impl WriterLock {
 
     fn replay_intent_rollback(&self, intent: &WriteIntentRecord) -> Result<()> {
         for rel in &intent.created_rel_paths {
-            if rel.eq_ignore_ascii_case("uid-allocator.json") {
+            if rel.eq_ignore_ascii_case(crate::paths::UID_ALLOCATOR_FILE) {
                 continue;
             }
             let target = confined_state_path(&self.state_dir, rel)?;
@@ -1022,6 +1022,89 @@ impl FileWriterLease {
             self.assert_fencing_token(None).map(|_| ())
         })
     }
+}
+
+/// Writes a setting file (`rel` under the state root) under the writer lease: the pre-image is
+/// journalled, so a failed or interrupted write leaves the file as it was. A setting is outside
+/// generation snapshots, so the desired-state revision does not move.
+pub fn write_setting<T: Serialize + ?Sized>(
+    lock: &WriterLock,
+    rel: &str,
+    value: &T,
+    mode: u32,
+) -> Result<()> {
+    let mut lease = lock.acquire()?;
+    write_setting_under(&mut lease, rel, value, mode)?;
+    lease.release()
+}
+
+/// `write_setting` under a lease the caller already holds for a read-check-write of its own. It
+/// commits the lease, so it is the last write under it.
+pub fn write_setting_under<T: Serialize + ?Sized>(
+    lease: &mut FileWriterLease,
+    rel: &str,
+    value: &T,
+    mode: u32,
+) -> Result<()> {
+    let target = confined_state_path(lease.lock.state_dir(), rel)?;
+    if target.exists() {
+        lease.record_intent("write-setting", Vec::new(), &[rel])?;
+    } else {
+        lease.record_intent("write-setting", vec![rel.to_owned()], &[])?;
+    }
+    if let Err(err) = lease.write_state_json(&target, value, mode) {
+        let _ = lease.rollback_intent();
+        return Err(err);
+    }
+    lease.commit_authority(false, None, BTreeMap::new(), BTreeMap::new())?;
+    Ok(())
+}
+
+/// Removes a setting file or folder (`rel` under the state root) under the writer lease.
+pub fn remove_setting(lock: &WriterLock, rel: &str) -> Result<()> {
+    let target = confined_state_path(lock.state_dir(), rel)?;
+    if fs::symlink_metadata(&target).is_err() {
+        return Ok(());
+    }
+    let mut lease = lock.acquire()?;
+    let mut backups = Vec::new();
+    collect_files(lock.state_dir(), &target, &mut backups)?;
+    let refs: Vec<&str> = backups.iter().map(String::as_str).collect();
+    lease.record_intent("remove-setting", Vec::new(), &refs)?;
+    if let Err(err) = lease.remove_state_path(&target) {
+        let _ = lease.rollback_intent();
+        return Err(err);
+    }
+    lease.commit_authority(false, None, BTreeMap::new(), BTreeMap::new())?;
+    lease.release()
+}
+
+/// The files under `path` (or `path` itself), relative to `root`, for a journal pre-image.
+fn collect_files(root: &Path, path: &Path, out: &mut Vec<String>) -> Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed to inspect {}: {e}", path.display()),
+            ));
+        }
+    };
+    if meta.is_dir() {
+        let entries = fs::read_dir(path).map_err(|e| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("failed to list {}: {e}", path.display()),
+            )
+        })?;
+        for entry in entries.flatten() {
+            collect_files(root, &entry.path(), out)?;
+        }
+    } else if let Ok(rel) = path.strip_prefix(root) {
+        out.push(rel.to_string_lossy().into_owned());
+    }
+    Ok(())
 }
 
 fn atomic_remove_checked_with_lease<F>(target: &Path, check: F) -> Result<bool>

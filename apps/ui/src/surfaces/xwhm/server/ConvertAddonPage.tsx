@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -18,6 +18,7 @@ import {
   type WizardStep,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -64,35 +65,19 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<ConvertAddonReadResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource((signal) =>
+    apiGet<ConvertAddonReadResponse>('/api/transfers/convert-addon', { signal }),
+  )
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [domainId, setDomainId] = useState('')
+  const [domainChoice, setDomainId] = useState('')
   const [username, setUsername] = useState('')
-  const [planId, setPlanId] = useState('')
+  const [planChoice, setPlanId] = useState('')
+  const domainId = domainChoice || data?.candidates[0]?.domainId || ''
+  const planId = planChoice || data?.plans[0]?.id || ''
   const [confirmText, setConfirmText] = useState('')
   const [preview, setPreview] = useState<{ plan: ConvertAddonPlan; revision: string } | null>(null)
   const [submitting, setSubmitting] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<ConvertAddonReadResponse>('/api/transfers/convert-addon')
-      setData(res)
-      if (!domainId && res.candidates[0]) setDomainId(res.candidates[0].domainId)
-      if (!planId && res.plans[0]) setPlanId(res.plans[0].id)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, domainId, planId])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const selectedCandidate = useMemo(
     () => data?.candidates.find(c => c.domainId === domainId) ?? null,
@@ -190,7 +175,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
       title: bi(locale, 'Impact & conflict check', 'فحص الأثر والتعارضات'),
       content: !preview ? (
         <div className="space-y-3">
-          <p className="m-0 text-[14px] text-text-2">
+          <p className="text-[14px] text-text-2">
             {bi(locale, 'Run a dry-run preview to inspect domains, mailboxes, DNS zones, and conflicts.', 'قم بتشغيل معاينة جافة لفحص النطاقات وصناديق البريد ومناطق DNS والتعارضات.')}
           </p>
           <Button variant="secondary" onClick={() => void runPreflight()}>

@@ -58,6 +58,7 @@ pub const REQUIRED_RUST_BINARIES: &[&str] = &[
     "rust/bin/xpanel-boxtrapper",
     "rust/bin/xpanel-list-gate",
     "rust/bin/xpanel-host-task",
+    "rust/bin/xpanel-bind-guard",
 ];
 
 pub const OPTIONAL_RUST_BINARIES: &[&str] = &[
@@ -824,6 +825,14 @@ fn load_binary_bytes(
     Ok(Some(bytes))
 }
 
+/// The installer and every script it sources or runs; a release without one cannot install.
+pub const INSTALLER_SCRIPTS: [&str; 4] = [
+    "scripts/install.sh",
+    "scripts/install-kernel-quotas.sh",
+    "scripts/el-source-builds.sh",
+    "scripts/selinux-account-homes.sh",
+];
+
 pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt> {
     if !is_valid_semver_strict(&options.version) {
         return Err(LifecycleError::usage(
@@ -1020,7 +1029,7 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
     let control_db_schema_version = migrations.last().map(|m| m.version).unwrap_or(0);
 
     // 5. Optional clean installer shell scripts (never .mjs/.ts/.js).
-    for opt_script in ["scripts/install.sh", "scripts/install-kernel-quotas.sh"] {
+    for opt_script in INSTALLER_SCRIPTS {
         let p = source_root.join(opt_script);
         if p.is_file() {
             let raw =
@@ -2433,15 +2442,21 @@ pub fn observe_release_retention(host: &RetentionHost) -> Result<RetentionFacts>
                     "bad previousTarget",
                 )
             })?;
+        // Only the journal the upgrade writes (crate::transition::TransitionJournal) is read.
+        if val.get("schemaVersion").and_then(Value::as_u64) != Some(2) {
+            return Err(LifecycleError::attention(
+                "RELEASE_RETENTION_RECORD_UNVERIFIED",
+                format!("transition {name} is not a schema 2 journal"),
+            ));
+        }
         let target = val
-            .get("target")
-            .and_then(|t| t.get("releaseRoot"))
+            .get("targetRoot")
             .and_then(Value::as_str)
             .and_then(version_of_release_root)
             .ok_or_else(|| {
                 LifecycleError::attention(
                     "RELEASE_RETENTION_RECORD_UNVERIFIED",
-                    "bad target.releaseRoot",
+                    format!("transition {name} has a bad targetRoot"),
                 )
             })?;
         let phase = val
@@ -2914,19 +2929,29 @@ pub fn prune_releases_with_host(
         .mode(0o600)
         .open(&lock_path)
         .map_err(|e| LifecycleError::io("open retention lock", e))?;
-    let _flock = match Flock::lock(lock_file, FlockArg::LockExclusiveNonblock) {
-        Ok(l) => l,
-        Err((_, errno)) if errno == Errno::EWOULDBLOCK || errno == Errno::EAGAIN => {
-            return Err(LifecycleError::lock_busy(
-                "RELEASE_RETENTION_BUSY",
-                "lifecycle writer lock is held",
-            ));
-        }
-        Err((_, errno)) => {
-            return Err(LifecycleError::prerequisite(
-                "RELEASE_RETENTION_BUSY",
-                format!("flock error: {errno}"),
-            ));
+    // The API and agent hold the lock shared for each request: wait for them as other writers do.
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(crate::transition::WRITER_LOCK_WAIT_SECS);
+    let mut lock_file = lock_file;
+    let _flock = loop {
+        match Flock::lock(lock_file, FlockArg::LockExclusiveNonblock) {
+            Ok(l) => break l,
+            Err((returned, errno)) if errno == Errno::EWOULDBLOCK || errno == Errno::EAGAIN => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(LifecycleError::lock_busy(
+                        "RELEASE_RETENTION_BUSY",
+                        "lifecycle writer lock is held",
+                    ));
+                }
+                lock_file = returned;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err((_, errno)) => {
+                return Err(LifecycleError::prerequisite(
+                    "RELEASE_RETENTION_BUSY",
+                    format!("flock error: {errno}"),
+                ));
+            }
         }
     };
 

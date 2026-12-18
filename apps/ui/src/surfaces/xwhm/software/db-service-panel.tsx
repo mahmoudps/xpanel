@@ -1,5 +1,5 @@
 import { Play, RefreshCw, RotateCw, Square, Trash2, Upload } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -8,12 +8,14 @@ import { DataTable, type DataTableColumn } from '../../../components/DataTable.t
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { Skeleton } from '../../../components/Skeleton.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import {
@@ -54,6 +56,8 @@ interface RedisKeyRow {
 
 interface DbServicePayload {
   readonly installed?: boolean
+  /** What this server's agent can change: service control, the settings form, and every other file or data action. */
+  readonly actions?: { readonly control: boolean; readonly settings?: boolean; readonly manage: boolean }
   readonly version?: string | null
   readonly passwordConfigured?: boolean
   readonly admin?: string | null
@@ -135,6 +139,27 @@ function generateStrongSecret(): string {
   return Array.from(buf, v => chars[v % chars.length] ?? 'x').join('')
 }
 
+const defaultSettings = {
+  redisPort: '6379',
+  redisMaxMem: '256',
+  redisMaxClients: '10000',
+  redisPolicy: 'noeviction',
+  redisPersistence: 'rdb',
+  redisRemote: false,
+  mongoPort: '27017',
+  mongoBindIp: '127.0.0.1',
+  mysqlPort: '3306',
+  mysqlBind: '127.0.0.1',
+  mysqlSkipNet: false,
+  pgPort: '5432',
+  pgMaxConn: '100',
+  pgSharedBuffers: '128MB',
+  pgWorkMem: '4MB',
+  pgMaintWorkMem: '64MB',
+  pgEffCache: '512MB',
+  pgLogMinDuration: '-1',
+}
+
 export function DbServicePanel({
   engine,
   locale,
@@ -147,22 +172,13 @@ export function DbServicePanel({
   const { pushToast } = useToast()
   const base = `/api/server/databases/services/${engine}`
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [data, setData] = useState<DbServicePayload | null>(null)
-  const [versions, setVersions] = useState<VersionsPayload | null>(null)
-  const [targetVersion, setTargetVersion] = useState('')
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
+  const [chosenVersion, setTargetVersion] = useState('')
   const [jobReceipt, setJobReceipt] = useState<{ id: string; message: string } | null>(null)
   const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null)
 
   // Settings state
-  const [redisPort, setRedisPort] = useState('6379')
-  const [redisMaxMem, setRedisMaxMem] = useState('256')
-  const [redisMaxClients, setRedisMaxClients] = useState('10000')
-  const [redisPolicy, setRedisPolicy] = useState('noeviction')
-  const [redisPersistence, setRedisPersistence] = useState('rdb')
-  const [redisRemote, setRedisRemote] = useState(false)
   const [redisPassword, setRedisPassword] = useState('')
 
   // Redis key explorer state
@@ -175,8 +191,6 @@ export function DbServicePanel({
   const [keyTtl, setKeyTtl] = useState('')
 
   // MongoDB state
-  const [mongoPort, setMongoPort] = useState('27017')
-  const [mongoBindIp, setMongoBindIp] = useState('127.0.0.1')
   const [newDbName, setNewDbName] = useState('')
   const [newDbUser, setNewDbUser] = useState('')
   const [newDbPass, setNewDbPass] = useState('')
@@ -184,19 +198,8 @@ export function DbServicePanel({
   const [uploadPercent, setUploadPercent] = useState<number | null>(null)
 
   // MySQL / PostgreSQL settings state
-  const [mysqlPort, setMysqlPort] = useState('3306')
-  const [mysqlBind, setMysqlBind] = useState('127.0.0.1')
-  const [mysqlMaxConn, setMysqlMaxConn] = useState('151')
-  const [mysqlSkipNet, setMysqlSkipNet] = useState(false)
   const [mysqlPreviewDiff, setMysqlPreviewDiff] = useState<string | null>(null)
 
-  const [pgPort, setPgPort] = useState('5432')
-  const [pgMaxConn, setPgMaxConn] = useState('100')
-  const [pgSharedBuffers, setPgSharedBuffers] = useState('128MB')
-  const [pgWorkMem, setPgWorkMem] = useState('4MB')
-  const [pgMaintWorkMem, setPgMaintWorkMem] = useState('64MB')
-  const [pgEffCache, setPgEffCache] = useState('512MB')
-  const [pgLogMinDuration, setPgLogMinDuration] = useState('-1')
   const [pgDataTarget, setPgDataTarget] = useState('')
 
   // Config / HBA file editor & log state
@@ -209,78 +212,96 @@ export function DbServicePanel({
   const [logLines, setLogLines] = useState<readonly string[] | null>(null)
   const [logPath, setLogPath] = useState<string | null>(null)
 
-  const syncFromPayload = useCallback((payload: DbServicePayload) => {
-    const facts = payload.config?.facts ?? {}
-    const runtime = payload.runtime ?? {}
-    const settings = payload.settings ?? {}
-
-    if (engine === 'redis') {
-      if (facts.port !== undefined && facts.port !== null) setRedisPort(String(facts.port))
-      if (facts.maxmemory !== undefined) setRedisMaxMem(parseRedisMb(facts.maxmemory))
-      if (runtime.maxclients !== undefined) setRedisMaxClients(String(runtime.maxclients))
-      if (typeof facts.maxmemoryPolicy === 'string') setRedisPolicy(facts.maxmemoryPolicy)
-      setRedisPersistence(
-        facts.appendOnly === 'yes' ? 'aof' : runtime.snapshots === false ? 'none' : 'rdb',
-      )
-      setRedisRemote(
-        Array.isArray(facts.bind) &&
-          facts.bind.some(item => !/^-?(?:127\.0\.0\.1|::1)$/.test(String(item))),
-      )
-    } else if (engine === 'mongodb') {
-      setMongoPort(String(facts.port ?? 27017))
-      setMongoBindIp(String(facts.bindIp ?? '127.0.0.1'))
-    } else if (engine === 'mysql') {
-      if (settings.port?.value !== undefined && settings.port?.value !== null) {
-        setMysqlPort(String(settings.port.value))
-      }
-      if (settings.bind_address?.value !== undefined && settings.bind_address?.value !== null) {
-        setMysqlBind(String(settings.bind_address.value))
-      }
-      if (settings.max_connections?.value !== undefined && settings.max_connections?.value !== null) {
-        setMysqlMaxConn(String(settings.max_connections.value))
-      }
-      const skip = settings.skip_networking?.value
-      setMysqlSkipNet(skip === true || skip === 'ON' || skip === 'on' || skip === '1' || skip === 1)
-    } else if (engine === 'postgresql') {
-      if (settings.port?.value !== undefined) setPgPort(String(settings.port.value))
-      if (settings.max_connections?.value !== undefined) setPgMaxConn(String(settings.max_connections.value))
-      if (settings.log_min_duration_statement?.value !== undefined) {
-        setPgLogMinDuration(String(settings.log_min_duration_statement.value))
-      }
-      if (settings.shared_buffers) setPgSharedBuffers(parsePgSize(settings.shared_buffers))
-      if (settings.work_mem) setPgWorkMem(parsePgSize(settings.work_mem))
-      if (settings.maintenance_work_mem) setPgMaintWorkMem(parsePgSize(settings.maintenance_work_mem))
-      if (settings.effective_cache_size) setPgEffCache(parsePgSize(settings.effective_cache_size))
-    }
-  }, [engine])
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const payload = await apiGet<DbServicePayload>(base)
-      setData(payload)
-      syncFromPayload(payload)
+  const { data: loaded, loading, error: loadError, reload } = useLiveResource(
+    async (signal) => {
+      const payload = await apiGet<DbServicePayload>(base, { signal })
+      let versions: VersionsPayload | null = null
       if ((engine === 'redis' || engine === 'postgresql') && payload.installed !== false) {
         try {
-          const ver = await apiGet<VersionsPayload>(`${base}/versions`)
-          setVersions(ver)
-          const others = (ver.available ?? []).filter(v => v !== ver.current)
-          setTargetVersion(prev => (others.includes(prev) ? prev : (others[0] ?? '')))
+          versions = await apiGet<VersionsPayload>(`${base}/versions`, { signal })
         } catch {
-          setVersions(null)
+          versions = null
         }
       }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [base, engine, locale, syncFromPayload])
+      return { payload, versions }
+    },
+    { topics: ['state', 'job', 'host:services'], deps: [base, engine] },
+  )
+  const data = loaded?.payload ?? null
+  const versions = loaded?.versions ?? null
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = useCallback(async () => {
+    setError(null)
+    await reload()
+  }, [reload])
 
-  useEffect(() => {
-    void load()
-  }, [load])
+  const savedSettings = useMemo(() => {
+    if (!data) return null
+    const facts = data.config?.facts ?? {}
+    const runtime = data.runtime ?? {}
+    const settings = data.settings ?? {}
+    const next = { ...defaultSettings }
+    if (engine === 'redis') {
+      if (facts.port !== undefined && facts.port !== null) next.redisPort = String(facts.port)
+      if (facts.maxmemory !== undefined) next.redisMaxMem = parseRedisMb(facts.maxmemory)
+      if (runtime.maxclients !== undefined) next.redisMaxClients = String(runtime.maxclients)
+      if (typeof facts.maxmemoryPolicy === 'string') next.redisPolicy = facts.maxmemoryPolicy
+      next.redisPersistence = facts.appendOnly === 'yes' ? 'aof' : runtime.snapshots === false ? 'none' : 'rdb'
+      next.redisRemote =
+        Array.isArray(facts.bind) && facts.bind.some(item => !/^-?(?:127\.0\.0\.1|::1)$/.test(String(item)))
+    } else if (engine === 'mongodb') {
+      next.mongoPort = String(facts.port ?? 27017)
+      next.mongoBindIp = String(facts.bindIp ?? '127.0.0.1')
+    } else if (engine === 'mysql') {
+      if (settings.port?.value !== undefined && settings.port?.value !== null) {
+        next.mysqlPort = String(settings.port.value)
+      }
+      if (settings.bind_address?.value !== undefined && settings.bind_address?.value !== null) {
+        next.mysqlBind = String(settings.bind_address.value)
+      }
+      const skip = settings.skip_networking?.value
+      next.mysqlSkipNet = skip === true || skip === 'ON' || skip === 'on' || skip === '1' || skip === 1
+    } else if (engine === 'postgresql') {
+      if (settings.port?.value !== undefined) next.pgPort = String(settings.port.value)
+      if (settings.max_connections?.value !== undefined) next.pgMaxConn = String(settings.max_connections.value)
+      if (settings.log_min_duration_statement?.value !== undefined) {
+        next.pgLogMinDuration = String(settings.log_min_duration_statement.value)
+      }
+      if (settings.shared_buffers) next.pgSharedBuffers = parsePgSize(settings.shared_buffers)
+      if (settings.work_mem) next.pgWorkMem = parsePgSize(settings.work_mem)
+      if (settings.maintenance_work_mem) next.pgMaintWorkMem = parsePgSize(settings.maintenance_work_mem)
+      if (settings.effective_cache_size) next.pgEffCache = parsePgSize(settings.effective_cache_size)
+    }
+    return next
+  }, [data, engine])
+  const settingsForm = useLiveForm(savedSettings, defaultSettings)
+  const {
+    redisPort, redisMaxMem, redisMaxClients, redisPolicy, redisPersistence, redisRemote,
+    mongoPort, mongoBindIp,
+    mysqlPort, mysqlBind, mysqlSkipNet,
+    pgPort, pgMaxConn, pgSharedBuffers, pgWorkMem, pgMaintWorkMem, pgEffCache, pgLogMinDuration,
+  } = settingsForm.values
+  // Read-only here (Database Tuning owns it), so it follows the live value directly.
+  const mysqlMaxConnValue = data?.settings?.max_connections?.value
+  const mysqlMaxConn = mysqlMaxConnValue !== undefined && mysqlMaxConnValue !== null ? String(mysqlMaxConnValue) : ''
+  const setRedisPort = (v: string) => settingsForm.set('redisPort', v)
+  const setRedisMaxMem = (v: string) => settingsForm.set('redisMaxMem', v)
+  const setRedisMaxClients = (v: string) => settingsForm.set('redisMaxClients', v)
+  const setRedisPolicy = (v: string) => settingsForm.set('redisPolicy', v)
+  const setRedisPersistence = (v: string) => settingsForm.set('redisPersistence', v)
+  const setRedisRemote = (v: boolean) => settingsForm.set('redisRemote', v)
+  const setMongoPort = (v: string) => settingsForm.set('mongoPort', v)
+  const setMongoBindIp = (v: string) => settingsForm.set('mongoBindIp', v)
+  const setMysqlPort = (v: string) => settingsForm.set('mysqlPort', v)
+  const setMysqlBind = (v: string) => settingsForm.set('mysqlBind', v)
+  const setMysqlSkipNet = (v: boolean) => settingsForm.set('mysqlSkipNet', v)
+  const setPgPort = (v: string) => settingsForm.set('pgPort', v)
+  const setPgMaxConn = (v: string) => settingsForm.set('pgMaxConn', v)
+  const setPgSharedBuffers = (v: string) => settingsForm.set('pgSharedBuffers', v)
+  const setPgWorkMem = (v: string) => settingsForm.set('pgWorkMem', v)
+  const setPgMaintWorkMem = (v: string) => settingsForm.set('pgMaintWorkMem', v)
+  const setPgEffCache = (v: string) => settingsForm.set('pgEffCache', v)
+  const setPgLogMinDuration = (v: string) => settingsForm.set('pgLogMinDuration', v)
 
   const runAction = useCallback(
     async (
@@ -350,7 +371,6 @@ export function DbServicePanel({
             ? {
                 port: Number(mysqlPort),
                 bindAddress: mysqlBind.trim(),
-                maxConnections: Number(mysqlMaxConn),
                 skipNetworking: mysqlSkipNet,
               }
             : {
@@ -373,7 +393,11 @@ export function DbServicePanel({
       confirmLabel: bi(locale, 'Save settings', 'حفظ الإعدادات'),
       onConfirm: () =>
         runAction(
-          () => apiPost(`${base}/settings`, body),
+          async () => {
+            const res = await apiPost(`${base}/settings`, body)
+            settingsForm.markSaved()
+            return res
+          },
           bi(locale, 'Service settings saved and verified.', 'تم حفظ إعدادات الخدمة والتحقق منها.'),
         ),
     })
@@ -502,6 +526,11 @@ export function DbServicePanel({
   }
 
   const installed = data?.installed !== false
+  const controllable = data?.actions?.control === true
+  const manageable = data?.actions?.manage === true
+  const configurable = data?.actions?.settings === true
+  const locked = busy || !installed || !manageable
+  const settingsLocked = busy || !installed || !configurable
   const serviceFacts = useMemo<FactEntry[]>(() => {
     const items: FactEntry[] = [
       {
@@ -637,7 +666,7 @@ export function DbServicePanel({
           <Button
             size="sm"
             variant="secondary"
-            disabled={busy || !installed}
+            disabled={locked}
             onClick={() =>
               setConfirmState({
                 title: bi(locale, 'Restore backup?', 'استعادة النسخة الاحتياطية؟'),
@@ -658,7 +687,7 @@ export function DbServicePanel({
           <Button
             size="sm"
             variant="ghost"
-            disabled={busy || !installed}
+            disabled={locked}
             onClick={() =>
               setConfirmState({
                 title: bi(locale, 'Delete backup?', 'حذف النسخة الاحتياطية؟'),
@@ -713,7 +742,7 @@ export function DbServicePanel({
           <Button
             size="sm"
             variant="secondary"
-            disabled={busy || !installed}
+            disabled={locked}
             onClick={() =>
               void runAction(
                 () => apiPost(`${base}/backup`, { database: row.name }),
@@ -726,7 +755,7 @@ export function DbServicePanel({
           <Button
             size="sm"
             variant="danger"
-            disabled={busy || !installed}
+            disabled={locked}
             onClick={() =>
               setConfirmState({
                 title: bi(locale, 'Delete MongoDB database?', 'حذف قاعدة بيانات MongoDB؟'),
@@ -788,7 +817,7 @@ export function DbServicePanel({
           <Button
             size="sm"
             variant="danger"
-            disabled={busy}
+            disabled={locked}
             onClick={() =>
               setConfirmState({
                 title: bi(locale, 'Delete key?', 'حذف المفتاح؟'),
@@ -846,6 +875,7 @@ export function DbServicePanel({
   }))
 
   const otherVersions = (versions?.available ?? []).filter(v => v !== versions?.current)
+  const targetVersion = otherVersions.includes(chosenVersion) ? chosenVersion : (otherVersions[0] ?? '')
 
   const tabItems = [
     {
@@ -864,20 +894,41 @@ export function DbServicePanel({
             />
             <CardBody className="space-y-4">
               <FactGrid items={serviceFacts} columns={3} />
+              {data && !manageable && (
+                <p role="note" className="text-sm text-muted">
+                  {controllable && configurable
+                    ? bi(
+                        locale,
+                        'xPanel starts, stops and restarts this service and saves its settings form. Change its files, data and version on the server itself.',
+                        'يشغّل xPanel هذه الخدمة ويوقفها ويعيد تشغيلها ويحفظ نموذج إعداداتها. غيّر ملفاتها وبياناتها وإصدارها على الخادم نفسه.',
+                      )
+                    : controllable
+                    ? bi(
+                        locale,
+                        'xPanel starts, stops and restarts this service. Change its settings, files, data and version on the server itself.',
+                        'يشغّل xPanel هذه الخدمة ويوقفها ويعيد تشغيلها. غيّر إعداداتها وملفاتها وبياناتها وإصدارها على الخادم نفسه.',
+                      )
+                    : bi(
+                        locale,
+                        'xPanel shows this service but does not change it. Manage it on the server itself.',
+                        'يعرض xPanel هذه الخدمة ولا يغيّرها. أدِرها على الخادم نفسه.',
+                      )}
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 pt-2">
-                <Button size="sm" variant="primary" leadingIcon={<Play className="size-4" />} disabled={busy || !installed} onClick={() => handleServiceControl('start')}>
+                <Button size="sm" variant="primary" leadingIcon={<Play className="size-4" />} disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('start')}>
                   {bi(locale, 'Start', 'تشغيل')}
                 </Button>
-                <Button size="sm" variant="secondary" leadingIcon={<RotateCw className="size-4" />} disabled={busy || !installed} onClick={() => handleServiceControl('restart')}>
+                <Button size="sm" variant="secondary" leadingIcon={<RotateCw className="size-4" />} disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('restart')}>
                   {bi(locale, 'Restart', 'إعادة تشغيل')}
                 </Button>
-                <Button size="sm" variant="danger" leadingIcon={<Square className="size-4" />} disabled={busy || !installed} onClick={() => handleServiceControl('stop')}>
+                <Button size="sm" variant="danger" leadingIcon={<Square className="size-4" />} disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('stop')}>
                   {bi(locale, 'Stop', 'إيقاف')}
                 </Button>
-                <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => handleServiceControl('enable')}>
+                <Button size="sm" variant="secondary" disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('enable')}>
                   {bi(locale, 'Start at boot', 'تفعيل عند الإقلاع')}
                 </Button>
-                <Button size="sm" variant="ghost" disabled={busy || !installed} onClick={() => handleServiceControl('disable')}>
+                <Button size="sm" variant="ghost" disabled={busy || !installed || !controllable} onClick={() => handleServiceControl('disable')}>
                   {bi(locale, 'Disable boot start', 'تعطيل الإقلاع التلقائي')}
                 </Button>
               </div>
@@ -887,16 +938,17 @@ export function DbServicePanel({
           <Card>
             <CardHeader title={bi(locale, 'Runtime settings', 'إعدادات التشغيل')} />
             <CardBody className="space-y-4">
+              <LiveFormNotice form={settingsForm} />
               {engine === 'redis' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   <Field label={bi(locale, 'Port', 'المنفذ')}>
-                    {({ id }) => <Input id={id} type="number" technicalLtr value={redisPort} onChange={e => setRedisPort(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} type="number" technicalLtr value={redisPort} onChange={e => setRedisPort(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label={bi(locale, 'Max memory (MiB, 0 = unlimited)', 'الحد الأقصى للذاكرة (MiB، 0 = غير محدود)')}>
-                    {({ id }) => <Input id={id} type="number" technicalLtr value={redisMaxMem} onChange={e => setRedisMaxMem(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} type="number" technicalLtr value={redisMaxMem} onChange={e => setRedisMaxMem(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label={bi(locale, 'Max clients', 'أقصى عدد عملاء')}>
-                    {({ id }) => <Input id={id} type="number" technicalLtr value={redisMaxClients} onChange={e => setRedisMaxClients(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} type="number" technicalLtr value={redisMaxClients} onChange={e => setRedisMaxClients(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label={bi(locale, 'Eviction policy', 'سياسة الإخلاء')}>
                     {({ id }) => (
@@ -904,7 +956,7 @@ export function DbServicePanel({
                         id={id}
                         value={redisPolicy}
                         onValueChange={setRedisPolicy}
-                        disabled={busy || !installed}
+                        disabled={settingsLocked}
                         options={[
                           { value: 'noeviction', label: 'noeviction' },
                           { value: 'allkeys-lru', label: 'allkeys-lru' },
@@ -921,7 +973,7 @@ export function DbServicePanel({
                         id={id}
                         value={redisPersistence}
                         onValueChange={setRedisPersistence}
-                        disabled={busy || !installed}
+                        disabled={settingsLocked}
                         options={[
                           { value: 'rdb', label: bi(locale, 'Snapshots (RDB)', 'لقطات (RDB)') },
                           { value: 'aof', label: bi(locale, 'Append-only file (AOF)', 'ملف الإلحاق (AOF)') },
@@ -934,7 +986,7 @@ export function DbServicePanel({
                     <Switch
                       checked={redisRemote}
                       onCheckedChange={setRedisRemote}
-                      disabled={busy || !installed}
+                      disabled={settingsLocked}
                       label={bi(locale, 'Allow remote access', 'السماح بالوصول البعيد')}
                     />
                   </div>
@@ -945,17 +997,17 @@ export function DbServicePanel({
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <Field label={bi(locale, 'Port', 'المنفذ')}>
-                      {({ id }) => <Input id={id} type="number" technicalLtr value={mongoPort} onChange={e => setMongoPort(e.target.value)} disabled={busy || !installed} />}
+                      {({ id }) => <Input id={id} type="number" technicalLtr value={mongoPort} onChange={e => setMongoPort(e.target.value)} disabled={settingsLocked} />}
                     </Field>
                     <Field label={bi(locale, 'Bind IP addresses', 'عناوين IP للاستماع')}>
-                      {({ id }) => <Input id={id} technicalLtr value={mongoBindIp} onChange={e => setMongoBindIp(e.target.value)} disabled={busy || !installed} />}
+                      {({ id }) => <Input id={id} technicalLtr value={mongoBindIp} onChange={e => setMongoBindIp(e.target.value)} disabled={settingsLocked} />}
                     </Field>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={busy || !installed}
+                      disabled={locked}
                       onClick={() =>
                         setConfirmState({
                           title: bi(locale, 'Enable MongoDB access control?', 'تفعيل التحكم بالوصول في MongoDB؟'),
@@ -970,7 +1022,7 @@ export function DbServicePanel({
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={busy || !installed}
+                      disabled={locked}
                       onClick={() =>
                         setConfirmState({
                           title: bi(locale, 'Disable MongoDB access control?', 'تعطيل التحكم بالوصول في MongoDB؟'),
@@ -991,23 +1043,26 @@ export function DbServicePanel({
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <Field label={bi(locale, 'Port', 'المنفذ')}>
-                      {({ id }) => <Input id={id} type="number" technicalLtr value={mysqlPort} onChange={e => setMysqlPort(e.target.value)} disabled={busy || !installed} />}
+                      {({ id }) => <Input id={id} type="number" technicalLtr value={mysqlPort} onChange={e => setMysqlPort(e.target.value)} disabled={settingsLocked} />}
                     </Field>
                     <Field label={bi(locale, 'Bind address', 'عنوان الاستماع')}>
-                      {({ id }) => <Input id={id} technicalLtr value={mysqlBind} onChange={e => setMysqlBind(e.target.value)} disabled={busy || !installed} />}
+                      {({ id }) => <Input id={id} technicalLtr value={mysqlBind} onChange={e => setMysqlBind(e.target.value)} disabled={settingsLocked} />}
                     </Field>
-                    <Field label={bi(locale, 'Maximum connections', 'الحد الأقصى للاتصالات')}>
-                      {({ id }) => <Input id={id} type="number" technicalLtr value={mysqlMaxConn} onChange={e => setMysqlMaxConn(e.target.value)} disabled={busy || !installed} />}
+                    <Field
+                      label={bi(locale, 'Maximum connections', 'الحد الأقصى للاتصالات')}
+                      hint={bi(locale, 'Set on the Database tuning page.', 'يُضبط من صفحة ضبط قاعدة البيانات.')}
+                    >
+                      {({ id }) => <Input id={id} type="number" technicalLtr value={mysqlMaxConn} readOnly />}
                     </Field>
                   </div>
                   <Switch
                     checked={mysqlSkipNet}
                     onCheckedChange={setMysqlSkipNet}
-                    disabled={busy || !installed}
+                    disabled={settingsLocked}
                     label={bi(locale, 'Disable TCP/IP networking (skip_networking)', 'تعطيل شبكات TCP/IP (skip_networking)')}
                   />
                   {mysqlPreviewDiff !== null && (
-                    <pre dir="ltr" className="m-0 rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
+                    <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
                       {mysqlPreviewDiff || bi(locale, 'No changes to preview.', 'لا توجد تغييرات للمعاينة.')}
                     </pre>
                   )}
@@ -1017,25 +1072,25 @@ export function DbServicePanel({
               {engine === 'postgresql' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <Field label={bi(locale, 'Port', 'المنفذ')}>
-                    {({ id }) => <Input id={id} type="number" technicalLtr value={pgPort} onChange={e => setPgPort(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} type="number" technicalLtr value={pgPort} onChange={e => setPgPort(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label={bi(locale, 'Maximum connections', 'الحد الأقصى للاتصالات')}>
-                    {({ id }) => <Input id={id} type="number" technicalLtr value={pgMaxConn} onChange={e => setPgMaxConn(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} type="number" technicalLtr value={pgMaxConn} onChange={e => setPgMaxConn(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label="shared_buffers">
-                    {({ id }) => <Input id={id} technicalLtr value={pgSharedBuffers} onChange={e => setPgSharedBuffers(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} technicalLtr value={pgSharedBuffers} onChange={e => setPgSharedBuffers(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label="work_mem">
-                    {({ id }) => <Input id={id} technicalLtr value={pgWorkMem} onChange={e => setPgWorkMem(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} technicalLtr value={pgWorkMem} onChange={e => setPgWorkMem(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label="maintenance_work_mem">
-                    {({ id }) => <Input id={id} technicalLtr value={pgMaintWorkMem} onChange={e => setPgMaintWorkMem(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} technicalLtr value={pgMaintWorkMem} onChange={e => setPgMaintWorkMem(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label="effective_cache_size">
-                    {({ id }) => <Input id={id} technicalLtr value={pgEffCache} onChange={e => setPgEffCache(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} technicalLtr value={pgEffCache} onChange={e => setPgEffCache(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                   <Field label="log_min_duration_statement (ms)">
-                    {({ id }) => <Input id={id} type="number" technicalLtr value={pgLogMinDuration} onChange={e => setPgLogMinDuration(e.target.value)} disabled={busy || !installed} />}
+                    {({ id }) => <Input id={id} type="number" technicalLtr value={pgLogMinDuration} onChange={e => setPgLogMinDuration(e.target.value)} disabled={settingsLocked} />}
                   </Field>
                 </div>
               )}
@@ -1045,7 +1100,7 @@ export function DbServicePanel({
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={busy || !installed}
+                    disabled={settingsLocked}
                     onClick={async () => {
                       setBusy(true)
                       setError(null)
@@ -1053,7 +1108,6 @@ export function DbServicePanel({
                         const reply = await apiPost<{ diff?: string; proposedText?: string; changed?: boolean }>(`${base}/preview`, {
                           port: Number(mysqlPort),
                           bindAddress: mysqlBind.trim(),
-                          maxConnections: Number(mysqlMaxConn),
                           skipNetworking: mysqlSkipNet,
                         })
                         setMysqlPreviewDiff(reply.diff ?? reply.proposedText ?? '')
@@ -1067,7 +1121,7 @@ export function DbServicePanel({
                     {bi(locale, 'Preview drop-in', 'معاينة الإعدادات')}
                   </Button>
                 )}
-                <Button size="sm" variant="primary" disabled={busy || !installed} onClick={handleSaveSettings}>
+                <Button size="sm" variant="primary" disabled={settingsLocked} onClick={handleSaveSettings}>
                   {bi(locale, 'Save settings', 'حفظ الإعدادات')}
                 </Button>
               </div>
@@ -1088,18 +1142,18 @@ export function DbServicePanel({
                         technicalLtr
                         value={redisPassword}
                         onChange={e => setRedisPassword(e.target.value)}
-                        disabled={busy || !installed}
+                        disabled={locked}
                         autoComplete="new-password"
                       />
                     )}
                   </Field>
-                  <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => setRedisPassword(generateStrongSecret())}>
+                  <Button size="sm" variant="secondary" disabled={locked} onClick={() => setRedisPassword(generateStrongSecret())}>
                     {bi(locale, 'Generate', 'توليد')}
                   </Button>
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={busy || !installed || redisPassword.length < 12}
+                    disabled={locked || redisPassword.length < 12}
                     onClick={() =>
                       void runAction(async () => {
                         await apiPost(`${base}/password`, { password: redisPassword })
@@ -1112,7 +1166,7 @@ export function DbServicePanel({
                   <Button
                     size="sm"
                     variant="danger"
-                    disabled={busy || !installed || data?.passwordConfigured === false}
+                    disabled={locked || data?.passwordConfigured === false}
                     onClick={() =>
                       setConfirmState({
                         title: bi(locale, 'Remove Redis password?', 'إزالة كلمة مرور Redis؟'),
@@ -1152,7 +1206,7 @@ export function DbServicePanel({
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy || !targetVersion}
+                  disabled={locked || !targetVersion}
                   onClick={() =>
                     setConfirmState({
                       title: biTpl(locale, 'Switch to {version}?', 'التبديل إلى {version}؟', { version: targetVersion }),
@@ -1195,14 +1249,14 @@ export function DbServicePanel({
                       placeholder="/srv/postgresql"
                       value={pgDataTarget}
                       onChange={e => setPgDataTarget(e.target.value)}
-                      disabled={busy || !installed}
+                      disabled={locked}
                     />
                   )}
                 </Field>
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy || !installed || !pgDataTarget.trim()}
+                  disabled={locked || !pgDataTarget.trim()}
                   onClick={() =>
                     setConfirmState({
                       title: bi(locale, 'Move PostgreSQL data directory?', 'نقل مجلد بيانات PostgreSQL؟'),
@@ -1242,20 +1296,20 @@ export function DbServicePanel({
                   {({ id }) => <Select id={id} value={redisDb} onValueChange={setRedisDb} options={redisDbOptions} />}
                 </Field>
                 <Field label={bi(locale, 'Key name', 'اسم المفتاح')}>
-                  {({ id }) => <Input id={id} technicalLtr value={keyName} onChange={e => setKeyName(e.target.value)} disabled={busy || !installed} />}
+                  {({ id }) => <Input id={id} technicalLtr value={keyName} onChange={e => setKeyName(e.target.value)} disabled={locked} />}
                 </Field>
                 <Field label={bi(locale, 'Value', 'القيمة')}>
-                  {({ id }) => <Input id={id} technicalLtr value={keyValue} onChange={e => setKeyValue(e.target.value)} disabled={busy || !installed} />}
+                  {({ id }) => <Input id={id} technicalLtr value={keyValue} onChange={e => setKeyValue(e.target.value)} disabled={locked} />}
                 </Field>
                 <Field label={bi(locale, 'TTL (seconds, optional)', 'المدة (بالثواني، اختياري)')}>
-                  {({ id }) => <Input id={id} type="number" technicalLtr value={keyTtl} onChange={e => setKeyTtl(e.target.value)} disabled={busy || !installed} />}
+                  {({ id }) => <Input id={id} type="number" technicalLtr value={keyTtl} onChange={e => setKeyTtl(e.target.value)} disabled={locked} />}
                 </Field>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy || !installed || !keyName.trim()}
+                  disabled={locked || !keyName.trim()}
                   onClick={() =>
                     void runAction(async () => {
                       await apiPost(`${base}/key`, {
@@ -1276,7 +1330,7 @@ export function DbServicePanel({
                 <Button
                   size="sm"
                   variant="danger"
-                  disabled={busy || !installed}
+                  disabled={locked}
                   onClick={() =>
                     setConfirmState({
                       title: biTpl(locale, 'Flush Redis database {db}?', 'مسح قاعدة بيانات Redis رقم {db}؟', { db: redisDb }),
@@ -1297,7 +1351,7 @@ export function DbServicePanel({
                 <Button
                   size="sm"
                   variant="danger"
-                  disabled={busy || !installed}
+                  disabled={locked}
                   onClick={() =>
                     setConfirmState({
                       title: bi(locale, 'Flush all Redis databases?', 'مسح جميع قواعد بيانات Redis؟'),
@@ -1335,11 +1389,11 @@ export function DbServicePanel({
                   onChange={e => setRedisMatch(e.target.value)}
                   className="w-48"
                 />
-                <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => void fetchRedisKeys('0')}>
+                <Button size="sm" variant="secondary" disabled={locked} onClick={() => void fetchRedisKeys('0')}>
                   {bi(locale, 'Scan keys', 'فحص المفاتيح')}
                 </Button>
                 {redisCursor !== '0' && (
-                  <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => void fetchRedisKeys(redisCursor)}>
+                  <Button size="sm" variant="secondary" disabled={locked} onClick={() => void fetchRedisKeys(redisCursor)}>
                     {bi(locale, 'Load more', 'تحميل المزيد')}
                   </Button>
                 )}
@@ -1362,19 +1416,19 @@ export function DbServicePanel({
             <CardBody className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <Field label={bi(locale, 'Database name', 'اسم قاعدة البيانات')}>
-                  {({ id }) => <Input id={id} technicalLtr value={newDbName} onChange={e => setNewDbName(e.target.value)} disabled={busy || !installed} />}
+                  {({ id }) => <Input id={id} technicalLtr value={newDbName} onChange={e => setNewDbName(e.target.value)} disabled={locked} />}
                 </Field>
                 <Field label={bi(locale, 'Username', 'اسم المستخدم')}>
-                  {({ id }) => <Input id={id} technicalLtr value={newDbUser} onChange={e => setNewDbUser(e.target.value)} disabled={busy || !installed} />}
+                  {({ id }) => <Input id={id} technicalLtr value={newDbUser} onChange={e => setNewDbUser(e.target.value)} disabled={locked} />}
                 </Field>
                 <Field label={bi(locale, 'Password', 'كلمة المرور')}>
-                  {({ id }) => <Input id={id} type="password" allowPasswordToggle technicalLtr value={newDbPass} onChange={e => setNewDbPass(e.target.value)} disabled={busy || !installed} />}
+                  {({ id }) => <Input id={id} type="password" allowPasswordToggle technicalLtr value={newDbPass} onChange={e => setNewDbPass(e.target.value)} disabled={locked} />}
                 </Field>
               </div>
               <Button
                 size="sm"
                 variant="primary"
-                disabled={busy || !installed || !newDbName.trim() || !newDbUser.trim() || !newDbPass}
+                disabled={locked || !newDbName.trim() || !newDbUser.trim() || !newDbPass}
                 onClick={() =>
                   void runAction(async () => {
                     await apiPost(`${base}/database`, {
@@ -1409,7 +1463,7 @@ export function DbServicePanel({
               <input
                 type="file"
                 accept=".gz"
-                disabled={busy || !installed}
+                disabled={locked}
                 onChange={e => setImportFile(e.target.files?.[0] ?? null)}
                 aria-label={bi(locale, 'Archive file', 'ملف الأرشيف')}
                 className="ds-input max-w-md"
@@ -1418,7 +1472,7 @@ export function DbServicePanel({
                 size="sm"
                 variant="primary"
                 leadingIcon={<Upload className="size-4" />}
-                disabled={busy || !installed || !importFile}
+                disabled={locked || !importFile}
                 onClick={() => void handleMongoUpload()}
               >
                 {uploadPercent !== null
@@ -1448,7 +1502,7 @@ export function DbServicePanel({
             <Button
               size="sm"
               variant="primary"
-              disabled={busy || !installed}
+              disabled={locked}
               onClick={() =>
                 void runAction(
                   () => apiPost(`${base}/backup`, engine === 'mongodb' ? { database: null } : {}),
@@ -1478,7 +1532,7 @@ export function DbServicePanel({
                   <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => void loadConfigFile('config')}>
                     {bi(locale, 'Load file', 'تحميل الملف')}
                   </Button>
-                  <Button size="sm" variant="primary" disabled={busy || !installed || !fileRevision} onClick={() => saveConfigFile('config')}>
+                  <Button size="sm" variant="primary" disabled={locked || !fileRevision} onClick={() => saveConfigFile('config')}>
                     {bi(locale, 'Save file', 'حفظ الملف')}
                   </Button>
                 </div>
@@ -1490,7 +1544,7 @@ export function DbServicePanel({
                 rows={12}
                 value={fileText}
                 onChange={e => setFileText(e.target.value)}
-                disabled={busy || !installed || !fileRevision}
+                disabled={locked || !fileRevision}
                 aria-label={bi(locale, 'Configuration file contents', 'محتوى ملف الإعدادات')}
                 className="ds-input font-mono text-[13px] leading-[20px] min-h-[240px]"
               />
@@ -1506,7 +1560,7 @@ export function DbServicePanel({
                     <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => void loadConfigFile('hba')}>
                       {bi(locale, 'Load pg_hba.conf', 'تحميل pg_hba.conf')}
                     </Button>
-                    <Button size="sm" variant="primary" disabled={busy || !installed || !hbaRevision} onClick={() => saveConfigFile('hba')}>
+                    <Button size="sm" variant="primary" disabled={locked || !hbaRevision} onClick={() => saveConfigFile('hba')}>
                       {bi(locale, 'Save pg_hba.conf', 'حفظ pg_hba.conf')}
                     </Button>
                   </div>
@@ -1518,7 +1572,7 @@ export function DbServicePanel({
                   rows={10}
                   value={hbaText}
                   onChange={e => setHbaText(e.target.value)}
-                  disabled={busy || !installed || !hbaRevision}
+                  disabled={locked || !hbaRevision}
                   aria-label="pg_hba.conf"
                   className="ds-input font-mono text-[13px] leading-[20px] min-h-[200px]"
                 />
@@ -1536,7 +1590,7 @@ export function DbServicePanel({
           <CardHeader
             title={logPath ? <Tech>{logPath}</Tech> : bi(locale, 'Service log', 'سجل الخدمة')}
             actions={
-              <Button size="sm" variant="secondary" disabled={busy || !installed} onClick={() => void loadLogs()}>
+              <Button size="sm" variant="secondary" disabled={locked} onClick={() => void loadLogs()}>
                 {bi(locale, 'Read log', 'قراءة السجل')}
               </Button>
             }
@@ -1551,7 +1605,7 @@ export function DbServicePanel({
               <pre
                 dir="ltr"
                 tabIndex={0}
-                className="m-0 max-h-80 overflow-auto rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono whitespace-pre-wrap"
+                className="max-h-80 overflow-auto rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono whitespace-pre-wrap"
               >
                 {logLines.length > 0 ? logLines.join('\n') : bi(locale, 'The log is empty.', 'السجل فارغ.')}
               </pre>

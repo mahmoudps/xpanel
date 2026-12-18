@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CheckCircle2, Download, Plus, RefreshCw, ShieldOff, Trash2 } from 'lucide-react'
 import {
   Bdi,
@@ -12,6 +12,7 @@ import {
   Drawer,
   Field,
   Input,
+  LiveFormNotice,
   Select,
   StatusBadge,
   Switch,
@@ -21,6 +22,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -28,7 +30,7 @@ import type { WorkspacePageProps } from './types.ts'
 interface FirewallRule {
   readonly id: string
   readonly kind: 'port' | 'ip' | 'forward' | 'icmp' | 'prefix-list'
-  readonly action: 'allow' | 'deny' | 'rate-limit'
+  readonly action: 'allow' | 'deny' | 'reject'
   readonly protocol: 'tcp' | 'udp' | 'both' | null
   readonly port: string | null
   readonly source: string | null
@@ -65,23 +67,40 @@ interface FirewallBansResponse {
 }
 
 export function FirewallPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum, formatDur } = useSecurityText()
+  const { locale, t, text, formatTs, formatNum, formatDur } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'rules' | 'bans' | 'policy'>('rules')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [fw, setFw] = useState<FirewallStateResponse | null>(null)
-  const [bans, setBans] = useState<FirewallBansResponse | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
+    const [fwRes, bansRes] = await Promise.allSettled([
+      apiGet<FirewallStateResponse>('/api/firewall', { signal }),
+      apiGet<FirewallBansResponse>('/api/firewall/bans', { signal }),
+    ])
+    if (fwRes.status === 'rejected') throw fwRes.reason
+    return { fw: fwRes.value, bans: bansRes.status === 'fulfilled' ? bansRes.value : null }
+  })
+  const fw = data?.fw ?? null
+  const bans = data?.bans ?? null
 
   // Policy state
-  const [enabled, setEnabled] = useState(false)
-  const [blockPing, setBlockPing] = useState(false)
+  const savedPolicy = useMemo(
+    () => (fw ? { enabled: fw.enabled, blockPing: fw.blockPing, revision: fw.revision } : null),
+    [fw],
+  )
+  const policyForm = useLiveForm(savedPolicy, { enabled: false, blockPing: false, revision: '' })
+  const { enabled, blockPing } = policyForm.values
+  const setEnabled = (value: boolean) => policyForm.set('enabled', value)
+  const setBlockPing = (value: boolean) => policyForm.set('blockPing', value)
 
-  // Add rule drawer
-  const [addOpen, setAddOpen] = useState(false)
+  // Add rule drawer: the revision it was opened on, so a concurrent change is refused (409)
+  const [addOpen, setAddOpenState] = useState(false)
+  const [addRevision, setAddRevision] = useState('')
+  const setAddOpen = (open: boolean) => {
+    if (open) setAddRevision(fw?.revision ?? '')
+    setAddOpenState(open)
+  }
   const [ruleKind, setRuleKind] = useState<'port' | 'ip'>('port')
   const [ruleAction, setRuleAction] = useState<'allow' | 'deny'>('allow')
   const [ruleProtocol, setRuleProtocol] = useState<'tcp' | 'udp' | 'both'>('tcp')
@@ -89,48 +108,36 @@ export function FirewallPage(props: WorkspacePageProps) {
   const [ruleSource, setRuleSource] = useState('')
   const [ruleComment, setRuleComment] = useState('')
 
-  // Prefix list drawer
-  const [listName, setListName] = useState('allowlist')
-  const [listEntriesText, setListEntriesText] = useState('')
-  const [listAction, setListAction] = useState<'allow' | 'deny'>('allow')
+  // Prefix list form: the revision the first edit was based on, so a concurrent change is refused (409)
+  const [listName, setListNameState] = useState('allowlist')
+  const [listEntriesText, setListEntriesTextState] = useState('')
+  const [listAction, setListActionState] = useState<'allow' | 'deny'>('allow')
+  const [listRevision, setListRevision] = useState<string | null>(null)
+  const noteListEdit = () => setListRevision((current) => current ?? fw?.revision ?? null)
+  const setListName = (value: string) => {
+    noteListEdit()
+    setListNameState(value)
+  }
+  const setListEntriesText = (value: string) => {
+    noteListEdit()
+    setListEntriesTextState(value)
+  }
+  const setListAction = (value: 'allow' | 'deny') => {
+    noteListEdit()
+    setListActionState(value)
+  }
 
   // Delete confirm
   const [deleteTarget, setDeleteTarget] = useState<FirewallRule | null>(null)
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [fwRes, bansRes] = await Promise.allSettled([
-      apiGet<FirewallStateResponse>('/api/firewall'),
-      apiGet<FirewallBansResponse>('/api/firewall/bans'),
-    ])
-    if (fwRes.status === 'fulfilled') {
-      setFw(fwRes.value)
-      setEnabled(fwRes.value.enabled)
-      setBlockPing(fwRes.value.blockPing)
-    } else {
-      setError(fwRes.reason)
-    }
-    if (bansRes.status === 'fulfilled') {
-      setBans(bansRes.value)
-    } else {
-      setBans(null)
-    }
-    setLoading(false)
-  }, [])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const handleConfirmPending = async () => {
     if (!fw?.pending) return
     setSaving(true)
     try {
-      const res = await apiPost<FirewallStateResponse & { confirmed: boolean }>('/api/firewall/confirm', {
+      await apiPost<FirewallStateResponse & { confirmed: boolean }>('/api/firewall/confirm', {
         id: fw.pending.id,
       })
-      setFw(res)
+      await loadData()
       pushToast({
         tone: 'ok',
         title: text('Firewall change confirmed', 'تم تأكيد تغيير جدار الحماية'),
@@ -153,9 +160,10 @@ export function FirewallPage(props: WorkspacePageProps) {
       const res = await apiPut<FirewallStateResponse>('/api/firewall/policy', {
         enabled,
         blockPing,
-        expectedRevision: fw.revision,
+        expectedRevision: policyForm.values.revision,
       })
-      setFw(res)
+      policyForm.markSaved()
+      await loadData()
       pushToast({
         tone: 'warn',
         title: text('Firewall policy applied — confirm within {dur}', 'تم تطبيق سياسة جدار الحماية — أكّد خلال {dur}', {
@@ -177,7 +185,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (!fw) return
     setSaving(true)
     try {
-      const res = await apiPost<FirewallStateResponse>('/api/firewall/rules', {
+      await apiPost<FirewallStateResponse>('/api/firewall/rules', {
         kind: ruleKind,
         action: ruleAction,
         protocol: ruleKind === 'port' ? ruleProtocol : null,
@@ -187,9 +195,9 @@ export function FirewallPage(props: WorkspacePageProps) {
         list: null,
         comment: ruleComment.trim(),
         enabled: true,
-        expectedRevision: fw.revision,
+        expectedRevision: addRevision,
       })
-      setFw(res)
+      await loadData()
       setAddOpen(false)
       setRulePort('')
       setRuleSource('')
@@ -211,10 +219,10 @@ export function FirewallPage(props: WorkspacePageProps) {
 
   const handleDeleteRule = async () => {
     if (!fw || !deleteTarget) return
-    const res = await apiDelete<FirewallStateResponse>(`/api/firewall/rules/${encodeURIComponent(deleteTarget.id)}`, {
+    await apiDelete<FirewallStateResponse>(`/api/firewall/rules/${encodeURIComponent(deleteTarget.id)}`, {
       expectedRevision: fw.revision,
     })
-    setFw(res)
+    await loadData()
     pushToast({
       tone: 'warn',
       title: text('Rule removed — confirm change', 'تمت إزالة القاعدة — أكّد التغيير'),
@@ -247,15 +255,16 @@ export function FirewallPage(props: WorkspacePageProps) {
     if (!fw) return
     setSaving(true)
     try {
-      const res = await apiPut<FirewallStateResponse>(
+      await apiPut<FirewallStateResponse>(
         `/api/firewall/prefix-lists/${encodeURIComponent(listName.trim())}`,
         {
           entries: parseLineList(listEntriesText),
           action: listAction,
-          expectedRevision: fw.revision,
+          expectedRevision: listRevision ?? fw.revision,
         },
       )
-      setFw(res)
+      setListRevision(null)
+      await loadData()
       pushToast({
         tone: 'ok',
         title: text('Prefix list updated', 'تم تحديث قائمة البادئات'),
@@ -320,9 +329,13 @@ export function FirewallPage(props: WorkspacePageProps) {
         sortValue: (row) => row.action,
         mobileRole: 'metric',
         cell: (row) => {
-          const tone: StatusTone =
-            row.action === 'allow' ? 'ok' : row.action === 'deny' ? 'bad' : 'warn'
-          return <StatusBadge tone={tone} label={row.action} />
+          const tone: StatusTone = row.action === 'allow' ? 'ok' : 'bad'
+          const label = {
+            allow: t('security.firewallAction.allow'),
+            deny: t('security.firewallAction.deny'),
+            reject: t('security.firewallAction.reject'),
+          }[row.action]
+          return <StatusBadge tone={tone} label={label} />
         },
       },
       {
@@ -539,6 +552,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                   />
                   <CardBody>
                     <div className="ds-form">
+                      <LiveFormNotice form={policyForm} />
                       <Switch
                         checked={enabled}
                         onCheckedChange={setEnabled}

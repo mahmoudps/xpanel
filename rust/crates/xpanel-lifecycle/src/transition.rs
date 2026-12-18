@@ -29,6 +29,7 @@ use xpanel_os::{
     DefaultOsDetector, InstallOptions, NginxHttp2Style, OsDetector, install_configuration,
     profile_for_supported_os,
 };
+use xpanel_state::layout_move::{move_state_layout, restore_backup};
 use xpanel_state::lifecycle_admission::{
     LifecycleAdmissionController, LifecycleBarrier, parse_lifecycle_barrier,
 };
@@ -43,7 +44,6 @@ use crate::units;
 pub const DEFAULT_OPT_ROOT: &str = "/opt/xpanel";
 pub const DEFAULT_LIFECYCLE_ROOT: &str = "/var/lib/xpanel-lifecycle";
 pub const DEFAULT_CONTROL_DB: &str = "/var/lib/xpanel/control.db";
-pub const DEFAULT_STATE_DIR: &str = "/var/lib/xpanel/state";
 pub const DEFAULT_RUNTIME_DIR: &str = "/run/xpanel";
 pub const DEFAULT_LIFECYCLE_RUNTIME_DIR: &str = "/run/xpanel-lifecycle";
 pub const DEFAULT_ETC_DIR: &str = "/etc/xpanel";
@@ -84,7 +84,7 @@ impl Default for LifecyclePaths {
             opt_root: PathBuf::from(DEFAULT_OPT_ROOT),
             lifecycle_root: PathBuf::from(DEFAULT_LIFECYCLE_ROOT),
             control_db: PathBuf::from(DEFAULT_CONTROL_DB),
-            state_dir: PathBuf::from(DEFAULT_STATE_DIR),
+            state_dir: PathBuf::from(xpanel_state::paths::STATE_ROOT),
             runtime_dir: PathBuf::from(DEFAULT_RUNTIME_DIR),
             lifecycle_runtime_dir: PathBuf::from(DEFAULT_LIFECYCLE_RUNTIME_DIR),
             etc_dir: PathBuf::from(DEFAULT_ETC_DIR),
@@ -2194,9 +2194,11 @@ pub fn upgrade(
         .map(|h| h.issuer_id.clone())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-    let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
+    let writer_lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
     write_writer_barrier(paths, &op_id, None, "upgrade", &req_fp, next_seq)?;
 
+    // The copy of the desired state taken by the layout move, put back if a later step fails.
+    let mut state_backup: Option<PathBuf> = None;
     let result = (|| -> Result<LifecycleOutcome> {
         let _fenced = fence_participant_sockets(paths, &op_id)?;
 
@@ -2242,6 +2244,13 @@ pub fn upgrade(
             .get("schemaVersion")
             .and_then(|v| v.as_u64())
             .unwrap_or(8) as usize;
+
+        // Move desired state into the scoped tree before the new release reads it. The move
+        // puts the old tree back itself when one of its steps fails.
+        let layout = xpanel_db::repos::principals::user_principal_accounts(&paths.control_db)
+            .and_then(|principals| move_state_layout(&paths.state_dir, &principals))
+            .map_err(|e| LifecycleError::attention("UPGRADE_STATE_LAYOUT_FAILED", e.message))?;
+        state_backup = layout.as_ref().map(|m| m.backup.clone());
 
         // Install binaries, units, NGINX, and flip current link
         let mut owned_files = install_release_binaries(paths, &target_root)?;
@@ -2359,25 +2368,55 @@ pub fn upgrade(
                 "backupSha256": backup_sha,
                 "schemaVersion": schema_ver,
                 "runtimeMode": RUNTIME_MODE_RUST,
+                "stateLayout": layout.as_ref().map(|m| serde_json::json!({
+                    "backupPath": m.backup.to_string_lossy(),
+                    "written": m.written.len(),
+                    "retired": m.retired.len(),
+                    "dropped": m.dropped,
+                })),
             }),
         ))
     })();
 
     let _ = clear_writer_barrier(paths);
     match result {
-        Ok(outcome) => {
+        Ok(mut outcome) => {
+            // Retention takes the writer lock itself: holding it here made every run RELEASE_RETENTION_BUSY.
+            drop(writer_lock);
             if paths.execute_host_commands {
-                let _ = release::prune_releases(false);
+                // Retention never fails a committed upgrade, but its result is reported, not lost.
+                let retention = match release::RetentionHost::native_linux_root()
+                    .and_then(|host| release::prune_releases_with_host(&host, false, "upgrade"))
+                {
+                    Ok(v) => v,
+                    Err(e) => serde_json::json!({ "code": e.code(), "message": e.to_string() }),
+                };
+                if let Some(details) = outcome.details.as_object_mut() {
+                    details.insert("releaseRetention".to_owned(), retention);
+                }
             }
             Ok(outcome)
         }
         Err(err) => {
+            let state_restore = state_backup
+                .as_deref()
+                .map(|backup| restore_backup(&paths.state_dir, backup).map_err(|e| (backup, e)));
             let _ = replace_symlink_atomic(&paths.current_link(), &previous_target);
             let _ = write_managed_units(paths, &previous_target.to_string_lossy());
             let _ = run_systemctl(paths, &["daemon-reload"]);
             let _ = run_systemctl(paths, &["start", "xpanel-agent.service"]);
             let _ = run_systemctl(paths, &["start", "xpanel-api.service"]);
-            Err(err)
+            match state_restore {
+                Some(Err((backup, e))) => Err(LifecycleError::attention(
+                    "UPGRADE_STATE_LAYOUT_RESTORE_FAILED",
+                    format!(
+                        "{err}; restoring the desired state from {} failed: {}",
+                        backup.display(),
+                        e.message
+                    ),
+                )),
+                _ => Err(err),
+            }
         }
     }
 }

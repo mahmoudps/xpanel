@@ -1,5 +1,5 @@
 import { PackageCheck, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -18,6 +18,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
@@ -97,30 +98,21 @@ interface PythonProjectsView {
 
 function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
   const { pushToast } = useToast()
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [view, setView] = useState<SoftwareCenterView | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [preview, setPreview] = useState<SoftwarePreviewPayload['preview'] | null>(null)
   const [acceptExtras, setAcceptExtras] = useState(false)
   const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
 
+  const { data: view, loading, error: loadError, reload } = useLiveResource(
+    (signal) => apiGet<SoftwareCenterView>(`/api/server/software-center?page=${kind}`, { signal }),
+    { topics: ['state', 'job', 'host:services'], deps: [kind] },
+  )
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = useCallback(async () => {
-    setLoading(true)
     setError(null)
-    try {
-      const res = await apiGet<SoftwareCenterView>(`/api/server/software-center?page=${kind}`)
-      setView(res)
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [kind, locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+    await reload()
+  }, [reload])
 
   const openPreview = useCallback(
     async (action: 'install' | 'remove', componentId: string, endpointBase = '/api/server/software-center') => {
@@ -371,8 +363,8 @@ function PreviewChangeDialog({
 
           {preview.packages.install.length > 0 && (
             <div className="space-y-1">
-              <p className="m-0 text-[13px] font-semibold text-text">{bi(locale, 'Packages to install', 'حزم للتثبيت')}</p>
-              <ul className="m-0 ps-5 text-[13px] text-text-2">
+              <p className="text-[13px] font-semibold text-text">{bi(locale, 'Packages to install', 'حزم للتثبيت')}</p>
+              <ul className="ps-5 text-[13px] text-text-2">
                 {preview.packages.install.map(p => (
                   <li key={p.name}><Tech>{`${p.name} ${p.to ?? ''}`}</Tech></li>
                 ))}
@@ -382,8 +374,8 @@ function PreviewChangeDialog({
 
           {preview.packages.remove.length > 0 && (
             <div className="space-y-1">
-              <p className="m-0 text-[13px] font-semibold text-text">{bi(locale, 'Packages to remove', 'حزم للإزالة')}</p>
-              <ul className="m-0 ps-5 text-[13px] text-text-2">
+              <p className="text-[13px] font-semibold text-text">{bi(locale, 'Packages to remove', 'حزم للإزالة')}</p>
+              <ul className="ps-5 text-[13px] text-text-2">
                 {preview.packages.remove.map(p => (
                   <li key={p.name}><Tech>{p.name}</Tech></li>
                 ))}
@@ -393,10 +385,10 @@ function PreviewChangeDialog({
 
           {needsExtraAck && (
             <div className="rounded-control border border-warn-line bg-warn-soft p-3 space-y-2">
-              <p className="m-0 text-[13px] font-semibold text-text">
+              <p className="text-[13px] font-semibold text-text">
                 {bi(locale, 'Additional packages will also be removed:', 'ستُزال حزم إضافية أيضاً:')}
               </p>
-              <p className="m-0 text-[13px] font-mono text-text-2">
+              <p className="text-[13px] font-mono text-text-2">
                 <Tech>{preview.extraRemovals.join(', ')}</Tech>
               </p>
               <Switch
@@ -419,12 +411,6 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
   const [categoryFilter, setCategoryFilter] = useState('')
 
   // Distro packages tab
-  const [distroView, setDistroView] = useState<{
-    readonly state: 'read' | 'unavailable'
-    readonly revision: string | null
-    readonly components: readonly SoftwareComponentRow[]
-    readonly actions: { readonly manage: boolean }
-  } | null>(null)
   const [distroPageFilter, setDistroPageFilter] = useState('')
   const [distroEndpointBase, setDistroEndpointBase] = useState('/api/server/software-center')
 
@@ -432,24 +418,18 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
   const [pluginFile, setPluginFile] = useState<File | null>(null)
   const [pluginOverwrite, setPluginOverwrite] = useState(false)
 
-  const loadDistro = useCallback(async () => {
-    try {
+  const { data: distroView, reload: loadDistro } = useLiveResource(
+    async (signal) => {
       const qs = distroPageFilter ? `?page=${encodeURIComponent(distroPageFilter)}` : ''
-      const res = await apiGet<{
+      return apiGet<{
         readonly state: 'read' | 'unavailable'
         readonly revision: string | null
         readonly components: readonly SoftwareComponentRow[]
         readonly actions: { readonly manage: boolean }
-      }>(`/api/server/software/distro-packages${qs}`)
-      setDistroView(res)
-    } catch {
-      setDistroView(null)
-    }
-  }, [distroPageFilter])
-
-  useEffect(() => {
-    void loadDistro()
-  }, [loadDistro])
+      }>(`/api/server/software/distro-packages${qs}`, { signal }).catch(() => null)
+    },
+    { deps: [distroPageFilter] },
+  )
 
   const filteredCatalog = useMemo(() => {
     const list = sc.view?.components ?? []
@@ -627,28 +607,16 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
   const sc = useSoftwareCenter('runtime', locale)
   const [runtimeFilter, setRuntimeFilter] = useState('')
 
-  const [pyData, setPyData] = useState<PythonProjectsView | null>(null)
-  const [pyAccount, setPyAccount] = useState('')
-  const [pyVersion, setPyVersion] = useState('')
+  const [chosenPyAccount, setPyAccount] = useState('')
+  const [chosenPyVersion, setPyVersion] = useState('')
   const [pyName, setPyName] = useState('')
   const [confirmRemoveEnv, setConfirmRemoveEnv] = useState<{ account: string; name: string; revision: string } | null>(null)
 
-  const loadPython = useCallback(async () => {
-    try {
-      const res = await apiGet<PythonProjectsView>('/api/server/application-projects')
-      setPyData(res)
-      const accounts = res.accounts ?? []
-      if (accounts.length > 0 && !pyAccount) setPyAccount(accounts[0]?.account ?? '')
-      const installed = (res.python ?? []).filter(p => p.installed)
-      if (installed.length > 0 && !pyVersion) setPyVersion(installed[0]?.version ?? '')
-    } catch {
-      setPyData(null)
-    }
-  }, [pyAccount, pyVersion])
-
-  useEffect(() => {
-    void loadPython()
-  }, [loadPython])
+  const { data: pyData, reload: loadPython } = useLiveResource((signal) =>
+    apiGet<PythonProjectsView>('/api/server/application-projects', { signal }).catch(() => null),
+  )
+  const pyAccount = chosenPyAccount || pyData?.accounts?.[0]?.account || ''
+  const pyVersion = chosenPyVersion || (pyData?.python ?? []).find(p => p.installed)?.version || ''
 
   const filtered = useMemo(() => {
     const list = sc.view?.components ?? []
@@ -987,6 +955,8 @@ interface SiteSoftwareView {
     readonly updatedAt: string | null
     readonly revision: string
   }
+  /** This server can import a catalog, upload a release or run an installation job only with a verified signed catalog. */
+  readonly actions: { readonly importCatalog: boolean; readonly uploadRelease: boolean; readonly runJobs: boolean }
 }
 
 interface SiteInstanceRow {
@@ -1012,20 +982,35 @@ interface OneClickData {
     readonly domain: string
     readonly docRoot: string
   }[]
+  readonly actions: { readonly deploy: boolean }
 }
 
 export function SiteSoftwarePage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
 
-  const [siteView, setSiteView] = useState<SiteSoftwareView | null>(null)
-  const [instances, setInstances] = useState<readonly SiteInstanceRow[]>([])
-  const [oneClick, setOneClick] = useState<OneClickData | null>(null)
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    async (signal) => {
+      const [sv, inst, oc] = await Promise.all([
+        apiGet<SiteSoftwareView>('/api/server/site-software', { signal }),
+        apiGet<{ instances: readonly SiteInstanceRow[] }>('/api/server/site-software/instances', { signal }).catch(() => ({ instances: [] })),
+        apiGet<OneClickData>('/api/server/software/one-click', { signal }).catch(() => null),
+      ])
+      return { siteView: sv, instances: inst.instances, oneClick: oc }
+    },
+  )
+  const siteView = data?.siteView ?? null
+  const instances = data?.instances ?? []
+  const oneClick = data?.oneClick ?? null
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
+    setError(null)
+    await reload()
+  }
 
   const [catalogFile, setCatalogFile] = useState<File | null>(null)
   const [releaseKey, setReleaseKey] = useState('')
@@ -1033,9 +1018,9 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
 
   // One-click deploy
-  const [deployDomainId, setDeployDomainId] = useState('')
-  const [deployAppId, setDeployAppId] = useState('')
-  const [deployVersion, setDeployVersion] = useState('')
+  const [chosenDomainId, setDeployDomainId] = useState('')
+  const [chosenAppId, setDeployAppId] = useState('')
+  const [chosenVersion, setDeployVersion] = useState('')
   const [deployPath, setDeployPath] = useState('')
 
   const [confirmInstance, setConfirmInstance] = useState<{
@@ -1044,38 +1029,10 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
     readonly nextVersion?: string
   } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [sv, inst, oc] = await Promise.all([
-        apiGet<SiteSoftwareView>('/api/server/site-software'),
-        apiGet<{ instances: readonly SiteInstanceRow[] }>('/api/server/site-software/instances').catch(() => ({ instances: [] })),
-        apiGet<OneClickData>('/api/server/software/one-click').catch(() => null),
-      ])
-      setSiteView(sv)
-      setInstances(inst.instances)
-      if (oc) {
-        setOneClick(oc)
-        if (!deployDomainId && oc.targets.length > 0) setDeployDomainId(oc.targets[0]?.domainId ?? '')
-      }
-      const apps = sv.host?.catalog.applications ?? []
-      if (!deployAppId && apps.length > 0) {
-        setDeployAppId(apps[0]?.id ?? '')
-        setDeployVersion(apps[0]?.versions[0] ?? '')
-      }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [deployAppId, deployDomainId, locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const apps = siteView?.host?.catalog.applications ?? []
+  const deployDomainId = chosenDomainId || oneClick?.targets[0]?.domainId || ''
+  const deployAppId = chosenAppId || apps[0]?.id || ''
+  const deployVersion = chosenVersion || (chosenAppId ? '' : (apps[0]?.versions[0] ?? ''))
   const offeredSet = new Set(siteView?.offer.offered ?? [])
 
   const toggleOffer = async (appId: string, nextOffer: boolean) => {
@@ -1085,11 +1042,11 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
     try {
       const current = siteView.offer.offered ?? []
       const next = nextOffer ? [...new Set([...current, appId])] : current.filter(id => id !== appId)
-      const updated = await apiPut<SiteSoftwareView>('/api/server/site-software', {
+      await apiPut<SiteSoftwareView>('/api/server/site-software', {
         offered: next,
         expectedRevision: siteView.offer.revision,
       })
-      setSiteView(updated)
+      await reload()
       pushToast({ title: bi(locale, 'Catalog offer updated.', 'تم تحديث عروض الدليل.'), tone: 'ok' })
     } catch (err) {
       setError(parseApiFailure(err, locale))
@@ -1108,8 +1065,8 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         '/api/server/site-software/catalog',
         { envelope },
       )
-      setSiteView(res)
       setCatalogFile(null)
+      void reload()
       pushToast({
         title:
           res.import?.outcome === 'imported'
@@ -1279,7 +1236,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={busy || r.accountStatus !== 'active'}
+                disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
                 onClick={() => setConfirmInstance({ row: r, action: 'update', nextVersion: latest })}
               >
                 {biTpl(locale, 'Update to {v}', 'ترقية إلى {v}', { v: latest })}
@@ -1288,7 +1245,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
             <Button
               size="sm"
               variant="danger"
-              disabled={busy || r.accountStatus !== 'active'}
+              disabled={busy || !siteView?.actions.runJobs || r.accountStatus !== 'active'}
               onClick={() => setConfirmInstance({ row: r, action: 'remove' })}
             >
               {bi(locale, 'Uninstall', 'إلغاء التثبيت')}
@@ -1343,6 +1300,14 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
               label: bi(locale, 'Catalog & offers', 'الدليل والعروض'),
               content: (
                 <div className="space-y-6">
+                  <DataTable
+                    rows={apps}
+                    columns={catalogColumns}
+                    getRowId={r => r.id}
+                    getRowLabel={r => r.name}
+                    emptyTitle={bi(locale, 'No signed catalog loaded', 'لم يتم تحميل دليل موقع')}
+                  />
+
                   <Card>
                     <CardBody>
                       <FactGrid
@@ -1376,17 +1341,18 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                     </CardBody>
                   </Card>
 
-                  <DataTable
-                    rows={apps}
-                    columns={catalogColumns}
-                    getRowId={r => r.id}
-                    getRowLabel={r => r.name}
-                    emptyTitle={bi(locale, 'No signed catalog loaded', 'لم يتم تحميل دليل موقع')}
-                  />
-
                   <Card>
                     <CardHeader title={bi(locale, 'Import signed catalog envelope', 'استيراد ملف الدليل الموقع')} />
                     <CardBody className="flex flex-wrap items-center gap-4">
+                      {siteView && !siteView.actions.importCatalog && (
+                        <p role="note" className="w-full text-sm text-muted">
+                          {bi(
+                            locale,
+                            'This server has no catalog trust key, so it cannot import catalogs, upload releases or install applications.',
+                            'لا يملك هذا الخادم مفتاح ثقة للدليل، لذا لا يستطيع استيراد الأدلة أو رفع الإصدارات أو تثبيت التطبيقات.',
+                          )}
+                        </p>
+                      )}
                       <input
                         type="file"
                         accept="application/json,.json"
@@ -1395,7 +1361,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                         aria-label={bi(locale, 'Signed catalog file', 'ملف الدليل الموقع')}
                         className="ds-input max-w-md"
                       />
-                      <Button size="sm" variant="primary" disabled={busy || !catalogFile} onClick={() => void importCatalog()}>
+                      <Button size="sm" variant="primary" disabled={busy || !siteView?.actions.importCatalog || !catalogFile} onClick={() => void importCatalog()}>
                         {bi(locale, 'Import catalog', 'استيراد الدليل')}
                       </Button>
                     </CardBody>
@@ -1437,7 +1403,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                         aria-label={bi(locale, 'Release file', 'ملف الإصدار')}
                         className="ds-input max-w-md"
                       />
-                      <Button size="sm" variant="primary" disabled={busy || !releaseKey || !releaseFile} onClick={() => void uploadRelease()}>
+                      <Button size="sm" variant="primary" disabled={busy || !siteView?.actions.uploadRelease || !releaseKey || !releaseFile} onClick={() => void uploadRelease()}>
                         {uploadProgress !== null
                           ? biTpl(locale, 'Uploading {pct}%', 'جارٍ الرفع {pct}%', { pct: uploadProgress })
                           : bi(locale, 'Upload release', 'رفع الإصدار')}
@@ -1515,11 +1481,20 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
                         )}
                       </Field>
                     </div>
+                    {oneClick && !oneClick.actions.deploy && (
+                      <p role="note" className="text-sm text-muted">
+                        {bi(
+                          locale,
+                          'This server cannot deploy applications: it has no verified release to install.',
+                          'لا يستطيع هذا الخادم نشر التطبيقات: لا يوجد لديه إصدار موثّق للتثبيت.',
+                        )}
+                      </p>
+                    )}
                     <Button
                       size="sm"
                       variant="primary"
                       leadingIcon={<PackageCheck className="size-4" />}
-                      disabled={busy || !deployDomainId || !deployAppId || !deployVersion}
+                      disabled={busy || !oneClick?.actions.deploy || !deployDomainId || !deployAppId || !deployVersion}
                       onClick={() => void deployOneClick()}
                     >
                       {bi(locale, 'Deploy application', 'نشر التطبيق')}

@@ -945,7 +945,7 @@ impl LifecycleClient {
         })
     }
 
-    fn list_staged_releases(&self) -> Vec<serde_json::Value> {
+    pub(crate) fn list_staged_releases(&self) -> Vec<serde_json::Value> {
         let Ok(entries) = fs::read_dir(&self.trusted_releases_dir) else {
             return Vec::new();
         };

@@ -1,14 +1,16 @@
 import { Activity, Ban, Download, FileText, Globe, RefreshCw, ShieldAlert } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -78,33 +80,18 @@ function statusTone(code: number): 'ok' | 'info' | 'warn' | 'bad' {
 export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
+  // Empty until the user picks a domain; the server's default domain applies until then.
   const [selectedDomain, setSelectedDomain] = useState<string>('')
-  const [data, setData] = useState<TrafficMonitorView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
   const [blockTarget, setBlockTarget] = useState<string | null>(null)
 
-  const load = useCallback(async (domainParam?: string) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const targetDomain = domainParam ?? selectedDomain
-      const qs = targetDomain ? `?domain=${encodeURIComponent(targetDomain)}` : ''
-      const res = await apiGet<TrafficMonitorView>(`/api/account/traffic-monitor${qs}`)
-      setData(res)
-      if (!selectedDomain && res.context.domain) {
-        setSelectedDomain(res.context.domain)
-      }
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [selectedDomain, t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    (signal) => {
+      const qs = selectedDomain ? `?domain=${encodeURIComponent(selectedDomain)}` : ''
+      return apiGet<TrafficMonitorView>(`/api/account/traffic-monitor${qs}`, { signal })
+    },
+    { deps: [selectedDomain] },
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
 
   const stats = useMemo<StatItem[]>(() => {
     const summary = data?.summary
@@ -309,10 +296,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
         value={selectedDomain || (data?.context.domain ?? '')}
         ariaLabel={tr(locale, 'Select domain', 'اختر النطاق')}
         options={domainOptions}
-        onValueChange={(val) => {
-          setSelectedDomain(val)
-          void load(val)
-        }}
+        onValueChange={setSelectedDomain}
       />
     </div>
   ) : null
@@ -504,14 +488,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
   const [domainId, setDomainId] = useState('')
   const [activeTab, setActiveTab] = useState<'access' | 'error' | 'archives' | 'settings'>('access')
   const [autoRefresh, setAutoRefresh] = useState(false)
-  const [logView, setLogView] = useState<AccountLogView | null>(null)
-  const [archives, setArchives] = useState<LogArchivesView | null>(null)
-  const [logSettings, setLogSettings] = useState<LogSettingsView | null>(null)
-  const [archiveEnabled, setArchiveEnabled] = useState(true)
-  const [removePrev, setRemovePrev] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
 
   useEffect(() => {
     if (!domainId && domains.length > 0) {
@@ -519,38 +496,30 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
     }
   }, [domains, domainId])
 
-  const loadTab = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const { data: tabData, loading, error: loadError, reload: loadTab } = useLiveResource(
+    async (signal) => {
       if (activeTab === 'access' || activeTab === 'error') {
-        if (!domainId) {
-          setLogView(null)
-          return
-        }
-        const res = await apiGet<AccountLogView>(`/api/account/logs/${domainId}/${activeTab}`)
-        setLogView(res)
-      } else if (activeTab === 'archives') {
-        const res = await apiGet<LogArchivesView>('/api/account/logs/archives')
-        setArchives(res)
-      } else {
-        const res = await apiGet<LogSettingsView>('/api/account/logs/settings')
-        const parsed = extractLogSettings(res)
-        setLogSettings(res)
-        setArchiveEnabled(parsed.archive)
-        setRemovePrev(parsed.removePrevious)
+        if (!domainId) return { logView: null }
+        return { logView: await apiGet<AccountLogView>(`/api/account/logs/${domainId}/${activeTab}`, { signal }) }
       }
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [activeTab, domainId, t])
+      if (activeTab === 'archives') {
+        return { archives: await apiGet<LogArchivesView>('/api/account/logs/archives', { signal }) }
+      }
+      return { logSettings: await apiGet<LogSettingsView>('/api/account/logs/settings', { signal }) }
+    },
+    { deps: [activeTab, domainId] },
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+  const logView = tabData && 'logView' in tabData ? tabData.logView : null
+  const archives = tabData && 'archives' in tabData ? tabData.archives : null
+  const logSettings = tabData && 'logSettings' in tabData ? tabData.logSettings : null
+  const savedSettings = useMemo(() => (logSettings ? extractLogSettings(logSettings) : null), [logSettings])
+  const settingsForm = useLiveForm(savedSettings, { archive: true, removePrevious: false })
+  const { archive: archiveEnabled, removePrevious: removePrev } = settingsForm.values
+  const setArchiveEnabled = (value: boolean) => settingsForm.set('archive', value)
+  const setRemovePrev = (value: boolean) => settingsForm.set('removePrevious', value)
 
-  useEffect(() => {
-    void loadTab()
-  }, [loadTab])
-
+  // Log lines are appended without a live event, so the tail polls while the user asks for it.
   useEffect(() => {
     if (!autoRefresh || (activeTab !== 'access' && activeTab !== 'error')) return
     const timer = window.setInterval(() => {
@@ -731,7 +700,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
             value: 'access',
             label: tr(locale, 'Access log', 'سجل الوصول'),
             content: loading && !logView ? (
-              <Card><p className="m-0 text-muted">{t('common.loading')}</p></Card>
+              <Card><p className="text-muted">{t('common.loading')}</p></Card>
             ) : (
               <DataTable
                 rows={accessRows}
@@ -789,6 +758,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                     : tr(locale, 'Using server default settings.', 'تُستخدم الإعدادات الافتراضية للخادم.')}
                 />
                 <CardBody className="ds-form">
+                  <LiveFormNotice form={settingsForm} />
                   <Switch
                     checked={archiveEnabled}
                     onCheckedChange={setArchiveEnabled}
@@ -808,13 +778,11 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                       onClick={async () => {
                         setSavingSettings(true)
                         try {
-                          const res = await apiPut<LogSettingsView>('/api/account/logs/settings', {
+                          await apiPut<LogSettingsView>('/api/account/logs/settings', {
                             settings: { archive: archiveEnabled, removePrevious: removePrev },
                           })
-                          const parsed = extractLogSettings(res)
-                          setLogSettings(res)
-                          setArchiveEnabled(parsed.archive)
-                          setRemovePrev(parsed.removePrevious)
+                          settingsForm.markSaved()
+                          await loadTab()
                           pushToast({ title: tr(locale, 'Log settings saved', 'تم حفظ إعدادات السجلات'), tone: 'ok' })
                         } catch (err) {
                           pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -832,10 +800,8 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
                         setSavingSettings(true)
                         try {
                           const res = await apiPut<LogSettingsView>('/api/account/logs/settings', { settings: null })
-                          const parsed = extractLogSettings(res)
-                          setLogSettings(res)
-                          setArchiveEnabled(parsed.archive)
-                          setRemovePrev(parsed.removePrevious)
+                          settingsForm.setValues(extractLogSettings(res))
+                          await loadTab()
                           pushToast({ title: tr(locale, 'Reset to server defaults', 'تمت الاستعادة للإعدادات الافتراضية'), tone: 'ok' })
                         } catch (err) {
                           pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -914,49 +880,43 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
   const [site, setSite] = useState('')
   const [scheme, setScheme] = useState<'http' | 'https'>('https')
   const [month, setMonth] = useState('')
-  const [data, setData] = useState<WebStatsView | null>(null)
-  const [siteChoices, setSiteChoices] = useState<Record<string, WebStatsGenerator[]>>({})
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
 
-  const load = useCallback(async (nextSite?: string, nextScheme?: 'http' | 'https', nextMonth?: string) => {
-    setLoading(true)
-    setError(null)
-    try {
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    (signal) => {
       const params = new URLSearchParams()
-      const s = nextSite ?? site
-      const sc = nextScheme ?? scheme
-      const m = nextMonth ?? month
-      if (s) params.set('site', s)
-      if (s && sc) params.set('scheme', sc)
-      if (s && m) params.set('month', m)
+      if (site) params.set('site', site)
+      if (site && scheme) params.set('scheme', scheme)
+      if (site && month) params.set('month', month)
       const qs = params.toString()
-      const res = await apiGet<WebStatsView>(`/api/account/web-stats${qs ? `?${qs}` : ''}`)
-      setData(res)
-      if (res.selection) {
-        setSite(res.selection.site)
-        setScheme(res.selection.scheme)
-        setMonth(res.selection.month)
-      } else if (res.sites.length > 0 && !s) {
-        setSite(res.sites[0]!.site)
-      }
-      const nextMap: Record<string, WebStatsGenerator[]> = {}
-      for (const item of res.sites) {
-        nextMap[item.site] = [...item.selected]
-      }
-      setSiteChoices(nextMap)
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [month, scheme, site, t])
+      return apiGet<WebStatsView>(`/api/account/web-stats${qs ? `?${qs}` : ''}`, { signal })
+    },
+    { deps: [site, scheme, month] },
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
 
+  // The server resolves the report it served; the pickers follow that selection.
   useEffect(() => {
-    void load('', 'https', '')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    if (!data) return
+    if (data.selection) {
+      setSite(data.selection.site)
+      setScheme(data.selection.scheme)
+      setMonth(data.selection.month)
+    } else if (data.sites.length > 0) {
+      setSite(current => current || data.sites[0]!.site)
+    }
+  }, [data])
+
+  const savedChoices = useMemo(() => {
+    if (!data) return null
+    const sites: Record<string, WebStatsGenerator[]> = {}
+    for (const item of data.sites) {
+      sites[item.site] = [...item.selected]
+    }
+    return { sites, revision: data.choice.revision }
+  }, [data])
+  const choicesForm = useLiveForm(savedChoices, { sites: {} as Record<string, WebStatsGenerator[]>, revision: null as string | null })
+  const siteChoices = choicesForm.values.sites
 
   const stats = useMemo<StatItem[]>(() => {
     const active = data?.report ?? data?.months[0] ?? null
@@ -1058,11 +1018,11 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
   )
 
   const toggleEngine = (siteName: string, engine: WebStatsGenerator, enabled: boolean) => {
-    setSiteChoices((prev) => {
-      const current = new Set(prev[siteName] ?? [])
+    choicesForm.setValues((prev) => {
+      const current = new Set(prev.sites[siteName] ?? [])
       if (enabled) current.add(engine)
       else current.delete(engine)
-      return { ...prev, [siteName]: [...current] }
+      return { ...prev, sites: { ...prev.sites, [siteName]: [...current] } }
     })
   }
 
@@ -1077,10 +1037,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
             value={activeSite}
             ariaLabel={tr(locale, 'Site', 'الموقع')}
             options={data.sites.map(s => ({ value: s.site, label: s.site }))}
-            onValueChange={(next) => {
-              setSite(next)
-              void load(next, scheme, month)
-            }}
+            onValueChange={setSite}
           />
         </div>
       )}
@@ -1093,9 +1050,8 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
             { value: 'http', label: 'HTTP' },
           ]}
           onValueChange={(next) => {
-            const sc = next as 'http' | 'https'
-            setScheme(sc)
-            void load(activeSite, sc, month)
+            setSite(activeSite)
+            setScheme(next as 'http' | 'https')
           }}
         />
       </div>
@@ -1106,8 +1062,8 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
             ariaLabel={tr(locale, 'Month', 'الشهر')}
             options={data.months.map(m => ({ value: m.month, label: toAsciiDigits(m.month) }))}
             onValueChange={(next) => {
+              setSite(activeSite)
               setMonth(next)
-              void load(activeSite, scheme, next)
             }}
           />
         </div>
@@ -1194,13 +1150,15 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                           loading={saving}
                           disabled={!data.choice.revision || data.choice.choosable.length === 0}
                           onClick={async () => {
-                            if (!data.choice.revision) return
+                            const revision = choicesForm.values.revision
+                            if (!revision) return
                             setSaving(true)
                             try {
                               await apiPut('/api/account/web-stats', {
-                                revision: data.choice.revision,
+                                revision,
                                 sites: siteChoices,
                               })
+                              choicesForm.markSaved()
                               pushToast({ title: tr(locale, 'Statistics settings saved', 'تم حفظ إعدادات الإحصاءات'), tone: 'ok' })
                               await load()
                             } catch (err) {
@@ -1215,6 +1173,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                       }
                     />
                     <CardBody className="space-y-4">
+                      <LiveFormNotice form={choicesForm} />
                       {data.sites.length === 0 ? (
                         <EmptyState
                           icon={<Activity className="size-5" />}

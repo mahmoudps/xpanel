@@ -36,8 +36,16 @@ for native qualification. The script's protocol output, the wrapper, the view an
 - **Database Map Tool.** The saved model holds database grants only, and reconciling a saved user removes what it does
   not list. A user with global grants, or grants outside the account, is refused before any change, so mapping never
   takes access away. The stored hash is read once for the saved user and reaches no browser, log or audit record.
-- **Access hosts.** The push reuses the owner path account by account (lease, recovery, verification), so no second
-  grant writer exists. A push stops starting accounts after 240 s and reports the rest; pushing again finishes them.
+- **Access hosts.** The push adds each saved host to every active account's remote-access list in the saved state, and
+  the host apply in the same request writes the MariaDB users and grants, so no second grant writer exists. An account
+  that already lists every host reports `unchanged`.
+- **Tuning.** The drop-in is `95-xpanel-tuning.cnf`, so it sorts after `90-xpanel.cnf` (Tweak Settings: SQL) and wins. Ten
+  bounded keys only. A change saves the previous file for rollback, runs `mariadbd --verbose --help`, restarts MariaDB,
+  waits for `SELECT 1` and reads the effective values back (allowing the server's size rounding); any failure puts the
+  previous file back and restarts again.
+- **Root passwords.** The MariaDB root password keeps `unix_socket` first, so the agent still signs in as the system
+  root; `/root/.my.cnf` is written only when absent or written by xPanel. The PostgreSQL superuser stores the SCRAM
+  verifier computed by the API; `/root/.pgpass` follows the same rule. Passwords reach the server on stdin only.
 - **Tweak Settings: SQL.** Only keys with a consumer ship. `open_files_limit` 16384 and `max_allowed_packet` 256M are
   ceilings that cost no memory until used. The buffer pool is a quarter of memory in whole 128 MiB chunks, off by
   default because a 1 GB host needs the memory elsewhere.
@@ -53,23 +61,45 @@ for native qualification. The script's protocol output, the wrapper, the view an
   enables it. `$conf['owned_only'] = true` is required: phpPgAdmin then lists a database only when the login holds its
   owner role, through `pg_has_role`. As with phpMyAdmin, the product does not install or serve the client: the package,
   bridge, configuration, ticket directory and web path are operator steps, and the page reports the first one missing.
+- **Sign-on on the Rust control plane.** phpMyAdmin and phpPgAdmin sign-on run in the agent: the login is created, its
+  grants or role memberships are read back and compared, and only then is the one-use ticket written; any failure drops
+  the login. Each sign-on first reaps expired logins and tickets. phpPgAdmin sign-on is per account only: no server-wide
+  superuser web session exists, so WHM shows phpPgAdmin as installed and account-scoped.
+- **Upgrades.** A MariaDB upgrade needs a backup, a package upgrade and a restart that outlast one request, and the Rust
+  control plane has no job runner, so the upgrade route refuses with `host_gated`; upgrade from the package manager.
 - **Database server profiles.** See [dns-cluster-and-db-profiles.md](dns-cluster-and-db-profiles.md).
 
 ## Database services
 
 Choices for the Redis, MongoDB and PostgreSQL service tools, database size limits and phpMyAdmin access.
 
-- **No client packages.** The agent speaks RESP and OP_MSG with SCRAM-SHA-256 itself. `redis-cli` needs the password in
-  argv or a child environment and one process per key; `mongosh` is a separate vendor package with a Node process per
-  command. Neither fits 1 vCPU and 1 GB well, and a socket keeps the secret inside the agent. These costs were not measured.
+On the Rust control plane the units, the settings forms, the configuration files (`postgresql.conf`, `pg_hba.conf`,
+`redis.conf`, `mongod.conf`), the logs, the version lists, the Redis key browser, password and RDB backups, and the
+MongoDB backups, restores and archive upload are ported. Version switches, the PostgreSQL data move and MongoDB access
+control, databases and users refuse with `host_gated`: the agent has no MongoDB wire client yet, and a switch or a move
+needs the backup-and-prove sequence below as a host job.
+
+- **No client packages.** The agent speaks RESP itself. `redis-cli` needs the password in argv or a child environment and
+  one process per key, and a socket keeps the secret inside the agent. MongoDB backups use `mongodump` and `mongorestore`
+  from mongodb-database-tools as host jobs; with access control on they sign in through the root-only
+  `/etc/xpanel/mongodb-tools.yaml`, and without xPanel's administrator they refuse with `mongodb_admin_missing`.
+- **The editor never holds a secret.** A configuration file is shown with each credential line (`requirepass`,
+  `masterauth`, `*Password:`, `primary_conninfo`, ...) replaced by `<hidden by xPanel>`; its revision is the hash of that
+  text. A save must keep those lines unchanged and puts the real ones back; the password form owns them. Log lines are
+  shown with password literals and verifiers redacted.
 - **Nothing runs until installed.** Reading a page starts no daemon. MongoDB comes from the vendor repository, which an
   operator adds; until then every route refuses with `mongodb_not_installed`. With no limit saved, the size tick runs no SQL.
 - **A change is proved or undone.** Each file edit is written, activated and checked on the running daemon: PING for Redis,
-  `getCmdLineOpts` for MongoDB, a query for PostgreSQL. A refusal puts the old file back and activates it again. PostgreSQL
+  a TCP answer on the configured port for MongoDB, a query for PostgreSQL. A refusal puts the old file back and activates it again. PostgreSQL
   also checks `pg_hba_file_rules` and `postgres -C` first. `pg_file_settings` cannot judge `postgresql.conf`: it gives a valid
   value that waits for a restart and an invalid value the same text.
 - **Remote access needs authentication first.** Redis refuses remote clients without a password and MongoDB refuses them
   without access control. The firewall stays the operator's decision.
+- **The MongoDB administrator is created where no account can reach.** Turning access control on stops mongod.service
+  and starts a one-off mongod with its configuration and user, `--auth`, and `/run/xpanel-mongodb/bootstrap.sock` as its
+  only `bindIp` (the folder is mode 0700 and owned by mongod's user). The localhost exception lets root create
+  `xpanel-admin` there; the agent refuses with `mongodb_bootstrap_tcp` when that mongod holds any TCP listener. Then
+  mongod.service restarts with `security.authorization: enabled`. A failure starts mongod.service again as it was.
 - **PGPORT is the port seam.** Every product `psql` uses the libpq default, so the agent keeps the saved port in `PGPORT`
   for its query, script and tool runners.
 - **Size limits keep DELETE and DROP.** A database over its limit loses every privilege that adds data, but its owner can

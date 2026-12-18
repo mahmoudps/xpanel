@@ -20,7 +20,8 @@ use tokio::sync::{Mutex, broadcast};
 use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, OsFamily, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_os::SupportedOs;
-use xpanel_state::DesiredStateStore;
+use xpanel_os::account_config::{self, Part};
+use xpanel_state::{DesiredStateStore, GenerationStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +153,16 @@ pub struct ReconcileJournalRecord {
     pub reloaded_units: Vec<String>,
     pub verified_units: Vec<String>,
     pub error: Option<String>,
+    /// Set while host prerequisites the previous generation never ran are running: restoring
+    /// files cannot prove what an interrupted one left, so an operator verifies the host.
+    #[serde(default)]
+    pub pre_actions_need_verification: bool,
+    /// The activation's systemd post-actions and the web backends running before them, so an
+    /// interrupted activation rolls back the units the way a failed one does.
+    #[serde(default)]
+    pub post_systemd_actions: Vec<HostAction>,
+    #[serde(default)]
+    pub engines_running: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,6 +363,30 @@ fn infer_file_service_and_owner(path: &str, os: &SupportedOs) -> (String, String
     } else {
         "httpd.service"
     };
+    if let Some((_, part)) = account_config::owner_of(path) {
+        let (service, owner, units) = match part {
+            Part::Nginx => ("nginx", "server".to_string(), vec!["nginx.service"]),
+            Part::Apache => ("apache", format!("vhost:{path}"), vec![apache_unit]),
+            Part::PhpFpm => ("php-fpm", format!("fpm:{path}"), Vec::new()),
+            Part::Runtime => ("system", "server".to_string(), Vec::new()),
+        };
+        return (
+            service.to_string(),
+            owner,
+            units.into_iter().map(str::to_string).collect(),
+        );
+    }
+    if path.starts_with("/usr/local/lsws/") {
+        return (
+            "openlitespeed".to_string(),
+            if path.ends_with("/httpd_config.conf") {
+                "server".to_string()
+            } else {
+                format!("ols:{path}")
+            },
+            vec!["lshttpd.service".to_string()],
+        );
+    }
     if path.contains("/nginx/") {
         return (
             "nginx".to_string(),
@@ -500,6 +535,58 @@ pub fn build_generation_manifest(
         effects_checksum: Some(effects_checksum.to_string()),
         pre_action_hashes: Some(pre_hashes.into_iter().collect()),
     }
+}
+
+/// A unit the previous generation started and this one no longer has is stopped and disabled
+/// only when xPanel owns its name: its own services and the anonymous FTP bind views.
+/// A stop that fails (a unit already gone) never fails the generation.
+/// A systemd unit file: changing one needs a manager reload before it takes effect.
+fn is_unit_file(path: &str) -> bool {
+    (path.starts_with("/etc/systemd/") || path.starts_with("/run/systemd/"))
+        && [
+            ".service", ".socket", ".timer", ".slice", ".mount", ".path", ".target", ".conf",
+        ]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+}
+
+/// Folders of the account configuration tree the candidate leaves without a file or a folder
+/// it ensures: a removed account's whole folder, or one service's folder it no longer uses.
+fn emptied_account_dirs(
+    removed: &[OwnedFileEntry],
+    kept: &[OwnedFileEntry],
+    pre_actions: &[HostAction],
+) -> Vec<String> {
+    let kept: Vec<&str> = kept
+        .iter()
+        .map(|f| f.path.as_str())
+        .chain(pre_actions.iter().filter_map(|a| match a {
+            HostAction::EnsureDir { path, .. } => Some(path.as_str()),
+            _ => None,
+        }))
+        .collect();
+    let holds = |dir: &str| {
+        kept.iter()
+            .any(|p| *p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('/')))
+    };
+    let mut out = BTreeSet::new();
+    for f in removed {
+        let Some((user, part)) = account_config::owner_of(&f.path) else {
+            continue;
+        };
+        let account = account_config::account_dir(user);
+        let part = account_config::part_dir(user, part);
+        if !holds(&account) {
+            out.insert(account);
+        } else if !holds(&part) {
+            out.insert(part);
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn stops_when_obsolete(unit: &str) -> bool {
+    unit.starts_with("xpanel-") || (unit.starts_with("run-xpanelftp-") && unit.ends_with(".mount"))
 }
 
 pub fn diff_manifests(
@@ -653,6 +740,8 @@ pub fn compile_desired_generation_for_root(
     crate::compiler::compile_full_generation(snapshot, os, quota_filesystem, state_root, bin_dir)
 }
 
+/// Returns whether a BoxTrapper script runs an external program during delivery; list gates
+/// are rendered with the mail stack (`compile_mail_stack`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_extended_host_generation(
     root: &Path,
@@ -663,16 +752,20 @@ pub(crate) fn append_extended_host_generation(
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
     needs_daemon_reload: &mut bool,
-) {
+) -> bool {
     if let Some(src_bin_dir) = bin_dir {
         append_host_binary_install_actions(src_bin_dir, pre_actions);
     }
-    append_boxtrapper_generation(root, snapshot, files, pre_actions, post_actions);
-    append_list_gate_generation(root, snapshot, files, pre_actions, post_actions);
+    let boxtrapper = append_boxtrapper_generation(root, snapshot, files, pre_actions, post_actions);
     if append_host_tasks_generation(root, snapshot, os, files, pre_actions, post_actions) {
         *needs_daemon_reload = true;
     }
+    boxtrapper
 }
+
+/// Every host command already ends within its own timeout; this bounds the whole activation, so
+/// a step that never returns rolls the generation back instead of holding the journal open.
+pub const ACTIVATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
 
 pub const HOST_TASK_DIR: &str = "/etc/xpanel/tasks";
 pub const HOST_TASK_PROGRAM: &str = "/usr/local/sbin/xpanel-host-task";
@@ -748,65 +841,57 @@ fn append_host_binary_install_actions(src_bin_dir: &Path, pre_actions: &mut Vec<
     }
 }
 
-fn sieve_quote_str(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
-}
-
 fn append_boxtrapper_generation(
     state_root: &Path,
     snapshot: &StateSnapshot,
     files: &mut Vec<RenderedConfigFile>,
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
-) {
-    let dir = state_root
-        .join("extended")
-        .join("webmail")
-        .join("boxtrapper");
-    let Ok(rd) = fs::read_dir(&dir) else {
-        return;
-    };
-    let mut entries: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
-        .collect();
-    entries.sort();
+) -> bool {
+    // Each mailbox's saved settings, in its account's folder; one mailbox once.
+    let mut entries: BTreeMap<String, (PathBuf, &crate::ports::AccountRecord)> = BTreeMap::new();
+    for su in snapshot.service_users.iter().filter(|u| u.services.email) {
+        let mailbox = su.login.to_ascii_lowercase();
+        let Some((_, domain)) = mailbox.split_once('@') else {
+            continue;
+        };
+        let Some(acc) = snapshot.accounts.iter().find(|a| {
+            a.account.id == su.account_id && a.account.status != AccountStatus::Terminating
+        }) else {
+            continue;
+        };
+        let path = state_root.join(xpanel_state::paths::account_mailbox_boxtrapper(
+            &acc.account.username,
+            domain,
+            &mailbox,
+        ));
+        if path.is_file() {
+            entries.entry(mailbox).or_insert((path, acc));
+        }
+    }
     if entries.is_empty() {
-        return;
+        return false;
     }
 
-    let sievec_ready = Path::new("/usr/bin/sievec").is_file()
-        && (Path::new("/usr/lib/dovecot/modules/sieve/lib90_sieve_extprograms_plugin.so")
-            .is_file()
-            || Path::new("/usr/lib64/dovecot/sieve/lib90_sieve_extprograms_plugin.so").is_file());
+    let sievec_ready = crate::mail_ops::sieve_execute_host_ready();
     let mut domain_groups: BTreeMap<String, String> = BTreeMap::new();
     let mut added_any = false;
 
-    for path in entries {
+    for (login, (path, acc)) in entries {
         let Ok(Some(doc)) = read_json_if_exists::<serde_json::Value>(&path) else {
             continue;
         };
         if doc.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
             continue;
         }
-        let Some(mailbox) = doc.get("mailbox").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some((local_part, domain)) = mailbox.split_once('@') else {
-            continue;
-        };
-        let Some(su) = snapshot
-            .service_users
-            .iter()
-            .find(|u| u.services.email && u.login.eq_ignore_ascii_case(mailbox))
+        let Some(mailbox) = doc
+            .get("mailbox")
+            .and_then(|v| v.as_str())
+            .filter(|m| m.eq_ignore_ascii_case(&login))
         else {
             continue;
         };
-        let Some(acc) = snapshot.accounts.iter().find(|a| {
-            a.account.id == su.account_id && a.account.status != AccountStatus::Terminating
-        }) else {
+        let Some((local_part, domain)) = mailbox.split_once('@') else {
             continue;
         };
         if !added_any {
@@ -888,18 +973,18 @@ fn append_boxtrapper_generation(
             "templates": templates,
         });
         let mut req_exts = vec![
-            sieve_quote_str("vnd.dovecot.execute"),
-            sieve_quote_str("variables"),
+            xpanel_os::mail_sieve::sieve_quote("vnd.dovecot.execute"),
+            xpanel_os::mail_sieve::sieve_quote("variables"),
         ];
         if !forward.is_empty() {
-            req_exts.push(sieve_quote_str("copy"));
+            req_exts.push(xpanel_os::mail_sieve::sieve_quote("copy"));
         }
         let mut script_lines = vec![
             "# managed by xPanel: BoxTrapper, after the mailbox spam policy and before the mailbox's own filters".to_string(),
             format!("require [{}];", req_exts.join(", ")),
             format!(
                 "if execute :pipe :output \"boxtrapper\" \"xpanel-boxtrapper\" [\"filter\", {}] {{",
-                sieve_quote_str(&rules_path)
+                xpanel_os::mail_sieve::sieve_quote(&rules_path)
             ),
             "  if string :is \"${boxtrapper}\" \"hold\" {".to_string(),
             "    discard;".to_string(),
@@ -909,7 +994,10 @@ fn append_boxtrapper_generation(
         if !forward.is_empty() {
             script_lines.push("  if string :is \"${boxtrapper}\" \"allow\" {".to_string());
             for addr in &forward {
-                script_lines.push(format!("    redirect :copy {};", sieve_quote_str(addr)));
+                script_lines.push(format!(
+                    "    redirect :copy {};",
+                    xpanel_os::mail_sieve::sieve_quote(addr)
+                ));
             }
             script_lines.push("  }".to_string());
         }
@@ -963,216 +1051,7 @@ fn append_boxtrapper_generation(
             group,
         });
     }
-}
-
-fn append_list_gate_generation(
-    state_root: &Path,
-    snapshot: &StateSnapshot,
-    files: &mut Vec<RenderedConfigFile>,
-    pre_actions: &mut Vec<HostAction>,
-    post_actions: &mut Vec<HostAction>,
-) {
-    let path = state_root
-        .join("extended")
-        .join("mail")
-        .join("mailing-lists.json");
-    let Ok(Some(serde_json::Value::Array(lists))) = read_json_if_exists::<serde_json::Value>(&path)
-    else {
-        return;
-    };
-    if lists.is_empty() {
-        return;
-    }
-    let sievec_ready = Path::new("/usr/bin/sievec").is_file()
-        && (Path::new("/usr/lib/dovecot/modules/sieve/lib90_sieve_extprograms_plugin.so")
-            .is_file()
-            || Path::new("/usr/lib64/dovecot/sieve/lib90_sieve_extprograms_plugin.so").is_file());
-    let mut gate_domains: BTreeMap<String, String> = BTreeMap::new();
-    let mut ensured_root = false;
-
-    for list in lists {
-        let moderation = list
-            .get("moderation")
-            .and_then(|v| v.as_str())
-            .unwrap_or("none");
-        if moderation == "none" {
-            continue;
-        }
-        let Some(account_id) = list.get("accountId").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(address) = list.get("address").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(acc) = snapshot
-            .accounts
-            .iter()
-            .find(|a| a.account.id == account_id && a.account.status != AccountStatus::Terminating)
-        else {
-            continue;
-        };
-        let Some((local_part, domain)) = address.split_once('@') else {
-            continue;
-        };
-        let gate = crate::mail_ops::list_gate_address(account_id, address);
-        let Some((gate_local, gate_domain)) = gate.split_once('@') else {
-            continue;
-        };
-        let Some(rules_path) = crate::mail_ops::list_gate_rules_path(&gate) else {
-            continue;
-        };
-        if !ensured_root {
-            pre_actions.push(HostAction::EnsureDir {
-                path: crate::mail_ops::MAILX_SIEVE_DIR.to_string(),
-                mode: 0o755,
-                owner: "root".to_string(),
-                group: "root".to_string(),
-            });
-            ensured_root = true;
-        }
-        gate_domains
-            .entry(gate_domain.to_string())
-            .or_insert_with(|| acc.account.username.clone());
-        let script_path = format!(
-            "{}/{}/{}.sieve",
-            crate::mail_ops::MAILX_SIEVE_DIR,
-            gate_domain,
-            gate_local
-        );
-        let svbin_path = format!(
-            "{}/{}/{}.svbin",
-            crate::mail_ops::MAILX_SIEVE_DIR,
-            gate_domain,
-            gate_local
-        );
-        let store_path =
-            crate::mail_ops::list_gate_store_path(&acc.account.home, domain, local_part);
-        let policy = list.get("policy").and_then(|v| v.as_object());
-        let members = list
-            .get("members")
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let moderators = policy
-            .and_then(|p| p.get("moderators"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let moderated_members = policy
-            .and_then(|p| p.get("moderatedMembers"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let non_member_action = policy
-            .and_then(|p| p.get("nonMemberAction"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::String("hold".to_string()));
-        let member_action = policy
-            .and_then(|p| p.get("memberAction"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::String("hold".to_string()));
-        let accept_senders = policy
-            .and_then(|p| p.get("acceptSenders"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let hold_senders = policy
-            .and_then(|p| p.get("holdSenders"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let reject_senders = policy
-            .and_then(|p| p.get("rejectSenders"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let discard_senders = policy
-            .and_then(|p| p.get("discardSenders"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let max_message_kb = policy
-            .and_then(|p| p.get("maxMessageKb"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let notify_moderators = policy
-            .and_then(|p| p.get("notifyModerators"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let notify_sender = policy
-            .and_then(|p| p.get("notifySender"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let retention_days = policy
-            .and_then(|p| p.get("retentionDays"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(14);
-        let rules_json = serde_json::json!({
-            "address": address,
-            "store": store_path,
-            "members": members,
-            "moderators": moderators,
-            "moderatedMembers": moderated_members,
-            "posting": moderation,
-            "nonMemberAction": non_member_action,
-            "memberAction": member_action,
-            "acceptSenders": accept_senders,
-            "holdSenders": hold_senders,
-            "rejectSenders": reject_senders,
-            "discardSenders": discard_senders,
-            "maxMessageKb": max_message_kb,
-            "notifyModerators": notify_moderators,
-            "notifySender": notify_sender,
-            "retentionDays": retention_days,
-        });
-        let script_content = format!(
-            "# managed by xPanel: posting check of a mailing list\n\
-             require [\"vnd.dovecot.execute\"];\n\
-             if execute :pipe \"xpanel-list-gate\" [\"filter\", {}] {{\n\
-             \x20 discard;\n\
-             \x20 stop;\n\
-             }}\n",
-            sieve_quote_str(&rules_path)
-        );
-        files.push(RenderedConfigFile {
-            path: rules_path,
-            content: rules_json.to_string(),
-            mode: 0o640,
-            owner: "root".to_string(),
-            group: acc.account.username.clone(),
-        });
-        files.push(RenderedConfigFile {
-            path: script_path.clone(),
-            content: script_content,
-            mode: 0o640,
-            owner: "root".to_string(),
-            group: acc.account.username.clone(),
-        });
-        if sievec_ready {
-            post_actions.push(HostAction::Exec {
-                argv: vec![
-                    "/usr/bin/sievec".to_string(),
-                    "-P".to_string(),
-                    "sieve_extprograms".to_string(),
-                    script_path,
-                ],
-                run_as_user: None,
-            });
-            post_actions.push(HostAction::Exec {
-                argv: vec![
-                    "/usr/bin/chown".to_string(),
-                    format!("root:{}", acc.account.username),
-                    svbin_path.clone(),
-                ],
-                run_as_user: None,
-            });
-            post_actions.push(HostAction::Exec {
-                argv: vec!["/usr/bin/chmod".to_string(), "0640".to_string(), svbin_path],
-                run_as_user: None,
-            });
-        }
-    }
-    for (domain, group) in gate_domains {
-        pre_actions.push(HostAction::EnsureDir {
-            path: format!("{}/{}", crate::mail_ops::MAILX_SIEVE_DIR, domain),
-            mode: 0o750,
-            owner: "root".to_string(),
-            group,
-        });
-    }
+    added_any
 }
 
 fn append_host_tasks_generation(
@@ -1183,10 +1062,7 @@ fn append_host_tasks_generation(
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
 ) -> bool {
-    let scheduler_path = state_root
-        .join("extended")
-        .join("server")
-        .join("host-scheduler.json");
+    let scheduler_path = state_root.join("server").join("host-scheduler.json");
     let Ok(Some(scheduler)) = read_json_if_exists::<serde_json::Value>(&scheduler_path) else {
         return false;
     };
@@ -1611,6 +1487,26 @@ fn render_host_task_timer_lines(cycle: &str, task: &serde_json::Value) -> Option
     }
 }
 
+/// Domains that send mail: every hosted domain and the domain of every mailbox.
+fn mail_domains(snapshot: &StateSnapshot) -> Vec<String> {
+    snapshot
+        .domains
+        .iter()
+        .map(|d| d.name.to_ascii_lowercase())
+        .chain(
+            snapshot
+                .service_users
+                .iter()
+                .filter(|u| u.services.email)
+                .filter_map(|u| {
+                    u.login
+                        .rsplit_once('@')
+                        .map(|(_, d)| d.to_ascii_lowercase())
+                }),
+        )
+        .collect()
+}
+
 pub struct HostReconciler {
     pub store: Arc<FileDesiredStateStore>,
     pub db: Arc<dyn AgentDbPort>,
@@ -1674,6 +1570,64 @@ impl HostReconciler {
         });
     }
 
+    /// Restores one drifted managed file to the active generation's content. The desired state
+    /// must still render exactly that content (`expected_sha256`, from the generation manifest),
+    /// so a pending change is never applied through this path. The previous file is put back
+    /// when a configuration test fails afterwards.
+    pub async fn restore_managed_file(&self, path: &str, expected_sha256: &str) -> Result<()> {
+        let _guard = self.lock.lock().await;
+        let snapshot = self.store.read_snapshot()?;
+        let compiled = compile_desired_generation_for_root(
+            &snapshot,
+            &self.os,
+            self.quota_filesystem.as_deref(),
+            Some(self.store.root_dir()),
+            resolve_host_bin_dir().as_deref(),
+        )?;
+        let file = compiled
+            .files
+            .iter()
+            .find(|f| f.path == path && sha256_hex(f.content.as_bytes()) == expected_sha256)
+            .ok_or_else(|| {
+                xpanel_err_detail(
+                    ErrorCode::PreconditionFailed,
+                    "the saved settings no longer render the active generation's copy of this file; apply the pending changes instead",
+                    &[("reason", serde_json::json!("pending_changes")), ("stateChanged", serde_json::json!(false))],
+                )
+            })?;
+        let previous = self.executor.read_file(path).await?;
+        self.executor
+            .write_file(path, &file.content, file.mode, &file.owner, &file.group)
+            .await?;
+        for test in &compiled.tests {
+            let res = self.executor.run_test(test).await;
+            if res.as_ref().is_ok_and(|r| r.ok) {
+                continue;
+            }
+            let restored = match &previous {
+                Some(text) => self
+                    .executor
+                    .write_file(path, text, file.mode, &file.owner, &file.group)
+                    .await
+                    .is_ok(),
+                None => std::fs::remove_file(path).is_ok(),
+            };
+            return Err(xpanel_err_detail(
+                ErrorCode::ConfigTestFailed,
+                format!(
+                    "the {} configuration test failed after the repair",
+                    test.name
+                ),
+                &[
+                    ("rolledBack", serde_json::json!(restored)),
+                    ("stateChanged", serde_json::json!(!restored)),
+                    ("verificationRequired", serde_json::json!(!restored)),
+                ],
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn check_drift(&self) -> Result<DriftReport> {
         let active = self.db.latest_active_generation().await?;
         let manifest = match active {
@@ -1692,18 +1646,11 @@ impl HostReconciler {
         let _guard = self.lock.lock().await;
         let started = Instant::now();
 
-        if let Some(active_journal) = self.journal.read_active_journal()? {
-            return Err(xpanel_err_detail(
-                ErrorCode::PreconditionFailed,
-                format!(
-                    "an existing reconciliation journal for generation {} (phase {}) requires inspection before continuing",
-                    active_journal.generation_id, active_journal.phase
-                ),
-                &[("stateChanged", serde_json::json!(false))],
-            ));
-        }
+        self.admit_reconcile().await?;
 
         let snapshot = self.store.read_snapshot()?;
+        // signing keys exist before the compile publishes their DNS records
+        crate::opendkim::ensure_signing(&self.executor, &mail_domains(&snapshot)).await?;
         let current_gen = self.db.latest_active_generation().await?;
         let previous_manifest = match current_gen.as_ref() {
             Some(g) => self.journal.read_manifest(g.id)?,
@@ -1737,6 +1684,7 @@ impl HostReconciler {
         {
             let drift = detect_host_drift(&self.executor, Some(prev_m)).await?;
             if !drift.has_drift && !drift.manifest_missing {
+                self.release_verified_ips().await;
                 return Ok(ReconcileOutcome {
                     status: "noop".to_string(),
                     generation: Some(cur.clone()),
@@ -1829,6 +1777,21 @@ impl HostReconciler {
             reloaded_units: Vec::new(),
             verified_units: Vec::new(),
             error: None,
+            pre_actions_need_verification: false,
+            // A rollback restarts what it restored, so a gated restart is kept as a plain one.
+            post_systemd_actions: compiled
+                .post_actions
+                .iter()
+                .filter_map(|a| match a {
+                    HostAction::Systemd { .. } => Some(a.clone()),
+                    HostAction::RestartOnChange { unit, .. } => Some(HostAction::Systemd {
+                        verb: "restart".to_string(),
+                        unit: unit.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            engines_running: Vec::new(),
         };
 
         self.journal.save_journal(&mut journal_record)?;
@@ -1853,14 +1816,40 @@ impl HostReconciler {
         self.emit_stage(pending_gen.id, "test", "passed", &scope, None);
 
         // Stage 3: Activate (pre-actions, switch files, stop obsolete units, validate configs, post-actions)
+        let os_prof = xpanel_os::profile_for_supported_os(&self.os)?;
+        let backends = [
+            os_prof.service_unit(xpanel_os::types::ServiceRole::Apache),
+            os_prof.service_unit(xpanel_os::types::ServiceRole::Openlitespeed),
+        ];
+        let engines_running = crate::web_engine::running_before(
+            self.executor.as_ref(),
+            &compiled.post_actions,
+            &backends,
+        )
+        .await;
+        let known_pre_actions = previous_manifest
+            .as_ref()
+            .and_then(|m| m.pre_action_hashes.as_ref());
+        journal_record.pre_actions_need_verification = candidate_manifest
+            .pre_action_hashes
+            .iter()
+            .flatten()
+            .any(|h| !known_pre_actions.is_some_and(|known| known.contains(h)));
+        journal_record.engines_running = engines_running.clone();
         journal_record.phase = "activate".to_string();
         self.journal.save_journal(&mut journal_record)?;
         self.emit_stage(pending_gen.id, "switch", "running", &scope, None);
 
-        let activate_res: Result<()> = async {
+        let mut post_started = false;
+        let activate_res: Result<()> = tokio::time::timeout(ACTIVATION_DEADLINE, async {
             for action in &compiled.pre_actions {
                 self.executor.run_action(action).await?;
                 journal_record.completed_pre_actions += 1;
+                self.journal.save_journal(&mut journal_record)?;
+            }
+            if journal_record.pre_actions_need_verification {
+                journal_record.pre_actions_need_verification = false;
+                self.journal.save_journal(&mut journal_record)?;
             }
             for f in &staged_files {
                 self.executor
@@ -1868,9 +1857,45 @@ impl HostReconciler {
                     .await?;
                 journal_record.switched_file_paths.push(f.path.clone());
             }
+            // An obsolete unit stops while its files still exist: systemd reads the unit's
+            // environment file to run its stop command, and a stop it cannot run waits out the
+            // stop timeout and ends in SIGKILL.
+            let mut stopped_any_unit = false;
+            for unit in &diff.removed_units {
+                if !stops_when_obsolete(unit) {
+                    continue;
+                }
+                let _ = self
+                    .executor
+                    .run_command(&[
+                        "/usr/bin/systemctl".to_string(),
+                        "stop".to_string(),
+                        "--".to_string(),
+                        unit.clone(),
+                    ])
+                    .await;
+                let _ = self
+                    .executor
+                    .run_command(&[
+                        "/usr/bin/systemctl".to_string(),
+                        "disable".to_string(),
+                        "--".to_string(),
+                        unit.clone(),
+                    ])
+                    .await;
+                journal_record.stopped_obsolete_units.push(unit.clone());
+                stopped_any_unit = true;
+            }
             for rem in &diff.removed {
                 self.executor.remove_path(&rem.path).await?;
                 journal_record.removed_file_paths.push(rem.path.clone());
+            }
+            for dir in emptied_account_dirs(
+                &diff.removed,
+                &candidate_manifest.files,
+                &compiled.pre_actions,
+            ) {
+                self.executor.remove_path(&dir).await?;
             }
             for test in &compiled.tests {
                 let res = self.executor.run_test(test).await?;
@@ -1898,32 +1923,6 @@ impl HostReconciler {
                     return Err(xpanel_err(ErrorCode::ConfigTestFailed, err_msg));
                 }
             }
-            let mut stopped_any_unit = false;
-            for unit in &diff.removed_units {
-                if !unit.starts_with("xpanel-") {
-                    continue;
-                }
-                let _ = self
-                    .executor
-                    .run_command(&[
-                        "/usr/bin/systemctl".to_string(),
-                        "stop".to_string(),
-                        "--".to_string(),
-                        unit.clone(),
-                    ])
-                    .await;
-                let _ = self
-                    .executor
-                    .run_command(&[
-                        "/usr/bin/systemctl".to_string(),
-                        "disable".to_string(),
-                        "--".to_string(),
-                        unit.clone(),
-                    ])
-                    .await;
-                journal_record.stopped_obsolete_units.push(unit.clone());
-                stopped_any_unit = true;
-            }
             if stopped_any_unit {
                 let _ = self
                     .executor
@@ -1933,48 +1932,141 @@ impl HostReconciler {
                     ])
                     .await;
             }
+            post_started = true;
+            let changed: BTreeSet<&str> = diff
+                .added
+                .iter()
+                .chain(&diff.updated)
+                .chain(&diff.removed)
+                .map(|f| f.path.as_str())
+                .collect();
+            // One manager reload covers every unit file this generation wrote, so enabling a
+            // unit needs none of its own (each `systemctl enable` reloads the whole manager).
+            let mut reloaded = false;
+            if changed.iter().any(|p| is_unit_file(p)) {
+                self.executor
+                    .run_action(&HostAction::SystemdDaemonReload)
+                    .await?;
+                reloaded = true;
+            }
             for action in &compiled.post_actions {
-                self.executor.run_action(action).await?;
+                match action {
+                    // A reload that follows another with no file change between them reads
+                    // nothing new.
+                    HostAction::SystemdDaemonReload if reloaded => {}
+                    HostAction::SystemdDaemonReload => {
+                        self.executor.run_action(action).await?;
+                        reloaded = true;
+                    }
+                    HostAction::Systemd { verb, unit } if verb == "enable" || verb == "disable" => {
+                        // Enabling a unit with a SysV script runs update-rc.d, which reloads the
+                        // whole manager whatever --no-reload says, so a unit already in the
+                        // wanted state is left alone.
+                        let enabled = self
+                            .executor
+                            .run_command(&[
+                                "/usr/bin/systemctl".to_string(),
+                                "is-enabled".to_string(),
+                                "--quiet".to_string(),
+                                "--".to_string(),
+                                unit.clone(),
+                            ])
+                            .await
+                            .is_ok_and(|r| r.ok);
+                        if enabled == (verb == "enable") {
+                            journal_record.completed_post_actions += 1;
+                            self.journal.save_journal(&mut journal_record)?;
+                            continue;
+                        }
+                        let res = self
+                            .executor
+                            .run_command(&[
+                                "/usr/bin/systemctl".to_string(),
+                                verb.clone(),
+                                "--no-reload".to_string(),
+                                "--".to_string(),
+                                unit.clone(),
+                            ])
+                            .await?;
+                        if !res.ok {
+                            return Err(xpanel_err(
+                                ErrorCode::ConfigTestFailed,
+                                format!("systemctl {verb} {unit} failed: {}", res.stderr.trim()),
+                            ));
+                        }
+                    }
+                    HostAction::RestartOnChange { unit, inputs } => {
+                        let active = self
+                            .executor
+                            .run_command(&[
+                                "/usr/bin/systemctl".to_string(),
+                                "is-active".to_string(),
+                                "--quiet".to_string(),
+                                "--".to_string(),
+                                unit.clone(),
+                            ])
+                            .await
+                            .is_ok_and(|r| r.ok);
+                        if !active || inputs.iter().any(|p| changed.contains(p.as_str())) {
+                            self.executor.run_action(action).await?;
+                        }
+                    }
+                    _ => {
+                        if matches!(
+                            action,
+                            HostAction::WriteFile { .. }
+                                | HostAction::CopyFile { .. }
+                                | HostAction::RemovePath { .. }
+                                | HostAction::Exec { .. }
+                        ) {
+                            reloaded = false;
+                        }
+                        self.executor.run_action(action).await?;
+                    }
+                }
                 journal_record.completed_post_actions += 1;
+                // Progress on disk names the step a stalled or interrupted activation reached.
+                self.journal.save_journal(&mut journal_record)?;
             }
             Ok(())
-        }
-        .await;
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!(
+                    "the activation did not finish within {} s",
+                    ACTIVATION_DEADLINE.as_secs()
+                ),
+            ))
+        });
 
         if let Err(stage_err) = activate_res {
             let err_msg = stage_err.message.clone();
             self.emit_stage(pending_gen.id, "switch", "failed", &scope, Some(&err_msg));
-            let touched_paths: std::collections::BTreeSet<&str> = journal_record
+            let touched_paths: BTreeSet<&str> = journal_record
                 .switched_file_paths
                 .iter()
                 .chain(journal_record.removed_file_paths.iter())
                 .map(String::as_str)
                 .collect();
-            let mut rb_ok = true;
-            for backup in &journal_record.previous_files_backup {
-                if !touched_paths.contains(backup.path.as_str()) {
-                    continue;
-                }
-                if backup.existed {
-                    if let Some(ref content) = backup.content
-                        && self
-                            .executor
-                            .write_file(
-                                &backup.path,
-                                content,
-                                backup.mode,
-                                &backup.owner,
-                                &backup.group,
-                            )
-                            .await
-                            .is_err()
-                    {
-                        rb_ok = false;
-                    }
-                } else if self.executor.remove_path(&backup.path).await.is_err() {
-                    rb_ok = false;
-                }
-            }
+            let attempted = if post_started {
+                compiled
+                    .post_actions
+                    .len()
+                    .min(journal_record.completed_post_actions + 1)
+            } else {
+                0
+            };
+            let rb_ok = self
+                .roll_back_activation(
+                    &journal_record.previous_files_backup,
+                    &touched_paths,
+                    &journal_record.stopped_obsolete_units,
+                    &compiled.post_actions[..attempted],
+                    &engines_running,
+                )
+                .await?;
             journal_record.phase = if rb_ok {
                 "rolled_back".to_string()
             } else {
@@ -2006,7 +2098,27 @@ impl HostReconciler {
         journal_record.phase = "committed".to_string();
         self.journal.save_journal(&mut journal_record)?;
         self.journal.cleanup_staging_dir(pending_gen.id);
+        self.release_verified_ips().await;
         self.db.reindex_from_state(&snapshot).await?;
+        // nginx now writes only the logs of the sites this generation serves for each account.
+        for acc in &snapshot.accounts {
+            let live: BTreeSet<String> = snapshot
+                .domains
+                .iter()
+                .filter(|d| d.account_id == acc.account.id)
+                .map(|d| d.name.clone())
+                .collect();
+            let (pruned, unpruned) = crate::log_rotation::prune_site_logs(
+                Path::new(&xpanel_os::account_logs::part_dir(
+                    &acc.account.username,
+                    xpanel_os::account_logs::Part::Nginx,
+                )),
+                &live,
+            );
+            if !pruned.is_empty() || !unpruned.is_empty() {
+                tracing::info!(account = %acc.account.username, removed = ?pruned, failed = ?unpruned, "removed logs of sites no longer served");
+            }
+        }
 
         let duration_ms = started.elapsed().as_millis() as u64;
         let mut detail = BTreeMap::new();
@@ -2071,35 +2183,440 @@ impl HostReconciler {
         })
     }
 
+    /// Clears the IP release holds the generation just applied makes safe: the account that left
+    /// a held address no longer uses it and every address it uses now is bound on the host. A
+    /// failure leaves the holds for a later reconcile.
+    async fn release_verified_ips(&self) {
+        let store = xpanel_state::StateStore::new(xpanel_state::StateStoreConfig {
+            root: self.store.root_dir().to_path_buf(),
+            state_gid: None,
+        });
+        let Ok(pool) = store.get_ip_pool() else {
+            return;
+        };
+        if !pool.iter().any(|e| e.releasing.is_some()) {
+            return;
+        }
+        let bound: BTreeSet<String> = crate::host_info::read_interface_addresses(&self.executor)
+            .await
+            .into_iter()
+            .filter_map(|a| {
+                xpanel_state::account_moves::canonical_ip(&a.address)
+                    .ok()
+                    .map(|(c, _)| c)
+            })
+            .collect();
+        if bound.is_empty() {
+            return;
+        }
+        let released = store.list_stored_accounts(None).and_then(|accounts| {
+            let holds = xpanel_state::account_moves::releasable_holds(&pool, &accounts, &bound);
+            store.clear_ip_releasing(&holds, &xpanel_state::MutationOptions::default())
+        });
+        if let Err(err) = released {
+            tracing::warn!(error = %err, "IP release check failed");
+        }
+    }
+
+    /// Puts the previous generation's files back over a failed or interrupted activation, runs
+    /// the units it stopped as obsolete again and restores the web backends its post-actions
+    /// touched. True when all of it took.
+    async fn roll_back_activation(
+        &self,
+        backups: &[PreviousFileBackup],
+        touched: &BTreeSet<&str>,
+        stopped_units: &[String],
+        attempted_post: &[HostAction],
+        engines_running: &[String],
+    ) -> Result<bool> {
+        let mut rb_ok = true;
+        for backup in backups {
+            if !touched.contains(backup.path.as_str()) {
+                continue;
+            }
+            if backup.existed {
+                if let Some(ref content) = backup.content
+                    && self
+                        .executor
+                        .write_file(
+                            &backup.path,
+                            content,
+                            backup.mode,
+                            &backup.owner,
+                            &backup.group,
+                        )
+                        .await
+                        .is_err()
+                {
+                    rb_ok = false;
+                }
+            } else if self.executor.remove_path(&backup.path).await.is_err() {
+                rb_ok = false;
+            }
+        }
+        // The units the failed generation stopped as obsolete (an engine switch stops every
+        // PHP-FPM pool) run again with their restored unit files.
+        if !stopped_units.is_empty() {
+            let systemctl = |args: &[&str]| {
+                std::iter::once("/usr/bin/systemctl")
+                    .chain(args.iter().copied())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            let _ = self
+                .executor
+                .run_command(&systemctl(&["daemon-reload"]))
+                .await;
+            for unit in stopped_units.iter().rev() {
+                let verb = if unit.ends_with(".timer") {
+                    "start"
+                } else {
+                    "restart"
+                };
+                let enabled = self
+                    .executor
+                    .run_command(&systemctl(&["enable", "--", unit]))
+                    .await;
+                let started = self
+                    .executor
+                    .run_command(&systemctl(&[verb, "--", unit]))
+                    .await;
+                if !matches!((enabled, started), (Ok(e), Ok(s)) if e.ok && s.ok) {
+                    rb_ok = false;
+                }
+            }
+        }
+        let restored_units = crate::web_engine::unit_names(
+            backups
+                .iter()
+                .filter(|b| b.existed && touched.contains(b.path.as_str()))
+                .map(|b| b.path.as_str()),
+        );
+        if !crate::web_engine::restart_restored(
+            self.executor.as_ref(),
+            attempted_post,
+            &restored_units,
+        )
+        .await
+        {
+            rb_ok = false;
+        }
+        let os_prof = xpanel_os::profile_for_supported_os(&self.os)?;
+        let backends = [
+            os_prof.service_unit(xpanel_os::types::ServiceRole::Apache),
+            os_prof.service_unit(xpanel_os::types::ServiceRole::Openlitespeed),
+        ];
+        if !crate::web_engine::restore(
+            self.executor.as_ref(),
+            attempted_post,
+            &backends,
+            engines_running,
+        )
+        .await
+        {
+            rb_ok = false;
+        }
+        Ok(rb_ok)
+    }
+
+    /// Recovers a reconciliation that a crash, kill or dropped request left without an outcome,
+    /// at agent start. Returns the journal as recovery left it, or `None` when there was none.
+    pub async fn recover_interrupted(&self) -> Result<Option<ReconcileJournalRecord>> {
+        let _guard = self.lock.lock().await;
+        self.recover_interrupted_locked().await
+    }
+
+    /// The reconcile entry: an interrupted reconciliation is recovered first, and only one that
+    /// needs an operator still blocks.
+    async fn admit_reconcile(&self) -> Result<()> {
+        let Some(record) = self.recover_interrupted_locked().await? else {
+            return Ok(());
+        };
+        if record.phase != "needs_attention" {
+            return Ok(());
+        }
+        Err(xpanel_err_detail(
+            ErrorCode::PreconditionFailed,
+            format!(
+                "the reconciliation of generation {} needs operator attention: {}. Check the host, then resolve it with xwhmapi generations resolve_failed id={}",
+                record.generation_id,
+                record
+                    .error
+                    .as_deref()
+                    .unwrap_or("its rollback did not complete"),
+                record.generation_id
+            ),
+            &[
+                ("generationId", serde_json::json!(record.generation_id)),
+                ("verificationRequired", serde_json::json!(true)),
+                (
+                    "preActionsNeedVerification",
+                    serde_json::json!(record.pre_actions_need_verification),
+                ),
+            ],
+        ))
+    }
+
+    /// Before activation the live host is untouched: the generation is marked failed. From
+    /// activation on, the backed-up files are restored and the units restarted as after a failed
+    /// switch, since the journal cannot tell how far it got. A generation the database already
+    /// activated finished its switch and is committed.
+    async fn recover_interrupted_locked(&self) -> Result<Option<ReconcileJournalRecord>> {
+        let Some(mut record) = self.journal.read_active_journal()? else {
+            return Ok(None);
+        };
+        if record.phase == "needs_attention" {
+            return Ok(Some(record));
+        }
+        let gen_id = record.generation_id;
+        let generation = self.db.get_generation(gen_id).await?;
+        let status = generation.as_ref().map(|g| g.status);
+        let interrupted = record.phase.clone();
+        let reason = format!("recovered from interrupted reconciliation at phase '{interrupted}'");
+        let mut restored_files = 0usize;
+        if status == Some(GenerationStatus::Active) {
+            self.journal.write_manifest(&record.candidate_manifest)?;
+            record.phase = "committed".to_string();
+        } else if matches!(interrupted.as_str(), "render" | "stage" | "test") {
+            if matches!(
+                status,
+                Some(GenerationStatus::Pending | GenerationStatus::Tested)
+            ) {
+                self.db.mark_failed(gen_id, &reason).await?;
+            }
+            record.phase = "failed".to_string();
+            record.error = Some(reason);
+        } else {
+            let touched: BTreeSet<&str> = record
+                .previous_files_backup
+                .iter()
+                .map(|b| b.path.as_str())
+                .collect();
+            let stopped: Vec<String> = record
+                .diff
+                .removed_units
+                .iter()
+                .filter(|u| stops_when_obsolete(u))
+                .cloned()
+                .collect();
+            let rb_ok = self
+                .roll_back_activation(
+                    &record.previous_files_backup,
+                    &touched,
+                    &stopped,
+                    &record.post_systemd_actions,
+                    &record.engines_running,
+                )
+                .await?;
+            restored_files = touched.len();
+            if matches!(
+                status,
+                Some(GenerationStatus::Pending | GenerationStatus::Tested)
+            ) {
+                self.db.mark_rolled_back(gen_id).await?;
+            }
+            record.phase = if !rb_ok {
+                record.error = Some(format!("{reason}; the rollback did not complete"));
+                "needs_attention"
+            } else if record.pre_actions_need_verification {
+                record.error = Some(format!(
+                    "{reason}; host prerequisites new to this host were running and need verification"
+                ));
+                "needs_attention"
+            } else {
+                record.error = Some(reason);
+                "rolled_back"
+            }
+            .to_string();
+        }
+        self.journal.save_journal(&mut record)?;
+        if record.phase != "needs_attention" {
+            self.journal.cleanup_staging_dir(gen_id);
+        }
+        let mut detail = BTreeMap::new();
+        detail.insert("interruptedPhase".into(), serde_json::json!(interrupted));
+        detail.insert("outcome".into(), serde_json::json!(record.phase));
+        detail.insert(
+            "restoredGenerationId".into(),
+            serde_json::json!(record.previous_active_generation_id),
+        );
+        detail.insert(
+            "restoredFilesCount".into(),
+            serde_json::json!(restored_files),
+        );
+        self.db
+            .append_audit(NewAuditEntry {
+                actor: record.actor.clone(),
+                action: "reconcile.recovered".to_string(),
+                target: format!("generation:{gen_id}"),
+                detail,
+                outcome: if record.phase == "committed" {
+                    AuditOutcome::Ok
+                } else {
+                    AuditOutcome::Failed
+                },
+                principal_id: None,
+                ip: None,
+            })
+            .await?;
+        Ok(Some(record))
+    }
+
+    /// Clears a generation whose reconciliation waits in `needs_attention`, after the live files
+    /// prove to be the previous generation's or the failed candidate's. Prerequisites new to the
+    /// host that were running need the operator's audited attestation.
     pub async fn resolve_failed_generation(
         &self,
         gen_id: u64,
         actor: &str,
+        attest_pre_actions: bool,
     ) -> Result<serde_json::Value> {
         let _guard = self.lock.lock().await;
-        let Some(mut journal_record) = self.journal.read_generation_journal(gen_id)? else {
-            return Err(xpanel_err(
-                ErrorCode::NotFound,
-                format!("generation journal {gen_id} not found"),
-            ));
+        let refuse = |message: String, detail: &[(&str, serde_json::Value)]| {
+            let mut fields = vec![("stateChanged", serde_json::json!(false))];
+            fields.extend(detail.iter().cloned());
+            Err(xpanel_err_detail(
+                ErrorCode::PreconditionFailed,
+                message,
+                &fields,
+            ))
         };
-        journal_record.phase = "failed".to_string();
+        let Some(mut record) = self
+            .journal
+            .read_active_journal()?
+            .filter(|r| r.phase == "needs_attention")
+        else {
+            return refuse(
+                "no failed reconciliation is waiting for operator attention".to_string(),
+                &[],
+            );
+        };
+        if record.generation_id != gen_id {
+            return refuse(
+                format!(
+                    "failed generation {} is waiting, not {gen_id}",
+                    record.generation_id
+                ),
+                &[
+                    ("generationId", serde_json::json!(record.generation_id)),
+                    ("requested", serde_json::json!(gen_id)),
+                ],
+            );
+        }
+        let candidate = self.db.get_generation(gen_id).await?.ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::NotFound,
+                format!("config generation {gen_id} not found"),
+            )
+        })?;
+        if matches!(
+            candidate.status,
+            GenerationStatus::Active | GenerationStatus::Superseded
+        ) {
+            return refuse(
+                format!(
+                    "generation {gen_id} is {} and cannot be cleared in place",
+                    serde_json::json!(candidate.status)
+                        .as_str()
+                        .unwrap_or_default()
+                ),
+                &[("status", serde_json::json!(candidate.status))],
+            );
+        }
+        let attestation_needed = record.pre_actions_need_verification;
+        if attestation_needed && !attest_pre_actions {
+            return refuse(
+                "host prerequisites new to this host were running when the reconciliation stopped; verify their users, directories and quotas, then attest it with attestPreActions".to_string(),
+                &[("verificationRequired", serde_json::json!(true))],
+            );
+        }
+        let active = self.db.latest_active_generation().await?.map(|g| g.id);
+        if active != record.previous_active_generation_id {
+            return refuse(
+                "the active generation does not match the journal backup".to_string(),
+                &[
+                    ("activeGenerationId", serde_json::json!(active)),
+                    (
+                        "previousGenerationId",
+                        serde_json::json!(record.previous_active_generation_id),
+                    ),
+                ],
+            );
+        }
+        let mut mismatches = Vec::new();
+        for backup in &record.previous_files_backup {
+            let live = self.executor.read_file(&backup.path).await?;
+            let candidate_state = match &live {
+                Some(text) => {
+                    let sha = sha256_hex(text.as_bytes());
+                    record
+                        .candidate_manifest
+                        .files
+                        .iter()
+                        .any(|f| f.path == backup.path && f.sha256 == sha)
+                }
+                None => record.diff.removed.iter().any(|r| r.path == backup.path),
+            };
+            if live != backup.content && !candidate_state {
+                mismatches.push(backup.path.clone());
+            }
+        }
+        if !mismatches.is_empty() {
+            mismatches.truncate(20);
+            return refuse(
+                "on-disk state does not match the journal backup or the failed candidate"
+                    .to_string(),
+                &[
+                    ("generationId", serde_json::json!(gen_id)),
+                    ("paths", serde_json::json!(mismatches)),
+                ],
+            );
+        }
+        let reason = format!(
+            "operator resolved needs_attention after on-disk verification: {}",
+            record.error.as_deref().unwrap_or("rollback failed")
+        );
+        if matches!(
+            candidate.status,
+            GenerationStatus::Pending | GenerationStatus::Tested
+        ) {
+            self.db.mark_failed(gen_id, &reason).await?;
+        }
+        record.pre_actions_need_verification = false;
+        record.phase = "failed".to_string();
+        record.error = Some(reason);
+        self.journal.save_journal(&mut record)?;
         self.journal.cleanup_staging_dir(gen_id);
-        self.journal.save_journal(&mut journal_record)?;
-        let _ = self.db.mark_failed(gen_id, "resolved by operator").await;
-        let _ = self
-            .db
+        let checked_files = record.previous_files_backup.len();
+        let mut detail = BTreeMap::new();
+        detail.insert("generationId".into(), serde_json::json!(gen_id));
+        detail.insert(
+            "previousGenerationId".into(),
+            serde_json::json!(record.previous_active_generation_id),
+        );
+        detail.insert("checkedFiles".into(), serde_json::json!(checked_files));
+        if attestation_needed {
+            detail.insert(
+                "preActionsAttestedByOperator".into(),
+                serde_json::json!(true),
+            );
+        }
+        self.db
             .append_audit(NewAuditEntry {
                 actor: actor.to_string(),
-                action: "generation.failed_resolved".to_string(),
+                action: "reconcile.attention_resolved".to_string(),
                 target: format!("generation:{gen_id}"),
-                detail: BTreeMap::new(),
+                detail,
                 outcome: AuditOutcome::Ok,
                 principal_id: None,
                 ip: None,
             })
-            .await;
-        Ok(serde_json::json!({ "resolved": true, "generationId": gen_id }))
+            .await?;
+        Ok(serde_json::json!({
+            "generationId": gen_id,
+            "previousGenerationId": record.previous_active_generation_id,
+            "checkedFiles": checked_files,
+        }))
     }
 
     pub async fn rollback_admission(&self) -> Result<serde_json::Value> {
@@ -2212,12 +2729,137 @@ impl Reconciler for HostReconciler {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOST_TASK_PROGRAM, compile_desired_generation_for_root};
+    use super::{
+        GenerationManifest, HOST_TASK_PROGRAM, OwnedFileEntry, compile_desired_generation_for_root,
+        diff_manifests, emptied_account_dirs, is_unit_file, stops_when_obsolete,
+    };
     use crate::executor::HostAction;
     use crate::ports::{AccountRecord, CronJobRecord, ExtendedAccountFields, StateSnapshot};
     use std::fs;
     use xpanel_core::{Account, AccountStatus, OsFamily, ShellAccess};
     use xpanel_os::{SupportedOs, SupportedOsId};
+
+    #[test]
+    fn unit_files_are_told_apart_from_other_managed_files() {
+        assert!(is_unit_file(
+            "/etc/systemd/system/xpanel-php-fpm-alice-8.3.service"
+        ));
+        assert!(is_unit_file("/etc/systemd/system/ssh.socket.d/xpanel.conf"));
+        assert!(!is_unit_file(
+            "/etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf"
+        ));
+        assert!(!is_unit_file("/etc/nginx/conf.d/xpanel.conf"));
+    }
+
+    #[test]
+    fn obsolete_units_stop_before_their_files_are_removed() {
+        // The executor runs real commands, so the step order is checked in the source.
+        let src = include_str!("reconciler.rs");
+        let stop = src
+            .find(concat!("for unit in &diff.", "removed_units {"))
+            .unwrap();
+        let remove = src
+            .find(concat!("remove_path(&rem.", "path).await?;"))
+            .unwrap();
+        assert!(stop < remove);
+    }
+
+    #[test]
+    fn a_removed_account_leaves_no_folder_and_an_unused_part_folder_goes() {
+        let entry = |path: &str| OwnedFileEntry {
+            path: path.to_string(),
+            sha256: String::new(),
+            mode: 0o644,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+            size_bytes: 0,
+            logical_owner: "server".to_string(),
+            service: "nginx".to_string(),
+            dependent_units: Vec::new(),
+        };
+        let ensure = |path: &str| HostAction::EnsureDir {
+            path: path.to_string(),
+            mode: 0o711,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        };
+        let removed = [
+            entry("/etc/xpanel/accounts/bob/nginx/site.conf"),
+            entry("/etc/xpanel/accounts/bob/php-fpm/8.3.conf"),
+            entry("/etc/xpanel/accounts/alice/apache/site-a.test.conf"),
+            entry("/etc/xpanel/accounts/carol/runtime/caldav.conf"),
+            entry("/etc/nginx/conf.d/xpanel-other.conf"),
+        ];
+        let kept = [entry("/etc/xpanel/accounts/alice/nginx/site.conf")];
+        // carol is inactive: her runtime folder is still ensured, so it stays.
+        let pre = [
+            ensure("/etc/xpanel/accounts"),
+            ensure("/etc/xpanel/accounts/carol/runtime"),
+        ];
+        assert_eq!(
+            emptied_account_dirs(&removed, &kept, &pre),
+            [
+                "/etc/xpanel/accounts/alice/apache",
+                "/etc/xpanel/accounts/bob",
+            ]
+        );
+    }
+
+    #[test]
+    fn emptied_account_folders_go_right_after_the_removed_files() {
+        let src = include_str!("reconciler.rs");
+        let remove = src
+            .find(concat!("remove_path(&rem.", "path).await?;"))
+            .unwrap();
+        let folders = src
+            .find(concat!("for dir in emptied_", "account_dirs("))
+            .unwrap();
+        // The configuration tests that follow see the tree as the generation leaves it.
+        assert!(remove < folders);
+        assert!(
+            src[folders..]
+                .find(concat!("for test in &compiled.", "tests {"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn obsolete_anonymous_ftp_views_and_auth_unit_are_stopped() {
+        let manifest = |units: &[&str]| GenerationManifest {
+            schema_version: 1,
+            generation_id: 1,
+            state_checksum: String::new(),
+            files_checksum: String::new(),
+            created_at: String::new(),
+            actor: String::new(),
+            files: Vec::new(),
+            managed_units: units.iter().map(|u| (*u).to_string()).collect(),
+            test_results: Vec::new(),
+            effects_checksum: None,
+            pre_action_hashes: None,
+        };
+        let on = manifest(&[
+            "run-xpanelftp-rw-home.mount",
+            "xpanel-ftp-anonymous-auth.service",
+            "pure-ftpd.service",
+        ]);
+        let diff = diff_manifests(Some(&on), &manifest(&["pure-ftpd.service"]));
+        let stopped: Vec<&str> = diff
+            .removed_units
+            .iter()
+            .map(String::as_str)
+            .filter(|u| stops_when_obsolete(u))
+            .collect();
+        assert_eq!(
+            stopped,
+            [
+                "run-xpanelftp-rw-home.mount",
+                "xpanel-ftp-anonymous-auth.service"
+            ]
+        );
+        assert!(!stops_when_obsolete("home.mount"));
+        assert!(!stops_when_obsolete("run-xpanelftp-rw-home.service"));
+    }
 
     fn test_os() -> SupportedOs {
         SupportedOs {
@@ -2317,6 +2959,7 @@ mod tests {
         use xpanel_core::{
             ApacheMpm, DomainKind, Engine, Limit, PhpHandler, PlanCaps, ResourceLimits, SiteType,
         };
+        use xpanel_os::CertificateSource;
 
         let acc_a_id = "11111111-1111-4111-8111-111111111111".to_string();
         let acc_b_id = "22222222-2222-4222-8222-222222222222".to_string();
@@ -2349,6 +2992,7 @@ mod tests {
                 extra: ExtendedAccountFields::default(),
             };
 
+        let acc_a_id_routing = acc_a_id.clone();
         let snap = StateSnapshot {
             server: Some(ServerRecord {
                 settings: ServerSettingsRecord {
@@ -2369,6 +3013,19 @@ mod tests {
                     default_site: None,
                     default_php_version: Some("8.3".to_string()),
                     php_function_exceptions: Vec::new(),
+                    php_ini: BTreeMap::from([(
+                        "8.3".to_string(),
+                        BTreeMap::from([("memory_limit".to_string(), "256M".to_string())]),
+                    )]),
+                    php_pool_defaults: Some(xpanel_os::FpmSettings {
+                        mode: xpanel_core::FpmMode::Dynamic,
+                        max_children: 8,
+                        start_servers: 2,
+                        min_spare_servers: 1,
+                        max_spare_servers: 4,
+                        max_requests: 1000,
+                        process_idle_timeout_sec: 20,
+                    }),
                     web: None,
                     ssh: None,
                     ftp: None,
@@ -2379,6 +3036,7 @@ mod tests {
             plans: vec![PlanRecord {
                 id: plan_id.clone(),
                 name: "Standard".to_string(),
+                owner_id: None,
                 feature_list_id: fl_id.clone(),
                 resources: ResourceLimits {
                     disk_mb: Limit::Bounded(4096),
@@ -2408,6 +3066,7 @@ mod tests {
             feature_lists: vec![FeatureListRecord {
                 id: fl_id,
                 name: "default".to_string(),
+                owner_id: None,
                 disabled: Vec::new(),
             }],
             accounts: vec![
@@ -2541,12 +3200,440 @@ mod tests {
                     priority: None,
                 }],
             }],
+            mail_routing: Some(serde_json::json!({
+                "forwarders": [
+                    {"id": "f1", "accountId": acc_a_id_routing, "sourceAddress": "sales@alice.example.test", "destinations": ["x@remote.test"]},
+                    {"id": "f2", "accountId": acc_a_id_routing, "sourceAddress": "spy@bob.example.test", "destinations": ["x@remote.test"]}
+                ],
+                "domainForwarders": [],
+                "defaultAddresses": [{"accountId": acc_a_id_routing, "domain": "alice.example.test", "kind": "discard"}],
+                "filters": [{"id": "flt", "accountId": acc_a_id_routing, "scope": "mailbox", "mailbox": "info@alice.example.test",
+                    "name": "boss", "priority": 1, "enabled": true, "matchAll": true,
+                    "conditions": [{"field": "from", "comparator": "is", "value": "boss@x.test"}],
+                    "actions": [{"type": "fileinto", "target": "Boss"}]}],
+                "vacations": [],
+                "autoresponders": [{"id": "ar", "accountId": acc_a_id_routing, "address": "help@alice.example.test", "enabled": true,
+                    "subject": "Thanks", "body": "We got it", "replyIntervalHours": 24}],
+                "mailingLists": [
+                    {"id": "l1", "accountId": acc_a_id_routing, "address": "team@alice.example.test", "domain": "alice.example.test",
+                        "members": ["a@remote.test", "b@remote.test"], "moderation": "open"},
+                    {"id": "l2", "accountId": acc_a_id_routing, "address": "board@alice.example.test", "domain": "alice.example.test",
+                        "members": ["c@remote.test"], "moderation": "moderated", "policy": {"moderators": ["mod@remote.test"]}},
+                    {"id": "l3", "accountId": acc_a_id_routing, "address": "spy@bob.example.test", "domain": "bob.example.test",
+                        "members": ["x@remote.test"], "moderation": "open"}
+                ],
+                "spamPolicies": [
+                    {"scope": "account", "accountId": acc_a_id_routing, "enabled": true, "rewriteSubjectScore": 6.0,
+                        "addHeaderScore": 5.0, "greylistScore": 4.0, "rejectScore": 15.0, "spamBoxEnabled": true,
+                        "autoDeleteSpam": false, "autoDeleteScore": 12.0, "allowlist": [], "blocklist": ["bad@x.test"]},
+                    {"scope": "mailbox", "mailbox": "info@alice.example.test",
+                        "ownerAuthority": {"accountId": acc_a_id_routing, "serviceUserId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+                        "inherit": false, "enabled": true, "addHeaderScore": 5, "spamBoxEnabled": false,
+                        "autoDeleteScore": 10, "allowlist": [], "blocklist": []}
+                ]
+            })),
+            runtimes: BTreeMap::from([(
+                "11111111-1111-4111-8111-111111111111".to_string(),
+                serde_json::from_value(serde_json::json!({
+                    "apps": [
+                        { "name": "blog", "runtime": "python", "root": "apps/blog", "startup": "app.py",
+                          "domainId": "55555555-5555-4555-8555-555555555555", "path": "/blog", "env": {},
+                          "enabled": true, "updatedAt": "2026-12-16T00:00:00Z" },
+                        { "name": "api", "runtime": "go", "root": "srv", "startup": "api", "domainId": null,
+                          "path": "/", "env": {}, "enabled": true, "updatedAt": "2026-12-16T00:00:00Z",
+                          "project": { "port": 20005, "openPort": true, "jdk": null, "javaBinary": null, "command": null } }
+                    ]
+                }))
+                .unwrap(),
+            )]),
             ..Default::default()
         };
 
-        let compiled =
-            compile_desired_generation_for_root(&snap, &test_os(), Some("/home"), None, None)
-                .expect("compile_desired_generation_for_root");
+        // Alice's IP Blocker list is refused by her sites only.
+        let state_root =
+            std::env::temp_dir().join(format!("xpanel-edge-test-{}", uuid::Uuid::new_v4()));
+        let extras = state_root.join(xpanel_state::paths::account_setting(
+            "alice",
+            xpanel_state::paths::AccountSetting::WebExtras,
+        ));
+        fs::create_dir_all(extras.parent().unwrap()).unwrap();
+        fs::write(extras, r#"{"ipBlocker":["203.0.113.0/24","2001:db8::7"]}"#).unwrap();
+        // The saved WAF: server lists and limits for every site, and Alice's ModSecurity switch.
+        fs::create_dir_all(state_root.join("server")).unwrap();
+        fs::write(
+            state_root.join("server/sec-waf.json"),
+            r#"{"version":1,"updatedAt":"2026-12-16T00:00:00Z","policy":{"requestsPerSecond":20,"burst":40,"maxBodyMb":64,"deniedResponse":444,"denyIps":["198.51.100.0/24"],"denyPaths":["^/wp-login\\.php$"],"denyUserAgents":["sqlmap"],"modsecurity":true}}"#,
+        )
+        .unwrap();
+        fs::write(
+            state_root.join("server/sec-waf-sites.json"),
+            r#"{"version":1,"updatedAt":"2026-12-16T00:00:00Z","policy":{"sites":{"alice.example.test":{"accountId":"11111111-1111-4111-8111-111111111111","modsecurity":false}}}}"#,
+        )
+        .unwrap();
+        let compiled = compile_desired_generation_for_root(
+            &snap,
+            &test_os(),
+            Some("/home"),
+            Some(&state_root),
+            None,
+        );
+        let _ = fs::remove_dir_all(&state_root);
+        let compiled = compiled.expect("compile_desired_generation_for_root");
+        let site = |user: &str| {
+            compiled
+                .files
+                .iter()
+                .find(|f| f.path == format!("/etc/xpanel/accounts/{user}/nginx/site.conf"))
+                .map(|f| f.content.clone())
+                .unwrap_or_default()
+        };
+        assert!(
+            site("alice").contains("deny 203.0.113.0/24;"),
+            "{}",
+            site("alice")
+        );
+        assert!(site("alice").contains("deny 2001:db8::7;"));
+        assert!(!site("bob").is_empty() && !site("bob").contains("deny 203.0.113.0/24;"));
+        // The WAF reaches nginx: lists in the main file, the deny response and limits per site.
+        let main = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/nginx/nginx.conf")
+            .expect("nginx main");
+        assert!(main.content.contains("# xPanel WAF: server-wide lists"));
+        // The http-level log (the management listeners) keeps the path, never the query.
+        let main_lines: Vec<&str> = main.content.lines().map(str::trim).collect();
+        assert!(main_lines.windows(2).any(|w| w
+            == [
+                "map $request_uri $xpanel_request_path {",
+                "\"~^(?<xpanel_path>[^?]*)\" $xpanel_path;"
+            ]));
+        assert!(main.content.contains("\"uri\":\"$xpanel_request_path\""));
+        assert!(
+            main.content
+                .contains("access_log /var/log/xpanel/nginx/access.log xpanel_panel;")
+        );
+        assert!(
+            main.content
+                .contains("error_log /var/log/xpanel/nginx/error.log warn;")
+        );
+        let default_site = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/nginx/conf.d/000-xpanel-default.conf")
+            .expect("default site");
+        assert!(
+            default_site
+                .content
+                .contains("access_log /var/log/xpanel/nginx/default.access.log xpanel_metrics;")
+        );
+        // mpm-itk lets each child drop to Apache's own user before it serves an account.
+        let mpm = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/apache2/sites-enabled/000-xpanel-mpm.conf")
+            .expect("mpm file");
+        match xpanel_state::lookup_passwd_owner("www-data") {
+            Some((uid, gid)) => {
+                assert!(mpm.content.contains(&format!("LimitUIDRange {uid} 60000")));
+                assert!(mpm.content.contains(&format!("LimitGIDRange {gid} 60000")));
+            }
+            None => assert!(!mpm.content.contains("LimitUIDRange")),
+        }
+        assert!(main.content.contains("198.51.100.0/24 1;"));
+        assert!(main.content.contains("sqlmap"));
+        for user in ["alice", "bob"] {
+            assert!(site(user).contains("if ($xpanel_waf_deny_ip) { return 444; }"));
+            assert!(site(user).contains("client_max_body_size 64m;"));
+            assert!(site(user).contains("burst=40 nodelay;"));
+        }
+        assert!(
+            compiled
+                .tests
+                .iter()
+                .any(|t| t.argv.iter().any(|a| a == "-t") && t.argv[0].ends_with("nginx"))
+        );
+        // ModSecurity is rendered only where the nginx module and an engine config exist.
+        let module = crate::waf::modsec_paths(xpanel_core::OsFamily::Debian).nginx_module;
+        let engine = std::path::Path::new("/etc/modsecurity/modsecurity.conf").is_file()
+            || std::path::Path::new("/etc/nginx/modsec/modsecurity.conf").is_file();
+        let gated = !(std::path::Path::new(module).is_file() && engine);
+        assert_eq!(main.content.contains("modsecurity on;"), !gated);
+        assert_eq!(
+            compiled
+                .files
+                .iter()
+                .any(|f| f.path == xpanel_os::web::MODSEC_MAIN_PATH),
+            !gated
+        );
+        assert_eq!(site("alice").contains("modsecurity off;"), !gated);
+        // The server pool defaults and php.ini values reach every pool that inherits them.
+        let pool = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf")
+            .expect("alice pool");
+        // The plan caps PHP workers at 4, below the server default of 8.
+        assert!(pool.content.contains("pm = dynamic\npm.max_children = 4\n"));
+        assert!(pool.content.contains("pm.max_requests = 1000\n"));
+        assert!(pool.content.contains("php_value[memory_limit] = 256M\n"));
+        assert!(compiled.tests.iter().any(|t| {
+            t.argv.starts_with(&[
+                "/usr/sbin/runuser".to_string(),
+                "-u".to_string(),
+                "alice".to_string(),
+                "--".to_string(),
+                "/usr/sbin/php-fpm8.3".to_string(),
+            ]) && t.argv.iter().any(|a| a == "--test")
+                && t.argv
+                    .iter()
+                    .any(|a| a == "/etc/xpanel/accounts/alice/php-fpm/8.3.conf")
+        }));
+        let map = |name: &str| {
+            compiled
+                .files
+                .iter()
+                .find(|f| f.path == format!("/etc/postfix/xpanel/{name}"))
+                .map(|f| f.content.clone())
+                .unwrap_or_default()
+        };
+        // A forwarder reaches Postfix; one for another account's domain never does.
+        assert!(map("virtual_aliases").contains("sales@alice.example.test\tx@remote.test"));
+        assert!(!map("virtual_aliases").contains("spy@bob.example.test"));
+        // The discard default keeps the mailbox reachable and sends unknown addresses nowhere.
+        assert!(
+            map("virtual_aliases").contains("info@alice.example.test\tinfo@alice.example.test")
+        );
+        assert!(
+            map("virtual_aliases").contains("@alice.example.test\tdiscard@xpanel-discard.invalid")
+        );
+        assert!(map("transport").contains("xpanel-discard.invalid\tdiscard:default-address"));
+        assert!(!map("recipient_access").contains("alice.example.test\t550"));
+        // The mailbox's filters become its active Sieve script, owned by the account and checked by sievec.
+        let sieve = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/home/alice/mail/alice.example.test/info/.dovecot.sieve")
+            .expect("mailbox sieve script");
+        assert!(
+            sieve.content.contains("fileinto :create \"Boss\"")
+                && sieve.owner == "alice"
+                && sieve.mode == 0o600
+        );
+        // sievec compiles a root-owned copy in a root-only directory, never the account's file
+        let copy = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/var/lib/xpanel/sieve-check/info@alice.example.test.sieve")
+            .expect("root-owned script copy");
+        assert!(copy.owner == "root" && copy.content == sieve.content);
+        assert!(compiled.tests.iter().any(|t| {
+            t.argv.last().map(String::as_str) == Some("/var/lib/xpanel/sieve-check")
+                && !t
+                    .argv
+                    .iter()
+                    .any(|a| a.starts_with("/home") || a == "/dev/null")
+        }));
+        // The address autoresponder answers through a hidden user that takes no mail from outside.
+        let target = map("virtual_aliases")
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("help@alice.example.test\t")
+                    .map(str::to_owned)
+            })
+            .expect("autoresponder alias");
+        let (local, domain) = target.split_once('@').unwrap();
+        assert!(domain.ends_with(".autoreply.xpanel.invalid"));
+        assert!(map("virtual_mailboxes").contains(&format!("{target}\tOK")));
+        assert!(map("recipient_access").contains(&format!("{domain}\t550")));
+        let hidden = compiled
+            .files
+            .iter()
+            .find(|f| f.path == format!("/home/alice/mail/{domain}/{local}/.dovecot.sieve"))
+            .expect("hidden user script");
+        assert!(
+            hidden.content.contains("vacation") && hidden.content.trim_end().ends_with("discard;")
+        );
+        assert!(compiled.files.iter().any(|f| f.path
+            == format!("/etc/dovecot/xpanel/domains/{domain}.passwd")
+            && f.content.contains("nologin")));
+        // An open list fans out through the alias map; a list of another account's domain never
+        // reaches Postfix, and a moderated list is left out while this host cannot run its gate.
+        assert!(
+            map("virtual_aliases").contains("team@alice.example.test\ta@remote.test,b@remote.test")
+        );
+        assert!(map("sender_logins").contains("team@alice.example.test\tinfo@alice.example.test"));
+        assert!(!map("virtual_aliases").contains("spy@bob.example.test"));
+        if !crate::mail_ops::sieve_execute_host_ready() {
+            assert!(!map("virtual_aliases").contains("board@alice.example.test"));
+        }
+
+        // The mailbox spam policy runs before the mailbox's own filters, readable by its account
+        // only, and is compiled into the root-owned tree.
+        let policy = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/dovecot/xpanel/sieve/alice.example.test/info.sieve")
+            .expect("mailbox spam policy script");
+        assert_eq!(
+            (policy.owner.as_str(), policy.group.as_str(), policy.mode),
+            ("root", "alice", 0o640)
+        );
+        assert!(
+            policy
+                .content
+                .contains("if address :all :is \"from\" [\"bad@x.test\"] {")
+        );
+        assert!(
+            policy
+                .content
+                .contains("if header :contains \"X-Spam-Level\" \"**********\" {")
+        );
+        assert!(
+            !policy.content.contains("X-Spam-Flag"),
+            "{}",
+            policy.content
+        );
+        assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::Exec { argv, .. }
+            if argv == &["/usr/bin/sievec", "/etc/dovecot/xpanel/sieve/alice.example.test/info.sieve"])));
+
+        // Plus addressing saved by the mailbox joins its policy after the spam rules; settings
+        // saved under another service user of the same address stay out.
+        let root = std::env::temp_dir().join(format!("xpanel-plus-test-{}", uuid::Uuid::new_v4()));
+        let settings =
+            crate::mail_ops::mailbox_state_dir(&root, &acc_a_id_routing, "info@alice.example.test");
+        if settings.starts_with(&root) {
+            std::fs::create_dir_all(&settings).unwrap();
+            let save = |service_user: &str| {
+                std::fs::write(
+                    settings.join("mailbox-settings.json"),
+                    serde_json::json!({ "plusFolders": "existing",
+                        "ownerAuthority": { "accountId": acc_a_id_routing, "serviceUserId": service_user } })
+                    .to_string(),
+                )
+                .unwrap();
+            };
+            let os_prof = xpanel_os::profiles::profile_for_supported_os(&test_os()).unwrap();
+            let policy_with = |root: &std::path::Path| {
+                let (mut files, mut pre, mut post, mut tests) =
+                    (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                crate::compiler::compile_mail_stack(
+                    &snap,
+                    Some(root),
+                    None,
+                    &os_prof,
+                    false,
+                    false,
+                    &mut files,
+                    &mut pre,
+                    &mut post,
+                    &mut tests,
+                    &[],
+                )
+                .unwrap();
+                files
+                    .into_iter()
+                    .find(|f| f.path == "/etc/dovecot/xpanel/sieve/alice.example.test/info.sieve")
+                    .unwrap()
+                    .content
+            };
+            save("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+            let plus = policy_with(&root);
+            let tag = plus
+                .find("if envelope :detail :regex \"to\"")
+                .expect("plus addressing rule");
+            assert!(
+                plus.contains("\"subaddress\"") && plus.contains("if mailboxexists \"${tag}\" {")
+            );
+            assert!(plus.find("bad@x.test").unwrap() < tag);
+            save("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+            assert!(!policy_with(&root).contains("subaddress"));
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+
+        // With Sieve execute on the host, the moderated list reaches its hidden gate user, which
+        // shares the account's autoresponder passwd file, and its posting check is compiled.
+        let os_prof = xpanel_os::profiles::profile_for_supported_os(&test_os()).unwrap();
+        let (mut files, mut pre, mut post, mut tests) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        crate::compiler::compile_mail_stack(
+            &snap,
+            None,
+            None,
+            &os_prof,
+            false,
+            true,
+            &mut files,
+            &mut pre,
+            &mut post,
+            &mut tests,
+            &[],
+        )
+        .unwrap();
+        let file = |path: &str| files.iter().find(|f| f.path == path).cloned();
+        let aliases = file("/etc/postfix/xpanel/virtual_aliases").unwrap().content;
+        let gate = crate::mail_ops::list_gate_address(
+            &snap.accounts[0].account.id,
+            "board@alice.example.test",
+        );
+        assert!(aliases.contains(&format!("board@alice.example.test\t{gate}\n")));
+        let (gate_local, gate_domain) = gate.split_once('@').unwrap();
+        assert_eq!(
+            gate_domain, domain,
+            "list gates share the autoresponder domain"
+        );
+        let passwd = file(&format!("/etc/dovecot/xpanel/domains/{domain}.passwd")).unwrap();
+        assert!(
+            passwd
+                .content
+                .contains(&format!("{local}@{domain}:*LOCKED*"))
+        );
+        assert!(passwd.content.contains(&format!(
+            "{gate}:*LOCKED*:20003:20003::/home/alice::userdb_mail=maildir:~/mail/{domain}/{gate_local} userdb_quota_rule=*:storage=256M nologin"
+        )));
+        let rules = file(&format!(
+            "/etc/dovecot/xpanel/sieve/{domain}/{gate_local}.list.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            (rules.owner.as_str(), rules.group.as_str(), rules.mode),
+            ("root", "alice", 0o640)
+        );
+        let rules: serde_json::Value = serde_json::from_str(&rules.content).unwrap();
+        assert_eq!(rules["address"], "board@alice.example.test");
+        assert_eq!(
+            rules["store"],
+            "/home/alice/mail/alice.example.test/board/listgate"
+        );
+        assert_eq!(rules["members"], serde_json::json!(["c@remote.test"]));
+        assert_eq!(rules["moderators"], serde_json::json!(["mod@remote.test"]));
+        assert_eq!(rules["posting"], "moderated");
+        assert_eq!(rules["retentionDays"], 14);
+        assert!(rules.get("blockAutomated").is_none());
+        let script_path = format!("/etc/dovecot/xpanel/sieve/{domain}/{gate_local}.sieve");
+        let script = file(&script_path).unwrap();
+        assert!(script.content.contains(&format!(
+            "if execute :pipe \"xpanel-list-gate\" [\"filter\", \"/etc/dovecot/xpanel/sieve/{domain}/{gate_local}.list.json\"] {{"
+        )));
+        assert!(
+            post.iter()
+                .any(|a| matches!(a, HostAction::Exec { argv, .. }
+            if argv[0] == "/usr/bin/sievec" && argv.contains(&"+vnd.dovecot.execute".to_string())
+                && argv.last() == Some(&script_path)))
+        );
+        assert!(pre.iter().any(
+            |a| matches!(a, HostAction::EnsureDir { path, mode: 0o750, group, .. }
+            if *path == format!("/etc/dovecot/xpanel/sieve/{domain}") && group == "alice")
+        ));
+        let sieve_conf = files
+            .iter()
+            .find(|f| f.path.ends_with("95-xpanel-sieve.conf"))
+            .unwrap();
+        assert!(
+            sieve_conf.content.contains("vnd.dovecot.execute"),
+            "{}",
+            sieve_conf.content
+        );
         let paths: std::collections::BTreeSet<&str> =
             compiled.files.iter().map(|f| f.path.as_str()).collect();
         for required in [
@@ -2559,16 +3646,18 @@ mod tests {
             "/etc/ssh/sshd_config.d/00-xpanel.conf",
             "/etc/nginx/nginx.conf",
             "/etc/nginx/conf.d/000-xpanel-default.conf",
-            "/etc/nginx/conf.d/xpanel-alice.conf",
-            "/etc/nginx/conf.d/xpanel-bob.conf",
+            "/etc/nginx/conf.d/xpanel-accounts.conf",
+            "/etc/xpanel/accounts/alice/nginx/site.conf",
+            "/etc/xpanel/accounts/bob/nginx/site.conf",
             "/etc/apache2/sites-enabled/000-xpanel-base.conf",
             "/etc/apache2/sites-enabled/000-xpanel-mpm.conf",
-            "/etc/apache2/sites-enabled/xpanel-site-alice.example.test.conf",
-            "/etc/apache2/sites-enabled/xpanel-site-bob.example.test.conf",
-            "/etc/xpanel/php-fpm/8.3/alice.conf",
-            "/etc/xpanel/php-fpm/8.3/alice.pool.conf",
-            "/etc/xpanel/php-fpm/8.3/bob.conf",
-            "/etc/xpanel/php-fpm/8.3/bob.pool.conf",
+            "/etc/apache2/sites-enabled/xpanel-accounts.conf",
+            "/etc/xpanel/accounts/alice/apache/site-alice.example.test.conf",
+            "/etc/xpanel/accounts/bob/apache/site-bob.example.test.conf",
+            "/etc/xpanel/accounts/alice/php-fpm/8.3.conf",
+            "/etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf",
+            "/etc/xpanel/accounts/bob/php-fpm/8.3.conf",
+            "/etc/xpanel/accounts/bob/php-fpm/8.3.pool.conf",
             "/etc/systemd/system/xpanel-php-fpm-alice-8.3.service",
             "/etc/systemd/system/xpanel-php-fpm-bob-8.3.service",
             "/etc/systemd/system/xpanel-20003.slice",
@@ -2581,8 +3670,11 @@ mod tests {
             "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf",
             "/etc/dovecot/conf.d/95-xpanel-sieve.conf",
             "/etc/dovecot/xpanel/domains/alice.example.test.passwd",
-            "/etc/postfix/xpanel/main.cf.fragment",
-            "/etc/postfix/xpanel/master.cf.fragment",
+            "/etc/dovecot/conf.d/10-auth.conf",
+            "/etc/dovecot/conf.d/15-mailboxes.conf",
+            "/etc/dovecot/conf.d/99-xpanel-quota.conf",
+            "/etc/postfix/main.cf",
+            "/etc/postfix/master.cf",
             "/etc/postfix/xpanel/virtual_domains",
             "/etc/postfix/xpanel/virtual_mailboxes",
             "/etc/pure-ftpd/pureftpd.passwd",
@@ -2590,12 +3682,48 @@ mod tests {
             "/etc/powerdns/named.conf.xpanel-zones",
             "/var/lib/powerdns/zones/alice.example.test.zone",
             "/etc/xpanel/runtime/dav-radicale.py",
+            "/etc/xpanel/accounts/alice/runtime/caldav.conf",
             "/etc/systemd/system/xpanel-caldav-alice.service",
             "/etc/systemd/system/xpanel-caldav-alice.socket",
         ] {
             assert!(
                 paths.contains(required),
                 "missing compiled path: {required}"
+            );
+        }
+        // Every unit that runs as an account starts under the TCP bind guard, which holds
+        // where systemd ignores SocketBindDeny (built without BPF).
+        let account_units: Vec<_> = compiled
+            .files
+            .iter()
+            .filter(|f| f.content.contains("\nSocketBindDeny=any\n"))
+            .collect();
+        assert!(
+            account_units
+                .iter()
+                .any(|f| f.path == "/etc/systemd/system/xpanel-caldav-alice.service")
+        );
+        // A project unit may bind its own port, and only there; every other unit no TCP port.
+        for unit in account_units {
+            let guard = match unit
+                .content
+                .lines()
+                .find_map(|l| l.strip_prefix("SocketBindAllow=tcp:"))
+            {
+                Some(port) => {
+                    format!(
+                        "ExecStart=/opt/xpanel/current/rust/bin/xpanel-bind-guard --allow-tcp {port} -- "
+                    )
+                }
+                None => "ExecStart=/opt/xpanel/current/rust/bin/xpanel-bind-guard -- ".to_owned(),
+            };
+            assert!(
+                unit.content
+                    .lines()
+                    .filter(|l| l.starts_with("ExecStart="))
+                    .all(|l| l.starts_with(&guard)),
+                "{}",
+                unit.path
             );
         }
         assert!(
@@ -2611,6 +3739,11 @@ mod tests {
                 .any(|a| matches!(a, HostAction::EnsureUser { name, .. } if name == "bob"))
         );
         assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::Sql { engine, statements } if engine == "mariadb" && statements.iter().any(|s| s.contains("alice_app")) && statements.iter().any(|s| s.contains("alice_u")))));
+        // Grants are synced exactly (so narrowing revokes), and active databases carry no trash mark.
+        assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::MariadbGrants { users } if users.iter().any(|u| u.user == "alice_u" && u.grants.contains_key("alice\\_app")))));
+        assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::Sql { statements, .. } if statements.iter().any(|s| s == "ALTER DATABASE `alice_app` COMMENT = '';"))));
+        // A stored password hash must be set on the existing user, not only on first create.
+        assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::Sql { statements, .. } if statements.iter().any(|s| s.starts_with("SET PASSWORD FOR 'alice_u'")))));
         for test in &compiled.tests {
             crate::executor::LinuxHostExecutor::validate_argv(&test.argv).unwrap_or_else(|e| {
                 panic!(
@@ -2641,6 +3774,144 @@ mod tests {
             &compiled.post_actions,
             &test_os(),
         );
+        // A pool restarts only when one of its own three files changes, so another account's
+        // change never interrupts it.
+        let pool = compiled
+            .post_actions
+            .iter()
+            .find_map(|a| match a {
+                HostAction::RestartOnChange { unit, inputs }
+                    if unit == "xpanel-php-fpm-alice-8.3.service" =>
+                {
+                    Some(inputs.clone())
+                }
+                _ => None,
+            })
+            .expect("alice's pool restarts on change");
+        assert_eq!(
+            pool,
+            [
+                "/etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf",
+                "/etc/xpanel/accounts/alice/php-fpm/8.3.conf",
+                "/etc/systemd/system/xpanel-php-fpm-alice-8.3.service",
+            ]
+        );
+        // Every account file sits in its own folder of the account tree, loaded by one include
+        // per service; Apache's default host loads first, before every account's hosts.
+        let content = |path: &str| {
+            compiled
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| f.content.clone())
+                .unwrap_or_else(|| panic!("missing {path}"))
+        };
+        assert!(
+            content("/etc/nginx/conf.d/xpanel-accounts.conf")
+                .contains("\ninclude /etc/xpanel/accounts/*/nginx/*.conf;\n")
+        );
+        let apache_include = content("/etc/apache2/sites-enabled/xpanel-accounts.conf");
+        let includes: Vec<&str> = apache_include
+            .lines()
+            .filter(|l| l.starts_with("IncludeOptional "))
+            .collect();
+        assert_eq!(
+            includes,
+            [
+                "IncludeOptional /etc/xpanel/accounts/*/apache/site-*.conf",
+                "IncludeOptional /etc/xpanel/accounts/*/apache/wild-*.conf",
+            ]
+        );
+        assert!(
+            content("/etc/apache2/sites-enabled/000-xpanel-base.conf").contains("<VirtualHost ")
+        );
+        let mut load_order: Vec<&str> = compiled
+            .files
+            .iter()
+            .filter_map(|f| f.path.strip_prefix("/etc/apache2/sites-enabled/"))
+            .collect();
+        load_order.sort_unstable();
+        let at = |name: &str| load_order.iter().position(|n| *n == name).unwrap();
+        assert!(at("000-xpanel-base.conf") < at("xpanel-accounts.conf"));
+        assert!(
+            !compiled
+                .files
+                .iter()
+                .any(|f| f.path.starts_with("/etc/apache2/")
+                    && f.content.contains("<VirtualHost ")
+                    && !f.path.ends_with("/000-xpanel-base.conf"))
+        );
+        assert!(
+            content("/etc/systemd/system/xpanel-php-fpm-alice-8.3.service").contains(
+                " --nodaemonize --fpm-config /etc/xpanel/accounts/alice/php-fpm/8.3.conf\n"
+            )
+        );
+        assert!(
+            content("/etc/xpanel/accounts/alice/php-fpm/8.3.conf")
+                .contains("include = /etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf\n")
+        );
+        assert!(
+            content("/etc/systemd/system/xpanel-caldav-alice.service").contains(
+                "\nLoadCredential=caldav.conf:/etc/xpanel/accounts/alice/runtime/caldav.conf\n"
+            )
+        );
+        let ensured = |path: &str| {
+            compiled.pre_actions.iter().find_map(|a| match a {
+                HostAction::EnsureDir {
+                    path: p,
+                    mode,
+                    owner,
+                    group,
+                } if p == path => Some((*mode, owner.as_str(), group.as_str())),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            ensured("/etc/xpanel/accounts"),
+            Some((0o711, "root", "root"))
+        );
+        assert_eq!(
+            ensured("/etc/xpanel/accounts/alice"),
+            Some((0o711, "root", "root"))
+        );
+        for (dir, access) in [
+            ("nginx", (0o755, "root", "root")),
+            ("apache", (0o755, "root", "root")),
+            ("php-fpm", (0o750, "root", "alice")),
+            ("runtime", (0o700, "root", "root")),
+        ] {
+            assert_eq!(
+                ensured(&format!("/etc/xpanel/accounts/alice/{dir}")),
+                Some(access),
+                "{dir}"
+            );
+        }
+        let entry = |path: &str| {
+            manifest
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| (f.service.as_str(), f.dependent_units.clone()))
+                .unwrap()
+        };
+        assert_eq!(
+            entry("/etc/xpanel/accounts/alice/nginx/site.conf"),
+            ("nginx", vec!["nginx.service".to_string()])
+        );
+        assert_eq!(
+            entry("/etc/xpanel/accounts/alice/apache/site-alice.example.test.conf"),
+            ("apache", vec!["apache2.service".to_string()])
+        );
+        assert_eq!(
+            entry("/etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf"),
+            ("php-fpm", Vec::new())
+        );
+        assert_eq!(
+            entry("/etc/xpanel/accounts/alice/runtime/caldav.conf"),
+            ("system", Vec::new())
+        );
+        assert!(!compiled.post_actions.iter().any(|a| matches!(a,
+            HostAction::Systemd { verb, unit } if verb == "restart" && unit.starts_with("xpanel-php-fpm-"))));
         for unit in [
             "apache2",
             "dovecot",
@@ -2660,5 +3931,1395 @@ mod tests {
                 manifest.managed_units
             );
         }
+
+        // The certificate bound to the domain reaches nginx by its file paths; the compiler
+        // never renders key material itself.
+        let file = |compiled: &super::CompiledGeneration, path: &str| {
+            compiled
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| f.content.clone())
+                .unwrap_or_default()
+        };
+        let nginx = file(&compiled, "/etc/xpanel/accounts/alice/nginx/site.conf");
+        // Saved applications reach the site, the firewall and their units.
+        assert!(nginx.contains("http://unix:/run/xpanel-app-proxy/alice-blog.sock:"));
+        let nft = file(&compiled, "/etc/nftables.conf");
+        assert!(nft.contains("tcp dport 20005 accept comment \"xpanel: app port\""));
+        assert!(
+            nft.contains("oif \"lo\" tcp dport 20005 meta skuid != 20003 reject with tcp reset")
+        );
+        assert!(
+            file(
+                &compiled,
+                "/etc/systemd/system/xpanel-app-alice-api.service"
+            )
+            .contains("\"HOST=0.0.0.0\"")
+        );
+        let bound = "/etc/xpanel/ssl/77777777-7777-4777-8777-777777777777";
+        assert!(nginx.contains(&format!("ssl_certificate {bound}/fullchain.pem;")));
+        assert!(nginx.contains(&format!("ssl_certificate_key {bound}/privkey.pem;")));
+        assert!(
+            !compiled
+                .files
+                .iter()
+                .any(|f| f.path.starts_with("/etc/xpanel/ssl/"))
+        );
+        assert!(
+            !file(&compiled, "/etc/xpanel/accounts/bob/nginx/site.conf")
+                .contains("ssl_certificate")
+        );
+
+        // Without the hostname certificate's files on disk mail keeps the distribution's TLS and
+        // client submission stays on loopback for webmail, even when its record is saved.
+        let dovecot = "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf";
+        let mut with_host = snap.clone();
+        with_host.certificates.push(CertificateRecord {
+            id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd".to_string(),
+            account_id: None,
+            names: vec!["srv.example.test".to_string()],
+            source: Some(CertificateSource::Upload),
+            challenge: None,
+            not_after: "2099-01-01T00:00:00.000Z".to_string(),
+            auto_renew: Some(false),
+            cert_path: None,
+            key_path: None,
+            fingerprint_sha256: None,
+        });
+        for snapshot in [&snap, &with_host] {
+            let out = compile_desired_generation_for_root(
+                snapshot,
+                &test_os(),
+                Some("/home"),
+                None,
+                None,
+            )
+            .expect("compile");
+            assert!(!file(&out, dovecot).contains("ssl_cert"));
+            let master_cf = file(&out, "/etc/postfix/master.cf");
+            assert!(master_cf.contains("127.0.0.1:587 inet n - n - - smtpd\n"));
+            assert!(!master_cf.contains("\n465 inet"));
+            assert!(!file(&out, "/etc/postfix/main.cf").contains("smtpd_tls_cert_file"));
+        }
+    }
+
+    /// Plugin lists as Dovecot reads conf.d: files in name order, `$mail_plugins` expanded when
+    /// its line is read. Returns the global list, each protocol's list, and whether a global line
+    /// came after a protocol line (Dovecot then warns the filter keeps its earlier value).
+    fn dovecot_mail_plugins(
+        files: &[super::RenderedConfigFile],
+    ) -> (String, std::collections::BTreeMap<String, String>, bool) {
+        let mut conf: Vec<&super::RenderedConfigFile> = files
+            .iter()
+            .filter(|f| f.path.starts_with("/etc/dovecot/conf.d/"))
+            .collect();
+        conf.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut global = String::new();
+        let mut protocols = std::collections::BTreeMap::new();
+        let mut global_after_filter = false;
+        for f in conf {
+            let mut sections: Vec<String> = Vec::new();
+            for line in f.content.lines().map(str::trim) {
+                if line.starts_with('#') {
+                    continue;
+                }
+                if let Some(head) = line.strip_suffix('{') {
+                    sections.push(head.trim().to_string());
+                } else if line == "}" {
+                    sections.pop();
+                } else if let Some(value) = line.strip_prefix("mail_plugins =") {
+                    match sections.as_slice() {
+                        [] => {
+                            global_after_filter |= !protocols.is_empty();
+                            global = value.trim().replace("$mail_plugins", &global);
+                        }
+                        [p] if p.starts_with("protocol ") => {
+                            let base = protocols.get(p).cloned().unwrap_or_else(|| global.clone());
+                            protocols
+                                .insert(p.clone(), value.trim().replace("$mail_plugins", &base));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (global, protocols, global_after_filter)
+    }
+
+    #[test]
+    fn saved_mail_policy_and_system_forwards_reach_main_cf_maps_and_aliases() {
+        let dir = std::env::temp_dir().join(format!("xpanel-mailx-test-{}", uuid::Uuid::new_v4()));
+        let mailx = dir.join(xpanel_state::paths::SERVER_DIR).join("mailx");
+        fs::create_dir_all(&mailx).unwrap();
+        fs::create_dir_all(dir.join("server")).unwrap();
+        fs::write(
+            mailx.join("relay.json"),
+            br#"{"section":"relay","policy":{"enabled":true,"host":"smtp.example.net","port":587,"username":"relay-user"},"secret":{"password":"s3cret","version":"v1"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            mailx.join("marketing.json"),
+            br#"{"section":"marketing","policy":{"messageRateLimit":100,"recipientRateLimit":0,"recipientsPerMessage":1000,"destinationRateDelay":0,"destinationConcurrency":20,"rateWindow":60}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("server").join("system-mail.json"),
+            br#"{"root":"admin@example.net","nobody":null,"xpanel":null}"#,
+        )
+        .unwrap();
+        let compiled = compile_desired_generation_for_root(
+            &StateSnapshot::default(),
+            &test_os(),
+            None,
+            Some(&dir),
+            None,
+        )
+        .expect("compile with a saved mail policy");
+        let _ = fs::remove_dir_all(&dir);
+        let file = |path: &str| {
+            compiled
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+        };
+        let main = &file("/etc/postfix/main.cf").content;
+        assert_eq!(main.matches("\nrelayhost = ").count(), 1, "{main}");
+        assert!(main.contains("\nrelayhost = [smtp.example.net]:587\n"));
+        assert!(main.contains("\nsmtpd_client_message_rate_limit = 100\n"));
+        let sasl = file("/etc/postfix/xpanel/mailx/relay_sasl");
+        assert_eq!((sasl.mode, sasl.group.as_str()), (0o600, "root"));
+        assert!(sasl.content.contains("relay-user:s3cret"));
+        let aliases = &file("/etc/aliases").content;
+        assert!(aliases.contains(
+            "# xpanel-system-mail-begin\nroot: admin@example.net\n# xpanel-system-mail-end\n"
+        ));
+        if std::path::Path::new("/usr/sbin/postfix").exists() {
+            assert!(
+                compiled
+                    .tests
+                    .iter()
+                    .any(|t| t.argv.first().is_some_and(|a| a.ends_with("postfix")))
+            );
+        }
+    }
+
+    #[test]
+    fn owner_archive_and_routing_reach_the_bcc_and_relay_maps_of_the_generation() {
+        use crate::ports::{DomainRecord, ServiceCapabilities, ServiceUserRecord};
+        use xpanel_core::{DomainKind, Limit, SiteType};
+
+        let acc_id = "11111111-1111-4111-8111-111111111111";
+        let dir =
+            std::env::temp_dir().join(format!("xpanel-archive-test-{}", uuid::Uuid::new_v4()));
+        let mailx = dir.join(xpanel_state::paths::SERVER_DIR).join("mailx");
+        fs::create_dir_all(&mailx).unwrap();
+        let archive = dir.join(xpanel_state::paths::account_setting(
+            "alice",
+            xpanel_state::paths::AccountSetting::MailArchive,
+        ));
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        // shop.example.test has no archive mailbox, so its row stays saved but is not served
+        fs::write(
+            archive,
+            serde_json::json!({ "accountId": acc_id, "policy": { "domains": [
+                { "domain": "alice.example.test", "mailbox": "info@alice.example.test", "incoming": true, "outgoing": false, "retentionDays": 30 },
+                { "domain": "shop.example.test", "mailbox": "keep@shop.example.test", "incoming": true, "outgoing": true, "retentionDays": 0 },
+            ] }, "updatedAt": "2026-12-16T00:00:00Z", "updatedBy": "alice" })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            mailx.join("routing.json"),
+            br#"{"section":"routing","policy":{"domains":[{"domain":"shop.example.test","mode":"backup","auto":false}]}}"#,
+        )
+        .unwrap();
+        let domain = |id: &str, name: &str| DomainRecord {
+            id: id.to_string(),
+            account_id: acc_id.to_string(),
+            name: name.to_string(),
+            kind: DomainKind::Primary,
+            parent_id: None,
+            doc_root: "/home/alice/public_html".to_string(),
+            site_type: SiteType::Static,
+            upstream: None,
+            redirect: None,
+            php: None,
+            wildcard: false,
+            certificate_id: None,
+            suspended: false,
+            expires_at: None,
+            path_quota_mb: None,
+            index_files: None,
+            ipv4: None,
+            ipv6: None,
+            proxy: None,
+            force_https: None,
+            site: None,
+        };
+        let snap = StateSnapshot {
+            accounts: vec![AccountRecord {
+                account: Account {
+                    id: acc_id.to_string(),
+                    username: "alice".to_string(),
+                    uid: 20003,
+                    gid: 20003,
+                    home: "/home/alice".to_string(),
+                    primary_domain: "alice.example.test".to_string(),
+                    plan_id: "p1".to_string(),
+                    owner_id: None,
+                    status: AccountStatus::Active,
+                    suspend_reason: None,
+                    contact_email: "alice@example.test".to_string(),
+                    ipv4: "192.0.2.10".to_string(),
+                    ipv6: None,
+                    shell: ShellAccess::None,
+                    created_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+                extra: ExtendedAccountFields::default(),
+            }],
+            domains: vec![
+                domain("55555555-5555-4555-8555-555555555555", "alice.example.test"),
+                domain("66666666-6666-4666-8666-666666666666", "shop.example.test"),
+            ],
+            service_users: vec![ServiceUserRecord {
+                id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+                account_id: acc_id.to_string(),
+                login: "info@alice.example.test".to_string(),
+                local_part: Some("info".to_string()),
+                domain_id: None,
+                services: ServiceCapabilities {
+                    email: true,
+                    ftp: false,
+                    webdisk: false,
+                },
+                mail_quota_mb: Some(Limit::Bounded(512)),
+                ftp_dir: None,
+                webdisk_read_only: None,
+                password_hash: Some(
+                    "{ARGON2ID}$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string(),
+                ),
+            }],
+            ..Default::default()
+        };
+        let compiled =
+            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None)
+                .expect("compile with an owner archive and routing");
+        let _ = fs::remove_dir_all(&dir);
+        let file = |path: &str| {
+            compiled
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+        };
+        let recipient = file("/etc/postfix/xpanel/mailx/recipient_bcc");
+        assert_eq!(
+            (recipient.mode, recipient.group.as_str()),
+            (0o640, "postfix")
+        );
+        assert!(
+            recipient
+                .content
+                .ends_with("\n@alice.example.test info@alice.example.test\n"),
+            "{}",
+            recipient.content
+        );
+        assert!(!recipient.content.contains("shop.example.test"));
+        let sender = &file("/etc/postfix/xpanel/mailx/sender_bcc").content;
+        assert!(!sender.contains('@'), "{sender}");
+        assert!(
+            file("/etc/postfix/xpanel/mailx/relay_domains")
+                .content
+                .ends_with("\nshop.example.test OK\n")
+        );
+        let main = &file("/etc/postfix/main.cf").content;
+        assert!(
+            main.contains(
+                "\nrecipient_bcc_maps = texthash:/etc/postfix/xpanel/mailx/recipient_bcc\n"
+            )
+        );
+        assert!(
+            main.contains("\nsender_bcc_maps = texthash:/etc/postfix/xpanel/mailx/sender_bcc\n")
+        );
+        assert!(
+            main.contains("\nrelay_domains = texthash:/etc/postfix/xpanel/mailx/relay_domains\n")
+        );
+        assert!(
+            !main.contains("always_bcc"),
+            "an owner archive never sets always_bcc"
+        );
+    }
+
+    #[test]
+    fn compile_mail_stack_manages_dovecot_conf_d_and_the_postfix_blocks() {
+        use crate::ports::{
+            DomainRecord, IpPoolEntry, ServerRecord, ServerSettingsRecord, ServiceCapabilities,
+            ServiceUserRecord,
+        };
+        use xpanel_core::{ApacheMpm, DomainKind, Engine, Limit, SiteType};
+        use xpanel_state::types::{DomainMailIpOverride, MailIpConfig, MailOutboundMode};
+
+        let dir = std::env::temp_dir().join(format!("xpanel-mail-test-{}", uuid::Uuid::new_v4()));
+        let boxtrapper = dir.join(xpanel_state::paths::account_mailbox_boxtrapper(
+            "alice",
+            "alice.example.test",
+            "info@alice.example.test",
+        ));
+        fs::create_dir_all(boxtrapper.parent().unwrap()).unwrap();
+        fs::write(
+            boxtrapper,
+            br#"{"enabled": true, "mailbox": "info@alice.example.test"}"#,
+        )
+        .unwrap();
+
+        let acc_id = "11111111-1111-4111-8111-111111111111".to_string();
+        let domain = |id: &str, name: &str, ipv4: Option<&str>| DomainRecord {
+            id: id.to_string(),
+            account_id: acc_id.clone(),
+            name: name.to_string(),
+            kind: DomainKind::Primary,
+            parent_id: None,
+            doc_root: "/home/alice/public_html".to_string(),
+            site_type: SiteType::Static,
+            upstream: None,
+            redirect: None,
+            php: None,
+            wildcard: false,
+            certificate_id: None,
+            suspended: false,
+            expires_at: None,
+            path_quota_mb: None,
+            index_files: None,
+            ipv4: ipv4.map(str::to_string),
+            ipv6: None,
+            proxy: None,
+            force_https: None,
+            site: None,
+        };
+        let snap = StateSnapshot {
+            server: Some(ServerRecord {
+                settings: ServerSettingsRecord {
+                    hostname: "srv.example.test".to_string(),
+                    nameservers: vec!["ns1.example.test".to_string()],
+                    admin_email: Some("ops@example.test".to_string()),
+                    engine: Engine::Apache,
+                    apache_mpm: ApacheMpm::Itk,
+                    panel_port: 2087,
+                    ssh_port: 22,
+                    nginx: None,
+                    apache: None,
+                    backend_port: 8080,
+                    backend_tls_port: 8443,
+                    default_site: None,
+                    default_php_version: None,
+                    php_function_exceptions: Vec::new(),
+                    php_ini: Default::default(),
+                    php_pool_defaults: None,
+                    web: None,
+                    ssh: None,
+                    ftp: None,
+                    edge: None,
+                    default_ttl: None,
+                },
+            }),
+            accounts: vec![AccountRecord {
+                account: Account {
+                    id: acc_id.clone(),
+                    username: "alice".to_string(),
+                    uid: 20003,
+                    gid: 20003,
+                    home: "/home/alice".to_string(),
+                    primary_domain: "alice.example.test".to_string(),
+                    plan_id: "p1".to_string(),
+                    owner_id: None,
+                    status: AccountStatus::Active,
+                    suspend_reason: None,
+                    contact_email: "alice@example.test".to_string(),
+                    ipv4: "192.0.2.10".to_string(),
+                    ipv6: None,
+                    shell: ShellAccess::None,
+                    created_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+                extra: ExtendedAccountFields::default(),
+            }],
+            domains: vec![
+                domain(
+                    "55555555-5555-4555-8555-555555555555",
+                    "alice.example.test",
+                    Some("192.0.2.30"),
+                ),
+                domain(
+                    "66666666-6666-4666-8666-666666666666",
+                    "shop.example.test",
+                    None,
+                ),
+            ],
+            service_users: vec![ServiceUserRecord {
+                id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+                account_id: acc_id.clone(),
+                login: "info@alice.example.test".to_string(),
+                local_part: Some("info".to_string()),
+                domain_id: None,
+                services: ServiceCapabilities {
+                    email: true,
+                    ftp: false,
+                    webdisk: false,
+                },
+                mail_quota_mb: Some(Limit::Bounded(512)),
+                ftp_dir: None,
+                webdisk_read_only: None,
+                password_hash: Some(
+                    "{ARGON2ID}$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string(),
+                ),
+            }],
+            ip_pool: vec![IpPoolEntry {
+                address: "192.0.2.1".to_string(),
+                version: 4,
+                is_primary: true,
+                role: None,
+                interface_name: None,
+            }],
+            mail_ip_config: Some(MailIpConfig {
+                mode: MailOutboundMode::DomainIp,
+                default_ipv4: None,
+                default_ipv6: None,
+                default_helo: None,
+                domain_overrides: vec![DomainMailIpOverride {
+                    domain_name: "shop.example.test".to_string(),
+                    ipv4: None,
+                    ipv6: None,
+                    helo_hostname: Some("out.shop.example.test".to_string()),
+                }],
+            }),
+            ..Default::default()
+        };
+
+        let compiled =
+            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None)
+                .expect("compile_desired_generation_for_root");
+        let _ = fs::remove_dir_all(&dir);
+        let file = |path: &str| {
+            compiled
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"))
+        };
+
+        // The files the old release wrote at these paths are now owned by the generation.
+        for path in [
+            "/etc/dovecot/conf.d/10-auth.conf",
+            "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf",
+            "/etc/dovecot/conf.d/15-mailboxes.conf",
+            "/etc/dovecot/conf.d/95-xpanel-sieve.conf",
+            "/etc/dovecot/conf.d/99-xpanel-quota.conf",
+            "/etc/postfix/main.cf",
+            "/etc/postfix/master.cf",
+            "/etc/postfix/xpanel_sender_transports",
+            "/etc/postfix/xpanel_master_outbound.cf",
+        ] {
+            let f = file(path);
+            assert_eq!(
+                (f.mode, f.owner.as_str(), f.group.as_str()),
+                (0o644, "root", "root"),
+                "{path}"
+            );
+        }
+        assert!(
+            file("/etc/dovecot/conf.d/10-auth.conf")
+                .content
+                .contains("auth_mechanisms = plain login\n")
+        );
+        assert!(
+            file("/etc/dovecot/conf.d/11-xpanel-mailboxes.conf")
+                .content
+                .contains("  postmaster_address = postmaster@srv.example.test\n")
+        );
+        assert!(
+            file("/etc/dovecot/conf.d/15-mailboxes.conf")
+                .content
+                .contains(
+                    "  mailbox Archive {\n    auto = subscribe\n    special_use = \\Archive\n  }\n"
+                )
+        );
+        // An enabled BoxTrapper turns on the external programs of Pigeonhole.
+        assert!(
+            file("/etc/dovecot/conf.d/95-xpanel-sieve.conf")
+                .content
+                .contains("  sieve_plugins = sieve_extprograms\n")
+        );
+        assert!(
+            !compiled
+                .files
+                .iter()
+                .any(|f| f.path.ends_with(".cf.fragment"))
+        );
+
+        // LMTP delivery loads quota and sieve; no global plugin line comes after a protocol filter.
+        let (global, protocols, global_after_filter) = dovecot_mail_plugins(&compiled.files);
+        assert!(
+            !global_after_filter,
+            "global mail_plugins after a protocol filter"
+        );
+        let words = |list: &str| {
+            list.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert!(words(&global).contains(&"quota".to_string()));
+        let lmtp = words(&protocols["protocol lmtp"]);
+        assert!(
+            lmtp.contains(&"quota".to_string()) && lmtp.contains(&"sieve".to_string()),
+            "{lmtp:?}"
+        );
+        let imap = words(&protocols["protocol imap"]);
+        assert!(imap.contains(&"quota".to_string()) && imap.contains(&"imap_quota".to_string()));
+        let quota = &file("/etc/dovecot/conf.d/99-xpanel-quota.conf").content;
+        assert!(
+            quota.find("mail_plugins = $mail_plugins quota").unwrap()
+                < quota
+                    .find("protocol lmtp {\n  mail_plugins = $mail_plugins sieve\n}")
+                    .unwrap()
+        );
+
+        // Each domain sends from its own address; the override sets the HELO name.
+        let senders = &file("/etc/postfix/xpanel_sender_transports").content;
+        assert!(senders.contains("@alice.example.test  xpanel-smtp-192-0-2-30:\n"));
+        assert!(senders.contains("@shop.example.test  xpanel-smtp-192-0-2-10:\n"));
+        let main = &file("/etc/postfix/main.cf").content;
+        let block = &main[main
+            .find("# xpanel-managed-begin\n")
+            .expect("main.cf block")..];
+        assert!(block.contains("virtual_transport = lmtp:unix:private/dovecot-lmtp\n"));
+        assert!(block.contains("smtpd_sasl_auth_enable = no\n"));
+        assert!(block.contains(
+            "sender_dependent_default_transport_maps = texthash:/etc/postfix/xpanel_sender_transports\n# xpanel-managed-end\n"
+        ));
+        let master = &file("/etc/postfix/master.cf").content;
+        assert!(master.contains("# xpanel-managed-begin\n127.0.0.1:587 inet n - n - - smtpd\n"));
+        assert!(master.contains(
+            "xpanel-smtp-192-0-2-10 unix - - y - - smtp\n  -o smtp_bind_address=192.0.2.10\n  -o smtp_helo_name=out.shop.example.test\n"
+        ));
+        assert!(master.contains("  -o smtp_helo_name=mail.alice.example.test\n"));
+    }
+    fn firewall_snapshot(firewall: serde_json::Value) -> StateSnapshot {
+        use crate::ports::{ServerRecord, ServerSettingsRecord};
+        use xpanel_core::{ApacheMpm, Engine};
+        StateSnapshot {
+            server: Some(ServerRecord {
+                settings: ServerSettingsRecord {
+                    hostname: "srv.example.test".to_string(),
+                    nameservers: vec!["ns1.example.test".to_string()],
+                    admin_email: None,
+                    engine: Engine::Apache,
+                    apache_mpm: ApacheMpm::Itk,
+                    panel_port: 2087,
+                    ssh_port: 2222,
+                    nginx: None,
+                    apache: None,
+                    backend_port: 8080,
+                    backend_tls_port: 8443,
+                    default_site: None,
+                    default_php_version: None,
+                    php_function_exceptions: Vec::new(),
+                    php_ini: Default::default(),
+                    php_pool_defaults: None,
+                    web: None,
+                    ssh: None,
+                    ftp: None,
+                    edge: None,
+                    default_ttl: None,
+                },
+            }),
+            firewall: Some(firewall),
+            ..Default::default()
+        }
+    }
+
+    fn compile_firewall(
+        firewall: serde_json::Value,
+    ) -> xpanel_core::Result<super::CompiledGeneration> {
+        let dir = std::env::temp_dir().join(format!("xpanel-fw-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let out = compile_desired_generation_for_root(
+            &firewall_snapshot(firewall),
+            &test_os(),
+            None,
+            Some(&dir),
+            None,
+        );
+        let _ = fs::remove_dir_all(&dir);
+        out
+    }
+
+    fn rule(id: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut base = serde_json::json!({
+            "id": id, "kind": "port", "action": "accept", "protocol": "tcp", "port": null,
+            "source": null, "forwardTo": null, "list": null, "comment": "", "enabled": true,
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            base[k] = v.clone();
+        }
+        base
+    }
+
+    #[test]
+    fn a_moved_panel_binding_opens_and_bans_its_own_ports() {
+        let snapshot = firewall_snapshot(
+            serde_json::json!({ "enabled": true, "rules": [], "prefixLists": [] }),
+        );
+        let settings =
+            crate::compiler::to_os_server_settings(&snapshot.server.as_ref().unwrap().settings);
+        let os = xpanel_os::profile_for_supported_os(&test_os()).unwrap();
+        // A trial: the new xWHM port 8443 beside the old 2087 kept open.
+        let ports = std::collections::BTreeSet::from([2083, 2087, 2096, 8443]);
+        let (nft, _) =
+            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let c = &nft.content;
+        assert!(
+            c.contains("tcp dport { 80, 443, 2083, 2087, 2096, 2222, 8443 } accept comment \"xpanel: management ports\""),
+            "{c}"
+        );
+        assert!(
+            c.contains("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096, 8443 } drop")
+        );
+        // After the trial only the confirmed ports remain; 2087 stays as the saved panel port.
+        let ports = std::collections::BTreeSet::from([2083, 2096, 8443]);
+        let (nft, _) =
+            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        assert!(
+            nft.content
+                .contains("ip6 saddr @xpanel_banned6 tcp dport { 2222, 2083, 2096, 8443 } drop")
+        );
+    }
+
+    #[test]
+    fn an_ssh_port_move_listens_and_opens_both_ports_until_the_old_one_closes() {
+        let snapshot = firewall_snapshot(
+            serde_json::json!({ "enabled": true, "rules": [], "prefixLists": [] }),
+        );
+        let mut settings =
+            crate::compiler::to_os_server_settings(&snapshot.server.as_ref().unwrap().settings);
+        let os = xpanel_os::profile_for_supported_os(&test_os()).unwrap();
+        let ssh = |previous_port| xpanel_os::ServerSshSettings {
+            password_auth: false,
+            pubkey_auth: true,
+            root_login: "prohibit-password".to_string(),
+            previous_port,
+            login_alarm: false,
+            jail: xpanel_os::types::ShellJailPolicy {
+                private_tmp: false,
+                hidden_homes: false,
+                system_view: false,
+                exceptions: vec![],
+            },
+        };
+        settings.ssh_port = 4022;
+        settings.ssh = Some(ssh(Some(2222)));
+        let ports = std::collections::BTreeSet::from([2083, 2087, 2096]);
+        let (nft, _) =
+            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        assert!(
+            nft.content.contains(
+                "tcp dport { 80, 443, 2083, 2087, 2096, 2222, 4022 } accept comment \"xpanel: management ports\""
+            ),
+            "{}",
+            nft.content
+        );
+        let dropin = crate::compiler::render_sshd_dropin_file(&settings, &os);
+        assert_eq!(dropin.path, "/etc/ssh/sshd_config.d/00-xpanel.conf");
+        assert_eq!(dropin.mode, 0o600);
+        assert!(
+            dropin
+                .content
+                .contains("\nPort 4022\nPort 2222\nPubkeyAuthentication yes\n")
+        );
+
+        // Once the new port answered, only it stays.
+        settings.ssh = Some(ssh(None));
+        let (nft, _) =
+            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        assert!(
+            nft.content
+                .contains("tcp dport { 80, 443, 2083, 2087, 2096, 4022 } accept")
+        );
+        let dropin = crate::compiler::render_sshd_dropin_file(&settings, &os);
+        assert_eq!(dropin.content.matches("Port ").count(), 1);
+
+        // Ubuntu 24.04 listens through ssh.socket: its ports come from a daemon-reload.
+        let socket_actions: Vec<String> = crate::compiler::sshd_apply_actions(&os)
+            .iter()
+            .map(|a| format!("{a:?}"))
+            .collect();
+        assert_eq!(socket_actions.len(), 3);
+        assert!(socket_actions[0].contains("SystemdDaemonReload"));
+        assert!(
+            socket_actions[1].contains("try-restart") && socket_actions[1].contains("ssh.socket")
+        );
+        assert!(socket_actions[2].contains("try-restart") && socket_actions[2].contains("\"ssh\""));
+        let el = xpanel_os::profile_for_supported_os(&SupportedOs {
+            family: OsFamily::Rhel,
+            id: SupportedOsId::Almalinux,
+            version_id: "9".to_string(),
+            major: 9,
+            codename: String::new(),
+        })
+        .unwrap();
+        let actions = format!("{:?}", crate::compiler::sshd_apply_actions(&el));
+        assert!(
+            actions.contains("try-reload-or-restart") && actions.contains("\"sshd\""),
+            "{actions}"
+        );
+    }
+
+    #[test]
+    fn firewall_renders_operator_rules_behind_the_management_guard() {
+        let fw = serde_json::json!({
+            "enabled": true,
+            "rules": [
+                rule("block-net", serde_json::json!({ "kind": "ip", "action": "drop", "protocol": null, "source": "198.51.100.0/24", "comment": "abuse" })),
+                rule("mysql-office", serde_json::json!({ "port": "3306", "source": "2001:db8::/32" })),
+                rule("office", serde_json::json!({ "kind": "prefix-list", "protocol": "both", "port": "9000-9100", "list": "office" })),
+                rule("fwd", serde_json::json!({ "kind": "forward", "port": "8022", "forwardTo": "192.0.2.50:22" })),
+                rule("off", serde_json::json!({ "port": "9999", "enabled": false })),
+            ],
+            "prefixLists": [{ "name": "office", "entries": ["203.0.113.0/24", "2001:db8:1::/48"] }],
+        });
+        let compiled = compile_firewall(fw).expect("firewall generation");
+        let nft = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/nftables.conf")
+            .expect("nftables file");
+        assert_eq!(nft.mode, 0o600);
+        let c = &nft.content;
+        assert!(
+            c.contains("type filter hook input priority filter; policy drop;"),
+            "{c}"
+        );
+        let guard = "tcp dport { 80, 443, 2083, 2087, 2096, 2222 } accept comment \"xpanel: management ports\"";
+        let guard_at = c.find(guard).expect("management ports always accepted");
+        let block_at = c
+            .find("ip saddr 198.51.100.0/24 drop comment \"abuse\"")
+            .expect("operator drop");
+        let ban_at = c
+            .find("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096 } drop")
+            .unwrap();
+        assert!(
+            ban_at < guard_at && guard_at < block_at,
+            "bans, then the guard, then operator rules"
+        );
+        assert!(c.contains("ip6 saddr 2001:db8::/32 tcp dport 3306 accept"));
+        assert!(c.contains("set pl_office_v4 {\n    type ipv4_addr\n    flags interval\n    auto-merge\n    elements = { 203.0.113.0/24 }"));
+        assert!(c.contains("ip saddr @pl_office_v4 tcp dport 9000-9100 accept"));
+        assert!(c.contains("ip6 saddr @pl_office_v6 udp dport 9000-9100 accept"));
+        assert!(c.contains("meta nfproto ipv4 tcp dport 8022 dnat ip to 192.0.2.50:22"));
+        assert!(c.contains("ip daddr 192.0.2.50 tcp dport 22 ct status dnat accept"));
+        assert!(c.contains("ip daddr 192.0.2.50 tcp dport 22 ct status dnat masquerade"));
+        assert!(
+            !c.contains("9999"),
+            "a disabled rule never reaches the kernel"
+        );
+        assert!(c.starts_with("#!/usr/sbin/nft -f\n"));
+        assert!(c.contains("table inet xpanel\ndelete table inet xpanel\n"));
+        assert!(compiled.tests.iter().any(|t| t.name == "nftables"
+            && t.argv == ["/usr/sbin/nft", "-c", "-f", "/etc/nftables.conf"]));
+        assert!(compiled.post_actions.iter().any(|a| matches!(a,
+            HostAction::Exec { argv, .. } if argv == &["/usr/sbin/nft", "-f", "/etc/nftables.conf"])));
+        let sysctl = compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/sysctl.d/90-xpanel-forward.conf")
+            .expect("forwarding sysctl");
+        assert!(sysctl.content.contains("net.ipv4.ip_forward = 1"));
+        assert!(!sysctl.content.contains("ipv6"));
+    }
+
+    #[test]
+    fn a_firewall_swap_puts_running_auto_bans_back_right_after_nft_load() {
+        let dir = std::env::temp_dir().join(format!("xpanel-fw-test-{}", uuid::Uuid::new_v4()));
+        let tools = dir.join("server/security-tools");
+        fs::create_dir_all(&tools).unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        fs::write(
+            tools.join("ssh-autoban.json"),
+            r#"{"enabled":true,"failures":5,"windowMin":10,"banMin":60}"#,
+        )
+        .unwrap();
+        let ledger = serde_json::json!({ "bans": [
+            { "address": "203.0.113.9", "since": now - 60, "until": now + 3000, "failures": 7 },
+            { "address": "192.0.2.4", "since": now - 9000, "until": now - 10, "failures": 7 },
+        ], "cutoffs": {} });
+        fs::write(tools.join("ssh-autoban-bans.json"), ledger.to_string()).unwrap();
+        let compiled = compile_desired_generation_for_root(
+            &firewall_snapshot(
+                serde_json::json!({ "enabled": true, "rules": [], "prefixLists": [] }),
+            ),
+            &test_os(),
+            None,
+            Some(&dir),
+            None,
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let execs: Vec<&Vec<String>> = compiled
+            .post_actions
+            .iter()
+            .filter_map(|a| match a {
+                HostAction::Exec { argv, .. } if argv[0] == "/usr/sbin/nft" => Some(argv),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(execs[0], &["/usr/sbin/nft", "-f", "/etc/nftables.conf"]);
+        assert_eq!(execs.len(), 2, "one restore for the one running IPv4 ban");
+        assert_eq!(
+            &execs[1][..6],
+            [
+                "/usr/sbin/nft",
+                "add",
+                "element",
+                "inet",
+                "xpanel",
+                "xpanel_banned"
+            ]
+        );
+        let element = &execs[1][6];
+        assert!(element.starts_with("{ 203.0.113.9 timeout "), "{element}");
+        assert!(
+            !element.contains("192.0.2.4"),
+            "an expired ban is not restored"
+        );
+    }
+
+    #[test]
+    fn firewall_off_keeps_policy_accept_and_loads_no_operator_rule() {
+        let compiled = compile_firewall(serde_json::json!({
+            "enabled": false,
+            "rules": [rule("x", serde_json::json!({ "kind": "ip", "action": "drop", "protocol": null, "source": "198.51.100.7" }))],
+            "prefixLists": [],
+        }))
+        .unwrap();
+        let c = &compiled
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/nftables.conf")
+            .unwrap()
+            .content;
+        assert!(c.contains("policy accept;"));
+        assert!(!c.contains("198.51.100.7"));
+        assert!(
+            !compiled
+                .files
+                .iter()
+                .any(|f| f.path.ends_with("90-xpanel-forward.conf"))
+        );
+    }
+
+    #[test]
+    fn firewall_refuses_bad_cidrs_comments_ports_and_backend_openings() {
+        for bad in [
+            rule(
+                "a",
+                serde_json::json!({ "kind": "ip", "protocol": null, "source": "10.0.0.1/8" }),
+            ),
+            rule(
+                "b",
+                serde_json::json!({ "kind": "ip", "protocol": null, "source": "300.1.1.1" }),
+            ),
+            rule(
+                "c",
+                serde_json::json!({ "port": "22", "comment": "x\" accept; #" }),
+            ),
+            rule("d", serde_json::json!({ "port": "22 accept" })),
+            rule("e", serde_json::json!({ "port": "8080" })),
+            rule(
+                "f",
+                serde_json::json!({ "kind": "forward", "port": "2083", "forwardTo": "192.0.2.50:22" }),
+            ),
+            rule(
+                "g",
+                serde_json::json!({ "kind": "forward", "port": "8022", "forwardTo": "127.0.0.1:22" }),
+            ),
+        ] {
+            let err = compile_firewall(
+                serde_json::json!({ "enabled": true, "rules": [bad.clone()], "prefixLists": [] }),
+            );
+            assert!(err.is_err(), "rule must be refused: {bad}");
+        }
+        // The backend opens from loopback only.
+        compile_firewall(serde_json::json!({ "enabled": true, "prefixLists": [],
+            "rules": [rule("lo", serde_json::json!({ "port": "8080", "source": "127.0.0.0/8" }))] }))
+        .expect("loopback backend accept");
+    }
+
+    #[test]
+    fn saved_whm_network_settings_reach_the_host_files_and_services() {
+        use crate::ports::{ServerRecord, ServerSettingsRecord};
+        use xpanel_core::{ApacheMpm, Engine};
+
+        let dir = std::env::temp_dir().join(format!("xpanel-net-test-{}", uuid::Uuid::new_v4()));
+        let server = dir.join("server");
+        fs::create_dir_all(&server).unwrap();
+        let write = |name: &str, body: &str| fs::write(server.join(name), body).unwrap();
+        write(
+            "panel-tls.json",
+            r#"{"protocols":["TLSv1.3"],"ciphers":"HIGH:!aNULL"}"#,
+        );
+        write(
+            "trusted-proxies-active.json",
+            r#"{"version":1,"policy":{"cidrs":["203.0.113.0/24"],"header":"X-Forwarded-For"},"savedRevision":"x","appliedAt":"2026-12-16T00:00:00Z"}"#,
+        );
+        write(
+            "service-roles.json",
+            r#"{"profile":"dns-only","optional":[],"dnsServer":"powerdns","ftpServer":"pure-ftpd"}"#,
+        );
+        let snap = StateSnapshot {
+            server: Some(ServerRecord {
+                settings: ServerSettingsRecord {
+                    hostname: "srv.example.test".to_string(),
+                    nameservers: vec!["ns1.example.test".to_string()],
+                    admin_email: None,
+                    engine: Engine::Apache,
+                    apache_mpm: ApacheMpm::Itk,
+                    panel_port: 2087,
+                    ssh_port: 22,
+                    nginx: None,
+                    apache: None,
+                    backend_port: 8080,
+                    backend_tls_port: 8443,
+                    default_site: None,
+                    default_php_version: None,
+                    php_function_exceptions: Vec::new(),
+                    php_ini: Default::default(),
+                    php_pool_defaults: None,
+                    web: None,
+                    ssh: None,
+                    ftp: None,
+                    edge: None,
+                    default_ttl: None,
+                },
+            }),
+            ..Default::default()
+        };
+        let compiled =
+            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None).unwrap();
+        let file = |path: &str| {
+            compiled
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| f.content.clone())
+        };
+        assert_eq!(
+            file("/etc/nginx/xpanel-management/tls-policy.conf").unwrap(),
+            format!(
+                "{}ssl_protocols TLSv1.3;\nssl_ciphers HIGH:!aNULL;\n",
+                xpanel_os::web::MANAGEMENT_MANAGED_MARKER
+            )
+        );
+        let nginx = file("/etc/nginx/nginx.conf").unwrap();
+        assert!(nginx.contains("set_real_ip_from 203.0.113.0/24;"));
+        assert!(nginx.contains("real_ip_header X-Forwarded-For;"));
+        // The DNS-only profile stops FTP.
+        let ftp = |verb: &str| {
+            compiled.post_actions.iter().any(|a| {
+                matches!(a, HostAction::Systemd { verb: v, unit } if v == verb && unit == "pure-ftpd")
+            })
+        };
+        assert!(ftp("stop") && ftp("disable") && !ftp("start"));
+
+        // A saved file that fails its validator fails the generation instead of being skipped.
+        write(
+            "panel-tls.json",
+            r#"{"protocols":["SSLv3"],"ciphers":"ALL"}"#,
+        );
+        assert!(
+            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None).is_err()
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::{
+        GenerationManifest, HostReconciler, ManifestDiff, OwnedFileEntry, PreviousFileBackup,
+        ReconcileJournalRecord,
+    };
+    use crate::crypto_util::sha256_hex;
+    use crate::db_adapter::SqliteAgentDb;
+    use crate::executor::LinuxHostExecutor;
+    use crate::ports::AgentDbPort;
+    use crate::state_store::FileDesiredStateStore;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use xpanel_core::{ErrorCode, OsFamily};
+    use xpanel_db::Db;
+    use xpanel_os::{SupportedOs, SupportedOsId};
+    use xpanel_state::GenerationStatus;
+
+    /// A previous generation `active`, a candidate after it, and two host files under a temp
+    /// root: `a.conf` existed before the candidate (`old`), `b.conf` is new with it.
+    struct Fixture {
+        dir: PathBuf,
+        raw_db: Db,
+        rec: HostReconciler,
+        active: u64,
+        candidate: u64,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Fixture {
+        async fn new(candidate_tested: bool) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("xpanel-recovery-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(dir.join("host")).unwrap();
+            let raw_db = Db::open_test().unwrap();
+            let db: Arc<dyn AgentDbPort> = Arc::new(SqliteAgentDb::from_db(raw_db.clone(), None));
+            let active = db
+                .create_generation(&"a".repeat(64), "root")
+                .await
+                .unwrap()
+                .id;
+            db.mark_tested(active).await.unwrap();
+            db.activate_generation(active).await.unwrap();
+            let candidate = db
+                .create_generation(&"b".repeat(64), "root")
+                .await
+                .unwrap()
+                .id;
+            if candidate_tested {
+                db.mark_tested(candidate).await.unwrap();
+            }
+            let rec = HostReconciler::new(
+                Arc::new(FileDesiredStateStore::new(dir.join("state"))),
+                db,
+                Arc::new(LinuxHostExecutor::default()),
+                SupportedOs {
+                    family: OsFamily::Debian,
+                    id: SupportedOsId::Ubuntu,
+                    version_id: "24.04".to_string(),
+                    major: 24,
+                    codename: "noble".to_string(),
+                },
+                None,
+            );
+            Self {
+                dir,
+                raw_db,
+                rec,
+                active,
+                candidate,
+            }
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.dir
+                .join("host")
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        }
+
+        fn read(&self, name: &str) -> Option<String> {
+            fs::read_to_string(self.path(name)).ok()
+        }
+
+        fn write(&self, name: &str, content: &str) {
+            fs::write(self.path(name), content).unwrap();
+        }
+
+        /// Writes the active journal a reconciliation of `gen_id` left at `phase`.
+        fn journal(&self, gen_id: u64, phase: &str, pre_actions_unverified: bool) {
+            let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+            let entry = |name: &str, content: &str| OwnedFileEntry {
+                path: self.path(name),
+                sha256: sha256_hex(content.as_bytes()),
+                mode: 0o640,
+                owner: uid.to_string(),
+                group: gid.to_string(),
+                size_bytes: content.len(),
+                logical_owner: "server".to_string(),
+                service: "test".to_string(),
+                dependent_units: Vec::new(),
+            };
+            let backup = |name: &str, content: Option<&str>| PreviousFileBackup {
+                path: self.path(name),
+                existed: content.is_some(),
+                content: content.map(str::to_string),
+                sha256: content.map(|c| sha256_hex(c.as_bytes())),
+                mode: 0o640,
+                owner: uid.to_string(),
+                group: gid.to_string(),
+            };
+            let manifest = GenerationManifest {
+                schema_version: 1,
+                generation_id: gen_id,
+                state_checksum: String::new(),
+                files_checksum: String::new(),
+                created_at: String::new(),
+                actor: "root".to_string(),
+                files: vec![entry("a.conf", "new"), entry("b.conf", "added")],
+                managed_units: Vec::new(),
+                test_results: Vec::new(),
+                effects_checksum: None,
+                pre_action_hashes: None,
+            };
+            let mut record = ReconcileJournalRecord {
+                schema_version: 1,
+                journal_id: "j".to_string(),
+                generation_id: gen_id,
+                previous_active_generation_id: Some(self.active),
+                actor: "root".to_string(),
+                state_checksum: String::new(),
+                files_checksum: String::new(),
+                phase: phase.to_string(),
+                started_at: String::new(),
+                updated_at: String::new(),
+                candidate_manifest: manifest,
+                previous_manifest: None,
+                diff: ManifestDiff::default(),
+                previous_files_backup: vec![backup("a.conf", Some("old")), backup("b.conf", None)],
+                completed_pre_actions: 0,
+                switched_file_paths: Vec::new(),
+                removed_file_paths: Vec::new(),
+                stopped_obsolete_units: Vec::new(),
+                completed_post_actions: 0,
+                reloaded_units: Vec::new(),
+                verified_units: Vec::new(),
+                error: None,
+                pre_actions_need_verification: pre_actions_unverified,
+                post_systemd_actions: Vec::new(),
+                engines_running: Vec::new(),
+            };
+            self.rec.journal.save_journal(&mut record).unwrap();
+        }
+
+        async fn status(&self, gen_id: u64) -> GenerationStatus {
+            self.rec
+                .db
+                .get_generation(gen_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+        }
+
+        fn audit_detail(&self, action: &str) -> serde_json::Value {
+            let detail: String = self
+                .raw_db
+                .with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT detail FROM audit_log WHERE action = ?1 ORDER BY id DESC LIMIT 1",
+                        [action],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| {
+                        xpanel_core::XpanelError::new(ErrorCode::PreconditionFailed, e.to_string())
+                    })
+                })
+                .unwrap();
+            serde_json::from_str(&detail).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_render_or_test_marks_the_generation_failed_and_leaves_files() {
+        for (phase, tested) in [("render", false), ("stage", false), ("test", true)] {
+            let fx = Fixture::new(tested).await;
+            fx.write("a.conf", "live");
+            fx.journal(fx.candidate, phase, false);
+            let staged = fx.rec.journal.staging_dir_for(fx.candidate);
+            fs::create_dir_all(&staged).unwrap();
+
+            let record = fx.rec.recover_interrupted().await.unwrap().unwrap();
+            assert_eq!(record.phase, "failed", "{phase}");
+            assert!(fx.rec.journal.read_active_journal().unwrap().is_none());
+            assert_eq!(fx.status(fx.candidate).await, GenerationStatus::Failed);
+            assert_eq!(fx.status(fx.active).await, GenerationStatus::Active);
+            assert_eq!(fx.read("a.conf").as_deref(), Some("live"), "{phase}");
+            assert_eq!(fx.read("b.conf"), None);
+            assert!(!staged.exists());
+            assert_eq!(
+                fx.audit_detail("reconcile.recovered")["interruptedPhase"],
+                phase
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_activation_restores_the_backup_and_lets_reconcile_continue() {
+        let fx = Fixture::new(true).await;
+        fx.write("a.conf", "new");
+        fx.write("b.conf", "added");
+        fx.journal(fx.candidate, "activate", false);
+
+        // The reconcile entry recovers by itself instead of refusing.
+        fx.rec.admit_reconcile().await.unwrap();
+        assert_eq!(fx.read("a.conf").as_deref(), Some("old"));
+        assert_eq!(fx.read("b.conf"), None);
+        assert!(fx.rec.journal.read_active_journal().unwrap().is_none());
+        let history = fx
+            .rec
+            .journal
+            .read_generation_journal(fx.candidate)
+            .unwrap()
+            .unwrap();
+        assert_eq!(history.phase, "rolled_back");
+        assert_eq!(fx.status(fx.candidate).await, GenerationStatus::RolledBack);
+        assert_eq!(fx.status(fx.active).await, GenerationStatus::Active);
+        let audit = fx.audit_detail("reconcile.recovered");
+        assert_eq!(audit["outcome"], "rolled_back");
+        assert_eq!(audit["restoredFilesCount"], 2);
+        fx.rec.admit_reconcile().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn activation_the_database_committed_is_finished_not_rolled_back() {
+        let fx = Fixture::new(true).await;
+        fx.rec.db.activate_generation(fx.candidate).await.unwrap();
+        fx.write("a.conf", "new");
+        fx.journal(fx.candidate, "activate", false);
+        let record = fx.rec.recover_interrupted().await.unwrap().unwrap();
+        assert_eq!(record.phase, "committed");
+        assert_eq!(fx.read("a.conf").as_deref(), Some("new"));
+        assert!(
+            fx.rec
+                .journal
+                .read_manifest(fx.candidate)
+                .unwrap()
+                .is_some()
+        );
+        assert!(fx.rec.journal.read_active_journal().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn needs_attention_blocks_reconcile_until_resolved() {
+        let fx = Fixture::new(true).await;
+        fx.journal(fx.candidate, "needs_attention", false);
+        let err = fx.rec.admit_reconcile().await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::PreconditionFailed);
+        assert!(
+            err.message.contains("needs operator attention"),
+            "{}",
+            err.message
+        );
+        assert_eq!(err.detail["generationId"], fx.candidate);
+        assert!(fx.rec.journal.read_active_journal().unwrap().is_some());
+
+        // An interrupted activation that was running prerequisites new to the host is restored
+        // but still waits for an operator.
+        let fx = Fixture::new(true).await;
+        fx.write("a.conf", "new");
+        fx.journal(fx.candidate, "activate", true);
+        let err = fx.rec.admit_reconcile().await.unwrap_err();
+        assert_eq!(err.detail["preActionsNeedVerification"], true);
+        assert_eq!(fx.read("a.conf").as_deref(), Some("old"));
+        assert_eq!(
+            fx.rec.journal.read_active_journal().unwrap().unwrap().phase,
+            "needs_attention"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_failed_checks_the_id_the_generation_and_the_disk() {
+        let fx = Fixture::new(true).await;
+        let none = fx
+            .rec
+            .resolve_failed_generation(fx.candidate, "root", false)
+            .await
+            .unwrap_err();
+        assert!(
+            none.message.contains("no failed reconciliation"),
+            "{}",
+            none.message
+        );
+
+        fx.journal(fx.candidate, "needs_attention", false);
+        let wrong = fx
+            .rec
+            .resolve_failed_generation(fx.candidate + 9, "root", false)
+            .await
+            .unwrap_err();
+        assert_eq!(wrong.code, ErrorCode::PreconditionFailed);
+        assert_eq!(wrong.detail["generationId"], fx.candidate);
+
+        fx.write("a.conf", "tampered");
+        let mismatch = fx
+            .rec
+            .resolve_failed_generation(fx.candidate, "root", false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            mismatch.detail["paths"],
+            serde_json::json!([fx.path("a.conf")])
+        );
+        assert!(fx.rec.journal.read_active_journal().unwrap().is_some());
+
+        // The candidate's own bytes count as verified, like the backup's.
+        fx.write("a.conf", "new");
+        let res = fx
+            .rec
+            .resolve_failed_generation(fx.candidate, "root", false)
+            .await
+            .unwrap();
+        assert_eq!(res["generationId"], fx.candidate);
+        assert_eq!(res["previousGenerationId"], fx.active);
+        assert_eq!(res["checkedFiles"], 2);
+        assert!(fx.rec.journal.read_active_journal().unwrap().is_none());
+        assert_eq!(fx.status(fx.candidate).await, GenerationStatus::Failed);
+        assert_eq!(
+            fx.audit_detail("reconcile.attention_resolved")["checkedFiles"],
+            2
+        );
+        fx.rec.admit_reconcile().await.unwrap();
+
+        // The active generation is never cleared in place.
+        let fx = Fixture::new(true).await;
+        fx.write("a.conf", "old");
+        fx.journal(fx.active, "needs_attention", false);
+        let active = fx
+            .rec
+            .resolve_failed_generation(fx.active, "root", false)
+            .await
+            .unwrap_err();
+        assert!(
+            active.message.contains("cannot be cleared in place"),
+            "{}",
+            active.message
+        );
+        assert_eq!(fx.status(fx.active).await, GenerationStatus::Active);
+    }
+
+    #[tokio::test]
+    async fn unverified_prerequisites_need_an_audited_attestation() {
+        let fx = Fixture::new(true).await;
+        fx.write("a.conf", "old");
+        fx.journal(fx.candidate, "needs_attention", true);
+        let err = fx
+            .rec
+            .resolve_failed_generation(fx.candidate, "root", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.detail["verificationRequired"], true);
+        assert!(fx.rec.journal.read_active_journal().unwrap().is_some());
+
+        fx.rec
+            .resolve_failed_generation(fx.candidate, "root", true)
+            .await
+            .unwrap();
+        assert!(fx.rec.journal.read_active_journal().unwrap().is_none());
+        assert_eq!(
+            fx.audit_detail("reconcile.attention_resolved")["preActionsAttestedByOperator"],
+            true
+        );
     }
 }

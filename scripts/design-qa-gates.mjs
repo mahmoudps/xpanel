@@ -17,6 +17,9 @@ const RATCHET_LIMITS = {
 
 const PHYSICAL_CSS_PROP = /(?:^|[{;])\s*(?:margin|padding|border)-(?:left|right)\s*:|(?:^|[{;])\s*(?:left|right)\s*:|text-align\s*:\s*(?:left|right)\b/i
 const PHYSICAL_TAILWIND_CLASS = /(?:^|[\s"'`:!])-?(?:(?:ml|mr|pl|pr|left|right)-(?:[0-9]+(?:\/[0-9]+|\.[0-9]+)?|px|auto|full|\[[^\]]+\])|text-(?:left|right))\b/
+// Zero-margin utilities repeat Tailwind's reset and cancel a parent's `space-y-*` gap
+// (`:where()` has no specificity), so stacked boxes end up touching.
+const ZERO_MARGIN_CLASS = /(?:^|[\s"'`{])(?:m|mt|mb|my)-0(?=[\s"'`}]|$)/
 const INLINE_STYLE_RE = /\bstyle\s*=\s*(?:\{\{?|["'])/g
 const CSS_IDENT_RE = /(?:--|\.)([a-zA-Z_-][a-zA-Z0-9_-]*)/g
 const DATA_ATTR_RE = /\bdata-([a-zA-Z0-9_-]+)/g
@@ -281,6 +284,9 @@ export function scanStaticDesignCompliance(options = {}) {
         }
       }
       if (rel.endsWith('.tsx')) {
+        if (ZERO_MARGIN_CLASS.test(cleanText)) {
+          findings.violations.push({ gate: 'G9', file: rel, detail: 'Zero-margin class (m-0/mt-0/mb-0/my-0) cancels the stack spacing' })
+        }
         if (PHYSICAL_TAILWIND_CLASS.test(cleanText)) {
           findings.metrics.physicalCssViolations++
           findings.violations.push({ gate: 'G8', file: rel, detail: 'Physical directional Tailwind class detected' })
@@ -466,6 +472,15 @@ export function checkRouteNavigation({ expectedRoute, baseUrl, finalUrl, status 
   }
 }
 
+// Error codes with which the API declares a capability unavailable on this host (host-gated
+// engine, missing host precondition, agent not answering). The page shows that state; G14 lists
+// these answers apart and fails only on other HTTP errors.
+const DECLARED_UNAVAILABLE_CODES = new Set(['ENGINE_UNAVAILABLE', 'PRECONDITION_FAILED', 'SERVICE_UNAVAILABLE'])
+
+export function isDeclaredUnavailable(body) {
+  return Boolean(body && typeof body === 'object' && DECLARED_UNAVAILABLE_CODES.has(body.code))
+}
+
 async function authenticateContext(browser, baseUrl, credentials) {
   const authContext = await browser.newContext()
   try {
@@ -502,6 +517,7 @@ export async function runBrowserGates({
   strictG16 = true,
   storageState,
   credentials,
+  modeKeys,
 }) {
   if (updateBaselines && !baselinesDir) {
     throw new Error('--update-baselines requires --baselines=<dir>')
@@ -523,7 +539,7 @@ export async function runBrowserGates({
         { name: 'mobile', width: 390, height: 844 },
       ].map(vp => ({ locale, theme, ...vp, key: `${vp.name}-${locale}-${theme}` })),
     ),
-  )
+  ).filter(mode => !modeKeys?.length || modeKeys.includes(mode.key))
 
   const browser = await chromium.launch({ headless: true, executablePath: chromium.executablePath() })
   const report = { baseUrl, checkedAt: new Date().toISOString(), routes: [], failures: [] }
@@ -534,7 +550,7 @@ export async function runBrowserGates({
       resolvedStorageState = await authenticateContext(browser, baseUrl, credentials)
     }
 
-    for (const route of routes) {
+    sweep: for (const route of routes) {
       for (const mode of modes) {
         const context = await browser.newContext({
           viewport: { width: mode.width, height: mode.height },
@@ -543,7 +559,6 @@ export async function runBrowserGates({
         })
         try {
           const page = await context.newPage()
-          const consoleErrors = []
           const pageErrors = []
           const cspViolations = []
           const failedRequests = []
@@ -563,24 +578,55 @@ export async function runBrowserGates({
               } catch {}
             }
           })
+          const consoleEntries = []
           page.on('console', msg => {
-            if (msg.type() === 'error') consoleErrors.push(msg.text())
+            if (msg.type() === 'error') consoleEntries.push({ text: msg.text(), url: msg.location()?.url ?? '' })
           })
           page.on('pageerror', err => pageErrors.push(err.message))
           page.on('request', req => {
             if (new URL(req.url()).pathname === '/api/auth/me') authMeRequests++
           })
+          const missingAssets = []
+          const unavailableResponses = []
+          const errorBodies = []
           page.on('response', res => {
-            if (res.status() >= 400 && new URL(res.url()).pathname.startsWith('/api/')) {
-              httpErrors.push(`${res.status()} ${res.url()}`)
-            }
+            if (res.status() < 400) return
+            const { pathname } = new URL(res.url())
+            if (pathname.startsWith('/api/')) {
+              errorBodies.push(res.json().catch(() => null).then(body => {
+                if (isDeclaredUnavailable(body)) unavailableResponses.push({ status: res.status(), url: res.url(), code: body.code, message: body.message })
+                else httpErrors.push(`${res.status()} ${res.url()}`)
+              }))
+            } else if (pathname.startsWith('/assets/')) missingAssets.push(`${res.status()} ${pathname}`)
           })
           page.on('requestfailed', req => failedRequests.push(`${req.method()} ${req.url()}`))
 
           const targetUrl = buildAuditUrl(baseUrl, route, mode.locale, mode.theme)
           const t0 = Date.now()
-          const response = await page.goto(targetUrl, { waitUntil: 'networkidle' })
+          // A page whose network never settles fails its own route; the sweep goes on.
+          let response = null
+          try {
+            response = await page.goto(targetUrl, { waitUntil: 'networkidle' })
+          } catch (error) {
+            if (error?.name !== 'TimeoutError') throw error
+            report.failures.push({ route, mode: mode.key, failedGates: ['networkidle'], audit: { error: 'network never went idle within 30 s', failedRequests: failedRequests.slice(0, 10) } })
+            continue
+          }
           const loadMs = Date.now() - t0
+          await Promise.all(errorBodies)
+          // The browser logs every non-2xx fetch as a console error; a declared unavailable
+          // answer is the API's truthful state, already listed in unavailableResponses.
+          const unavailableUrls = new Set(unavailableResponses.map(r => r.url))
+          const consoleErrors = consoleEntries
+            .filter(e => !(unavailableUrls.has(e.url) && e.text.startsWith('Failed to load resource')))
+            .map(e => e.text)
+          // A hashed bundle asset the served index.html names cannot be missing unless the build
+          // was replaced under the sweep; every later result would audit a broken page, so stop.
+          if (missingAssets.length) {
+            report.aborted = `The UI bundle changed during the sweep at ${route} ${mode.key}; routes after it were not audited. Rebuild first, then re-run the gate.`
+            report.failures.push({ route, mode: mode.key, failedGates: ['bundle'], audit: { missingAssets } })
+            break sweep
+          }
           await page.evaluate(() => document.fonts.ready)
 
           const navCheck = checkRouteNavigation({
@@ -651,6 +697,46 @@ export async function runBrowserGates({
               && html.dir === (modeArg.locale === 'ar' ? 'rtl' : 'ltr')
               && (html.dataset.theme ? html.dataset.theme === modeArg.theme : true)
 
+            // Rounded boxes stacked one above the other keep at least 8px between them; boxes
+            // attached on purpose square the corners where they meet.
+            // A box scrolled out of a clipping container (a long table's 640px scroll area) is not
+            // on screen where its rect says; it touches nothing.
+            const clippedOut = (el, r) => {
+              for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+                const as = getComputedStyle(a)
+                if (as.overflowY === 'visible' && as.overflowX === 'visible') continue
+                const ar = a.getBoundingClientRect()
+                if (r.bottom > ar.bottom + 1 || r.top < ar.top - 1) return true
+              }
+              return false
+            }
+            const boxes = Array.from(document.querySelectorAll('main *')).filter(el => {
+              const cs = getComputedStyle(el)
+              if (cs.display === 'none' || cs.visibility === 'hidden' || cs.position === 'absolute' || cs.position === 'fixed') return false
+              const r = el.getBoundingClientRect()
+              if (clippedOut(el, r)) return false
+              if (r.width < 48 || r.height < 32) return false
+              const framed = parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || cs.boxShadow !== 'none'
+              return framed && parseFloat(cs.borderTopLeftRadius) >= 4
+            })
+            const touchingBoxes = []
+            for (const upper of boxes) {
+              const a = upper.getBoundingClientRect()
+              const ua = getComputedStyle(upper)
+              if (parseFloat(ua.borderBottomLeftRadius) < 4 && parseFloat(ua.borderBottomRightRadius) < 4) continue
+              for (const lower of boxes) {
+                if (lower === upper || upper.contains(lower) || lower.contains(upper)) continue
+                const b = lower.getBoundingClientRect()
+                const gap = b.top - a.bottom
+                if (gap < -1 || gap >= 7.5) continue
+                if (Math.min(a.right, b.right) - Math.max(a.left, b.left) < 24) continue
+                const lb = getComputedStyle(lower)
+                if (parseFloat(lb.borderTopLeftRadius) < 4 && parseFloat(lb.borderTopRightRadius) < 4) continue
+                const name = el => `${el.tagName.toLowerCase()}.${String(el.className).split(/\s+/).slice(0, 3).join('.')}`
+                touchingBoxes.push(`${name(upper)} -> ${name(lower)} gap ${Math.round(gap * 10) / 10}px`)
+              }
+            }
+
             const h1s = Array.from(document.querySelectorAll('h1')).map(el => el.textContent?.trim() ?? '')
             const activeNav = Array.from(document.querySelectorAll('a[aria-current="page"]')).map(el => el.textContent?.trim() ?? '')
             const crumbs = Array.from(document.querySelectorAll('.ds-page-head__breadcrumbs li:last-child > span:last-child'))
@@ -660,7 +746,11 @@ export async function runBrowserGates({
             const topbarHeight = document.querySelector('header[data-topbar], .ds-topbar')?.getBoundingClientRect().height ?? 0
             const theadTop = document.querySelector('table thead')?.getBoundingClientRect().top ?? 0
             const firstRowTop = document.querySelector('table tbody tr:not([hidden])')?.getBoundingClientRect().top ?? 0
-            const primaryTop = document.querySelector('[data-ds-wizard], [data-ds-dashboard]')?.getBoundingClientRect().top ?? 0
+            // Dashboards answer with their KPI strip (docs/DESIGN-SYSTEM.md 4.3); other templates with their table.
+            const template = document.querySelector('[data-ds-template]')?.getAttribute('data-ds-template') ?? ''
+            const primaryWorkspace = document.querySelector('[data-ds-wizard], [data-ds-dashboard]')
+              ?? (template === 'dashboard' ? document.querySelector('main [data-ds-kpi-strip]') : null)
+            const primaryTop = primaryWorkspace?.getBoundingClientRect().top ?? 0
             const emptyBulkBarVisible = Array.from(document.querySelectorAll('[data-bulk-bar]'))
               .some(bar => {
                 const s = getComputedStyle(bar)
@@ -675,9 +765,17 @@ export async function runBrowserGates({
                 : ((theadTop > 0 && theadTop > 290) || (firstRowTop > 0 && firstRowTop > 340)))
             )
 
+            // Radix Select and Switch inside a <form> mirror their value into a native select or
+            // checkbox for form submission: aria-hidden, out of the tab order, visually hidden by
+            // Radix's own inline style. Nobody sees, reads or operates it, so no gate counts it.
+            const isFormMirror = el => (el.tagName === 'SELECT' || el.tagName === 'INPUT')
+              && el.getAttribute('aria-hidden') === 'true' && el.tabIndex === -1
             const inlineStylesOutsideCharts = Array.from(document.querySelectorAll('main [style]'))
               .filter(el => !el.closest('.ds-chart, [data-chart-bar]')
-                && !(el.closest('[role="combobox"]') && (el.getAttribute('style') ?? '').trim() === 'pointer-events: none;'))
+                && !isFormMirror(el)
+                && !(el.closest('[role="combobox"]') && (el.getAttribute('style') ?? '').trim() === 'pointer-events: none;')
+                // Radix Tabs owns these inline styles (outline on the list, animation-duration on the panel).
+                && !(el.matches('[role="tablist"], [role="tabpanel"]') && /^(?:(?:outline|animation-duration):[^;]*;\s*)*$/.test((el.getAttribute('style') ?? '').trim())))
               .length
             const externalFontOrigins = performance.getEntriesByType('resource')
               .filter(e => e.initiatorType === 'css' || /\.(?:woff2?|ttf|otf)(?:\?|$)/i.test(e.name))
@@ -719,6 +817,7 @@ export async function runBrowserGates({
 
             const unlabeledInputs = Array.from(document.querySelectorAll('input:not([type="hidden"]),select,textarea'))
               .filter(el => {
+                if (isFormMirror(el)) return false
                 const s = getComputedStyle(el)
                 if (s.display === 'none' || s.visibility === 'hidden') return false
                 const hasLabel = (el.labels?.length ?? 0) > 0 || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby')
@@ -746,6 +845,7 @@ export async function runBrowserGates({
             const smallTargets = window.innerWidth <= 500
               ? Array.from(document.querySelectorAll('button,a.ds-btn,.ds-nav-link,[role="tab"],[role="button"],summary,input:not([type="hidden"]),select'))
                 .map(el => {
+                  if (isFormMirror(el)) return null
                   const s = getComputedStyle(el)
                   const r = el.getBoundingClientRect()
                   const selfVisible = r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility === 'visible' && !el.closest('[hidden]')
@@ -779,6 +879,7 @@ export async function runBrowserGates({
               hasRawIsoTimestamp,
               rawRouteHeader,
               yBudgetViolation,
+              yBudget: { template, topbarHeight, theadTop, firstRowTop, primaryTop },
               emptyBulkBarVisible,
               inlineStylesOutsideCharts,
               arabicFontOk,
@@ -799,6 +900,8 @@ export async function runBrowserGates({
               tooTall,
               oversizedTable,
               axeViolations: axeSerious.map(v => `${v.id}:${v.nodes.length}`),
+              axeNodes: axeSerious.flatMap(v => v.nodes.slice(0, 3).map(n => `${v.id} ${n.target.join(' ')}: ${n.failureSummary ?? ''}`.slice(0, 300))),
+              touchingBoxes: touchingBoxes.slice(0, 12),
             }
           }, { modeArg: mode, cdpFontFamilies: cdpFonts })
 
@@ -810,7 +913,7 @@ export async function runBrowserGates({
             G3: domAudit.h1s.length === 1 && !domAudit.rawRouteHeader && !domAudit.yBudgetViolation && !domAudit.emptyBulkBarVisible,
             G4: !domAudit.hasNotRead,
             G5: !domAudit.hasNonAsciiDigits && !domAudit.hasRawSeconds && !domAudit.hasRawIsoTimestamp,
-            G6: domAudit.inlineStylesOutsideCharts === 0 && domAudit.spacingOffScaleCount === 0,
+            G6: domAudit.inlineStylesOutsideCharts === 0 && domAudit.spacingOffScaleCount === 0 && domAudit.touchingBoxes.length === 0,
             G7: !domAudit.oversizedTable && !domAudit.tooTall,
             G8: domAudit.arabicFontOk && domAudit.sameOriginFontOk && domAudit.modeMatch,
             G9: domAudit.badTimestampCount === 0,
@@ -841,9 +944,9 @@ export async function runBrowserGates({
           gates.G16 = visualResult.passed
 
           const failedGates = Object.entries(gates).filter(([, ok]) => !ok).map(([g]) => g)
-          report.routes.push({ route, mode: mode.key, status: response?.status() ?? 0, loadMs, authMeRequests, visualStatus: visualResult.status, gates, domAudit })
+          report.routes.push({ route, mode: mode.key, status: response?.status() ?? 0, loadMs, authMeRequests, unavailableResponses, visualStatus: visualResult.status, gates, domAudit })
           if (failedGates.length) {
-            report.failures.push({ route, mode: mode.key, failedGates, audit: { ...domAudit, consoleErrors, pageErrors, cspViolations } })
+            report.failures.push({ route, mode: mode.key, failedGates, audit: { ...domAudit, loadMs, authMeRequests, consoleErrors, pageErrors, cspViolations, failedRequests, httpErrors, unavailableResponses } })
           }
         } finally {
           await context.close()
@@ -872,7 +975,7 @@ async function main() {
     const scope = flag('scope') ?? 'design-system'
     const result = scanStaticDesignCompliance({ scope })
     console.log(JSON.stringify(result, null, 2))
-    if (!result.passed) process.exit(1)
+    if (!result.passed) process.exitCode = 1
     return
   }
 
@@ -891,6 +994,8 @@ async function main() {
       : undefined
     const updateBaselines = args.includes('--update-baselines')
     const strictG16 = !args.includes('--no-strict-g16')
+    // A targeted re-run may name a subset of the eight modes, e.g. --modes=desktop-en-light.
+    const modeKeys = flag('modes')?.split(',').map(s => s.trim()).filter(Boolean)
 
     if (explicitUrl) {
       const result = await runBrowserGates({
@@ -902,9 +1007,10 @@ async function main() {
         strictG16,
         storageState,
         credentials,
+        modeKeys,
       })
-      console.log(JSON.stringify({ passed: result.passed, failureCount: result.failures.length, failures: result.failures }, null, 2))
-      if (!result.passed) process.exit(1)
+      console.log(JSON.stringify({ passed: result.passed, ...(result.aborted ? { aborted: result.aborted } : {}), failureCount: result.failures.length, failures: result.failures }, null, 2))
+      if (!result.passed) process.exitCode = 1
       return
     }
 
@@ -932,20 +1038,25 @@ async function main() {
           strictG16,
           storageState: batch.unauthenticated ? undefined : storageState,
           credentials: batch.unauthenticated ? undefined : (credentials ?? batch.credentials),
+          modeKeys,
         })
         merged.routes.push(...res.routes)
         merged.failures.push(...res.failures)
         if (!res.passed) merged.passed = false
+        if (res.aborted) {
+          merged.aborted = res.aborted
+          break
+        }
       }
-      console.log(JSON.stringify({ passed: merged.passed, failureCount: merged.failures.length, failures: merged.failures }, null, 2))
-      if (!merged.passed) process.exit(1)
+      console.log(JSON.stringify({ passed: merged.passed, ...(merged.aborted ? { aborted: merged.aborted } : {}), failureCount: merged.failures.length, failures: merged.failures }, null, 2))
+      if (!merged.passed) process.exitCode = 1
       return
     } finally {
       await fixture.close()
     }
   }
 
-  console.error('Usage: node scripts/design-qa-gates.mjs --static [--scope=design-system|ratchet|strict] | --browser --url=... --routes=...')
+  console.error('Usage: node scripts/design-qa-gates.mjs --static [--scope=design-system|ratchet|strict] | --browser [--url=...] --routes=... [--modes=desktop-en-light,...]')
   process.exit(2)
 }
 

@@ -1,5 +1,5 @@
 import { RefreshCw, SlidersHorizontal } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -22,6 +22,7 @@ import { apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -107,12 +108,6 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
   const canEdit = canAccessRoles(['root', 'reseller:edit-account'])
   const canUnlimited = canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [bandwidthError, setBandwidthError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [report, setReport] = useState<BandwidthReport | null>(null)
-  const [accounts, setAccounts] = useState<readonly AccountRecord[]>([])
-  const [plans, setPlans] = useState<readonly PlanRecord[]>([])
   const [stateFilter, setStateFilter] = useState<string>('all')
 
   const [editingRow, setEditingRow] = useState<CombinedBandwidthRow | null>(null)
@@ -122,50 +117,39 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
   const [resetTargets, setResetTargets] = useState<readonly CombinedBandwidthRow[] | null>(null)
   const [reliefTargets, setReliefTargets] = useState<readonly CombinedBandwidthRow[] | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    setBandwidthError(null)
-    try {
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => {
       const [accRes, planRes, bwResult] = await Promise.all([
-        apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts'),
-        apiGet<{ plans: readonly PlanRecord[] }>('/api/plans'),
+        apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts', { signal }),
+        apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }),
         isRoot
-          ? apiGet<unknown>('/api/server/monitoring/bandwidth')
+          ? apiGet<unknown>('/api/server/monitoring/bandwidth', { signal })
               .then(data => ({ ok: true as const, data }))
-              .catch(err => ({ ok: false as const, err }))
+              .catch((err: unknown) => ({ ok: false as const, err }))
           : Promise.resolve(null),
       ])
-      setAccounts(accRes.accounts ?? [])
-      setPlans(planRes.plans ?? [])
-      if (!bwResult) {
-        setReport(null)
-      } else if (!bwResult.ok) {
-        setReport(null)
-        setBandwidthError(extractErrorMessage(bwResult.err, locale))
-      } else if (isValidBandwidthReport(bwResult.data)) {
-        setReport(bwResult.data)
-      } else {
-        setReport(null)
-        setBandwidthError({
-          message: bi(
-            locale,
-            'Live bandwidth metering data is unavailable from the host agent.',
-            'بيانات قياس النطاق الترددي المباشرة غير متاحة من وكيل الخادم.',
-          ),
-          unknownOutcome: false,
-        })
-      }
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
+      return { accounts: accRes.accounts ?? [], plans: planRes.plans ?? [], bwResult }
+    },
+    { topics: ['state', 'job'], deps: [isRoot] },
+  )
+  const accounts: readonly AccountRecord[] = data?.accounts ?? []
+  const plans: readonly PlanRecord[] = data?.plans ?? []
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
+  const bwResult = data?.bwResult ?? null
+  const report: BandwidthReport | null = bwResult?.ok && isValidBandwidthReport(bwResult.data) ? bwResult.data : null
+  const bandwidthError = useMemo<{ message: string; unknownOutcome: boolean } | null>(() => {
+    if (!bwResult) return null
+    if (!bwResult.ok) return extractErrorMessage(bwResult.err, locale)
+    if (isValidBandwidthReport(bwResult.data)) return null
+    return {
+      message: bi(
+        locale,
+        'Live bandwidth metering data is unavailable from the host agent.',
+        'بيانات قياس النطاق الترددي المباشرة غير متاحة من وكيل الخادم.',
+      ),
+      unknownOutcome: false,
     }
-  }, [isRoot, locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  }, [bwResult, locale])
 
   const rows = useMemo<CombinedBandwidthRow[]>(() => {
     const plansById = new Map(plans.map(p => [p.id, p]))
@@ -393,6 +377,16 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         statusPill={
           <LiveReadState
             state={isRoot && (bandwidthError !== null || report?.state === 'unavailable') ? 'host-gated' : (page.disposition ?? 'verified')}
+            detail={
+              // The host-gated reason sits beside the status pill, not in a banner above the table.
+              !error && !bandwidthError && isRoot && report?.state === 'unavailable'
+                ? bi(
+                    locale,
+                    'Bandwidth telemetry is currently unavailable from the host metering ledger.',
+                    'قياسات النطاق الترددي غير متاحة حاليًا من سجل القياس على الخادم.',
+                  )
+                : undefined
+            }
           />
         }
       />
@@ -402,16 +396,6 @@ export default function BandwidthPage({ surface, section, page }: WorkspacePageP
         <ErrorState
           message={bandwidthError.message}
           unknownOutcome={bandwidthError.unknownOutcome}
-          onRetry={() => void load()}
-        />
-      )}
-      {!error && !bandwidthError && isRoot && report?.state === 'unavailable' && (
-        <ErrorState
-          message={bi(
-            locale,
-            'Bandwidth telemetry is currently unavailable from the host metering ledger.',
-            'قياسات النطاق الترددي غير متاحة حاليًا من سجل القياس على الخادم.',
-          )}
           onRetry={() => void load()}
         />
       )}

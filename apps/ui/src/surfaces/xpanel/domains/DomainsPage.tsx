@@ -28,6 +28,7 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -49,9 +50,13 @@ export function DomainsPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
   const navigate = useNavigate()
 
-  const [workspace, setWorkspace] = useState<DomainWorkspaceResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const {
+    data: workspace,
+    loading,
+    error: workspaceError,
+    reload: loadWorkspace,
+  } = useLiveResource((signal) => apiGet<DomainWorkspaceResponse>('/api/domains', { signal }))
+  const loadError = workspaceError ? parseApiError(workspaceError, t('states.errorDefaultBody')).message : null
   const [kindFilter, setKindFilter] = useState<'all' | DomainKind>('all')
   const [togglingHttpsId, setTogglingHttpsId] = useState<string | null>(null)
 
@@ -65,12 +70,14 @@ export function DomainsPage(props: WorkspacePageProps) {
   const [createAutoDns, setCreateAutoDns] = useState(false)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [createRevision, setCreateRevision] = useState('')
 
   // Edit / TLS Inspect Drawer state
   const [activeDomain, setActiveDomain] = useState<DomainItem | null>(null)
   const [editDocRoot, setEditDocRoot] = useState('')
   const [savingDocRoot, setSavingDocRoot] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
+  const [docRootRevision, setDocRootRevision] = useState('')
   const [certView, setCertView] = useState<DomainCertificateView | null>(null)
   const [certLoading, setCertLoading] = useState(false)
 
@@ -84,23 +91,6 @@ export function DomainsPage(props: WorkspacePageProps) {
   const [renameKeepAlias, setRenameKeepAlias] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameError, setRenameError] = useState<string | null>(null)
-
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<DomainWorkspaceResponse>('/api/domains')
-      setWorkspace(data)
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadWorkspace()
-  }, [loadWorkspace])
 
   const domains = workspace?.domains ?? []
   const primaryDomain = useMemo(() => domains.find(d => d.kind === 'primary') ?? null, [domains])
@@ -136,6 +126,7 @@ export function DomainsPage(props: WorkspacePageProps) {
     setActiveDomain(domain)
     setEditDocRoot(domain.docRoot)
     setEditError(null)
+    setDocRootRevision(workspace?.revision ?? '')
     setCertView(null)
     setCertLoading(true)
     try {
@@ -146,22 +137,18 @@ export function DomainsPage(props: WorkspacePageProps) {
     } finally {
       setCertLoading(false)
     }
-  }, [])
+  }, [workspace?.revision])
 
   const handleToggleForceHttps = useCallback(async (domain: DomainItem, enabled: boolean) => {
     if (!workspace) return
     setTogglingHttpsId(domain.id)
     try {
-      const res = await apiPost<DomainWorkspaceResponse>('/api/domains/force-https', {
+      await apiPost<DomainWorkspaceResponse>('/api/domains/force-https', {
         domainIds: [domain.id],
         enabled,
         expectedRevision: workspace.revision,
       })
-      if (res.domains && res.revision) {
-        setWorkspace(res)
-      } else {
-        await loadWorkspace()
-      }
+      await loadWorkspace()
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -176,16 +163,12 @@ export function DomainsPage(props: WorkspacePageProps) {
     const eligibleIds = rows.filter(r => r.kind !== 'alias').map(r => r.id)
     if (eligibleIds.length === 0) return
     try {
-      const res = await apiPost<DomainWorkspaceResponse>('/api/domains/force-https', {
+      await apiPost<DomainWorkspaceResponse>('/api/domains/force-https', {
         domainIds: eligibleIds,
         enabled,
         expectedRevision: workspace.revision,
       })
-      if (res.domains && res.revision) {
-        setWorkspace(res)
-      } else {
-        await loadWorkspace()
-      }
+      await loadWorkspace()
       pushToast({ title: copy.domains.bulkHttpsDone, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -420,7 +403,7 @@ export function DomainsPage(props: WorkspacePageProps) {
       const payload: Record<string, unknown> = {
         name: normalized,
         kind: createKind,
-        expectedRevision: workspace.revision,
+        expectedRevision: createRevision,
       }
       if (createKind === 'subdomain' || createKind === 'alias') {
         payload.parentId = createParentId
@@ -434,12 +417,8 @@ export function DomainsPage(props: WorkspacePageProps) {
       if (createAutoDns) {
         payload.autoDns = true
       }
-      const res = await apiPost<DomainWorkspaceResponse>('/api/domains', payload)
-      if (res.domains && res.revision) {
-        setWorkspace(res)
-      } else {
-        await loadWorkspace()
-      }
+      await apiPost<DomainWorkspaceResponse>('/api/domains', payload)
+      await loadWorkspace()
       pushToast({ title: copy.common.created, description: normalized, tone: 'ok' })
       setCreateOpen(false)
       resetCreateForm()
@@ -459,15 +438,12 @@ export function DomainsPage(props: WorkspacePageProps) {
     try {
       const res = await apiPatch<DomainWorkspaceResponse>(`/api/domains/${activeDomain.id}`, {
         docRoot: editDocRoot.trim(),
-        expectedRevision: workspace.revision,
+        expectedRevision: docRootRevision,
       })
-      if (res.domains && res.revision) {
-        setWorkspace(res)
-        const updated = res.domains.find(d => d.id === activeDomain.id)
-        if (updated) setActiveDomain(updated)
-      } else {
-        await loadWorkspace()
-      }
+      const updated = res.domains?.find(d => d.id === activeDomain.id)
+      if (updated) setActiveDomain(updated)
+      if (res.revision) setDocRootRevision(res.revision)
+      await loadWorkspace()
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
@@ -479,15 +455,11 @@ export function DomainsPage(props: WorkspacePageProps) {
 
   const handleDeleteDomain = async () => {
     if (!deleteTarget || !workspace) return
-    const res = await apiDelete<DomainWorkspaceResponse>(`/api/domains/${deleteTarget.id}`, {
+    await apiDelete<DomainWorkspaceResponse>(`/api/domains/${deleteTarget.id}`, {
       confirmName: deleteTarget.name,
       expectedRevision: workspace.revision,
     })
-    if (res.domains && res.revision) {
-      setWorkspace(res)
-    } else {
-      await loadWorkspace()
-    }
+    await loadWorkspace()
     pushToast({ title: copy.common.deleted, description: deleteTarget.name, tone: 'ok' })
   }
 
@@ -535,6 +507,7 @@ export function DomainsPage(props: WorkspacePageProps) {
           icon: <Plus className="size-4" />,
           onClick: () => {
             resetCreateForm()
+            setCreateRevision(workspace?.revision ?? '')
             setCreateOpen(true)
           },
         }}
@@ -699,7 +672,7 @@ export function DomainsPage(props: WorkspacePageProps) {
                 content: (
                   <div className="ds-form">
                     {createKind === 'alias' ? (
-                      <p className="m-0 text-[14px] leading-[22px] text-text-2">
+                      <p className="text-[14px] leading-[22px] text-text-2">
                         {copy.domains.aliasInheritedHint}
                       </p>
                     ) : (
@@ -744,7 +717,7 @@ export function DomainsPage(props: WorkspacePageProps) {
                 id: 'review',
                 title: copy.domains.stepReview,
                 content: (
-                  <p className="m-0 text-[14px] leading-[22px] text-text-2">
+                  <p className="text-[14px] leading-[22px] text-text-2">
                     {copy.domains.wizardDesc}
                   </p>
                 ),
@@ -804,7 +777,7 @@ export function DomainsPage(props: WorkspacePageProps) {
 
             <div className="rounded-card border border-line bg-subtle p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                   {copy.domains.tlsStatusTitle}
                 </h3>
                 {certLoading ? (
@@ -817,14 +790,14 @@ export function DomainsPage(props: WorkspacePageProps) {
               </div>
 
               {certView?.certificate && (
-                <dl className="m-0 space-y-2 text-[13px] leading-[20px]">
+                <dl className="space-y-2 text-[13px] leading-[20px]">
                   <div className="flex items-center justify-between gap-4">
                     <dt className="text-muted">{copy.domains.tlsIssuer}</dt>
-                    <dd className="m-0 font-medium text-text">{certView.certificate.issuer ?? '—'}</dd>
+                    <dd className="font-medium text-text">{certView.certificate.issuer ?? '—'}</dd>
                   </div>
                   <div className="flex items-center justify-between gap-4">
                     <dt className="text-muted">{copy.domains.tlsExpires}</dt>
-                    <dd className="m-0 font-mono text-text" data-ds-ts="true">
+                    <dd className="font-mono text-text" data-ds-ts="true">
                       <Bdi>{formatDateTime(certView.certificate.notAfter, locale)}</Bdi>
                     </dd>
                   </div>

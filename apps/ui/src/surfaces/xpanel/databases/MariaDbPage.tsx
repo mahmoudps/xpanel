@@ -14,7 +14,7 @@ import {
   Upload,
   Wrench,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu, type ActionMenuItem } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -36,6 +36,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ADVANCED_MARIADB_PRIVILEGES,
@@ -83,13 +84,27 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   const sectionTitle = tSection(surface, section.id, section.name)
 
   const [activeTab, setActiveTab] = useState<'databases' | 'users' | 'privileges'>('databases')
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [accountId, setAccountId] = useState(defaultAccountId)
-  const [databases, setDatabases] = useState<readonly MariaDbRecord[]>([])
-  const [users, setUsers] = useState<readonly MariaDbUserRecord[]>([])
-  const [capabilityState, setCapabilityState] = useState<CapabilityState>(page.disposition ?? 'verified')
+  const {
+    data: workspace,
+    loading,
+    error: workspaceError,
+    reload: loadWorkspace,
+  } = useLiveResource(() => fetchMariaDbWorkspace(defaultAccountId), { deps: [defaultAccountId] })
+  const loadError = useMemo(
+    () =>
+      workspaceError
+        ? {
+            message: workspaceError instanceof ApiError ? workspaceError.message : t('states.errorDefaultBody'),
+            unknownOutcome: workspaceError instanceof ApiError ? workspaceError.unknownOutcome : false,
+          }
+        : null,
+    [workspaceError, t],
+  )
+  const accountId = workspace?.accountId ?? defaultAccountId
+  const databases = useMemo<readonly MariaDbRecord[]>(() => workspace?.databases ?? [], [workspace])
+  const users = useMemo<readonly MariaDbUserRecord[]>(() => workspace?.users ?? [], [workspace])
+  const capabilityState: CapabilityState =
+    workspaceError instanceof ApiError && workspaceError.status === 503 ? 'unavailable' : (page.disposition ?? 'verified')
 
   // Create database dialog
   const [createDbOpen, setCreateDbOpen] = useState(false)
@@ -146,33 +161,6 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   const [grantError, setGrantError] = useState<string | null>(null)
   const [grantSaving, setGrantSaving] = useState(false)
   const [showAdvancedPrivs, setShowAdvancedPrivs] = useState(false)
-
-  const loadWorkspace = useCallback(async (isInitial = false) => {
-    if (isInitial) setLoading(true)
-    else setRefreshing(true)
-    setLoadError(null)
-    try {
-      const result = await fetchMariaDbWorkspace(defaultAccountId)
-      setAccountId(result.accountId)
-      setDatabases(result.databases)
-      setUsers(result.users)
-      setCapabilityState(page.disposition ?? 'verified')
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.message : t('states.errorDefaultBody')
-      const unknownOutcome = err instanceof ApiError ? err.unknownOutcome : false
-      setLoadError({ message: msg, unknownOutcome })
-      if (err instanceof ApiError && err.status === 503) {
-        setCapabilityState('unavailable')
-      }
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }, [defaultAccountId, page.disposition, t])
-
-  useEffect(() => {
-    void loadWorkspace(true)
-  }, [loadWorkspace])
 
   const activeDatabases = useMemo(() => databases.filter(d => d.trashedAt === null), [databases])
   const trashedDatabases = useMemo(() => databases.filter(d => d.trashedAt !== null), [databases])
@@ -247,7 +235,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       pushToast({ title: td('mariadb.dbCreated', { name: fullDbCandidate }), tone: 'ok' })
       setCreateDbOpen(false)
       setDbSuffix('')
-      await loadWorkspace(false)
+      await loadWorkspace()
     } catch (err) {
       setDbCreateError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
     } finally {
@@ -286,7 +274,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       setCreateUserOpen(false)
       setUserSuffix('')
       setInitialDbId('')
-      await loadWorkspace(false)
+      await loadWorkspace()
     } catch (err) {
       setUserCreateError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
     } finally {
@@ -309,7 +297,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       pushToast({ title: td('mariadb.renamed', { name: nextName }), tone: 'ok' })
       setRenameTarget(null)
       setRenameSuffix('')
-      await loadWorkspace(false)
+      await loadWorkspace()
     } catch (err) {
       setRenameError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
     } finally {
@@ -332,7 +320,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       pushToast({ title: td('mariadb.imported', { name: importTarget.name }), tone: 'ok' })
       setImportTarget(null)
       setImportPath('')
-      await loadWorkspace(false)
+      await loadWorkspace()
     } catch (err) {
       setImportError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
     } finally {
@@ -385,7 +373,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         tone: 'ok',
       })
       setGrantDrawer(null)
-      await loadWorkspace(false)
+      await loadWorkspace()
     } catch (err) {
       setGrantError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
     } finally {
@@ -776,7 +764,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
           {trashedDatabases.length > 0 && (
             <div className="space-y-3">
-              <h2 className="m-0 text-[20px] leading-[26px] font-semibold text-text">
+              <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                 {td('mariadb.trashSection')}
               </h2>
               <DataTable
@@ -919,8 +907,8 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
             id: 'refresh',
             label: t('common.refresh'),
             icon: <RefreshCw className="size-4" />,
-            disabled: refreshing,
-            onSelect: () => { void loadWorkspace(false) },
+            disabled: loading,
+            onSelect: () => { void loadWorkspace() },
           },
         ]}
       />
@@ -929,7 +917,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={loadError.message}
           unknownOutcome={loadError.unknownOutcome}
-          onRetry={() => { void loadWorkspace(true) }}
+          onRetry={() => { void loadWorkspace() }}
         />
       )}
 
@@ -1274,7 +1262,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       >
         {maintenanceError && <ErrorState message={maintenanceError} />}
         {maintenanceReport && maintenanceReport.tables.length === 0 && (
-          <p className="m-0 text-[14px] leading-[22px] text-text-2">{td('mariadb.maintenanceNoTables')}</p>
+          <p className="text-[14px] leading-[22px] text-text-2">{td('mariadb.maintenanceNoTables')}</p>
         )}
         {maintenanceReport && maintenanceReport.tables.length > 0 && (
           <div className="max-h-80 overflow-y-auto rounded-card border border-line">
@@ -1431,7 +1419,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           if (!trashTarget) return
           await trashMariaDbDatabase(trashTarget.id, trashTarget.trashedAt, trashTarget.name)
           pushToast({ title: td('mariadb.trashed', { name: trashTarget.name }), tone: 'ok' })
-          await loadWorkspace(false)
+          await loadWorkspace()
         }}
       />
 
@@ -1447,7 +1435,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           if (!restoreTarget?.trashedAt) return
           await restoreMariaDbDatabase(restoreTarget.id, restoreTarget.trashedAt, restoreTarget.name)
           pushToast({ title: td('mariadb.restored', { name: restoreTarget.name }), tone: 'ok' })
-          await loadWorkspace(false)
+          await loadWorkspace()
         }}
       />
 
@@ -1465,7 +1453,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           if (!purgeTarget) return
           await purgeMariaDbDatabase(purgeTarget.id)
           pushToast({ title: td('mariadb.purged', { name: purgeTarget.name }), tone: 'ok' })
-          await loadWorkspace(false)
+          await loadWorkspace()
         }}
       />
 
@@ -1483,7 +1471,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           if (!deleteUserTarget) return
           await deleteMariaDbUser(deleteUserTarget.id)
           pushToast({ title: td('mariadb.userDeleted', { name: deleteUserTarget.name }), tone: 'ok' })
-          await loadWorkspace(false)
+          await loadWorkspace()
         }}
       />
     </div>

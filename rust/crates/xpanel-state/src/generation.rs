@@ -14,6 +14,7 @@ use crate::atomic::{
     read_json_if_exists, sha256_hex,
 };
 use crate::lock::WriterLock;
+use crate::paths::Scope;
 use crate::types::{
     AppliedGenerationState, ConfigDriftItem, ConfigDriftReason, ConfigDriftReport, CronJobState,
     Database, DnsZoneState, Domain, DomainCustomConfig, FeatureList, FileMetaExpectation,
@@ -35,34 +36,6 @@ use crate::validate::{
 use crate::{MutationOptions, WriterLease};
 
 pub const ROLLBACK_CONFIRMATION_PREFIX: &str = "ROLLBACK GENERATION ";
-
-pub const MANAGED_DESIRED_SUBDIRS: &[&str] = &[
-    "feature-lists",
-    "plans",
-    "resellers",
-    "acl-lists",
-    "accounts",
-    "certificates",
-    "zones",
-    "extended/webmail/vacation",
-];
-
-pub const MANAGED_TOP_LEVEL_FILES: &[&str] = &[
-    "server.json",
-    "firewall.json",
-    "uid-allocator.json",
-    "ip-pool.json",
-    "ip-ranges.json",
-    "mail-ips.json",
-];
-
-pub const MANAGED_MAIL_ROUTING_FILES: &[&str] = &[
-    "extended/mail/forwarders.json",
-    "extended/mail/domain-forwarders.json",
-    "extended/mail/default-addresses.json",
-    "extended/mail/filters.json",
-    "extended/mail/autoresponders.json",
-];
 
 pub(crate) fn encode_uri_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -830,38 +803,56 @@ pub fn restore_entries_for_snapshot(
 ) -> Result<Vec<RestoreEntry>> {
     let mut entries = Vec::new();
     if let Some(server) = &snapshot.server {
-        entries.push(to_json_entry("server.json".to_owned(), server, 0o600)?);
+        entries.push(to_json_entry(
+            crate::paths::server_record(crate::paths::ServerRecord::Settings),
+            server,
+            0o600,
+        )?);
     }
     entries.push(to_json_entry(
-        "firewall.json".to_owned(),
+        crate::paths::server_record(crate::paths::ServerRecord::Firewall),
         &snapshot.firewall,
         0o600,
     )?);
     let merged_uids =
         merge_uid_allocator_monotonically(current_uid_allocator, &snapshot.uid_allocator);
     entries.push(to_json_entry(
-        "uid-allocator.json".to_owned(),
+        crate::paths::UID_ALLOCATOR_FILE.to_owned(),
         &merged_uids,
         0o600,
     )?);
 
+    let reseller_usernames: BTreeMap<&str, &str> = snapshot
+        .resellers
+        .iter()
+        .map(|r| (r.id.as_str(), r.username.as_str()))
+        .collect();
+    let owner_scope = |owner_id: Option<&str>| -> Result<Scope<'_>> {
+        match owner_id {
+            None => Ok(Scope::Server),
+            Some(id) => reseller_usernames
+                .get(id)
+                .map(|username| Scope::Reseller(username))
+                .ok_or_else(|| validation(format!("snapshot references unknown reseller {id}"))),
+        }
+    };
     for item in &snapshot.feature_lists {
         entries.push(to_json_entry(
-            format!("feature-lists/{}.json", item.id),
+            crate::paths::feature_list(owner_scope(item.owner_id.as_deref())?, &item.id),
             item,
             0o600,
         )?);
     }
     for item in &snapshot.plans {
         entries.push(to_json_entry(
-            format!("plans/{}.json", item.id),
+            crate::paths::plan(owner_scope(item.owner_id.as_deref())?, &item.id),
             item,
             0o600,
         )?);
     }
     for item in &snapshot.resellers {
         entries.push(to_json_entry(
-            format!("resellers/{}.json", item.id),
+            crate::paths::reseller_file(&item.username),
             item,
             0o600,
         )?);
@@ -869,7 +860,7 @@ pub fn restore_entries_for_snapshot(
     if let Some(acls) = &snapshot.acl_lists {
         for item in acls {
             entries.push(to_json_entry(
-                format!("acl-lists/{}.json", item.name),
+                crate::paths::acl_list(&item.name),
                 item,
                 0o600,
             )?);
@@ -888,7 +879,7 @@ pub fn restore_entries_for_snapshot(
     };
     for item in &snapshot.accounts {
         entries.push(to_json_entry(
-            format!("accounts/{}/account.json", item.username),
+            crate::paths::account_file(&item.username),
             item,
             0o600,
         )?);
@@ -896,7 +887,7 @@ pub fn restore_entries_for_snapshot(
     for item in &snapshot.domains {
         let username = account_username(&item.account_id)?;
         entries.push(to_json_entry(
-            format!("accounts/{username}/domains/{}.json", item.name),
+            crate::paths::account_domain(username, &item.name),
             item,
             0o600,
         )?);
@@ -905,7 +896,7 @@ pub fn restore_entries_for_snapshot(
         for item in cfgs {
             let username = account_username(&item.account_id)?;
             entries.push(to_json_entry(
-                format!("accounts/{username}/userdata/{}.json", item.domain_id),
+                crate::paths::account_userdata(username, &item.domain_id),
                 item,
                 0o600,
             )?);
@@ -914,7 +905,7 @@ pub fn restore_entries_for_snapshot(
     for item in &snapshot.service_users {
         let username = account_username(&item.account_id)?;
         entries.push(to_json_entry(
-            format!("accounts/{username}/users/{}.json", item.id),
+            crate::paths::account_user(username, &item.id),
             item,
             0o640,
         )?);
@@ -922,7 +913,11 @@ pub fn restore_entries_for_snapshot(
     for item in &snapshot.databases {
         let username = account_username(&item.account_id)?;
         entries.push(to_json_entry(
-            format!("accounts/{username}/databases/{}.json", item.name),
+            crate::paths::account_database(
+                username,
+                crate::paths::DatabaseEngine::Mariadb,
+                &item.name,
+            ),
             item,
             0o600,
         )?);
@@ -930,7 +925,11 @@ pub fn restore_entries_for_snapshot(
     for item in &snapshot.database_users {
         let username = account_username(&item.account_id)?;
         entries.push(to_json_entry(
-            format!("accounts/{username}/db-users/{}.json", item.name),
+            crate::paths::account_database_user(
+                username,
+                crate::paths::DatabaseEngine::Mariadb,
+                &item.name,
+            ),
             item,
             0o640,
         )?);
@@ -939,9 +938,10 @@ pub fn restore_entries_for_snapshot(
         for item in pg_dbs {
             let username = account_username(&item.account_id)?;
             entries.push(to_json_entry(
-                format!(
-                    "accounts/{username}/postgresql/databases/{}.json",
-                    item.name
+                crate::paths::account_database(
+                    username,
+                    crate::paths::DatabaseEngine::Postgresql,
+                    &item.name,
                 ),
                 item,
                 0o600,
@@ -952,22 +952,31 @@ pub fn restore_entries_for_snapshot(
         for item in pg_users {
             let username = account_username(&item.account_id)?;
             entries.push(to_json_entry(
-                format!("accounts/{username}/postgresql/users/{}.json", item.name),
+                crate::paths::account_database_user(
+                    username,
+                    crate::paths::DatabaseEngine::Postgresql,
+                    &item.name,
+                ),
                 item,
                 0o640,
             )?);
         }
     }
+    let account_scope = |account_id: Option<&str>| -> Result<Scope<'_>> {
+        account_id.map_or(Ok(Scope::Server), |id| {
+            account_username(id).map(Scope::Account)
+        })
+    };
     for item in &snapshot.certificates {
         entries.push(to_json_entry(
-            format!("certificates/{}.json", item.id),
+            crate::paths::certificate(account_scope(item.account_id.as_deref())?, &item.id),
             item,
             0o600,
         )?);
     }
     for item in &snapshot.zones {
         entries.push(to_json_entry(
-            format!("zones/{}.json", item.name),
+            crate::paths::zone(account_scope(item.account_id.as_deref())?, &item.name),
             item,
             0o600,
         )?);
@@ -980,7 +989,7 @@ pub fn restore_entries_for_snapshot(
             .collect();
         if !jobs.is_empty() {
             entries.push(to_json_entry(
-                format!("accounts/{}/cron.json", acc.username),
+                crate::paths::account_cron(&acc.username),
                 &jobs,
                 0o600,
             )?);
@@ -989,15 +998,27 @@ pub fn restore_entries_for_snapshot(
     if let Some(pool) = &snapshot.ip_pool
         && !pool.is_empty()
     {
-        entries.push(to_json_entry("ip-pool.json".to_owned(), pool, 0o600)?);
+        entries.push(to_json_entry(
+            crate::paths::server_record(crate::paths::ServerRecord::IpPool),
+            pool,
+            0o600,
+        )?);
     }
     if let Some(ranges) = &snapshot.ipv6_ranges
         && !ranges.is_empty()
     {
-        entries.push(to_json_entry("ip-ranges.json".to_owned(), ranges, 0o600)?);
+        entries.push(to_json_entry(
+            crate::paths::server_record(crate::paths::ServerRecord::Ipv6Ranges),
+            ranges,
+            0o600,
+        )?);
     }
     if let Some(mail_ip) = &snapshot.mail_ip_config {
-        entries.push(to_json_entry("mail-ips.json".to_owned(), mail_ip, 0o600)?);
+        entries.push(to_json_entry(
+            crate::paths::server_record(crate::paths::ServerRecord::MailIps),
+            mail_ip,
+            0o600,
+        )?);
     }
     if let Some(routing) = &snapshot.mail_routing {
         let has_unreadable = routing
@@ -1008,6 +1029,8 @@ pub fn restore_entries_for_snapshot(
             .chain(routing.filters.iter())
             .chain(routing.vacations.iter())
             .chain(routing.autoresponders.iter().flatten())
+            .chain(routing.mailing_lists.iter().flatten())
+            .chain(routing.spam_policies.iter().flatten())
             .any(|record| {
                 !record.is_object()
                     || record
@@ -1019,58 +1042,23 @@ pub fn restore_entries_for_snapshot(
                 "generation snapshot holds unreadable mail routing and cannot be restored",
             ));
         }
-        if !routing.forwarders.is_empty() {
+        let owners = crate::account_mail::MailOwners::new(
+            snapshot
+                .accounts
+                .iter()
+                .map(|a| (a.id.as_str(), a.username.as_str())),
+            snapshot
+                .domains
+                .iter()
+                .map(|d| (d.name.as_str(), d.account_id.as_str())),
+        );
+        // A record whose account the snapshot no longer holds is not restored.
+        let files = crate::account_mail::split(routing, &owners)?;
+        for (rel, value) in files.files {
             entries.push(to_json_entry(
-                "extended/mail/forwarders.json".to_owned(),
-                &routing.forwarders,
-                0o600,
-            )?);
-        }
-        if !routing.domain_forwarders.is_empty() {
-            entries.push(to_json_entry(
-                "extended/mail/domain-forwarders.json".to_owned(),
-                &routing.domain_forwarders,
-                0o600,
-            )?);
-        }
-        if !routing.default_addresses.is_empty() {
-            entries.push(to_json_entry(
-                "extended/mail/default-addresses.json".to_owned(),
-                &routing.default_addresses,
-                0o600,
-            )?);
-        }
-        if !routing.filters.is_empty() {
-            entries.push(to_json_entry(
-                "extended/mail/filters.json".to_owned(),
-                &routing.filters,
-                0o600,
-            )?);
-        }
-        if let Some(autoresponders) = &routing.autoresponders
-            && !autoresponders.is_empty()
-        {
-            entries.push(to_json_entry(
-                "extended/mail/autoresponders.json".to_owned(),
-                autoresponders,
-                0o600,
-            )?);
-        }
-        for vacation in &routing.vacations {
-            let mailbox = vacation
-                .get("mailbox")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    validation("generation snapshot holds a vacation without a mailbox")
-                })?;
-            entries.push(to_json_entry(
-                format!(
-                    "extended/webmail/vacation/{}.json",
-                    encode_uri_component(mailbox)
-                ),
-                vacation,
-                0o600,
+                rel,
+                &value,
+                crate::account_mail::MAIL_FILE_MODE,
             )?);
         }
     }
@@ -1173,30 +1161,48 @@ fn prune_empty_subdirs(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn collect_existing_managed_rel_paths(root: &Path) -> Result<BTreeSet<String>> {
+/// The managed files on disk. An account or reseller the restore keeps keeps its settings and
+/// preferences; one it removes loses its whole folder.
+fn collect_existing_managed_rel_paths(
+    root: &Path,
+    kept_accounts: &BTreeSet<&str>,
+    kept_resellers: &BTreeSet<&str>,
+) -> Result<BTreeSet<String>> {
     let mut existing = BTreeSet::new();
-    for rel in MANAGED_TOP_LEVEL_FILES {
-        if root.join(rel).exists() {
-            existing.insert((*rel).to_owned());
-        }
+    if root.join(crate::paths::UID_ALLOCATOR_FILE).exists() {
+        existing.insert(crate::paths::UID_ALLOCATOR_FILE.to_owned());
     }
-    for rel in MANAGED_MAIL_ROUTING_FILES {
-        if root.join(rel).exists() {
-            existing.insert((*rel).to_owned());
-        }
-    }
-    for sub in MANAGED_DESIRED_SUBDIRS {
-        let dir = root.join(sub);
-        if *sub == "accounts" {
-            collect_recursive_json_rel_paths(root, &dir, &mut existing)?;
-        } else {
-            for file in list_json_files(&dir)? {
-                if let Ok(rel) = file.strip_prefix(root) {
-                    existing.insert(rel.to_string_lossy().replace('\\', "/"));
-                }
-            }
-        }
-    }
+    let mut server_files = BTreeSet::new();
+    collect_recursive_json_rel_paths(
+        root,
+        &root.join(crate::paths::SERVER_DIR),
+        &mut server_files,
+    )?;
+    existing.extend(
+        server_files
+            .into_iter()
+            .filter(|rel| crate::paths::is_generation_managed_server_file(rel)),
+    );
+    let mut reseller_files = BTreeSet::new();
+    collect_recursive_json_rel_paths(
+        root,
+        &root.join(crate::paths::RESELLERS_DIR),
+        &mut reseller_files,
+    )?;
+    existing.extend(reseller_files.into_iter().filter(|rel| {
+        crate::paths::is_generation_managed_reseller_file(rel)
+            || !crate::paths::reseller_of(rel).is_some_and(|u| kept_resellers.contains(u))
+    }));
+    let mut account_files = BTreeSet::new();
+    collect_recursive_json_rel_paths(
+        root,
+        &root.join(crate::paths::ACCOUNTS_DIR),
+        &mut account_files,
+    )?;
+    existing.extend(account_files.into_iter().filter(|rel| {
+        crate::paths::is_generation_managed_account_file(rel)
+            || !crate::paths::account_of(rel).is_some_and(|u| kept_accounts.contains(u))
+    }));
     Ok(existing)
 }
 
@@ -1223,11 +1229,23 @@ pub fn restore_snapshot_with_lock(
     }
 
     let current_uids: Option<UidAllocatorState> =
-        read_json_if_exists(&root.join("uid-allocator.json"))?;
+        read_json_if_exists(&root.join(crate::paths::UID_ALLOCATOR_FILE))?;
     let entries = restore_entries_for_snapshot(&validated, current_uids.as_ref())?;
 
-    let existing = collect_existing_managed_rel_paths(root)?;
     let target_set: BTreeSet<String> = entries.iter().map(|e| e.rel_path.clone()).collect();
+    let kept_accounts: BTreeSet<&str> = target_set
+        .iter()
+        .filter_map(|rel| {
+            crate::paths::account_of(rel).filter(|u| *rel == crate::paths::account_file(u))
+        })
+        .collect();
+    let kept_resellers: BTreeSet<&str> = target_set
+        .iter()
+        .filter_map(|rel| {
+            crate::paths::reseller_of(rel).filter(|u| *rel == crate::paths::reseller_file(u))
+        })
+        .collect();
+    let existing = collect_existing_managed_rel_paths(root, &kept_accounts, &kept_resellers)?;
 
     let mut created_rel = Vec::new();
     let mut backup_rel = Vec::new();
@@ -1266,7 +1284,13 @@ pub fn restore_snapshot_with_lock(
         .revision
         .filter(|&r| r > lease.initial_authority().revision);
     let authority = lease.commit_authority(true, explicit_rev, BTreeMap::new(), BTreeMap::new())?;
-    let _ = prune_empty_subdirs(&root.join("accounts"));
+    for scope in [
+        crate::paths::SERVER_DIR,
+        crate::paths::RESELLERS_DIR,
+        crate::paths::ACCOUNTS_DIR,
+    ] {
+        let _ = prune_empty_subdirs(&root.join(scope));
+    }
     lease.release()?;
     Ok(authority.revision)
 }

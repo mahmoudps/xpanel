@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Plus, RefreshCw, Save, ShieldCheck, Trash2, Unlock } from 'lucide-react'
 import {
   Bdi,
@@ -11,6 +11,7 @@ import {
   Drawer,
   Field,
   Input,
+  LiveFormNotice,
   StatusBadge,
   Switch,
   Tabs,
@@ -18,6 +19,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
@@ -110,31 +112,113 @@ export function SignInPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'policy' | 'lockouts' | 'oidc'>('policy')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [signInView, setSignInView] = useState<SignInPolicyView | null>(null)
-  const [lockouts, setLockouts] = useState<LockoutsResponse | null>(null)
-  const [oidcResp, setOidcResp] = useState<ExternalAuthResponse | null>(null)
-  const [questionsResp, setQuestionsResp] = useState<SecurityQuestionsServerView | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
+    const [siR, lockR, oidcR, sqR] = await Promise.allSettled([
+      apiGet<SignInPolicyView>('/api/server/sec/sign-in', { signal }),
+      apiGet<LockoutsResponse>('/api/server/sec/sign-in/lockouts', { signal }),
+      apiGet<ExternalAuthResponse>('/api/server/sec/external-auth', { signal }),
+      apiGet<SecurityQuestionsServerView>('/api/server/sec/security-questions', { signal }),
+    ])
+    if (siR.status === 'rejected') throw siR.reason
+    return {
+      signInView: siR.value,
+      lockouts: lockR.status === 'fulfilled' ? lockR.value : null,
+      oidcResp: oidcR.status === 'fulfilled' ? oidcR.value : null,
+      questionsResp: sqR.status === 'fulfilled' ? sqR.value : null,
+    }
+  })
+  const signInView = data?.signInView ?? null
+  const lockouts = data?.lockouts ?? null
+  const oidcResp = data?.oidcResp ?? null
+  const questionsResp = data?.questionsResp ?? null
 
   // Policy form
-  const [userAttempts, setUserAttempts] = useState('5')
-  const [userWindow, setUserWindow] = useState('15')
-  const [userDuration, setUserDuration] = useState('15')
-  const [ipAttempts, setIpAttempts] = useState('5')
-  const [ipWindow, setIpWindow] = useState('15')
-  const [ipDuration, setIpDuration] = useState('15')
-  const [ipAllowText, setIpAllowText] = useState('')
-  const [ipDenyText, setIpDenyText] = useState('')
-  const [defaultStrength, setDefaultStrength] = useState('0')
-  const [idleMin, setIdleMin] = useState('30')
-  const [absoluteHours, setAbsoluteHours] = useState('24')
-  const [verifiedIpSignIn, setVerifiedIpSignIn] = useState(false)
+  const savedPolicy = useMemo(() => {
+    if (!signInView) return null
+    const p = signInView.policy
+    return {
+      userAttempts: p ? String(p.lockout.username.attempts) : '5',
+      userWindow: p ? String(p.lockout.username.windowMin) : '15',
+      userDuration: p ? String(p.lockout.username.durationMin) : '15',
+      ipAttempts: p ? String(p.lockout.ip.attempts) : '5',
+      ipWindow: p ? String(p.lockout.ip.windowMin) : '15',
+      ipDuration: p ? String(p.lockout.ip.durationMin) : '15',
+      ipAllowText: p ? joinLineList(p.lockout.ipAllow) : '',
+      ipDenyText: p ? joinLineList(p.lockout.ipDeny) : '',
+      defaultStrength: p ? String(p.passwordStrength.default) : '0',
+      idleMin: p ? String(p.session.idleMin) : '30',
+      absoluteHours: p ? String(p.session.absoluteHours) : '24',
+      revision: signInView.revision,
+    }
+  }, [signInView])
+  const policyForm = useLiveForm(savedPolicy, {
+    userAttempts: '5',
+    userWindow: '15',
+    userDuration: '15',
+    ipAttempts: '5',
+    ipWindow: '15',
+    ipDuration: '15',
+    ipAllowText: '',
+    ipDenyText: '',
+    defaultStrength: '0',
+    idleMin: '30',
+    absoluteHours: '24',
+    revision: '',
+  })
+  const {
+    userAttempts,
+    userWindow,
+    userDuration,
+    ipAttempts,
+    ipWindow,
+    ipDuration,
+    ipAllowText,
+    ipDenyText,
+    defaultStrength,
+    idleMin,
+    absoluteHours,
+  } = policyForm.values
+  const setUserAttempts = (value: string) => policyForm.set('userAttempts', value)
+  const setUserWindow = (value: string) => policyForm.set('userWindow', value)
+  const setUserDuration = (value: string) => policyForm.set('userDuration', value)
+  const setIpAttempts = (value: string) => policyForm.set('ipAttempts', value)
+  const setIpWindow = (value: string) => policyForm.set('ipWindow', value)
+  const setIpDuration = (value: string) => policyForm.set('ipDuration', value)
+  const setIpAllowText = (value: string) => policyForm.set('ipAllowText', value)
+  const setIpDenyText = (value: string) => policyForm.set('ipDenyText', value)
+  const setDefaultStrength = (value: string) => policyForm.set('defaultStrength', value)
+  const setIdleMin = (value: string) => policyForm.set('idleMin', value)
+  const setAbsoluteHours = (value: string) => policyForm.set('absoluteHours', value)
+
+  // Saved separately from the sign-in policy, so each save marks only what the server accepted.
+  const savedQuestions = useMemo(
+    () =>
+      questionsResp
+        ? { verifiedIpSignIn: questionsResp.policy?.verifiedIpSignIn ?? false, revision: questionsResp.revision }
+        : null,
+    [questionsResp],
+  )
+  const questionsForm = useLiveForm(savedQuestions, { verifiedIpSignIn: false, revision: '' })
+  const { verifiedIpSignIn } = questionsForm.values
+  const setVerifiedIpSignIn = (value: boolean) => questionsForm.set('verifiedIpSignIn', value)
+  const policyNotice = {
+    changedUnderneath: policyForm.changedUnderneath || questionsForm.changedUnderneath,
+    discard: () => {
+      policyForm.discard()
+      questionsForm.discard()
+    },
+  }
 
   // Add OIDC provider drawer
-  const [addOidcOpen, setAddOidcOpen] = useState(false)
+  // The revision the add-provider drawer was opened on, so a concurrent change is refused (409)
+  const [addOidcOpen, setAddOidcOpenState] = useState(false)
+  const [addOidcRevision, setAddOidcRevision] = useState('')
+  const setAddOidcOpen = (open: boolean) => {
+    if (open) setAddOidcRevision(oidcResp?.revision ?? '')
+    setAddOidcOpenState(open)
+  }
   const [provId, setProvId] = useState('')
   const [provLabel, setProvLabel] = useState('')
   const [provIssuer, setProvIssuer] = useState('')
@@ -143,52 +227,10 @@ export function SignInPage(props: WorkspacePageProps) {
   const [provXwhm, setProvXwhm] = useState(true)
   const [provXpanel, setProvXpanel] = useState(true)
 
-  const syncPolicy = useCallback((p: SignInPolicy | null) => {
-    if (!p) return
-    setUserAttempts(String(p.lockout.username.attempts))
-    setUserWindow(String(p.lockout.username.windowMin))
-    setUserDuration(String(p.lockout.username.durationMin))
-    setIpAttempts(String(p.lockout.ip.attempts))
-    setIpWindow(String(p.lockout.ip.windowMin))
-    setIpDuration(String(p.lockout.ip.durationMin))
-    setIpAllowText(joinLineList(p.lockout.ipAllow))
-    setIpDenyText(joinLineList(p.lockout.ipDeny))
-    setDefaultStrength(String(p.passwordStrength.default))
-    setIdleMin(String(p.session.idleMin))
-    setAbsoluteHours(String(p.session.absoluteHours))
-  }, [])
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [siR, lockR, oidcR, sqR] = await Promise.allSettled([
-      apiGet<SignInPolicyView>('/api/server/sec/sign-in'),
-      apiGet<LockoutsResponse>('/api/server/sec/sign-in/lockouts'),
-      apiGet<ExternalAuthResponse>('/api/server/sec/external-auth'),
-      apiGet<SecurityQuestionsServerView>('/api/server/sec/security-questions'),
-    ])
-    if (siR.status === 'fulfilled') {
-      setSignInView(siR.value)
-      syncPolicy(siR.value.policy)
-    } else {
-      setError(siR.reason)
-    }
-    if (lockR.status === 'fulfilled') setLockouts(lockR.value)
-    if (oidcR.status === 'fulfilled') setOidcResp(oidcR.value)
-    if (sqR.status === 'fulfilled') {
-      setQuestionsResp(sqR.value)
-      if (sqR.value.policy) setVerifiedIpSignIn(sqR.value.policy.verifiedIpSignIn)
-    }
-    setLoading(false)
-  }, [syncPolicy])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
-
   const handleSavePolicy = async () => {
     if (!signInView?.policy) return
     setSaving(true)
+    let policySaved = false
     try {
       const nextPolicy: SignInPolicy = {
         lockout: {
@@ -214,31 +256,34 @@ export function SignInPage(props: WorkspacePageProps) {
           absoluteHours: Number(absoluteHours),
         },
       }
-      const res = await apiPut<SignInPolicyView>('/api/server/sec/sign-in', {
-        expectedRevision: signInView.revision,
+      await apiPut<SignInPolicyView>('/api/server/sec/sign-in', {
+        expectedRevision: policyForm.values.revision,
         policy: nextPolicy,
       })
-      setSignInView(res)
-      syncPolicy(res.policy)
+      policyForm.markSaved()
+      policySaved = true
 
       if (questionsResp && questionsResp.policy?.verifiedIpSignIn !== verifiedIpSignIn) {
-        const sqSaved = await apiPut<SecurityQuestionsServerView>('/api/server/sec/security-questions', {
-          expectedRevision: questionsResp.revision,
+        await apiPut<SecurityQuestionsServerView>('/api/server/sec/security-questions', {
+          expectedRevision: questionsForm.values.revision,
           verifiedIpSignIn,
         })
-        setQuestionsResp(sqSaved)
+        questionsForm.markSaved()
       }
 
       pushToast({
         tone: 'ok',
         title: text('Sign-in & session policy saved', 'تم حفظ سياسة الدخول والجلسات'),
       })
+      await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
         title: text('Save refused', 'تم رفض الحفظ'),
         description: describeApiError(err, locale).message,
       })
+      // The sign-in policy was accepted: load its new revision so a retry is not refused.
+      if (policySaved) await loadData()
     } finally {
       setSaving(false)
     }
@@ -292,11 +337,11 @@ export function SignInPage(props: WorkspacePageProps) {
           entryPoints: { xpanel: provXpanel, xwhm: provXwhm },
         },
       ]
-      const res = await apiPut<ExternalAuthResponse>('/api/server/sec/external-auth', {
-        expectedRevision: oidcResp.revision,
+      await apiPut<ExternalAuthResponse>('/api/server/sec/external-auth', {
+        expectedRevision: addOidcRevision,
         providers: nextProviders,
       })
-      setOidcResp(res)
+      await loadData()
       setAddOidcOpen(false)
       setProvId('')
       setProvLabel('')
@@ -323,7 +368,7 @@ export function SignInPage(props: WorkspacePageProps) {
       if (!oidcResp) return
       setSaving(true)
       try {
-        const res = await apiPut<ExternalAuthResponse>('/api/server/sec/external-auth', {
+        await apiPut<ExternalAuthResponse>('/api/server/sec/external-auth', {
           expectedRevision: oidcResp.revision,
           providers: oidcResp.providers
             .filter((p) => p.id !== id)
@@ -335,7 +380,7 @@ export function SignInPage(props: WorkspacePageProps) {
               entryPoints: p.entryPoints,
             })),
         })
-        setOidcResp(res)
+        await loadData()
         pushToast({ tone: 'ok', title: text('OIDC provider removed', 'تمت إزالة مزود OIDC') })
       } catch (err) {
         pushToast({
@@ -347,17 +392,15 @@ export function SignInPage(props: WorkspacePageProps) {
         setSaving(false)
       }
     },
-    [oidcResp, locale, text, pushToast],
+    [oidcResp, locale, text, pushToast, loadData],
   )
 
   const handleUnlinkIdentity = useCallback(
     async (id: string) => {
       setSaving(true)
       try {
-        const res = await apiDelete<ExternalAuthResponse>(
-          `/api/server/sec/external-auth/links/${encodeURIComponent(id)}`,
-        )
-        setOidcResp(res)
+        await apiDelete<ExternalAuthResponse>(`/api/server/sec/external-auth/links/${encodeURIComponent(id)}`)
+        await loadData()
         pushToast({ tone: 'ok', title: text('External identity unlinked', 'تم فك ارتباط الهوية الخارجية') })
       } catch (err) {
         pushToast({
@@ -369,7 +412,7 @@ export function SignInPage(props: WorkspacePageProps) {
         setSaving(false)
       }
     },
-    [locale, text, pushToast],
+    [locale, text, pushToast, loadData],
   )
 
   const lockoutColumns = useMemo<DataTableColumn<LockoutEntry>[]>(
@@ -570,6 +613,7 @@ export function SignInPage(props: WorkspacePageProps) {
                     />
                     <CardBody>
                       <div className="ds-form">
+                        <LiveFormNotice form={policyNotice} />
                         <div className="grid grid-cols-3 gap-3">
                           <Field label={text('User attempts', 'محاولات المستخدم')}>
                             {({ id }) => (

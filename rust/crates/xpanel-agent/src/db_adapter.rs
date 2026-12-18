@@ -218,11 +218,19 @@ fn map_durable_job(j: jobs::DurableJobRecord) -> DurableJobRecord {
         .ok()
         .and_then(|v| v.as_str().map(ToString::to_string))
         .unwrap_or_else(|| "queued".to_string());
-    let failure_class = j.failure_class.and_then(|fc| {
-        serde_json::to_value(fc)
-            .ok()
-            .and_then(|v| v.as_str().map(ToString::to_string))
-    });
+    let failure_class = j
+        .failure_class
+        .and_then(|fc| {
+            serde_json::to_value(fc)
+                .ok()
+                .and_then(|v| v.as_str().map(ToString::to_string))
+        })
+        .or_else(|| {
+            j.detail
+                .get("failureClass")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        });
     let detail = serde_json::Value::Object(j.detail.into_iter().collect());
     let checkpoint = j
         .checkpoint_step
@@ -589,6 +597,31 @@ impl AgentDbPort for SqliteAgentDb {
             let status: jobs::JobStatus =
                 serde_json::from_value(serde_json::Value::String(job.status.clone()))
                     .unwrap_or(jobs::JobStatus::Failed);
+            if matches!(status, jobs::JobStatus::Queued | jobs::JobStatus::Running) {
+                // A job still in flight: record that it runs and how far it got.
+                let progress = job
+                    .detail
+                    .get("progress")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0)
+                    .clamp(0, 99);
+                jobs::update_job_progress(&db, &job.id, progress, job.summary.as_deref())?;
+                if let Some(detail) = job.detail.as_object() {
+                    jobs::update_job_detail(
+                        &db,
+                        &job.id,
+                        &detail.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    )?;
+                }
+                let full = jobs::get_durable_job(&db, &job.id)?.ok_or_else(|| {
+                    xpanel_err(ErrorCode::NotFound, "updated durable job missing")
+                })?;
+                return Ok(map_durable_job(full));
+            }
+            let mut job = job;
+            if let (Some(class), Some(detail)) = (&job.failure_class, job.detail.as_object_mut()) {
+                detail.insert("failureClass".to_owned(), serde_json::json!(class));
+            }
             let detail_map: BTreeMap<String, serde_json::Value> = job
                 .detail
                 .as_object()

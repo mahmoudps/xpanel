@@ -103,7 +103,7 @@ impl Default for ApiConfig {
                 },
             ],
             agent_socket_path: PathBuf::from(DEFAULT_AGENT_SOCKET_PATH),
-            state_root: PathBuf::from(xpanel_state::DEFAULT_STATE_ROOT),
+            state_root: PathBuf::from(xpanel_state::paths::STATE_ROOT),
             db_path: PathBuf::from(DEFAULT_DB_PATH),
             cli_socket_dir: PathBuf::from(DEFAULT_CLI_SOCKET_DIR),
             server_secret: None,
@@ -495,10 +495,6 @@ pub fn is_hex_lower(s: &str, min_len: usize, max_len: usize) -> bool {
         && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub fn is_hex_32(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Listener confinement mirroring `apps/api/src/entry-points.ts` `entryPointAllowsApiRoute`.
 pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str) -> bool {
     if method == "GET" && pathname == "/api/health" {
@@ -512,6 +508,9 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     }
     if pathname == "/api/auth/ui-preferences" || pathname == "/api/auth/personal-preferences" {
         return method == "GET" || method == "PUT";
+    }
+    if crate::session::is_ui_theme_stylesheet(pathname) {
+        return method == "GET";
     }
     if pathname == "/api/auth/sessions" {
         return ep == EntryPoint::Xpanel && method == "GET";
@@ -695,8 +694,13 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     if pathname == "/api/account/collaboration/calendars" {
         return method == "POST";
     }
+    // A calendar id is its collection name in the mailbox's DAV store.
     if let Some(id) = pathname.strip_prefix("/api/account/collaboration/calendars/")
-        && is_hex_32(id)
+        && !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
         return method == "PATCH" || method == "DELETE";
     }
@@ -870,7 +874,9 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         "/api/account/domains/proxy-rules" => {
             matches!(method, "GET" | "POST" | "PUT" | "DELETE")
         }
-        "/api/account/staging" | "/api/account/plugins" => method == "GET",
+        "/api/account/staging"
+        | "/api/account/plugins"
+        | "/api/account/website-backups/download" => method == "GET",
         "/api/account/file-restoration/browse"
         | "/api/account/file-restoration/preview"
         | "/api/account/file-restoration/restore" => method == "POST",

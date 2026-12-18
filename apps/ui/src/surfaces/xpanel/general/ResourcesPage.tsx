@@ -15,6 +15,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -78,11 +79,22 @@ interface ResourceTableRow {
 export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
 
-  const [home, setHome] = useState<AccountHomePayload | null>(null)
-  const [live, setLive] = useState<LiveResourcesSnapshot | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { data, loading, error: loadError, reload } = useLiveResource(async (signal) => {
+    const [homeRes, liveRes] = await Promise.all([
+      apiGet<AccountHomePayload>('/api/account/home', { signal }),
+      apiGet<LiveResourcesSnapshot>('/api/account/resources/live', { signal }).catch(() => null),
+    ])
+    return { home: homeRes, live: liveRes }
+  })
+  const home = data?.home ?? null
+  const live = data?.live ?? null
+  const error = loadError ? extractErrorMessage(loadError, locale) : null
   const [refreshing, setRefreshing] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const loadResources = async () => {
+    setRefreshing(true)
+    await reload()
+    setRefreshing(false)
+  }
 
   const [folders, setFolders] = useState<FolderUsageResponse | null>(null)
   const [foldersLoading, setFoldersLoading] = useState(false)
@@ -96,29 +108,6 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const loadResources = useCallback(async (isRefresh = false, signal?: AbortSignal) => {
-    if (isRefresh) setRefreshing(true)
-    else setLoading(true)
-    setError(null)
-    try {
-      const [homeRes, liveRes] = await Promise.all([
-        apiGet<AccountHomePayload>('/api/account/home', { signal }),
-        apiGet<LiveResourcesSnapshot>('/api/account/resources/live', { signal }).catch(() => null),
-      ])
-      if (signal?.aborted) return
-      setHome(homeRes)
-      setLive(liveRes)
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      if (!signal?.aborted) {
-        setLoading(false)
-        setRefreshing(false)
-      }
-    }
-  }, [locale])
-
   const loadFolders = useCallback(async () => {
     setFoldersLoading(true)
     setFoldersError(null)
@@ -131,12 +120,6 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       setFoldersLoading(false)
     }
   }, [locale])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadResources(false, controller.signal)
-    return () => controller.abort()
-  }, [loadResources])
 
   useEffect(() => {
     if (activeTab === 'folders' && folders === null && !foldersLoading && !foldersError) {
@@ -326,7 +309,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       cell: row => (
         <div>
           <span className="font-medium text-text">{row.name}</span>
-          <p className="m-0 text-[12px] leading-[18px] text-muted">{row.group}</p>
+          <p className="text-[12px] leading-[18px] text-muted">{row.group}</p>
         </div>
       ),
     },
@@ -408,7 +391,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
           label: refreshing ? bi(locale, 'Refreshing...', 'جارٍ التحديث...') : t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
           disabled: refreshing || loading,
-          onClick: () => { void loadResources(true) },
+          onClick: () => { void loadResources() },
         }}
       />
 
@@ -426,7 +409,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadResources(false) }}
+          onRetry={() => { void reload() }}
         />
       ) : (
         <>
@@ -510,22 +493,22 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                       <Card>
                         <CardHeader title={bi(locale, 'Isolation & telemetry', 'العزل والقياس')} />
                         <CardBody>
-                          <dl className="grid grid-cols-1 gap-4 m-0">
+                          <dl className="grid grid-cols-1 gap-4 ">
                             <div>
                               <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Configured cgroup slice', 'شريحة cgroup المهيأة')}</dt>
-                              <dd className="m-0 mt-1 text-[14px] leading-[22px] font-mono text-text">
+                              <dd className="mt-1 text-[14px] leading-[22px] font-mono text-text">
                                 <Bdi>{live?.account.configuredSlice ?? (home ? `xpanel-${home.account.uid}.slice` : '—')}</Bdi>
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Default PHP', 'إصدار PHP الافتراضي')}</dt>
-                              <dd className="m-0 mt-1 text-[14px] leading-[22px] font-mono text-text">
+                              <dd className="mt-1 text-[14px] leading-[22px] font-mono text-text">
                                 <Bdi>{usage?.phpVersion ?? t('common.unavailable')}</Bdi>
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'IO cap enforcement', 'فرض حدود الإدخال/الإخراج')}</dt>
-                              <dd className="m-0 mt-1">
+                              <dd className="mt-1">
                                 <StatusBadge
                                   tone={usage?.ioEnforced === true ? 'ok' : usage?.ioEnforced === false ? 'warn' : 'neutral'}
                                   label={
@@ -540,7 +523,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                             </div>
                             <div>
                               <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Observed at', 'وقت القراءة')}</dt>
-                              <dd className="m-0 mt-1 text-[13px] leading-[20px] text-text-2 tabular-nums">
+                              <dd className="mt-1 text-[13px] leading-[20px] text-text-2 tabular-nums">
                                 {live?.observedAt ? <Bdi>{formatDateTime(live.observedAt, locale)}</Bdi> : '—'}
                               </dd>
                             </div>

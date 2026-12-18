@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Code2, FlaskConical, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -15,6 +15,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -118,14 +119,17 @@ export function FiltersPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<FiltersResponse | null>(null)
+  const { data, loading, error, reload: loadFilters } = useLiveResource((signal) =>
+    apiGet<FiltersResponse>('/api/webmail/filters', { signal }),
+  )
+  const loadError = error ? formatApiError(error, locale) : null
   const [mutating, setMutating] = useState(false)
 
   // Editor dialog state
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingRule, setEditingRule] = useState<FilterRuleItem | null>(null)
+  // The revision the open editor's fields were copied from, so a concurrent change is refused.
+  const [editorRevision, setEditorRevision] = useState<string | null>(null)
   const [ruleName, setRuleName] = useState('')
   const [ruleEnabled, setRuleEnabled] = useState(true)
   const [matchAll, setMatchAll] = useState(true)
@@ -150,23 +154,6 @@ export function FiltersPage(props: WorkspacePageProps) {
   const [testError, setTestError] = useState<string | null>(null)
   const [testResult, setTestResult] = useState<DryRunResponse | null>(null)
 
-  const loadFilters = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<FiltersResponse>('/api/webmail/filters')
-      setData(res)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadFilters()
-  }, [loadFilters])
-
   const filters = useMemo(() => {
     const list = data?.filters ?? []
     return [...list].sort((a, b) => (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER))
@@ -174,6 +161,7 @@ export function FiltersPage(props: WorkspacePageProps) {
 
   const openCreate = () => {
     setEditingRule(null)
+    setEditorRevision(data?.revision ?? null)
     setRuleName('')
     setRuleEnabled(true)
     setMatchAll(true)
@@ -185,6 +173,7 @@ export function FiltersPage(props: WorkspacePageProps) {
 
   const openEdit = (rule: FilterRuleItem) => {
     setEditingRule(rule)
+    setEditorRevision(data?.revision ?? null)
     setRuleName(rule.name ?? '')
     setRuleEnabled(rule.enabled ?? true)
     setMatchAll(rule.matchAll ?? true)
@@ -253,29 +242,28 @@ export function FiltersPage(props: WorkspacePageProps) {
     setMutating(true)
     setFormError(null)
     try {
-      let updated: FiltersResponse
       if (editingRule) {
-        updated = await apiPatch<FiltersResponse>(`/api/webmail/filters/${encodeURIComponent(editingRule.id)}`, {
+        await apiPatch<FiltersResponse>(`/api/webmail/filters/${encodeURIComponent(editingRule.id)}`, {
           name: trimmedName,
           enabled: ruleEnabled,
           matchAll,
           conditions: payloadConditions,
           actions: payloadActions,
-          expectedRevision: data?.revision,
+          expectedRevision: editorRevision ?? undefined,
         })
         pushToast({ title: bi(locale, 'Filter updated', 'تم تحديث عامل التصفية'), tone: 'ok' })
       } else {
-        updated = await apiPost<FiltersResponse>('/api/webmail/filters', {
+        await apiPost<FiltersResponse>('/api/webmail/filters', {
           name: trimmedName,
           enabled: ruleEnabled,
           matchAll,
           conditions: payloadConditions,
           actions: payloadActions,
-          ...(data?.revision ? { expectedRevision: data.revision } : {}),
+          ...(editorRevision ? { expectedRevision: editorRevision } : {}),
         })
         pushToast({ title: bi(locale, 'Filter created', 'تم إنشاء عامل التصفية'), tone: 'ok' })
       }
-      setData(updated)
+      await loadFilters()
       setEditorOpen(false)
     } catch (err) {
       setFormError(formatApiError(err, locale))
@@ -288,11 +276,11 @@ export function FiltersPage(props: WorkspacePageProps) {
     if (mutating || !data?.revision) return
     setMutating(true)
     try {
-      const updated = await apiPatch<FiltersResponse>(`/api/webmail/filters/${encodeURIComponent(rule.id)}`, {
+      await apiPatch<FiltersResponse>(`/api/webmail/filters/${encodeURIComponent(rule.id)}`, {
         enabled: nextEnabled,
         expectedRevision: data.revision,
       })
-      setData(updated)
+      await loadFilters()
       pushToast({
         title: nextEnabled
           ? bi(locale, 'Filter enabled', 'تم تفعيل عامل التصفية')
@@ -305,7 +293,7 @@ export function FiltersPage(props: WorkspacePageProps) {
     } finally {
       setMutating(false)
     }
-  }, [mutating, data?.revision, locale, pushToast])
+  }, [mutating, data?.revision, locale, pushToast, loadFilters])
 
   const handleMove = useCallback(async (index: number, delta: -1 | 1) => {
     if (mutating || !data?.revision) return
@@ -319,11 +307,11 @@ export function FiltersPage(props: WorkspacePageProps) {
     reordered[targetIndex] = current
     setMutating(true)
     try {
-      const updated = await apiPost<FiltersResponse>('/api/webmail/filters/reorder', {
+      await apiPost<FiltersResponse>('/api/webmail/filters/reorder', {
         orderedIds: reordered.map(r => r.id),
         expectedRevision: data.revision,
       })
-      setData(updated)
+      await loadFilters()
       pushToast({ title: bi(locale, 'Filter order updated', 'تم تحديث ترتيب عوامل التصفية'), tone: 'ok' })
     } catch (err) {
       const parsed = formatApiError(err, locale)
@@ -331,14 +319,14 @@ export function FiltersPage(props: WorkspacePageProps) {
     } finally {
       setMutating(false)
     }
-  }, [mutating, data?.revision, filters, locale, pushToast])
+  }, [mutating, data?.revision, filters, locale, pushToast, loadFilters])
 
   const handleDelete = async (rule: FilterRuleItem) => {
     if (!data?.revision) return
-    const updated = await apiDelete<FiltersResponse>(`/api/webmail/filters/${encodeURIComponent(rule.id)}`, {
+    await apiDelete<FiltersResponse>(`/api/webmail/filters/${encodeURIComponent(rule.id)}`, {
       expectedRevision: data.revision,
     })
-    setData(updated)
+    await loadFilters()
     pushToast({ title: bi(locale, 'Filter deleted', 'تم حذف عامل التصفية'), tone: 'ok' })
   }
 
@@ -905,7 +893,7 @@ export function FiltersPage(props: WorkspacePageProps) {
       >
         <pre
           dir="ltr"
-          className="m-0 max-h-96 overflow-auto rounded-control bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono"
+          className="max-h-96 overflow-auto rounded-control bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono"
         >
           {data?.compiledSieve ?? ''}
         </pre>
@@ -993,7 +981,7 @@ export function FiltersPage(props: WorkspacePageProps) {
                     </div>
                   ))}
                   {testResult.rules.length === 0 && (
-                    <p className="m-0 text-muted">{bi(locale, 'No active rules evaluated.', 'لم تُقيّم أي قواعد نشطة.')}</p>
+                    <p className="text-muted">{bi(locale, 'No active rules evaluated.', 'لم تُقيّم أي قواعد نشطة.')}</p>
                   )}
                 </div>
               </CardBody>

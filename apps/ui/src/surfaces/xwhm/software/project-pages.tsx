@@ -1,5 +1,6 @@
 import { FolderGit2, GitBranch, Play, Plus, RefreshCw, RotateCw, Square, Terminal, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -19,6 +20,7 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApiErrorBanner,
   FactGrid,
@@ -30,7 +32,6 @@ import {
   biTpl,
   parseApiFailure,
   useWhmPageMeta,
-  type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
 
@@ -71,39 +72,25 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs, baseCapability } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [data, setData] = useState<DeploymentsResponse | null>(null)
-  const [selectedAccount, setSelectedAccount] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [chosenAccount, setChosenAccount] = useState('')
   const [inspectingPath, setInspectingPath] = useState<string | null>(null)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
   const [pullTarget, setPullTarget] = useState<DeploymentRepoDetail | null>(null)
+  // The inspected repository is a user-started read; it stays until the account changes.
+  const [inspection, setInspection] = useState<DeploymentsResponse | null>(null)
 
-  const load = useCallback(
-    async (accountOverride?: string) => {
-      setLoading(true)
-      setError(null)
-      try {
-        const account = accountOverride ?? selectedAccount
-        const qs = account ? `?account=${encodeURIComponent(account)}` : ''
-        const res = await apiGet<DeploymentsResponse>(`/api/server/software/deployments${qs}`)
-        setData(res)
-        if (!account && res.selected?.context.username) {
-          setSelectedAccount(res.selected.context.username)
-        } else if (!account && res.accounts[0]?.username) {
-          setSelectedAccount(res.accounts[0].username)
-        }
-      } catch (err) {
-        setError(parseApiFailure(err, locale))
-      } finally {
-        setLoading(false)
-      }
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    (signal) => {
+      const qs = chosenAccount ? `?account=${encodeURIComponent(chosenAccount)}` : ''
+      return apiGet<DeploymentsResponse>(`/api/server/software/deployments${qs}`, { signal })
     },
-    [locale, selectedAccount],
+    { deps: [chosenAccount] },
   )
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const error = loadError ? parseApiFailure(loadError, locale) : null
+  const selectedAccount = chosenAccount || data?.selected?.context.username || data?.accounts[0]?.username || ''
+  const setSelectedAccount = (account: string) => {
+    setInspection(null)
+    setChosenAccount(account)
+  }
 
   const handleInspect = async (repoPath: string) => {
     const account = data?.selected?.context.username ?? selectedAccount
@@ -114,7 +101,7 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
         account,
         path: repoPath,
       })
-      setData(updated)
+      setInspection(updated)
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
       pushToast({ tone: 'bad', title: bi(locale, 'Inspection failed', 'فشل الفحص'), description: parsed.message })
@@ -124,23 +111,24 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
   }
 
   const handlePull = async () => {
-    if (!pullTarget || !data?.selected) return
-    const account = data.selected.context.username
+    if (!pullTarget || !inspection?.selected) return
+    const account = inspection.selected.context.username
     const expectedHead = pullTarget.head ?? ''
     const updated = await apiPost<DeploymentsResponse>('/api/server/software/deployments/pull', {
       account,
       path: pullTarget.path,
       expectedHead,
-      expectedRevision: data.selected.revision,
+      expectedRevision: inspection.selected.revision,
     })
-    setData(updated)
+    setInspection(updated)
+    void load()
     setPullTarget(null)
     pushToast({ tone: 'ok', title: bi(locale, 'Repository pulled', 'تم سحب المستودع') })
   }
 
   const capability = data ? (data.nativeAvailable ? 'verified' : baseCapability) : 'unavailable'
   const repoPaths = data?.selected?.repositories ?? []
-  const inspected = data?.selected?.selected ?? null
+  const inspected = inspection?.selected?.selected ?? null
 
   return (
     <div className="space-y-6">
@@ -175,64 +163,22 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
         <TableSkeleton rows={5} />
       ) : !data ? null : (
         <>
-          <StatStrip
-            items={[
-              {
-                id: 'accounts',
-                label: bi(locale, 'Accounts', 'الحسابات'),
-                value: formatNumber(data.accounts.length, locale),
-              },
-              {
-                id: 'repos',
-                label: bi(locale, 'Repositories', 'المستودعات'),
-                value: formatNumber(repoPaths.length, locale),
-              },
-              {
-                id: 'files',
-                label: bi(locale, 'File Inspection', 'فحص الملفات'),
-                value: data.filesAvailable ? bi(locale, 'Available', 'متاح') : bi(locale, 'Unavailable', 'غير متاح'),
-                badge: {
-                  tone: data.filesAvailable ? 'ok' : 'warn',
-                  label: data.filesAvailable ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Gated', 'مقيد'),
-                },
-              },
-              {
-                id: 'native',
-                label: bi(locale, 'Native Git Agent', 'وكيل Git الأصلي'),
-                value: data.nativeAvailable ? bi(locale, 'Available', 'متاح') : bi(locale, 'Unavailable', 'غير متاح'),
-                badge: {
-                  tone: data.nativeAvailable ? 'ok' : 'warn',
-                  label: data.nativeAvailable ? bi(locale, 'Verified', 'موثق') : bi(locale, 'Gated', 'مقيد'),
-                },
-              },
-            ]}
-          />
-
-          <Card>
-            <CardBody className="max-w-sm">
-              <Field label={bi(locale, 'Account', 'الحساب')}>
-                {({ id, describedBy }) => (
-                  <Select
-                    id={id}
-                    ariaDescribedBy={describedBy}
-                    value={selectedAccount}
-                    onValueChange={val => {
-                      setSelectedAccount(val)
-                      void load(val)
-                    }}
-                    placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
-                    options={data.accounts.map(acc => ({
-                      value: acc.username,
-                      label: acc.gitAllowed ? acc.username : `${acc.username} (${bi(locale, 'Git restricted', 'Git مقيد')})`,
-                    }))}
-                  />
-                )}
-              </Field>
-            </CardBody>
-          </Card>
-
           <DataTable
             rows={repoPaths.map(path => ({ path }))}
+            toolbarExtra={
+              <div className="w-56">
+                <Select
+                  ariaLabel={bi(locale, 'Account', 'الحساب')}
+                  value={selectedAccount}
+                  onValueChange={setSelectedAccount}
+                  placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
+                  options={data.accounts.map(acc => ({
+                    value: acc.username,
+                    label: acc.gitAllowed ? acc.username : `${acc.username} (${bi(locale, 'Git restricted', 'Git مقيد')})`,
+                  }))}
+                />
+              </div>
+            }
             getRowId={r => r.path}
             getRowLabel={r => r.path}
             emptyTitle={bi(locale, 'No Git repositories discovered', 'لم يتم اكتشاف مستودعات Git')}
@@ -330,6 +276,39 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
               </CardBody>
             </Card>
           )}
+
+          <StatStrip
+            items={[
+              {
+                id: 'accounts',
+                label: bi(locale, 'Accounts', 'الحسابات'),
+                value: formatNumber(data.accounts.length, locale),
+              },
+              {
+                id: 'repos',
+                label: bi(locale, 'Repositories', 'المستودعات'),
+                value: formatNumber(repoPaths.length, locale),
+              },
+              {
+                id: 'files',
+                label: bi(locale, 'File Inspection', 'فحص الملفات'),
+                value: data.filesAvailable ? bi(locale, 'Available', 'متاح') : bi(locale, 'Unavailable', 'غير متاح'),
+                badge: {
+                  tone: data.filesAvailable ? 'ok' : 'warn',
+                  label: data.filesAvailable ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Gated', 'مقيد'),
+                },
+              },
+              {
+                id: 'native',
+                label: bi(locale, 'Native Git Agent', 'وكيل Git الأصلي'),
+                value: data.nativeAvailable ? bi(locale, 'Available', 'متاح') : bi(locale, 'Unavailable', 'غير متاح'),
+                badge: {
+                  tone: data.nativeAvailable ? 'ok' : 'warn',
+                  label: data.nativeAvailable ? bi(locale, 'Verified', 'موثق') : bi(locale, 'Gated', 'مقيد'),
+                },
+              },
+            ]}
+          />
         </>
       )}
 
@@ -387,9 +366,9 @@ interface AppProjectsResponse {
 interface SoftwareCenterRuntimeResponse {
   readonly components?: readonly {
     readonly id: string
-    readonly title: string
+    readonly name: string
     readonly state: string
-    readonly version: string | null
+    readonly installed: readonly { readonly name: string; readonly versions: readonly string[] }[]
   }[]
 }
 
@@ -401,22 +380,18 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs, baseCapability } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [data, setData] = useState<AppProjectsResponse | null>(null)
-  const [toolchainComponents, setToolchainComponents] = useState<
-    readonly { readonly id: string; readonly title: string; readonly state: string; readonly version: string | null }[]
-  >([])
-  const [selectedAccount, setSelectedAccount] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [chosenAccount, setSelectedAccount] = useState('')
 
   const [createOpen, setCreateOpen] = useState(false)
+  // The revision the dialog opened with, so a concurrent change is refused instead of overwritten.
+  const [createRevision, setCreateRevision] = useState('')
   const [projName, setProjName] = useState('')
   const [projRuntime, setProjRuntime] = useState<'go' | 'java'>('go')
   const [projRoot, setProjRoot] = useState('')
   const [projStartup, setProjStartup] = useState('')
   const [projDomainId, setProjDomainId] = useState('__none__')
   const [projPath, setProjPath] = useState('/')
-  const [projPort, setProjPort] = useState('3000')
+  const [projPort, setProjPort] = useState('')
   const [projOpenPort, setProjOpenPort] = useState(false)
   const [projJdk, setProjJdk] = useState('openjdk-21')
   const [projCommand, setProjCommand] = useState('')
@@ -430,33 +405,23 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
 
   const [logDrawer, setLogDrawer] = useState<{ readonly name: string; readonly lines: readonly string[] } | null>(null)
 
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const { data: loaded, loading, error: loadError, reload: loadAll } = useLiveResource(
+    async (signal) => {
       const [projectsRes, runtimeRes] = await Promise.all([
-        apiGet<AppProjectsResponse>('/api/server/application-projects'),
-        apiGet<SoftwareCenterRuntimeResponse>('/api/server/software-center?page=runtime').catch(() => null),
+        apiGet<AppProjectsResponse>('/api/server/application-projects', { signal }),
+        apiGet<SoftwareCenterRuntimeResponse>('/api/server/software-center?page=runtime', { signal }).catch(() => null),
       ])
-      setData(projectsRes)
-      const tracked = (runtimeRes?.components ?? []).filter(c =>
-        ['golang', 'openjdk-17', 'openjdk-21'].includes(c.id),
-      )
-      setToolchainComponents(tracked)
-      const accounts = projectsRes.accounts ?? []
-      if (!selectedAccount && accounts[0]?.account) {
-        setSelectedAccount(accounts[0].account)
-      }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, selectedAccount])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
+      return { projects: projectsRes, runtime: runtimeRes }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const data = loaded?.projects ?? null
+  const toolchainComponents = useMemo(
+    () => (loaded?.runtime?.components ?? []).filter(c => ['golang', 'openjdk-17', 'openjdk-21'].includes(c.id)),
+    [loaded],
+  )
+  const error = loadError ? parseApiFailure(loadError, locale) : null
+  const selectedAccount = chosenAccount || data?.accounts?.[0]?.account || ''
 
   const activeAccount = useMemo(
     () => (data?.accounts ?? []).find(a => a.account === selectedAccount) ?? data?.accounts?.[0] ?? null,
@@ -466,11 +431,11 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
   const runAppOp = async (op: Record<string, unknown>, successMsg: string) => {
     if (!activeAccount) return
     try {
-      const updated = await apiPost<AppProjectsResponse>('/api/server/application-projects', {
+      await apiPost<AppProjectsResponse>('/api/server/application-projects', {
         account: activeAccount.account,
         op,
       })
-      setData(updated)
+      void loadAll()
       pushToast({ tone: 'ok', title: successMsg })
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
@@ -494,7 +459,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
       await runAppOp(
         {
           op: 'project.save',
-          expectedRevision: activeAccount.revision,
+          expectedRevision: createRevision,
           app: {
             name: projName.trim(),
             runtime: projRuntime,
@@ -646,10 +611,11 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
             setProjStartup('')
             setProjDomainId('__none__')
             setProjPath('/')
-            setProjPort('3000')
+            setProjPort('')
             setProjOpenPort(false)
             setProjCommand('')
             setProjEnvLines('')
+            setCreateRevision(activeAccount?.revision ?? '')
             setCreateOpen(true)
           },
         }}
@@ -669,55 +635,6 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         <TableSkeleton rows={5} />
       ) : !data ? null : (
         <>
-          <Card>
-            <CardHeader title={bi(locale, 'Host Application Toolchains', 'أدوات تشغيل التطبيقات على الخادم')} />
-            <CardBody className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {toolchainComponents.map(comp => (
-                  <div key={comp.id} className="rounded-card border border-line bg-subtle p-3 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-text">{comp.title}</span>
-                      <ServiceStateBadge state={comp.state} locale={locale} />
-                    </div>
-                    <div className="text-[12px] text-muted"><Tech>{comp.version ?? '—'}</Tech></div>
-                  </div>
-                ))}
-                <div className="rounded-card border border-line bg-subtle p-3 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-text">Python</span>
-                    <StatusBadge
-                      tone={(data.python ?? []).some(p => p.installed) ? 'ok' : 'neutral'}
-                      label={formatNumber((data.python ?? []).filter(p => p.installed).length, locale)}
-                    />
-                  </div>
-                  <div className="text-[12px] text-muted">
-                    <Tech>{(data.python ?? []).filter(p => p.installed).map(p => p.version).join(', ') || '—'}</Tech>
-                  </div>
-                </div>
-              </div>
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardBody className="max-w-sm">
-              <Field label={bi(locale, 'Hosting Account', 'حساب الاستضافة')}>
-                {({ id, describedBy }) => (
-                  <Select
-                    id={id}
-                    ariaDescribedBy={describedBy}
-                    value={activeAccount?.account ?? ''}
-                    onValueChange={setSelectedAccount}
-                    placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
-                    options={(data.accounts ?? []).map(a => ({
-                      value: a.account,
-                      label: `${a.account} (${formatNumber((a.projects ?? []).length, locale)})`,
-                    }))}
-                  />
-                )}
-              </Field>
-            </CardBody>
-          </Card>
-
           {activeAccount ? (
             <>
               <DataTable
@@ -725,6 +642,18 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
                 columns={projectColumns}
                 getRowId={p => p.name}
                 getRowLabel={p => p.name}
+                toolbarExtra={
+                  <Select
+                    ariaLabel={bi(locale, 'Hosting Account', 'حساب الاستضافة')}
+                    value={activeAccount.account}
+                    onValueChange={setSelectedAccount}
+                    options={(data.accounts ?? []).map(a => ({
+                      value: a.account,
+                      label: `${a.account} (${formatNumber((a.projects ?? []).length, locale)})`,
+                      technical: true,
+                    }))}
+                  />
+                }
                 emptyTitle={bi(locale, 'No application projects configured', 'لا توجد مشاريع تطبيقات مهيأة')}
                 emptyDescription={bi(
                   locale,
@@ -750,6 +679,35 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
           ) : (
             <EmptyState title={bi(locale, 'No accounts returned', 'لم يتم إرجاع حسابات')} />
           )}
+
+          <Card>
+            <CardHeader title={bi(locale, 'Host Application Toolchains', 'أدوات تشغيل التطبيقات على الخادم')} />
+            <CardBody className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {toolchainComponents.map(comp => (
+                  <div key={comp.id} className="rounded-card border border-line bg-subtle p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-text">{comp.name}</span>
+                      <ServiceStateBadge state={comp.state} locale={locale} />
+                    </div>
+                    <div className="text-[12px] text-muted"><Tech>{comp.installed[0]?.versions[0] ?? '—'}</Tech></div>
+                  </div>
+                ))}
+                <div className="rounded-card border border-line bg-subtle p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-text">Python</span>
+                    <StatusBadge
+                      tone={(data.python ?? []).some(p => p.installed) ? 'ok' : 'neutral'}
+                      label={formatNumber((data.python ?? []).filter(p => p.installed).length, locale)}
+                    />
+                  </div>
+                  <div className="text-[12px] text-muted">
+                    <Tech>{(data.python ?? []).filter(p => p.installed).map(p => p.version).join(', ') || '—'}</Tech>
+                  </div>
+                </div>
+              </div>
+            </CardBody>
+          </Card>
         </>
       )}
 
@@ -814,7 +772,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
               {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={projPath} onChange={e => setProjPath(e.target.value)} placeholder="/" />}
             </Field>
             <Field label={bi(locale, 'Port', 'المنفذ')}>
-              {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr type="number" value={projPort} onChange={e => setProjPort(e.target.value)} />}
+              {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr type="number" min={20000} max={29999} value={projPort} onChange={e => setProjPort(e.target.value)} />}
             </Field>
             {projRuntime === 'java' && (
               <Field label={bi(locale, 'JDK Version', 'إصدار JDK')}>
@@ -983,15 +941,12 @@ interface JobLogResponse {
 }
 
 export function ComposerPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs, baseCapability } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs, baseCapability } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [data, setData] = useState<ComposerWorkspaceResponse | null>(null)
-  const [selectedSelector, setSelectedSelector] = useState('')
+  const [chosenSelector, setSelectedSelector] = useState('')
   const [mirrorUrl, setMirrorUrl] = useState('')
   const [phpOverride, setPhpOverride] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
 
   const [previewingAction, setPreviewingAction] = useState<'install' | 'update' | null>(null)
   const [previewReview, setPreviewReview] = useState<ComposerPreviewResponse['review'] | null>(null)
@@ -999,29 +954,15 @@ export function ComposerPage(props: WorkspacePageProps) {
   const [receipt, setReceipt] = useState<{ readonly id: string; readonly message: string } | null>(null)
   const [jobLogText, setJobLogText] = useState<string | null>(null)
 
-  const load = useCallback(
-    async (selectorOverride?: string) => {
-      setLoading(true)
-      setError(null)
-      try {
-        const selector = selectorOverride ?? selectedSelector
-        const qs = selector ? `?domainId=${encodeURIComponent(selector)}` : ''
-        const res = await apiGet<ComposerWorkspaceResponse>(`/api/server/composer${qs}`)
-        setData(res)
-        const nextSelector = res.selected?.selector ?? res.projects[0]?.selector ?? ''
-        if (!selector && nextSelector) setSelectedSelector(nextSelector)
-      } catch (err) {
-        setError(parseApiFailure(err, locale))
-      } finally {
-        setLoading(false)
-      }
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    (signal) => {
+      const qs = chosenSelector ? `?domainId=${encodeURIComponent(chosenSelector)}` : ''
+      return apiGet<ComposerWorkspaceResponse>(`/api/server/composer${qs}`, { signal })
     },
-    [locale, selectedSelector],
+    { deps: [chosenSelector] },
   )
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const error = loadError ? parseApiFailure(loadError, locale) : null
+  const selectedSelector = chosenSelector || data?.selected?.selector || data?.projects[0]?.selector || ''
 
   const handlePreview = async (action: 'install' | 'update') => {
     const domainId = data?.selected?.selector ?? selectedSelector
@@ -1121,16 +1062,12 @@ export function ComposerPage(props: WorkspacePageProps) {
     : 'unavailable'
 
   const selectedProject = data?.projects.find(p => p.selector === (data.selected?.selector ?? selectedSelector))
+  const canPreview = (action: 'install' | 'update') => Boolean(data?.actions[action] && data.selected && previewingAction === null)
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Inspect composer.json/lock status across saved site document roots and preview dependency changes before execution.',
-          'فحص حالة composer.json وملفات القفل في جذور المواقع ومعاينة تغييرات الاعتماديات قبل التنفيذ.',
-        )}
         breadcrumbs={breadcrumbs}
         statusPill={
           <LiveReadState
@@ -1139,10 +1076,24 @@ export function ComposerPage(props: WorkspacePageProps) {
           />
         }
         primaryAction={{
-          label: bi(locale, 'Refresh', 'تحديث'),
-          icon: <RefreshCw className="size-4" aria-hidden="true" />,
-          onClick: () => void load(),
+          label: bi(locale, 'Preview Update', 'معاينة التحديث'),
+          onClick: () => void handlePreview('update'),
+          disabled: !canPreview('update'),
         }}
+        secondaryActions={[
+          {
+            id: 'preview-install',
+            label: bi(locale, 'Preview Install', 'معاينة التثبيت'),
+            disabled: !canPreview('install'),
+            onSelect: () => void handlePreview('install'),
+          },
+          {
+            id: 'refresh',
+            label: bi(locale, 'Refresh', 'تحديث'),
+            icon: <RefreshCw className="size-4" aria-hidden="true" />,
+            onSelect: () => void load(),
+          },
+        ]}
       />
 
       <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
@@ -1158,145 +1109,138 @@ export function ComposerPage(props: WorkspacePageProps) {
       {loading && !data ? (
         <TableSkeleton rows={6} />
       ) : !data ? null : (
-        <>
-          <StatStrip
-            items={[
-              {
-                id: 'bin',
-                label: bi(locale, 'Composer Binary', 'تنفيذي Composer'),
-                value: data.binary.version ? <Tech>{data.binary.version}</Tech> : bi(locale, 'Unavailable', 'غير متاح'),
-                helper: <Tech>{data.binary.executable}</Tech>,
-                badge: {
-                  tone: data.binary.state === 'read' ? 'ok' : 'bad',
-                  label: data.binary.state === 'read' ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Missing', 'مفقود'),
-                },
-              },
-              {
-                id: 'sites',
-                label: bi(locale, 'Composer Sites', 'مواقع Composer'),
-                value: formatNumber(data.projects.length, locale),
-              },
-              {
-                id: 'lock',
-                label: bi(locale, 'Manifest & Lock', 'الملف والقفل'),
-                value: data.selected
-                  ? `${data.selected.manifest ? 'json' : '—'} / ${data.selected.lock ? 'lock' : '—'}`
-                  : '—',
-                badge: data.selected
-                  ? {
-                      tone: data.selected.lockMatch ? 'ok' : 'warn',
-                      label: data.selected.lockMatch ? bi(locale, 'In sync', 'متطابق') : bi(locale, 'Drift', 'تفاوت'),
-                    }
-                  : undefined,
-              },
-              {
-                id: 'vendor',
-                label: bi(locale, 'Vendor Directory', 'مجلد vendor'),
-                value: data.selected
-                  ? data.selected.vendor
-                    ? bi(locale, 'Present', 'موجود')
-                    : bi(locale, 'Absent', 'غير موجود')
-                  : '—',
-              },
-            ]}
-          />
-
-          <Card>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <Card className="lg:col-span-4">
             <CardHeader
               title={bi(locale, 'Target Site Document Root', 'جذر الموقع المستهدف')}
-              subtitle={selectedProject ? <Tech>{`${selectedProject.account} · ${selectedProject.directory}`}</Tech> : undefined}
-              actions={
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    loading={previewingAction === 'install'}
-                    disabled={!data.actions.install || !data.selected}
-                    onClick={() => void handlePreview('install')}
-                  >
-                    {bi(locale, 'Preview Install', 'معاينة التثبيت')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={previewingAction === 'update'}
-                    disabled={!data.actions.update || !data.selected}
-                    onClick={() => void handlePreview('update')}
-                  >
-                    {bi(locale, 'Preview Update', 'معاينة التحديث')}
-                  </Button>
-                </div>
-              }
+              subtitle={selectedProject ? <Bdi className="block font-mono">{`${selectedProject.account} · ${selectedProject.directory}`}</Bdi> : undefined}
             />
-            <CardBody className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <Field label={bi(locale, 'Site', 'الموقع')}>
-                {({ id, describedBy }) => (
-                  <Select
-                    id={id}
-                    ariaDescribedBy={describedBy}
-                    value={data.selected?.selector ?? selectedSelector}
-                    onValueChange={val => {
-                      setSelectedSelector(val)
-                      void load(val)
-                    }}
-                    placeholder={bi(locale, 'Select a site', 'اختر موقعاً')}
-                    options={data.projects.map(p => ({
-                      value: p.selector,
-                      label: `${p.domain} (${p.account})`,
-                    }))}
-                  />
-                )}
-              </Field>
-              <Field label={bi(locale, 'PHP Version Override (optional)', 'تجاوز إصدار PHP (اختياري)')}>
-                {({ id, describedBy }) => (
-                  <Input
-                    id={id}
-                    aria-describedby={describedBy}
-                    technicalLtr
-                    value={phpOverride}
-                    onChange={e => setPhpOverride(e.target.value)}
-                    placeholder={selectedProject?.phpVersion ?? '8.3'}
-                  />
-                )}
-              </Field>
-              <Field label={bi(locale, 'Repository Mirror URL (optional)', 'رابط مرآة المستودع (اختياري)')}>
-                {({ id, describedBy }) => (
-                  <Input
-                    id={id}
-                    aria-describedby={describedBy}
-                    technicalLtr
-                    disabled={!data.actions.mirror}
-                    value={mirrorUrl}
-                    onChange={e => setMirrorUrl(e.target.value)}
-                    placeholder="https://packagist.org"
-                  />
-                )}
-              </Field>
+            <CardBody className="space-y-6">
+              <FactGrid
+                columns={2}
+                items={[
+                  {
+                    id: 'bin',
+                    label: bi(locale, 'Composer Binary', 'تنفيذي Composer'),
+                    value: (
+                      <div className="space-y-2">
+                        <StatusBadge
+                          tone={data.binary.state === 'read' ? 'ok' : 'bad'}
+                          label={data.binary.state === 'read' ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Missing', 'مفقود')}
+                        />
+                        <div>
+                          {data.binary.version
+                            ? <Tech>{data.binary.version}</Tech>
+                            : data.binary.state === 'read' ? t('common.unknown') : t('common.unavailable')}
+                        </div>
+                        <Bdi className="block font-mono text-[12px] leading-[18px] text-muted">{data.binary.executable}</Bdi>
+                      </div>
+                    ),
+                  },
+                  {
+                    id: 'sites',
+                    label: bi(locale, 'Composer Sites', 'مواقع Composer'),
+                    value: formatNumber(data.projects.length, locale),
+                  },
+                  {
+                    id: 'lock',
+                    label: bi(locale, 'Manifest & Lock', 'الملف والقفل'),
+                    value: data.selected ? (
+                      <div className="space-y-2">
+                        <StatusBadge
+                          tone={data.selected.lockMatch ? 'ok' : 'warn'}
+                          label={data.selected.lockMatch ? bi(locale, 'In sync', 'متطابق') : bi(locale, 'Drift', 'تفاوت')}
+                        />
+                        <div><Tech>{`${data.selected.manifest ? 'json' : '—'} / ${data.selected.lock ? 'lock' : '—'}`}</Tech></div>
+                      </div>
+                    ) : '—',
+                  },
+                  {
+                    id: 'vendor',
+                    label: bi(locale, 'Vendor Directory', 'مجلد vendor'),
+                    value: data.selected
+                      ? data.selected.vendor
+                        ? bi(locale, 'Present', 'موجود')
+                        : bi(locale, 'Absent', 'غير موجود')
+                      : '—',
+                  },
+                ]}
+              />
+              <div className="space-y-4">
+                <Field label={bi(locale, 'Site', 'الموقع')}>
+                  {({ id, describedBy }) => (
+                    <Select
+                      id={id}
+                      ariaDescribedBy={describedBy}
+                      value={data.selected?.selector ?? selectedSelector}
+                      onValueChange={setSelectedSelector}
+                      placeholder={bi(locale, 'Select a site', 'اختر موقعاً')}
+                      options={data.projects.map(p => ({
+                        value: p.selector,
+                        label: `${p.domain} (${p.account})`,
+                        technical: true,
+                      }))}
+                    />
+                  )}
+                </Field>
+                <Field label={bi(locale, 'PHP Version Override (optional)', 'تجاوز إصدار PHP (اختياري)')}>
+                  {({ id, describedBy }) => (
+                    <Input
+                      id={id}
+                      aria-describedby={describedBy}
+                      technicalLtr
+                      value={phpOverride}
+                      onChange={e => setPhpOverride(e.target.value)}
+                      placeholder={selectedProject?.phpVersion ?? '8.3'}
+                    />
+                  )}
+                </Field>
+                <Field label={bi(locale, 'Repository Mirror URL (optional)', 'رابط مرآة المستودع (اختياري)')}>
+                  {({ id, describedBy }) => (
+                    <Input
+                      id={id}
+                      aria-describedby={describedBy}
+                      technicalLtr
+                      disabled={!data.actions.mirror}
+                      value={mirrorUrl}
+                      onChange={e => setMirrorUrl(e.target.value)}
+                      placeholder="https://packagist.org"
+                    />
+                  )}
+                </Field>
+              </div>
             </CardBody>
           </Card>
 
-          {data.selected ? (
-            <DataTable
-              rows={data.selected.packages}
-              columns={packageColumns}
-              getRowId={p => p.name}
-              getRowLabel={p => p.name}
-              searchPlaceholder={bi(locale, 'Filter Composer packages…', 'تصفية حزم Composer…')}
-              searchMatcher={(p, q) => p.name.toLowerCase().includes(q)}
-              emptyTitle={bi(locale, 'No packages listed', 'لا توجد حزم مدرجة')}
-              emptyDescription={data.selected.reason ?? undefined}
-            />
-          ) : (
-            <EmptyState
-              title={bi(locale, 'No Composer site selected', 'لم يتم تحديد موقع Composer')}
-              description={bi(
-                locale,
-                'Add a composer.json manifest inside a saved site document root to inspect packages.',
-                'أضف ملف composer.json داخل جذر موقع محفوظ لفحص الحزم.',
-              )}
-            />
-          )}
-        </>
+          <div className="lg:col-span-8 min-w-0">
+            {data.selected ? (
+              <DataTable
+                rows={data.selected.packages}
+                columns={packageColumns}
+                getRowId={p => p.name}
+                getRowLabel={p => p.name}
+                searchPlaceholder={bi(locale, 'Filter Composer packages…', 'تصفية حزم Composer…')}
+                searchMatcher={(p, q) => p.name.toLowerCase().includes(q)}
+                emptyTitle={bi(locale, 'No packages listed', 'لا توجد حزم مدرجة')}
+                emptyDescription={data.selected.reason ?? undefined}
+              />
+            ) : (
+              <EmptyState
+                title={bi(locale, 'No Composer site selected', 'لم يتم تحديد موقع Composer')}
+                description={
+                  <IsolatedText
+                    text={bi(
+                      locale,
+                      'Add a composer.json manifest inside a saved site document root to inspect packages.',
+                      'أضف ملف composer.json داخل جذر موقع محفوظ لفحص الحزم.',
+                    )}
+                    tokens={['composer.json']}
+                  />
+                }
+              />
+            )}
+          </div>
+        </div>
       )}
 
       <Dialog

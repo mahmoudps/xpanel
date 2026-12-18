@@ -299,5 +299,10 @@ export default function WorkspaceView({ surface, section, page }: WorkspaceViewP
       />
     )
   }
-  return <Component surface={surface} section={section} page={page} />
+  // The page template names the first-screen budget the page answers to (docs/DESIGN-SYSTEM.md 4.3).
+  return (
+    <div className="contents" data-ds-template={page.template}>
+      <Component surface={surface} section={section} page={page} />
+    </div>
+  )
 }

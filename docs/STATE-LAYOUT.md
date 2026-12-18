@@ -1,0 +1,315 @@
+# Desired-state layout
+
+Desired hosting state lives in JSON files under `/var/lib/xpanel/state` (`xpanel_state::paths::STATE_ROOT`). This
+page describes the tree, the rules every reader and writer follows, and the one-time move from the old layout.
+
+## Rules
+
+- **One path module.** Every state path is built by `rust/crates/xpanel-state/src/paths.rs`. The test
+  `rust/crates/xpanel-state/tests/state_path_literals.rs` fails when any crate spells the state root, an account path
+  (`"accounts/{…}/…"`), a type-first folder (`plans/`, `zones/`, `resellers/`, …), a root server record
+  (`"server.json"`, …) or a retired old path (`extended/…`, the old preference folders) by hand. The move
+  (`layout_move.rs`) is the only other file that may name the old paths it retires; the configuration export
+  (`config_as_code.rs`) names its archive files after the record types, which are archive names, not state paths.
+- **Scope first, then owner, then feature.** Three scopes: `server/`, `resellers/<username>/` and
+  `accounts/<username>/`. A record lives in the scope of its owner: a reseller's plans in its folder, root's in the
+  server scope; an account's zones and certificates in its folder, unowned ones in the server scope. Accounts are not
+  nested under resellers: the owner is a field of `account.json`. A reseller's username never changes, so it names the
+  folder.
+- **One file per aggregate.** A file holds what changes together (a domain with its PHP settings and certificate
+  reference; an account's runtime registry). A list that grows gets its own file per owner and domain, so removing an
+  account folder removes everything it owned.
+- **Modes and owners.** The state root stays root-only. Files keep the modes and owners they had: the move renames
+  files in place (mode, owner and label kept) and writes the split mail files `0600`
+  (`account_mail::MAIL_FILE_MODE`), the mode the panel saves them with. Accounts never read the state tree; the API
+  and the agent read it on their behalf after the RBAC check, so one account's files are never served to another.
+- **Removal.** Deleting an account removes its whole folder under one write intent, its mail routing, runtime
+  registry, settings, zones, certificates and the preferences of its sign-ins included. Deleting a reseller removes
+  its folder the same way: its record, plans, feature lists and preferences. A reseller whose plan or feature list an
+  account or plan still uses cannot be deleted. A plan, feature list, zone or certificate whose owner changes moves to
+  the new owner's folder under one write intent (`StateStore::write_moved_entity`).
+- **Settings outside generations.** The runtime registry, the account settings (`paths::AccountSetting`, the
+  `web/` and `edge/` folders, `mail/archive.json` and each mailbox's `mailboxes/` folder), every `preferences/` folder
+  and the server settings (every server-scope file that is not a record listed in
+  `paths::is_generation_managed_server_file`) change on their own and are not part of a generation snapshot: a
+  rollback leaves them alone for an owner it keeps, and removes them with the folder of an account or reseller it
+  removes.
+
+## The tree
+
+```text
+authority.json                         revision, fencing token, references (store-wide)
+uid-allocator.json                     every account's system UID (store-wide bookkeeping, no owner)
+.lock/, .writer-mutex.flock, .reconcile-mutex.flock   the writer lease and its write intent
+generations/<id>.json                  generation snapshots
+server/
+  settings.json                        server settings (was server.json)
+  firewall.json, ip-pool.json, ip-ranges.json, mail-ips.json
+  acl-lists/<name>.json                reseller ACL lists
+  plans/<id>.json                      root's plans
+  feature-lists/<id>.json              root's feature lists
+  zones/<zone>.json                    DNS zones no account owns (the server's host name zone)
+  certificates/<id>.json               certificates no account owns
+  preferences/<kind>/<principal id>.json   root sign-ins' preferences (ui, personal, admin, favorites, notifications)
+  enhancements.json                    account enhancements (was extended/plans/enhancements.json)
+  <feature>/…                          every other server setting, one file per aggregate (security-tools/,
+                                       backups/, panel/, mailx/, dns/, integrations.json, ddns.json, …)
+resellers/<username>/
+  reseller.json                        the reseller
+  plans/<id>.json
+  feature-lists/<id>.json
+  preferences/<kind>/<principal id>.json   the reseller sign-in's preferences
+accounts/<username>/                   the account tree below
+```
+
+`paths::Preference` names the kinds: `ui` (panel theme), `personal` (panel preferences), `admin` (xWHM language,
+theme and density), `favorites` and `notifications` (xWHM). A sign-in's preferences sit in the scope of its owner:
+root's in `server/`, a reseller's in its folder, an account user's and a team member's in the account's
+`preferences/`, a mailbox's in that mailbox's folder.
+
+## The account tree
+
+```text
+accounts/<username>/
+  account.json                         the account (plan, owner, limits, status)
+  cron.json                            cron jobs
+  runtime.json                         application processes, Python environments, containers (one revision)
+  domains/<domain>.json                the domain with its PHP settings and certificate reference
+  userdata/<domain id>.json            the domain's custom web server directives
+  users/<id>.json                      service users (mail, FTP, WebDAV logins)
+  databases/mariadb/<db>.json
+  databases/mariadb/users/<user>.json
+  databases/postgresql/<db>.json
+  databases/postgresql/users/<user>.json
+  mail/<list>.json                     records of the whole account (account-wide filters and spam settings)
+  mail/<domain>/forwarders.json
+  mail/<domain>/domain-forwarders.json
+  mail/<domain>/default-addresses.json
+  mail/<domain>/filters.json           mailbox filters
+  mail/<domain>/autoresponders.json
+  mail/<domain>/mailing-lists.json
+  mail/<domain>/spam-policies.json     mailbox spam preferences
+  mail/<domain>/vacations/<mailbox>.json   a mailbox's vacation reply (address URI-encoded)
+  mail/<domain>/mailboxes/<mailbox>/boxtrapper.json   a mailbox's BoxTrapper settings (address URI-encoded)
+  mail/archive.json                    the archive policy of the account's domains
+  web/extras.json                      IP Blocker entries, redirects, error pages and MIME types
+  web/apps.json                        installed applications listed by the panel
+  web/apps/<app id>.json               one installed application
+  web/features/<name>.json             web feature records the panel reads (extras)
+  edge/cache.json                      NGINX cache control and its purge epoch
+  edge/leech.json                      Leech Protection folders
+  edge/proxy-projects.json             standalone reverse-proxy projects
+  edge/proxy-rules.json                NGINX Reverse Proxy Manager rules
+  edge/moved.json                      a live transfer's mark on its source
+  git.json                             Git repositories, releases and webhooks
+  team.json                            team members and their roles
+  staging.json                         staging copies of the account's sites
+  announcement-dismissals.json         announcements the account dismissed
+  zones/<zone>.json                    the account's DNS zones
+  certificates/<id>.json               the account's certificates
+  preferences/<kind>/<principal id>.json   preferences of the account's user and team sign-ins
+  mail/<domain>/mailboxes/<mailbox>/preferences/<kind>.json   a mailbox sign-in's preferences
+```
+
+The settings files are read and written by account through `paths::account_setting`, and through
+`StateStore::{read_account_setting, write_account_setting, account_settings}` where only the account id is at hand.
+
+A mail record is saved under the account named by its `accountId`, or, when it has none, the account that owns its
+domain. Its domain is its `domain` or `sourceDomain` field, else the domain of its `sourceAddress`, `address` or
+`mailbox`; a record with no domain is account-wide. The panel still reads and changes the mail routing as one
+`MailRoutingState`; `account_mail::split` turns it into these files and `account_mail::read` gathers them back, so API
+response shapes did not change.
+
+## Writes and transactions
+
+- Every file is written through a temporary file, `fsync`, and `rename` (`atomic.rs`).
+- Every desired-state write holds the writer lease. Records go through the store's mutations; settings (account
+  settings, server settings, preferences) through `lock::write_setting` and `lock::remove_setting`, which journal the
+  pre-image like a mutation but leave the desired-state revision alone, since settings are outside generation
+  snapshots. A caller that holds the lease for a read-check-write of its own (the dynamic DNS registry) saves under
+  that lease with `lock::write_setting_under`; taking the lease a second time in one process would wait for itself.
+  The agent saves the server settings it owns (security tools, container policy, host task registry)
+  through `state_store::write_state_setting`, the same lease. Not under the lease: run records and ledgers the agent
+  alone writes from its own loops (alert state and deliveries, the dynamic DNS status, the SSH sign-in alarm cursor,
+  webhook deliveries, the AutoSSL run summary, the database quota locks, the mail marketing run), and the root-only
+  secrets the agent creates (`ddns.json`, the webhook signing key, the unsubscribe key), whose write-intent pre-image
+  would copy the secret into the lease journal.
+- A mutation holds the state writer lock (`flock`, fencing token) and records a write intent before it touches a file:
+  the pre-image of every file it changes and the list of files it creates (`lock.rs`, `record_intent`). A failed write
+  replays the intent; a crash leaves the intent, and the next lock holder replays it before anything else runs. Account
+  create and delete, domain renames, account moves, generation rollback and mail routing changes each use one intent
+  across all their files, so they either complete or leave every file as it was.
+- Per-file revisions are the sha256 of the saved content; a route that receives an `expectedRevision` that no longer
+  matches answers 409. Mail routing revisions are computed over the records, not the file bytes, so they did not change
+  with the move.
+- A generation snapshot holds data, not paths: a rollback rebuilds the account files from the snapshot through the same
+  path functions. `runtime.json` is not part of a snapshot and a rollback leaves it alone
+  (`paths::is_generation_managed_account_file`).
+
+## The move from the old layout
+
+`xpanel_state::layout_move::move_state_layout` runs once, inside the release upgrade (`xpanel-lifecycle`
+`transition::upgrade`), after the API and the agent are stopped and the control database is migrated, and before the
+new binaries are installed; the agent runs it again at start, so a tree that missed the upgrade step moves before
+anything reads it, and the API waits for it (`wait_for_layout`). Both pass the control database's map of user
+sign-ins to accounts (`xpanel_db::repos::principals::user_principal_accounts`), which names the account of a user
+sign-in's preferences.
+
+| Old path | New path |
+|---|---|
+| `extended/mail/forwarders.json` and the other six shared lists | `accounts/<username>/mail/[<domain>/]<list>.json` |
+| `extended/webmail/vacation/<mailbox>.json` | `accounts/<username>/mail/<domain>/vacations/<mailbox>.json` |
+| `extended/runtime/<account id>.json` | `accounts/<username>/runtime.json` |
+| `accounts/<username>/databases/<db>.json` | `accounts/<username>/databases/mariadb/<db>.json` |
+| `accounts/<username>/db-users/<user>.json` | `accounts/<username>/databases/mariadb/users/<user>.json` |
+| `accounts/<username>/postgresql/databases/<db>.json` | `accounts/<username>/databases/postgresql/<db>.json` |
+| `accounts/<username>/postgresql/users/<user>.json` | `accounts/<username>/databases/postgresql/users/<user>.json` |
+| `extended/web/extras/<account id>.json` | `accounts/<username>/web/extras.json` |
+| `extended/apps/<account id>.json` | `accounts/<username>/web/apps.json` |
+| `extended/apps/<account id>/<app id>.json` | `accounts/<username>/web/apps/<app id>.json` |
+| `extended/web-features/<account id>/<name>.json` | `accounts/<username>/web/features/<name>.json` |
+| `extended/edge/{cache,leech,proxy-projects,proxy-rules,moved}/<account id>.json` | `accounts/<username>/edge/<name>.json` |
+| `extended/git/<account id>.json` | `accounts/<username>/git.json` |
+| `extended/accounts/{team,staging,announcement-dismissals}/<account id>.json` | `accounts/<username>/<name>.json` |
+| `extended/mailx/archive/<account id>.json` | `accounts/<username>/mail/archive.json` |
+| `extended/webmail/boxtrapper/<mailbox>.json` | `accounts/<username>/mail/<domain>/mailboxes/<mailbox>/boxtrapper.json`, under the account that owns the mailbox's domain |
+| `server.json` | `server/settings.json` |
+| `firewall.json`, `ip-pool.json`, `ip-ranges.json`, `mail-ips.json` | `server/<same name>` |
+| `acl-lists/<name>.json` | `server/acl-lists/<name>.json` |
+| `resellers/<id>.json` | `resellers/<username>/reseller.json` |
+| `plans/<id>.json`, `feature-lists/<id>.json` | `resellers/<username>/{plans,feature-lists}/<id>.json` by `ownerId`; `server/…` for root's |
+| `zones/<zone>.json`, `certificates/<id>.json` | `accounts/<username>/{zones,certificates}/…` by `accountId`; `server/…` when none |
+| `extended/preferences/<principal>.json` | `<scope>/preferences/admin/<principal>.json`: the reseller's folder for a reseller sign-in, else `server/` |
+| `extended/admin/{favorites,notifications}/<principal>.json` | `<scope>/preferences/{favorites,notifications}/<principal>.json`, the same way |
+| `extended/panel/preferences/<kind>/root-<principal>.json` | `server/preferences/<kind>/<principal>.json` |
+| `extended/panel/preferences/<kind>/reseller-<principal>.json` | `resellers/<username>/preferences/<kind>/<principal>.json` |
+| `extended/panel/preferences/<kind>/user-<principal>.json` | `accounts/<username>/preferences/<kind>/<principal>.json`, the account from the control database |
+| `extended/panel/preferences/<kind>/team-<member>.json` | `accounts/<username>/preferences/<kind>/<member>.json`, the account whose team lists the member |
+| `extended/panel/preferences/<kind>/mailbox-<sha256 of the address>.json` | `accounts/<username>/mail/<domain>/mailboxes/<mailbox>/preferences/<kind>.json`, the account whose service user has that address |
+| `extended/plans/enhancements.json` | `server/enhancements.json` |
+| `extended/server/<path>` | `server/<path>` |
+| every other `extended/<path>` | `server/<path>` |
+| `extended/setup-wizard.json`, `extended/ui-preferences/`, `private/` (written by the removed TypeScript services), temporary dot files | none: kept in the backup only |
+
+Steps:
+
+1. Take and release the state writer lock, which replays any unfinished write intent.
+2. Stop if no old path is left: the move runs once and a second upgrade changes nothing.
+3. Copy the whole state root beside it with `cp -a` (`/var/lib/xpanel/state.layout-backup-<UTC stamp>`), keeping
+   modes, owners and labels.
+4. Write the split mail files and rename the moved files into place; new folders take the mode and owner of the
+   account folder, split files the owner of the old mail files. A tree whose earlier groups were moved by a previous
+   release moves only what is still old.
+5. Read every new file back and compare it with what was written or moved.
+6. Remove every old file and folder (`extended/` and the type-first folders included), then check that no old path
+   is left.
+
+Two old files for one new path (`extended/server/x.json` beside `extended/x.json`), or a new path already taken, stop
+the move before anything changes.
+
+If any step fails, the copy is renamed back in place of the root and the upgrade aborts on the old tree
+(`UPGRADE_STATE_LAYOUT_FAILED`). If a later upgrade step fails, the upgrade puts the copy back before it restores the
+previous release. After a successful upgrade the copy stays beside the root as the recovery backup; the upgrade outcome
+names it (`stateLayout.backupPath`). Records whose owner no longer exists (left by removed accounts or resellers), and
+preferences of a sign-in whose owner cannot be found, are not carried into the new tree; they stay in the backup and
+the outcome counts them (`stateLayout.dropped`).
+
+Tests: `rust/crates/xpanel-state/tests/layout_move.rs` runs the move on a copy of the old layout, checks the new tree
+(root and reseller plans, account and server zones, preferences of every sign-in kind), the retired paths, the backup
+and a second run, and checks that a failed move puts the old tree back byte for byte.
+
+## Server files with per-account entries
+
+These server files keep one entry per account id; they stay in the server scope because each is one aggregate the
+server reads whole:
+
+| File | Entries | On account removal |
+|---|---|---|
+| `server/live-transfers/<account id>.json` | a live transfer | removed (`live_transfer::forget`) |
+| `server/file-sharing/shares.json`, `applied.json` | shared folders by account | kept; the account id is never reused, so the entry is inert |
+| `server/panel/quota-warnings.json`, `server/mail/outbound-usage.json`, `server/panel/ftp-anonymous.json` | ledgers and switches by account id | kept, inert the same way |
+| `server/enhancements.json` (`accountAssignments`) | values by account id | kept, inert the same way |
+| `server/accounts/web-templates/<scope>.json`, `server/accounts/skeletons/<scope>.json` | by owner scope (root or reseller) | kept |
+| `server/dynamic-dns.json`, `server/mail/mailing-list-passwords.json`, `server/git-webhooks/` | by host name, list or hook | kept |
+
+## Generated configuration of each account
+
+A generation renders every host file of one account under `/etc/xpanel/accounts/<username>/`, one folder per service.
+`rust/crates/xpanel-os/src/account_config.rs` is the one module that spells these paths; the test
+`rust/crates/xpanel-os/tests/account_config_literals.rs` fails when any crate spells the tree, or a retired place of
+an account file, by hand.
+
+| Path | Contents | Folder mode |
+|---|---|---|
+| `nginx/site.conf` | Server blocks of the account's sites | `0755` root |
+| `nginx/dav.conf` | Server blocks of Web Disk and calendars and contacts | `0755` root |
+| `apache/site-<domain>.conf`, `apache/wild-<order>-<domain>.conf` | Apache virtual hosts (Apache engine) | `0755` root |
+| `php-fpm/<version>.conf`, `php-fpm/<version>.pool.conf` | Master and pool of the account's PHP-FPM instance, group-readable by the account (`0640`) | `0750` root, group the account |
+| `runtime/caldav.conf`, `runtime/webdisk-<id>.conf`, `runtime/<app>.env`, `runtime/ctr-<name>.env` | Calendar and Web Disk configurations, application and container environment files (`0600`) | `0700` root |
+
+`/etc/xpanel/accounts` and each account folder are `0711` root: an account can never write its configuration, and
+another account cannot list it. Each service loads every account through one include file:
+
+| Include | Loads |
+|---|---|
+| `/etc/nginx/conf.d/xpanel-accounts.conf` | `include /etc/xpanel/accounts/*/nginx/*.conf;` |
+| `xpanel-accounts.conf` in the Apache site folder (`/etc/apache2/sites-enabled` or `/etc/httpd/conf.d`) | `IncludeOptional …/*/apache/site-*.conf`, then `…/*/apache/wild-*.conf`: exact names before wildcard names |
+
+Apache gives a request with an unbound host name to the first virtual host of the address: the default host in
+`000-xpanel-base.conf`, which sorts before `xpanel-accounts.conf`. PHP-FPM units (`--fpm-config`), the calendar units
+(`LoadCredential`), application and container units (`EnvironmentFile`) and the PHP-FPM configuration tests name the
+files in the tree. A pool restarts only when its own master, pool or unit file changes.
+
+Moving a file is a change of the rendered path: the old path drops out of the generation manifest and is removed in the
+same generation. When a generation removes an account, its folder goes after its files; a service folder the account
+no longer uses goes the same way.
+
+Not in the tree: systemd units stay full files in `/etc/systemd/system`; mail files stay in `/etc/postfix/xpanel` and
+`/etc/dovecot/xpanel`, whose SELinux types keep the PHP pools (`httpd_t`) out on EL; DNS zones and server-scope files
+stay where they are; OpenLiteSpeed vhost files stay in `/usr/local/lsws/conf/vhosts/<site>/`, where OpenLiteSpeed
+requires them. Under `/etc/xpanel` every file is `etc_t` on EL, readable by nginx, Apache and the pools without a file
+context rule.
+
+## Logs of each account
+
+Every log the host writes for one account lives under `/var/log/xpanel/accounts/<username>/`, one folder per part.
+`rust/crates/xpanel-os/src/account_logs.rs` is the one module that spells these paths; the test
+`rust/crates/xpanel-os/tests/account_logs_literals.rs` fails when any crate spells the tree, or a retired place of an
+account log, by hand.
+
+| Path | Contents | Folder mode |
+|---|---|---|
+| `nginx/<site>.access.log`, `nginx/<site>.error.log` | Access log (`xpanel_metrics` lines) and error log of each site, by its main name | `0750` root, group the nginx user |
+| `php-fpm/<version>.error.log` | Error log of the account's PHP-FPM master of each version, written as the account | `0750` the account |
+| `held/<site>-<YYYY-MM-DD>.gz` | Counted site access logs, compressed, waiting for their copy into `~/logs` | `0700` root |
+
+`/var/log/xpanel/accounts` and each account folder are `0711` root: another account cannot list them, and the account
+can write only its PHP-FPM folder, which root reads only through logrotate as the account (`su <username>
+<username>`). A generation creates the folders of the parts it writes (`nginx` with the account's site files, `php-fpm`
+with each PHP-FPM instance, also named by the unit's `LogsDirectory=`); the agent's rotation creates `held` when it
+first holds an archive. Server-wide logs stay where they are: `/var/log/xpanel/nginx/{access,default.access,error,
+modsec_audit}.log`, `/var/log/xpanel/apache/*.log` (one file for every virtual host) and the Web Disk access log
+`/var/log/nginx/xpanel-dav.access.log`. OpenLiteSpeed writes no log per account.
+
+Readers and writers:
+
+- nginx writes the site logs named in the account's `nginx/site.conf`; a generation removes the logs of sites the
+  account no longer serves from its own `nginx` folder.
+- The bandwidth meter reads each site access log from its cursor, keyed by the log's path. A log no site names any
+  more, as after a change of this layout, is read on from its cursor after the named logs, so the lines nginx writes
+  before the generation that names the new log is applied and reloaded count once; its cursor is dropped once the log
+  has not been written for a day.
+- The agent's daily rotation renames a counted site access log to `.1`, holds the compressed copy in `held` and copies
+  it into `~/logs` (Raw Access) as the account. logrotate rotates the site error logs
+  (`/var/log/xpanel/accounts/*/nginx/*.error.log`) with the server-wide nginx logs, and each account's PHP-FPM logs as
+  the account.
+- Web statistics and the security scan of a site read the same access log the meter reads.
+
+Removing an account (`/host/accounts/<username>/cleanup`, after its units are stopped) removes its whole folder with
+its archive staging in `/var/lib/xpanel-log-archive/<username>`; nothing outside these two folders is touched, and a
+later account of the same name starts with no logs. On EL, `/var/log/xpanel(/.*)?` is `httpd_log_t`
+(`scripts/install.sh`), so nginx, Apache and the pools (`httpd_t`) write the new folders without a further rule.
+
+A host upgraded from the earlier layout keeps the files of that layout in place; nothing reads, rotates or removes
+them: `/var/log/xpanel/nginx/<site>.access.log`, `<site>.access.log.1`, `<site>.error.log` and their rotated copies,
+`/var/log/xpanel/nginx/held/<username>/`, and `/var/log/xpanel/php-fpm/<username>/`.

@@ -73,7 +73,8 @@
     "surfaceXwhm": "xWHM",
     "surfaceXmail": "xMail",
     "breadcrumb": "مسار التنقل",
-    "primaryNav": "التنقل الرئيسي"
+    "primaryNav": "التنقل الرئيسي",
+    "useToolsInterface": "التبديل إلى واجهة الأدوات"
   },
   "auth": {
     "signInTitle": "تسجيل الدخول إلى {product}",
@@ -127,13 +128,15 @@
     "hostGated": "مقيد بالمضيف",
     "unavailable": "غير متاح",
     "unknownOutcomeTitle": "نتيجة غير مؤكدة",
+    "partialDataTitle": "بعض البيانات غير مكتملة",
     "unknownOutcomeBody": "لم تُعد العملية تأكيدًا نهائيًا. راجع حالة الخادم الحالية قبل إعادة المحاولة.",
     "emptyDefaultTitle": "لا توجد عناصر بعد",
     "emptyDefaultBody": "أنشئ أول سجل لإظهاره في هذا العرض.",
     "noResultsTitle": "لا توجد نتائج مطابقة",
     "noResultsBody": "لا توجد عناصر تطابق \"{query}\". امسح المرشحات لعرض جميع السجلات.",
     "errorDefaultTitle": "تعذّر تحميل البيانات",
-    "errorDefaultBody": "حدث خطأ منع تحميل هذا القسم."
+    "errorDefaultBody": "حدث خطأ منع تحميل هذا القسم.",
+    "notSetOnServer": "غير مضبوط على هذا الخادم"
   },
   "table": {
     "selectAll": "تحديد كل الصفوف في هذه الصفحة",
@@ -431,5 +434,104 @@
         "security": "كلمة المرور والأمان"
       }
     }
+  },
+  "security": {
+    "firewallAction": {
+      "allow": "سماح",
+      "deny": "إسقاط",
+      "reject": "رفض"
+    },
+    "engineState": {
+      "read": "مثبّت",
+      "notInstalled": "غير مثبّت",
+      "unavailable": "غير متاح"
+    }
+  },
+  "backupDestinations": {
+    "emptyDescription": "أضف وجهة S3 أو Backblaze B2 أو SFTP أو rsync أو FTP أو قرصًا محليًا منفصلًا.",
+    "endpointLabel": "نقطة النهاية"
+  },
+  "toolsGrid": {
+    "homeTitle": "الأدوات",
+    "searchTools": "البحث في الأدوات",
+    "searchPlaceholder": "ابحث عن أداة (اضغط /)",
+    "matchCount": "الأدوات المطابقة: {count}",
+    "noMatches": "لا توجد أداة تطابق «{query}».",
+    "useStandardInterface": "التبديل إلى الواجهة القياسية",
+    "rail": {
+      "tools": "الأدوات"
+    },
+    "tools": {
+      "passwordSecurity": "كلمة المرور والأمان"
+    },
+    "info": {
+      "general": "معلومات عامة",
+      "currentUser": "المستخدم الحالي",
+      "primaryDomain": "النطاق الرئيسي",
+      "sharedIp": "عنوان IP المشترك",
+      "dedicatedIp": "عنوان IP المخصص",
+      "homeDirectory": "المجلد الرئيسي",
+      "plan": "الخطة",
+      "lastSignIn": "آخر تسجيل دخول",
+      "accountOverview": "نظرة عامة على الحساب",
+      "serverInformation": "معلومات الخادم",
+      "statistics": "الإحصاءات",
+      "diskUsage": "استخدام القرص",
+      "bandwidth": "نقل البيانات هذا الشهر",
+      "addonDomains": "النطاقات الإضافية",
+      "subdomains": "النطاقات الفرعية",
+      "aliases": "النطاقات البديلة",
+      "emailAccounts": "حسابات البريد",
+      "ftpAccounts": "حسابات FTP",
+      "databases": "قواعد البيانات",
+      "processes": "العمليات",
+      "memory": "الذاكرة",
+      "notMeasured": "لم يُقس بعد",
+      "unlimited": "غير محدود",
+      "notices": "تنبيهات"
+    },
+    "mail": {
+      "homeTitle": "البريد عبر الويب",
+      "webmail": "البريد",
+      "calendarsContacts": "التقويمات وجهات الاتصال",
+      "emailTools": "أدوات صندوق البريد",
+      "preferences": "التفضيلات",
+      "emailAddress": "عنوان البريد",
+      "mailboxOverview": "نظرة عامة على صندوق البريد",
+      "configureClient": "إعداد تطبيق البريد"
+    },
+    "whm": {
+      "homeTitle": "أدوات الخادم",
+      "serverConfiguration": "إعداد الخادم",
+      "support": "الدعم",
+      "networking": "إعداد الشبكة",
+      "securityCenter": "مركز الأمان",
+      "serverContacts": "جهات اتصال الخادم",
+      "resellers": "الموزعون",
+      "serviceConfiguration": "إعداد الخدمات",
+      "locales": "اللغات",
+      "backup": "النسخ الاحتياطي",
+      "clusters": "مجموعات الخوادم",
+      "serverStatus": "حالة الخادم",
+      "accountInformation": "معلومات الحسابات",
+      "accountFunctions": "إدارة الحسابات",
+      "transfers": "النقل",
+      "themes": "المظاهر",
+      "packages": "الباقات",
+      "dnsFunctions": "إدارة DNS",
+      "databaseServices": "خدمات قواعد البيانات",
+      "ipFunctions": "إدارة عناوين IP",
+      "software": "البرمجيات",
+      "email": "البريد",
+      "systemHealth": "صحة النظام",
+      "panel": "اللوحة",
+      "sslTls": "SSL/TLS",
+      "development": "التطوير",
+      "plugins": "الإضافات"
+    }
+  },
+  "live": {
+    "changedUnderneath": "تغيّرت هذه الإعدادات على الخادم أثناء تعديلك. سيُرفض الحفظ حتى تحمّل أحدث القيم.",
+    "loadLatest": "تحميل الأحدث"
   }
 }

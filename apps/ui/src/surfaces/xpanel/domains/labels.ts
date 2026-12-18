@@ -169,6 +169,8 @@ export interface DomainCopy {
     readonly discard: string
     readonly discardTitle: string
     readonly discardDesc: string
+    readonly copyTitle: string
+    readonly copyDesc: string
     readonly reviewTitle: string
     readonly reviewDesc: string
     readonly liveFolder: string
@@ -546,6 +548,8 @@ const EN_COPY: DomainCopy = {
     discard: 'Discard staging',
     discardTitle: 'Discard staging copy',
     discardDesc: 'Move the staging folder for this domain to the account trash.',
+    copyTitle: 'Create staging copy',
+    copyDesc: 'Copy this domain\'s live directory to ~/staging/<domain>. The copy counts toward the account\'s disk space; databases are not copied.',
     reviewTitle: 'Review staging changes',
     reviewDesc: 'Compare modified files between staging and live before promoting.',
     liveFolder: 'Live directory',
@@ -923,6 +927,8 @@ const AR_COPY: DomainCopy = {
     discard: 'حذف النسخة التجريبية',
     discardTitle: 'حذف النسخة التجريبية',
     discardDesc: 'نقل مجلد النسخة التجريبية لهذا النطاق إلى سلة المهملات.',
+    copyTitle: 'إنشاء نسخة تجريبية',
+    copyDesc: 'نسخ مجلد الموقع الحي لهذا النطاق إلى ~/staging/<domain>. تُحسب النسخة من مساحة القرص للحساب، ولا تُنسخ قواعد البيانات.',
     reviewTitle: 'مراجعة تغييرات النسخة التجريبية',
     reviewDesc: 'قارن الملفات المعدلة بين النسخة التجريبية والموقع المباشر قبل الترقية.',
     liveFolder: 'المجلد المباشر',

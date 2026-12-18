@@ -1,5 +1,5 @@
 import { RefreshCw, Save } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -10,6 +10,7 @@ import {
   DataTable,
   ErrorState,
   Field,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -23,6 +24,7 @@ import {
   type WizardStep,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -48,6 +50,7 @@ interface RoleReviewResponse {
   readonly revision: string
   readonly changes: readonly { readonly role: string; readonly change: 'enable' | 'disable' }[]
   readonly effective?: readonly string[]
+  readonly noChanges: boolean
 }
 
 interface RoleObservationResponse {
@@ -74,45 +77,57 @@ export default function ServerRolePage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [roleData, setRoleData] = useState<RoleProfileResponse | null>(null)
-  const [obsData, setObsData] = useState<RoleObservationResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(
+    async (signal) => {
+      const [profileRes, obsRes] = await Promise.all([
+        apiGet<RoleProfileResponse>('/api/server/role-profile', { signal }),
+        apiGet<RoleObservationResponse>('/api/server/server-observation/role', { signal }).catch(() => null),
+      ])
+      return { roleData: profileRes, obsData: obsRes }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const roleData = data?.roleData ?? null
+  const obsData = data?.obsData ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [profile, setProfile] = useState<ServerProfileId>('full')
-  const [optionalRoles, setOptionalRoles] = useState<ServerRoleName[]>([])
-  const [dnsServer, setDnsServer] = useState<'powerdns' | 'disabled'>('powerdns')
-  const [ftpServer, setFtpServer] = useState<'pure-ftpd' | 'disabled'>('pure-ftpd')
+  const savedProfile = useMemo(
+    () =>
+      roleData
+        ? { profile: roleData.state.profile, optionalRoles: [...roleData.state.optional], revision: roleData.revision }
+        : null,
+    [roleData],
+  )
+  const profileForm = useLiveForm(savedProfile, {
+    profile: 'full' as ServerProfileId,
+    optionalRoles: [] as ServerRoleName[],
+    revision: '',
+  })
+  const { profile, optionalRoles } = profileForm.values
+  const setProfile = (value: ServerProfileId) => profileForm.set('profile', value)
+  const setOptionalRoles = (update: (prev: ServerRoleName[]) => ServerRoleName[]) =>
+    profileForm.setValues((current) => ({ ...current, optionalRoles: update(current.optionalRoles) }))
+
+  const savedDaemons = useMemo(
+    () =>
+      roleData
+        ? { dnsServer: roleData.state.dnsServer, ftpServer: roleData.state.ftpServer, revision: roleData.revision }
+        : null,
+    [roleData],
+  )
+  const daemonsForm = useLiveForm(savedDaemons, {
+    dnsServer: 'powerdns' as 'powerdns' | 'disabled',
+    ftpServer: 'pure-ftpd' as 'pure-ftpd' | 'disabled',
+    revision: '',
+  })
+  const { dnsServer, ftpServer } = daemonsForm.values
+  const setDnsServer = (value: 'powerdns' | 'disabled') => daemonsForm.set('dnsServer', value)
+  const setFtpServer = (value: 'pure-ftpd' | 'disabled') => daemonsForm.set('ftpServer', value)
 
   const [dryRunPlan, setDryRunPlan] = useState<string[]>([])
   const [submittingProfile, setSubmittingProfile] = useState(false)
   const [savingDaemons, setSavingDaemons] = useState(false)
   const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [profileRes, obsRes] = await Promise.all([
-        apiGet<RoleProfileResponse>('/api/server/role-profile'),
-        apiGet<RoleObservationResponse>('/api/server/server-observation/role').catch(() => null),
-      ])
-      setRoleData(profileRes)
-      setObsData(obsRes)
-      setProfile(profileRes.state.profile)
-      setOptionalRoles([...profileRes.state.optional])
-      setDnsServer(profileRes.state.dnsServer)
-      setFtpServer(profileRes.state.ftpServer)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleProfileChange = (nextProfile: ServerProfileId) => {
     setProfile(nextProfile)
@@ -132,10 +147,14 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       profile,
       optional: optionalRoles,
     })
-    const lines = res.changes.length === 0
-      ? [bi(locale, 'No role transitions required for this selection.', 'لا توجد تغييرات أدوار مطلوبة لهذا الاختيار.')]
-      : res.changes.map((c) => `${c.change === 'enable' ? '+' : '-'} ${c.role}`)
-    setDryRunPlan(lines)
+    // The saved selection: there is nothing to apply.
+    if (res.noChanges) {
+      setDryRunPlan([bi(locale, 'This is the current configuration.', 'هذا هو الإعداد الحالي.')])
+      return { ok: false, message: bi(locale, 'No service changes needed', 'لا توجد تغييرات خدمات مطلوبة') }
+    }
+    setDryRunPlan(res.changes.length === 0
+      ? [bi(locale, 'Only the saved profile changes; no service changes.', 'يتغير الملف المحفوظ فقط؛ دون تغييرات في الخدمات.')]
+      : res.changes.map((c) => `${c.change === 'enable' ? '+' : '-'} ${c.role}`))
     return {
       ok: true,
       message: res.changes.length === 0
@@ -156,8 +175,9 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       await apiPut('/api/server/role-profile', {
         profile,
         optional: optionalRoles,
-        expectedRevision: roleData.revision,
+        expectedRevision: profileForm.values.revision,
       })
+      profileForm.markSaved()
       setJobProgress({
         status: 'succeeded',
         message: bi(locale, 'Server role profile saved and queued for host reconciliation.', 'تم حفظ ملف أدوار الخادم وإضافته للمزامنة.'),
@@ -188,8 +208,9 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       await apiPut('/api/server/service-selection', {
         dnsServer,
         ftpServer,
-        expectedRevision: roleData.revision,
+        expectedRevision: daemonsForm.values.revision,
       })
+      daemonsForm.markSaved()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Service daemons updated', 'تم تحديث خدمات النظام'),
@@ -221,6 +242,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
         ),
         content: (
           <div className="ds-form">
+            <LiveFormNotice form={profileForm} />
             <Field label={bi(locale, 'Server role profile', 'ملف دور الخادم')} required>
               {({ id }) => (
                 <Select
@@ -285,7 +307,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [locale, optionalRoles, profile, profileDefinition],
+    [locale, optionalRoles, profile, profileDefinition, profileForm.changedUnderneath],
   )
 
   const serviceColumns = useMemo<DataTableColumn<RoleObservationResponse['services']['items'][number]>[]>(
@@ -385,6 +407,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                     )}
                   />
                   <CardBody className="ds-form">
+                    <LiveFormNotice form={daemonsForm} />
                     <Field label={bi(locale, 'DNS server daemon', 'خادم DNS')}>
                       {({ id }) => (
                         <Select

@@ -165,7 +165,7 @@ export function CommandPalette({ open, onOpenChange, surface, sections }: Comman
               id={listId}
               role="listbox"
               aria-label={t('shell.searchShortcut')}
-              className="max-h-80 overflow-y-auto p-2 m-0 list-none space-y-1"
+              className="max-h-80 overflow-y-auto p-2 list-none space-y-1"
             >
               {filtered.map((item, idx) => {
                 const active = idx === activeIndex

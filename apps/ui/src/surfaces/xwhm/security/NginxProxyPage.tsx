@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Globe, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import {
   Bdi,
@@ -15,6 +15,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -64,10 +65,10 @@ export function NginxProxyPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'accounts' | 'domains'>('accounts')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
-  const [overview, setOverview] = useState<NginxProxyOverview | null>(null)
+  const { data: overview, loading, error, reload: loadOverview } = useLiveResource((signal) =>
+    apiGet<NginxProxyOverview>('/api/server/nginx-proxy', { signal }),
+  )
 
   const [activeDomain, setActiveDomain] = useState<string | null>(null)
   const [domainLoading, setDomainLoading] = useState(false)
@@ -78,24 +79,6 @@ export function NginxProxyPage(props: WorkspacePageProps) {
   const [ruleTarget, setRuleTarget] = useState('http://127.0.0.1:8080')
   const [ruleWebsocket, setRuleWebsocket] = useState(true)
   const [ruleHostHeader, setRuleHostHeader] = useState(true)
-
-  const loadOverview = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<NginxProxyOverview>('/api/server/nginx-proxy')
-      setOverview(res)
-    } catch (err) {
-      setError(err)
-      setOverview(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadOverview()
-  }, [loadOverview])
 
   const openDomain = async (domainName: string) => {
     setActiveDomain(domainName)
@@ -127,7 +110,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
             accounts: rows.map((r) => ({ username: r.username, expectedRevision: r.cache.revision })),
           },
         )
-        setOverview({ accounts: res.accounts, domains: res.domains })
+        await loadOverview()
         const rec = res.reconcile ? describeReconcile(res.reconcile, locale) : null
         pushToast({
           tone: 'ok',
@@ -146,7 +129,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
         setSaving(false)
       }
     },
-    [locale, text, formatNum, pushToast],
+    [locale, text, formatNum, pushToast, loadOverview],
   )
 
   const handleAddRule = async () => {
@@ -161,7 +144,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
             path: rulePath.trim(),
             target: ruleTarget.trim(),
             websocket: ruleWebsocket,
-            hostHeader: ruleHostHeader ? 'preserve' : 'upstream',
+            hostHeader: ruleHostHeader ? 'client' : 'upstream',
           },
         },
       )
@@ -431,7 +414,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
         description={activeDomain ?? undefined}
       >
         {domainLoading ? (
-          <p className="m-0 text-[14px] text-muted">{text('Loading rules...', 'جارٍ تحميل القواعد...')}</p>
+          <p className="text-[14px] text-muted">{text('Loading rules...', 'جارٍ تحميل القواعد...')}</p>
         ) : domainDetail ? (
           <div className="space-y-6">
             <div className="space-y-3">
@@ -442,7 +425,7 @@ export function NginxProxyPage(props: WorkspacePageProps) {
                 })}
               </div>
               {domainDetail.rules.length === 0 ? (
-                <p className="m-0 text-[13px] text-muted">
+                <p className="text-[13px] text-muted">
                   {text('No custom proxy routes for this domain yet.', 'لا توجد مسارات وكيل مخصصة لهذا النطاق بعد.')}
                 </p>
               ) : (

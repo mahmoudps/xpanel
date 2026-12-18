@@ -22,11 +22,11 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
         <DialogPrimitive.Content className="ds-dialog">
           <div className="flex items-start justify-between gap-4 pb-4 border-b border-line">
             <div className="min-w-0 flex-1">
-              <DialogPrimitive.Title className="m-0 text-[20px] leading-[26px] font-semibold text-text">
+              <DialogPrimitive.Title className="text-[20px] leading-[26px] font-semibold text-text">
                 {title}
               </DialogPrimitive.Title>
               {description && (
-                <DialogPrimitive.Description className="mt-1 mb-0 text-[13px] leading-[20px] text-muted">
+                <DialogPrimitive.Description className="mt-1 text-[13px] leading-[20px] text-muted">
                   {description}
                 </DialogPrimitive.Description>
               )}

@@ -13,7 +13,8 @@ import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { AccountLimits, LimitResource, ServerLimitsReport, WorkspacePageProps } from './types.ts'
 
@@ -25,9 +26,9 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
   const [loadingMore, setLoadingMore] = useState(false)
   const [selectedAccount, setSelectedAccount] = useState<AccountLimits | null>(null)
 
-  const limitsResource = useApiResource<ServerLimitsReport>(
+  const limitsResource = useLiveResource<ServerLimitsReport>(
     (signal) => apiGet<ServerLimitsReport>('/api/server/server-limits', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics'] },
   )
 
   const report = limitsResource.data
@@ -232,7 +233,6 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
         </div>
       ) : (
         <>
-          <StatStrip items={stats} />
           <DataTable
             rows={allAccounts}
             columns={columns}
@@ -255,6 +255,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
             emptyTitle={pick(locale, 'No accounts to inspect', 'لا توجد حسابات للفحص')}
             pageSize={25}
           />
+          <StatStrip items={stats} />
         </>
       )}
 

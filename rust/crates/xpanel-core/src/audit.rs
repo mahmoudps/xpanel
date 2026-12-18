@@ -202,6 +202,8 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "database.maintenance.check" => Some("Checked a database"),
         "database.maintenance.optimize" => Some("Optimized a database"),
         "database.maintenance.repair" => Some("Repaired a database"),
+        "database.phpmyadmin.sign_on" => Some("Opened phpMyAdmin"),
+        "database.phpmyadmin.sign_on_failed" => Some("Opening phpMyAdmin failed"),
         "database.phppgadmin.sign_on" => Some("Opened phpPgAdmin"),
         "database.phppgadmin.sign_on_failed" => Some("Opening phpPgAdmin failed"),
         "database.postgresql.created" => Some("Created a «PostgreSQL» database"),
@@ -770,7 +772,6 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "upgrade.started" => Some("Started an upgrade"),
         "upgrade.succeeded" => Some("Finished an upgrade"),
         "web_features.directory_privacy.updated" => Some("Updated directory privacy"),
-        "web_features.extras.updated" => Some("Updated web extras"),
         "webmail.attachment.downloaded" => Some("Downloaded an attachment"),
         "webmail.boxtrapper.lists_saved" => Some("Saved the BoxTrapper sender lists from webmail"),
         "webmail.boxtrapper.queue_action" => Some("Acted on the BoxTrapper queue from webmail"),
@@ -1760,6 +1761,11 @@ pub fn audit_labels_map(locale: Locale) -> HashMap<&'static str, String> {
     map.insert("database.maintenance.check", t.t("Checked a database"));
     map.insert("database.maintenance.optimize", t.t("Optimized a database"));
     map.insert("database.maintenance.repair", t.t("Repaired a database"));
+    map.insert("database.phpmyadmin.sign_on", t.t("Opened phpMyAdmin"));
+    map.insert(
+        "database.phpmyadmin.sign_on_failed",
+        t.t("Opening phpMyAdmin failed"),
+    );
     map.insert("database.phppgadmin.sign_on", t.t("Opened phpPgAdmin"));
     map.insert(
         "database.phppgadmin.sign_on_failed",
@@ -3233,7 +3239,6 @@ pub fn audit_labels_map(locale: Locale) -> HashMap<&'static str, String> {
         "web_features.directory_privacy.updated",
         t.t("Updated directory privacy"),
     );
-    map.insert("web_features.extras.updated", t.t("Updated web extras"));
     map.insert(
         "webmail.attachment.downloaded",
         t.t("Downloaded an attachment"),

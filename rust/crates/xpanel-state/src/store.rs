@@ -17,32 +17,32 @@ use crate::atomic::{
     list_subdirs, now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists,
     sha256_hex,
 };
-use crate::extended::ExtendedFeaturesStore;
 use crate::generation::{
-    compute_generation_desired_state, detect_config_drift, encode_uri_component,
-    list_generation_ids, parse_generation_id, read_applied_generation, read_drift_report,
-    read_generation_manifest, read_generation_snapshot, read_validated_generation_snapshot,
-    record_applied_generation, restore_snapshot_with_lock, save_drift_report,
-    save_generation_manifest, save_generation_snapshot,
+    compute_generation_desired_state, detect_config_drift, list_generation_ids,
+    parse_generation_id, read_applied_generation, read_drift_report, read_generation_manifest,
+    read_validated_generation_snapshot, record_applied_generation, restore_snapshot_with_lock,
+    save_drift_report, save_generation_manifest, save_generation_snapshot,
 };
 use crate::lock::{FileWriterLease, WriterLock, WriterLockOptions};
+use crate::paths::{self, Scope};
+use crate::server_settings::ServerSettingsStore;
 use crate::types::{
     AccountFilter, AccountLimits, AccountPatch, AppliedGenerationState, BrandingAsset,
     BrandingAssetKind, ConfigDriftReport, CronJobState, Database, DatabaseEngine, DatabaseGrant,
-    DatabaseUser, DnsRecord, DnsRecordType, DnsZoneState, Domain, DomainCustomConfig, DomainPatch,
-    ExternalAuthFile, FeatureList, FeatureListPatch, FirewallRule, GenerationDesiredState,
-    GenerationManifest, IpOwnerKind, IpReleasingHold, IpRole, Ipv6Range, MailDomainSummary,
-    MailIpConfig, MailRoutingState, NewAccount, NewCertificate, NewDatabaseUser, NewDomain,
-    NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller, NewServiceUser,
-    PanelBrandingFields, PanelBrandingRecord, PanelBrandingView, PanelGatePolicy,
-    PanelSettingsFields, PanelSettingsRecord, PanelSettingsView, PanelTemporaryLogins, Plan,
-    PlanPatch, PostgresqlUser, PrefixList, Reseller, ResellerAclList, ResellerPatch, ResellerUsage,
-    SecCompilerAccessPolicy, SecDnsClusterConfig, SecFloodPolicy, SecPanelAccessPolicy, SecRecord,
-    SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings, ServiceUser, ServiceUserPatch,
-    SignInPolicy, SignInPolicyRecord, SignInPolicyView, StateSnapshot, StoredAccount,
-    StoredCertificate, StoredDatabaseUser, StoredFirewallState, StoredPostgresqlUser,
-    StoredReseller, StoredResellerOversell, StoredServerSettings, StoredServiceUser, TeamFile,
-    UidAllocation, UidAllocatorState,
+    DatabaseUser, DnsRecord, DnsRecordType, DnsZoneState, Domain, DomainCustomConfig, DomainMove,
+    DomainPatch, ExternalAuthFile, FeatureList, FeatureListPatch, FirewallRule,
+    GenerationDesiredState, GenerationManifest, InstalledAppRecord, IpOwnerKind, IpReleasingHold,
+    IpRole, Ipv6Range, MailDomainSummary, MailIpConfig, MailRoutingState, NewAccount,
+    NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan,
+    NewReseller, NewServiceUser, PanelBrandingFields, PanelBrandingRecord, PanelBrandingView,
+    PanelGatePolicy, PanelSettingsFields, PanelSettingsRecord, PanelSettingsView,
+    PanelTemporaryLogins, Plan, PlanPatch, PostgresqlUser, PrefixList, PrimaryRename, Reseller,
+    ResellerAclList, ResellerPatch, ResellerUsage, SecCompilerAccessPolicy, SecFloodPolicy,
+    SecPanelAccessPolicy, SecRecord, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
+    ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord, SignInPolicyView,
+    StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState,
+    StoredPostgresqlUser, StoredReseller, StoredResellerOversell, StoredServerSettings,
+    StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState, WebExtrasConfig,
 };
 use crate::validate::{
     MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_abs_path, assert_cap_available, assert_db_auth,
@@ -58,11 +58,11 @@ use crate::validate::{
     validate_panel_gate_policy, validate_panel_settings_fields, validate_panel_settings_record,
     validate_panel_temporary_logins, validate_plan, validate_postgresql_database_file,
     validate_postgresql_user_file, validate_prefix_list, validate_reseller_acl_list,
-    validate_sec_compiler_access_policy, validate_sec_dns_cluster_config,
-    validate_sec_flood_policy, validate_sec_panel_access_policy, validate_sec_record,
-    validate_sec_waf_policy, validate_sec_waf_sites, validate_server_settings,
-    validate_service_user_file, validate_sign_in_policy, validate_stored_firewall_state,
-    validate_stored_reseller, validate_stored_server, validate_uid_allocator, validate_username,
+    validate_sec_compiler_access_policy, validate_sec_flood_policy,
+    validate_sec_panel_access_policy, validate_sec_record, validate_sec_waf_policy,
+    validate_sec_waf_sites, validate_server_settings, validate_service_user_file,
+    validate_sign_in_policy, validate_stored_firewall_state, validate_stored_reseller,
+    validate_stored_server, validate_uid_allocator, validate_username,
 };
 use crate::{
     DesiredStateStore, MutationOptions, StateAuthorityMetadata, StateStoreConfig, WriterLease,
@@ -84,7 +84,7 @@ fn already_exists(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Conflict, msg)
 }
 
-fn new_id() -> Id {
+pub(crate) fn new_id() -> Id {
     Uuid::new_v4().to_string()
 }
 
@@ -155,7 +155,7 @@ fn collect_rel_files_in_dir(root: &Path, dir: &Path, out: &mut Vec<String>) -> R
 pub struct StateStore {
     config: StateStoreConfig,
     lock: WriterLock,
-    extended: ExtendedFeaturesStore,
+    server_settings: ServerSettingsStore,
 }
 
 impl StateStore {
@@ -168,11 +168,11 @@ impl StateStore {
                 state_gid: config.state_gid,
             },
         );
-        let extended = ExtendedFeaturesStore::new(&config.root, config.state_gid);
+        let server_settings = ServerSettingsStore::new(lock.clone());
         Self {
             config,
             lock,
-            extended,
+            server_settings,
         }
     }
 
@@ -203,8 +203,8 @@ impl StateStore {
         self.lock.acquire()
     }
 
-    pub fn extended(&self) -> &ExtendedFeaturesStore {
-        &self.extended
+    pub fn server_settings(&self) -> &ServerSettingsStore {
+        &self.server_settings
     }
 
     pub fn authority(&self) -> Result<StateAuthorityMetadata> {
@@ -288,24 +288,69 @@ impl StateStore {
         })
     }
 
-    pub fn read_extended_json<T: DeserializeOwned>(&self, rel_path: &str) -> Result<Option<T>> {
-        self.extended.read_if_exists(rel_path)
-    }
-
-    pub fn read_extended_or_default<T: DeserializeOwned>(
+    /// Writes a settings file that changes on its own, outside generation snapshots (an
+    /// account setting, a preference), under the writer lease without moving the revision.
+    pub fn write_setting_json<T: Serialize>(
         &self,
         rel_path: &str,
-        default: T,
-    ) -> Result<T> {
-        self.extended.read_or_default(rel_path, default)
+        value: &T,
+        mode: u32,
+    ) -> Result<()> {
+        crate::lock::write_setting(&self.lock, rel_path, value, mode)
     }
 
-    pub fn write_extended_json<T: Serialize>(&self, rel_path: &str, value: &T) -> Result<()> {
-        self.extended.write_json(rel_path, value)
+    pub fn remove_setting(&self, rel_path: &str) -> Result<()> {
+        crate::lock::remove_setting(&self.lock, rel_path)
     }
 
-    pub fn remove_extended_path(&self, rel_path: &str) -> Result<()> {
-        self.extended.remove(rel_path)
+    /// The file of an account's setting, by account id; `None` when no such account exists.
+    pub fn account_setting_path(
+        &self,
+        account_id: &str,
+        setting: crate::paths::AccountSetting,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .get_account_by_id(account_id)?
+            .map(|acc| crate::paths::account_setting(&acc.username, setting)))
+    }
+
+    /// An account's saved setting; `None` when nothing is saved or no such account exists.
+    pub fn read_account_setting<T: DeserializeOwned>(
+        &self,
+        account_id: &str,
+        setting: crate::paths::AccountSetting,
+    ) -> Result<Option<T>> {
+        match self.account_setting_path(account_id, setting)? {
+            Some(rel) => self.read_json(&rel),
+            None => Ok(None),
+        }
+    }
+
+    pub fn write_account_setting<T: Serialize>(
+        &self,
+        account_id: &str,
+        setting: crate::paths::AccountSetting,
+        value: &T,
+    ) -> Result<()> {
+        let rel = self
+            .account_setting_path(account_id, setting)?
+            .ok_or_else(|| not_found(format!("account {account_id} not found")))?;
+        self.write_setting_json(&rel, value, 0o600)
+    }
+
+    /// Every saved `setting` with the id of the account it belongs to.
+    pub fn account_settings(
+        &self,
+        setting: crate::paths::AccountSetting,
+    ) -> Result<Vec<(String, serde_json::Value)>> {
+        let mut out = Vec::new();
+        for acc in self.list_stored_accounts(None)? {
+            let rel = crate::paths::account_setting(&acc.username, setting);
+            if let Some(saved) = self.read_json_value(&rel)? {
+                out.push((acc.id, saved));
+            }
+        }
+        Ok(out)
     }
 
     fn run_locked_mutation<F, T>(
@@ -339,7 +384,7 @@ impl StateStore {
         Ok((result, authority))
     }
 
-    fn run_locked_mutation_value<F>(
+    pub(crate) fn run_locked_mutation_value<F>(
         &self,
         op: &str,
         opts: &MutationOptions,
@@ -352,7 +397,9 @@ impl StateStore {
         Ok(auth)
     }
 
-    fn reserved_loopback_ports_from_server(srv: Option<&StoredServerSettings>) -> BTreeSet<u16> {
+    pub(crate) fn reserved_loopback_ports_from_server(
+        srv: Option<&StoredServerSettings>,
+    ) -> BTreeSet<u16> {
         let mut set = BTreeSet::from([80u16, 443u16, 2083u16, 2087u16, 2096u16]);
         if let Some(s) = srv {
             set.insert(s.settings.panel_port);
@@ -363,8 +410,133 @@ impl StateStore {
         set
     }
 
-    fn path_for(&self, rel: &str) -> Result<PathBuf> {
+    pub(crate) fn path_for(&self, rel: &str) -> Result<PathBuf> {
         confined_state_path(&self.config.root, rel)
+    }
+
+    /// The usernames of every reseller folder.
+    fn reseller_folders(&self) -> Result<Vec<String>> {
+        list_subdirs(&self.path_for(paths::RESELLERS_DIR)?)
+    }
+
+    /// `rel(scope)` for the server scope and each reseller folder: where plans and feature
+    /// lists live.
+    fn catalog_rels(&self, rel: impl Fn(Scope) -> String) -> Result<Vec<String>> {
+        let mut out = vec![rel(Scope::Server)];
+        for username in self.reseller_folders()? {
+            out.push(rel(Scope::Reseller(&username)));
+        }
+        Ok(out)
+    }
+
+    /// `rel(scope)` for the server scope and each account folder: where zones and certificates
+    /// live.
+    fn holding_rels(&self, rel: impl Fn(Scope) -> String) -> Result<Vec<String>> {
+        let mut out = vec![rel(Scope::Server)];
+        for username in list_subdirs(&self.path_for(paths::ACCOUNTS_DIR)?)? {
+            out.push(rel(Scope::Account(&username)));
+        }
+        Ok(out)
+    }
+
+    /// The first of `rels` that exists on disk.
+    fn existing_rel(&self, rels: Vec<String>) -> Result<Option<String>> {
+        for rel in rels {
+            if self.path_for(&rel)?.exists() {
+                return Ok(Some(rel));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The file of the zone `name`, wherever its owner keeps it.
+    pub(crate) fn zone_file(&self, name: &str) -> Result<String> {
+        self.existing_rel(self.holding_rels(|s| paths::zone(s, name))?)?
+            .ok_or_else(|| not_found(format!("state entry not found: zone {name}")))
+    }
+
+    /// The file of the certificate `id`, wherever its owner keeps it.
+    pub(crate) fn certificate_file(&self, id: &str) -> Result<String> {
+        self.existing_rel(self.holding_rels(|s| paths::certificate(s, id))?)?
+            .ok_or_else(|| not_found(format!("state entry not found: certificate {id}")))
+    }
+
+    /// `rel` in the folder of a plan's or feature list's owner: root's server scope, or the
+    /// folder of the reseller `owner_id`.
+    fn owner_rel(&self, owner_id: Option<&str>, rel: impl Fn(Scope) -> String) -> Result<String> {
+        let Some(id) = owner_id else {
+            return Ok(rel(Scope::Server));
+        };
+        let reseller = self
+            .list_stored_resellers()?
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| not_found(format!("reseller {id} not found")))?;
+        Ok(rel(Scope::Reseller(&reseller.username)))
+    }
+
+    /// `rel` in the folder of a zone's or certificate's account, or the server scope when no
+    /// account owns it.
+    fn holder_rel(
+        &self,
+        account_id: Option<&str>,
+        rel: impl Fn(Scope) -> String,
+    ) -> Result<String> {
+        let Some(id) = account_id else {
+            return Ok(rel(Scope::Server));
+        };
+        let acc = self
+            .get_account_by_id(id)?
+            .ok_or_else(|| not_found(format!("account {id} not found")))?;
+        Ok(rel(Scope::Account(&acc.username)))
+    }
+
+    /// Writes `value` at `rel` and removes the file it replaces at `previous` (its owner
+    /// changed), as one journaled mutation.
+    fn write_moved_entity<T: Serialize>(
+        &self,
+        op: &str,
+        rel: &str,
+        previous: Option<&str>,
+        value: &T,
+        opts: &MutationOptions,
+    ) -> Result<()> {
+        let stale = previous.filter(|p| *p != rel);
+        self.run_locked_mutation_value(op, opts, |lease| {
+            let target = self.path_for(rel)?;
+            let mut created = Vec::new();
+            let mut backups = Vec::new();
+            if target.exists() {
+                backups.push(rel);
+            } else {
+                created.push(rel.to_owned());
+            }
+            backups.extend(stale);
+            lease.record_intent(op, created, &backups)?;
+            let result = lease
+                .write_state_json(&target, value, 0o600)
+                .and_then(|()| {
+                    stale.map_or(Ok(()), |p| {
+                        self.path_for(p)
+                            .and_then(|path| lease.remove_state_path(&path))
+                            .map(|_| ())
+                    })
+                });
+            if let Err(err) = result {
+                let _ = lease.rollback_intent();
+                return Err(err);
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn read_collections<T: DeserializeOwned>(&self, dirs: Vec<String>) -> Result<Vec<T>> {
+        let mut items = Vec::new();
+        for dir in dirs {
+            items.extend(self.read_collection(&dir)?);
+        }
+        Ok(items)
     }
 
     fn read_collection<T: DeserializeOwned>(&self, sub_dir: &str) -> Result<Vec<T>> {
@@ -527,8 +699,24 @@ impl StateStore {
         restore_snapshot_with_lock(&self.lock, &self.config.root, &snapshot, opts)
     }
 
-    pub fn read_generation_snapshot(&self, generation_id: u64) -> Result<Option<StateSnapshot>> {
-        read_generation_snapshot(&self.config.root, generation_id)
+    /// The mail routing an applied generation carried. The agent writes generation files in
+    /// its own snapshot shape, so only this field is read, never the whole snapshot.
+    pub fn read_generation_mail_routing(
+        &self,
+        generation_id: u64,
+    ) -> Result<Option<MailRoutingState>> {
+        let path = crate::generation::generation_snapshot_path(&self.config.root, generation_id)?;
+        let Some(raw) = read_json_value_if_exists(&path)? else {
+            return Ok(None);
+        };
+        let routing = raw.get("mailRouting").cloned().unwrap_or_default();
+        let parsed: Option<MailRoutingState> = serde_json::from_value(routing).map_err(|e| {
+            XpanelError::new(
+                ErrorCode::Validation,
+                format!("generation {generation_id} carries unreadable mail routing: {e}"),
+            )
+        })?;
+        Ok(Some(parsed.unwrap_or_default()))
     }
 
     pub fn read_validated_generation_snapshot(
@@ -593,7 +781,10 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn get_server_settings(&self) -> Result<Option<StoredServerSettings>> {
-        let Some(raw) = self.read_json::<StoredServerSettings>("server.json")? else {
+        let Some(raw) = self.read_json::<StoredServerSettings>(&crate::paths::server_record(
+            crate::paths::ServerRecord::Settings,
+        ))?
+        else {
             return Ok(None);
         };
         Ok(Some(validate_stored_server(&raw)?))
@@ -621,7 +812,7 @@ impl StateStore {
                 lease,
                 &self.config.root,
                 "save-server-settings",
-                "server.json",
+                &crate::paths::server_record(crate::paths::ServerRecord::Settings),
                 &stored,
                 0o600,
             )?;
@@ -645,7 +836,7 @@ impl StateStore {
                 lease,
                 &self.config.root,
                 "mark-setup-completed",
-                "server.json",
+                &crate::paths::server_record(crate::paths::ServerRecord::Settings),
                 &stored,
                 0o600,
             )?;
@@ -659,7 +850,8 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn list_feature_lists(&self, owner_id: Option<Option<&str>>) -> Result<Vec<FeatureList>> {
-        let raw: Vec<FeatureList> = self.read_collection("feature-lists")?;
+        let raw: Vec<FeatureList> =
+            self.read_collections(self.catalog_rels(paths::feature_lists_dir)?)?;
         let mut out = Vec::new();
         for item in raw {
             let valid = validate_feature_list(&item)?;
@@ -676,8 +868,12 @@ impl StateStore {
 
     pub fn get_feature_list(&self, id: &str) -> Result<Option<FeatureList>> {
         let valid_id = assert_id(id, "id")?;
-        let Some(raw) = self.read_json::<FeatureList>(&format!("feature-lists/{valid_id}.json"))?
+        let Some(rel) =
+            self.existing_rel(self.catalog_rels(|s| paths::feature_list(s, &valid_id))?)?
         else {
+            return Ok(None);
+        };
+        let Some(raw) = self.read_json::<FeatureList>(&rel)? else {
             return Ok(None);
         };
         Ok(Some(validate_feature_list(&raw)?))
@@ -704,7 +900,7 @@ impl StateStore {
                 fl.name
             )));
         }
-        let rel = format!("feature-lists/{}.json", fl.id);
+        let rel = self.owner_rel(fl.owner_id.as_deref(), |s| paths::feature_list(s, &fl.id))?;
         let (res, _) = self.run_locked_mutation("create-feature-list", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -746,7 +942,9 @@ impl StateStore {
                 valid.name
             )));
         }
-        let rel = format!("feature-lists/{}.json", valid.id);
+        let rel = self.owner_rel(valid.owner_id.as_deref(), |s| {
+            paths::feature_list(s, &valid.id)
+        })?;
         let (res, _) = self.run_locked_mutation("update-feature-list", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -769,7 +967,9 @@ impl StateStore {
                 "feature list {valid_id} is referenced by one or more plans"
             )));
         }
-        let rel = format!("feature-lists/{valid_id}.json");
+        let rel = self
+            .existing_rel(self.catalog_rels(|s| paths::feature_list(s, &valid_id))?)?
+            .ok_or_else(|| not_found(format!("state entry not found: feature list {valid_id}")))?;
         self.run_locked_mutation_value("delete-feature-list", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-feature-list", &rel)
         })?;
@@ -781,7 +981,7 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn list_plans(&self, owner_id: Option<Option<&str>>) -> Result<Vec<Plan>> {
-        let raw: Vec<Plan> = self.read_collection("plans")?;
+        let raw: Vec<Plan> = self.read_collections(self.catalog_rels(paths::plans_dir)?)?;
         let mut out = Vec::new();
         for item in raw {
             let valid = validate_plan(&item)?;
@@ -798,7 +998,11 @@ impl StateStore {
 
     pub fn get_plan(&self, id: &str) -> Result<Option<Plan>> {
         let valid_id = assert_id(id, "id")?;
-        let Some(raw) = self.read_json::<Plan>(&format!("plans/{valid_id}.json"))? else {
+        let Some(rel) = self.existing_rel(self.catalog_rels(|s| paths::plan(s, &valid_id))?)?
+        else {
+            return Ok(None);
+        };
+        let Some(raw) = self.read_json::<Plan>(&rel)? else {
             return Ok(None);
         };
         Ok(Some(validate_plan(&raw)?))
@@ -842,7 +1046,7 @@ impl StateStore {
                 valid.name
             )));
         }
-        let rel = format!("plans/{}.json", valid.id);
+        let rel = self.owner_rel(valid.owner_id.as_deref(), |s| paths::plan(s, &valid.id))?;
         let (res, _) = self.run_locked_mutation("create-plan", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -969,7 +1173,7 @@ impl StateStore {
                 valid.name
             )));
         }
-        let rel = format!("plans/{}.json", valid.id);
+        let rel = self.owner_rel(valid.owner_id.as_deref(), |s| paths::plan(s, &valid.id))?;
         let (res, _) = self.run_locked_mutation("update-plan", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -992,7 +1196,9 @@ impl StateStore {
                 "plan {valid_id} is assigned to existing accounts"
             )));
         }
-        let rel = format!("plans/{valid_id}.json");
+        let rel = self
+            .existing_rel(self.catalog_rels(|s| paths::plan(s, &valid_id))?)?
+            .ok_or_else(|| not_found(format!("state entry not found: plan {valid_id}")))?;
         self.run_locked_mutation_value("delete-plan", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-plan", &rel)
         })?;
@@ -1003,11 +1209,14 @@ impl StateStore {
     // Resellers & Reseller ACL Lists
     // -----------------------------------------------------------------------
 
-    fn list_stored_resellers(&self) -> Result<Vec<StoredReseller>> {
-        let raw: Vec<StoredReseller> = self.read_collection("resellers")?;
-        let mut out = Vec::with_capacity(raw.len());
-        for item in raw {
-            out.push(validate_stored_reseller(&item)?);
+    pub(crate) fn list_stored_resellers(&self) -> Result<Vec<StoredReseller>> {
+        let mut out = Vec::new();
+        for username in self.reseller_folders()? {
+            if let Some(item) =
+                self.read_json::<StoredReseller>(&paths::reseller_file(&username))?
+            {
+                out.push(validate_stored_reseller(&item)?);
+            }
         }
         out.sort_by(|a, b| a.username.cmp(&b.username));
         Ok(out)
@@ -1023,11 +1232,11 @@ impl StateStore {
 
     pub fn get_reseller(&self, id: &str) -> Result<Option<Reseller>> {
         let valid_id = assert_id(id, "id")?;
-        let Some(raw) = self.read_json::<StoredReseller>(&format!("resellers/{valid_id}.json"))?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(reseller_policy(validate_stored_reseller(&raw)?)))
+        Ok(self
+            .list_stored_resellers()?
+            .into_iter()
+            .find(|r| r.id == valid_id)
+            .map(reseller_policy))
     }
 
     pub fn get_reseller_by_username(&self, username: &str) -> Result<Option<Reseller>> {
@@ -1068,7 +1277,7 @@ impl StateStore {
                 stored.username
             )));
         }
-        let rel = format!("resellers/{}.json", stored.id);
+        let rel = paths::reseller_file(&stored.username);
         let policy = reseller_policy(stored.clone());
         self.run_locked_mutation_value("create-reseller", opts, |lease| {
             Self::write_entity_locked(
@@ -1091,9 +1300,11 @@ impl StateStore {
     ) -> Result<Reseller> {
         let valid_id = assert_id(id, "id")?;
         let raw = self
-            .read_json::<StoredReseller>(&format!("resellers/{valid_id}.json"))?
+            .list_stored_resellers()?
+            .into_iter()
+            .find(|r| r.id == valid_id)
             .ok_or_else(|| not_found(format!("reseller {valid_id} not found")))?;
-        let mut current = reseller_policy(validate_stored_reseller(&raw)?);
+        let mut current = reseller_policy(raw);
         if let Some(acl) = &patch.acl {
             current.acl = acl.clone();
         }
@@ -1142,7 +1353,7 @@ impl StateStore {
             contact_email: current.contact_email.clone(),
             suspended: current.suspended,
         })?;
-        let rel = format!("resellers/{}.json", stored.id);
+        let rel = paths::reseller_file(&stored.username);
         let policy = reseller_policy(stored.clone());
         self.run_locked_mutation_value("update-reseller", opts, |lease| {
             Self::write_entity_locked(
@@ -1173,9 +1384,33 @@ impl StateStore {
         {
             return Err(conflict("reseller still owns hosting plans"));
         }
-        let rel = format!("resellers/{valid_id}.json");
+        let own_lists: BTreeSet<Id> = self
+            .list_feature_lists(Some(Some(valid_id.as_str())))?
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        if plans.iter().any(|p| own_lists.contains(&p.feature_list_id)) {
+            return Err(conflict(
+                "a hosting plan uses one of the reseller's feature lists",
+            ));
+        }
+        let reseller = self
+            .list_stored_resellers()?
+            .into_iter()
+            .find(|r| r.id == valid_id)
+            .ok_or_else(|| not_found(format!("state entry not found: reseller {valid_id}")))?;
+        // The reseller's folder goes whole: its record, feature lists and preferences.
+        let dir = self.path_for(&paths::reseller_dir(&reseller.username))?;
+        let mut backup = Vec::new();
+        collect_rel_files_in_dir(&self.config.root, &dir, &mut backup)?;
         self.run_locked_mutation_value("delete-reseller", opts, |lease| {
-            Self::remove_entity_locked(lease, &self.config.root, "delete-reseller", &rel)
+            let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
+            lease.record_intent("delete-reseller", Vec::new(), &backup_refs)?;
+            if let Err(err) = lease.remove_state_path(&dir) {
+                let _ = lease.rollback_intent();
+                return Err(err);
+            }
+            Ok(())
         })?;
         Ok(())
     }
@@ -1208,7 +1443,7 @@ impl StateStore {
     }
 
     pub fn list_reseller_acl_lists(&self) -> Result<Vec<ResellerAclList>> {
-        let dir = self.path_for("acl-lists")?;
+        let dir = self.path_for(&paths::acl_lists_dir())?;
         let files = list_json_files(&dir)?;
         let mut out = Vec::with_capacity(files.len());
         for path in files {
@@ -1230,7 +1465,7 @@ impl StateStore {
 
     pub fn get_reseller_acl_list(&self, name: &str) -> Result<Option<ResellerAclList>> {
         let seg = safe_rel_segment(name, "ACL list name")?;
-        let Some(raw) = self.read_json::<ResellerAclList>(&format!("acl-lists/{seg}.json"))? else {
+        let Some(raw) = self.read_json::<ResellerAclList>(&paths::acl_list(&seg))? else {
             return Ok(None);
         };
         Ok(Some(validate_reseller_acl_list(&raw)?))
@@ -1242,7 +1477,7 @@ impl StateStore {
         opts: &MutationOptions,
     ) -> Result<ResellerAclList> {
         let valid = validate_reseller_acl_list(list)?;
-        let rel = format!("acl-lists/{}.json", valid.name);
+        let rel = paths::acl_list(&valid.name);
         let (res, _) = self.run_locked_mutation("upsert-reseller-acl-list", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1259,7 +1494,7 @@ impl StateStore {
 
     pub fn delete_reseller_acl_list(&self, name: &str, opts: &MutationOptions) -> Result<()> {
         let seg = safe_rel_segment(name, "ACL list name")?;
-        let rel = format!("acl-lists/{seg}.json");
+        let rel = paths::acl_list(&seg);
         self.run_locked_mutation_value("delete-reseller-acl-list", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-reseller-acl-list", &rel)
         })?;
@@ -1271,13 +1506,14 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn get_uid_allocator(&self) -> Result<UidAllocatorState> {
-        let Some(raw) = self.read_json::<UidAllocatorState>("uid-allocator.json")? else {
+        let Some(raw) = self.read_json::<UidAllocatorState>(crate::paths::UID_ALLOCATOR_FILE)?
+        else {
             return Ok(UidAllocatorState::default());
         };
         validate_uid_allocator(&raw)
     }
 
-    fn allocate_uid_in_state(
+    pub(crate) fn allocate_uid_in_state(
         mut state: UidAllocatorState,
         username: &str,
     ) -> Result<(u32, UidAllocatorState)> {
@@ -1310,11 +1546,11 @@ impl StateStore {
         &self,
         filter: Option<&AccountFilter>,
     ) -> Result<Vec<StoredAccount>> {
-        let accounts_dir = self.path_for("accounts")?;
+        let accounts_dir = self.path_for(crate::paths::ACCOUNTS_DIR)?;
         let subdirs = list_subdirs(&accounts_dir)?;
         let mut out = Vec::new();
         for dir_name in subdirs {
-            let rel = format!("accounts/{dir_name}/account.json");
+            let rel = crate::paths::account_file(&dir_name);
             let Some(item) = self.read_json::<StoredAccount>(&rel)? else {
                 continue;
             };
@@ -1350,7 +1586,7 @@ impl StateStore {
 
     pub fn get_account(&self, username: &str) -> Result<Option<StoredAccount>> {
         let clean = validate_username(username)?;
-        let rel = format!("accounts/{clean}/account.json");
+        let rel = crate::paths::account_file(&clean);
         let Some(raw) = self.read_json::<StoredAccount>(&rel)? else {
             return Ok(None);
         };
@@ -1468,7 +1704,13 @@ impl StateStore {
                         .find(|e| e.version == 4 && e.role == IpRole::Shared)
                 })
                 .map(|e| e.address.clone())
-                .unwrap_or_else(|| "127.0.0.1".to_owned()),
+                .ok_or_else(|| {
+                    XpanelError::new(
+                        ErrorCode::PreconditionFailed,
+                        "the server has no shared IPv4 address: save the server settings or add \
+                         one under IP Addresses",
+                    )
+                })?,
         };
 
         let home_base = input.home_base.as_deref().unwrap_or("/home");
@@ -1537,23 +1779,23 @@ impl StateStore {
             &reserved,
         )?;
 
-        let uid_existed = self.path_for("uid-allocator.json")?.exists();
-        let acc_dir_rel = format!("accounts/{}", account.username);
-        let acc_rel = format!("accounts/{}/account.json", account.username);
-        let dom_rel = format!("accounts/{}/domains/{}.json", account.username, domain.name);
+        let uid_existed = self.path_for(crate::paths::UID_ALLOCATOR_FILE)?.exists();
+        let acc_dir_rel = crate::paths::account_dir(&account.username);
+        let acc_rel = crate::paths::account_file(&account.username);
+        let dom_rel = crate::paths::account_domain(&account.username, &domain.name);
 
         self.run_locked_mutation_value("create-account", opts, |lease| {
             let mut created = vec![acc_dir_rel.clone()];
             let mut backup = Vec::new();
             if uid_existed {
-                backup.push("uid-allocator.json".to_owned());
+                backup.push(crate::paths::UID_ALLOCATOR_FILE.to_owned());
             } else {
-                created.push("uid-allocator.json".to_owned());
+                created.push(crate::paths::UID_ALLOCATOR_FILE.to_owned());
             }
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("create-account", created, &backup_refs)?;
 
-            let uid_path = self.path_for("uid-allocator.json")?;
+            let uid_path = self.path_for(crate::paths::UID_ALLOCATOR_FILE)?;
             let acc_path = self.path_for(&acc_rel)?;
             let dom_path = self.path_for(&dom_rel)?;
             if let Err(err) = lease
@@ -1692,12 +1934,38 @@ impl StateStore {
             current.shell = shell;
         }
         let valid = validate_account_file(&current)?;
-        let rel = format!("accounts/{}/account.json", valid.username);
+        let rel = crate::paths::account_file(&valid.username);
         self.run_locked_mutation_value("update-account", opts, |lease| {
             Self::write_entity_locked(
                 lease,
                 &self.config.root,
                 "update-account",
+                &rel,
+                &valid,
+                0o600,
+            )
+        })?;
+        Ok(valid)
+    }
+
+    /// Replaces the hosts allowed to reach the account's MariaDB users from outside.
+    pub fn set_database_remote_access(
+        &self,
+        id: &str,
+        entries: Vec<crate::DatabaseRemoteAccessEntry>,
+        opts: &MutationOptions,
+    ) -> Result<StoredAccount> {
+        let mut current = self
+            .get_account_by_id(id)?
+            .ok_or_else(|| not_found(format!("account {id} not found")))?;
+        current.database_remote_access = (!entries.is_empty()).then_some(entries);
+        let valid = validate_account_file(&current)?;
+        let rel = crate::paths::account_file(&valid.username);
+        self.run_locked_mutation_value("set-database-remote-access", opts, |lease| {
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "set-database-remote-access",
                 &rel,
                 &valid,
                 0o600,
@@ -1722,7 +1990,7 @@ impl StateStore {
         current.suspend_reason = Some(assert_line(reason, 512, "suspendReason", false)?);
         current.suspended_at = Some(now_iso_utc());
         let valid = validate_account_file(&current)?;
-        let rel = format!("accounts/{}/account.json", valid.username);
+        let rel = crate::paths::account_file(&valid.username);
         self.run_locked_mutation_value("suspend-account", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1744,7 +2012,7 @@ impl StateStore {
         current.suspend_reason = None;
         current.suspended_at = None;
         let valid = validate_account_file(&current)?;
-        let rel = format!("accounts/{}/account.json", valid.username);
+        let rel = crate::paths::account_file(&valid.username);
         self.run_locked_mutation_value("unsuspend-account", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -1764,35 +2032,16 @@ impl StateStore {
             .get_account_by_id(&valid_id)?
             .ok_or_else(|| not_found(format!("account {valid_id} not found")))?;
 
-        let acc_dir_rel = format!("accounts/{}", acc.username);
+        let acc_dir_rel = crate::paths::account_dir(&acc.username);
         let acc_dir = self.path_for(&acc_dir_rel)?;
         let mut backup = Vec::new();
         collect_rel_files_in_dir(&self.config.root, &acc_dir, &mut backup)?;
 
-        let mut external_removals = Vec::new();
-        for cert in self.list_certificates(Some(&acc.id))? {
-            let rel = format!("certificates/{}.json", cert.id);
-            backup.push(rel.clone());
-            external_removals.push(rel);
-        }
-        for z in self.list_zones(Some(&acc.id))? {
-            let rel = format!("zones/{}.json", z.name);
-            backup.push(rel.clone());
-            external_removals.push(rel);
-        }
-
+        // The account folder holds everything the account owns: its zones, certificates,
+        // settings and the preferences of its sign-ins go with it.
         self.run_locked_mutation_value("delete-account", opts, |lease| {
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("delete-account", Vec::new(), &backup_refs)?;
-            for rel in &external_removals {
-                let target = self.path_for(rel)?;
-                if target.exists()
-                    && let Err(err) = lease.remove_state_path(&target)
-                {
-                    let _ = lease.rollback_intent();
-                    return Err(err);
-                }
-            }
             if acc_dir.exists()
                 && let Err(err) = lease.remove_state_path(&acc_dir)
             {
@@ -1830,7 +2079,7 @@ impl StateStore {
                 .ok_or_else(|| conflict(format!("account {} references missing plan", acc.id)))?;
             let eff = effective_plan(plan, acc);
             let raw: Vec<Domain> =
-                self.read_collection(&format!("accounts/{}/domains", acc.username))?;
+                self.read_collection(&crate::paths::account_domains_dir(&acc.username))?;
             for d in raw {
                 out.push(validate_domain_file(&d, acc, &eff, &reserved)?);
             }
@@ -1941,7 +2190,7 @@ impl StateStore {
             &eff,
             &reserved,
         )?;
-        let rel = format!("accounts/{}/domains/{}.json", acc.username, valid.name);
+        let rel = crate::paths::account_domain(&acc.username, &valid.name);
         self.run_locked_mutation_value("create-domain", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2024,7 +2273,7 @@ impl StateStore {
         }
 
         let valid = validate_domain_file(&current, &acc, &eff, &reserved)?;
-        let rel = format!("accounts/{}/domains/{}.json", acc.username, valid.name);
+        let rel = crate::paths::account_domain(&acc.username, &valid.name);
         self.run_locked_mutation_value("update-domain", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2056,8 +2305,8 @@ impl StateStore {
         {
             return Err(conflict("delete child aliases/subdomains first"));
         }
-        let rel = format!("accounts/{}/domains/{}.json", acc.username, dom.name);
-        let cfg_rel = format!("accounts/{}/userdata/{}.json", acc.username, dom.id);
+        let rel = crate::paths::account_domain(&acc.username, &dom.name);
+        let cfg_rel = crate::paths::account_userdata(&acc.username, &dom.id);
         let has_cfg = self.path_for(&cfg_rel)?.exists();
         self.run_locked_mutation_value("delete-domain", opts, |lease| {
             let mut backup = vec![rel.clone()];
@@ -2072,6 +2321,224 @@ impl StateStore {
                     let _ = lease.rollback_intent();
                     return Err(err);
                 }
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Whether the account's primary domain may become `new_name`, and what moves with it.
+    pub fn plan_primary_rename(&self, account_id: &str, new_name: &str) -> Result<PrimaryRename> {
+        let acc = self
+            .get_account_by_id(account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        if acc.status != AccountStatus::Active {
+            return Err(XpanelError::new(
+                ErrorCode::PreconditionFailed,
+                format!("cannot rename: account is {:?}", acc.status).to_ascii_lowercase(),
+            ));
+        }
+        let name = validate_domain_name(new_name)?;
+        let old = acc.primary_domain.clone();
+        if name == old {
+            return Err(conflict("new name equals the current primary domain"));
+        }
+        let all = self.list_domains(None)?;
+        let primary = all
+            .iter()
+            .find(|d| d.account_id == acc.id && d.kind == DomainKind::Primary)
+            .ok_or_else(|| not_found("primary domain record not found"))?;
+        let suffix = format!(".{old}");
+        let mut moves = vec![DomainMove {
+            id: primary.id.clone(),
+            from: old.clone(),
+            to: name.clone(),
+        }];
+        for d in &all {
+            if d.account_id == acc.id
+                && d.kind == DomainKind::Subdomain
+                && let Some(prefix) = d.name.strip_suffix(&suffix)
+            {
+                moves.push(DomainMove {
+                    id: d.id.clone(),
+                    from: d.name.clone(),
+                    to: validate_domain_name(&format!("{prefix}.{name}"))?,
+                });
+            }
+        }
+        let moving: BTreeSet<&str> = moves.iter().map(|m| m.id.as_str()).collect();
+        let taken: BTreeSet<&str> = all
+            .iter()
+            .filter(|d| !moving.contains(d.id.as_str()))
+            .map(|d| d.name.as_str())
+            .collect();
+        let mut files = vec![crate::paths::account_file(&acc.username)];
+        for m in &moves {
+            if taken.contains(m.to.as_str()) {
+                return Err(already_exists(format!(
+                    "cannot rename: domain \"{}\" already exists",
+                    m.to
+                )));
+            }
+            files.push(crate::paths::account_domain(&acc.username, &m.from));
+            files.push(crate::paths::account_domain(&acc.username, &m.to));
+            if let Some(z) = self.get_zone(&m.from)?
+                && z.account_id.as_deref() == Some(acc.id.as_str())
+            {
+                if self.get_zone(&m.to)?.is_some() {
+                    return Err(conflict(format!(
+                        "cannot rename: a DNS zone for {} already exists",
+                        m.to
+                    )));
+                }
+                files.push(paths::zone(Scope::Account(&acc.username), &m.from));
+                files.push(paths::zone(Scope::Account(&acc.username), &m.to));
+            }
+        }
+        for u in self.list_stored_service_users(Some(&acc.id))? {
+            if moving.contains(u.domain_id.as_str()) {
+                files.push(crate::paths::account_user(&acc.username, &u.id));
+            }
+        }
+        Ok(PrimaryRename {
+            account_id: acc.id,
+            previous: old,
+            name,
+            moves,
+            files,
+        })
+    }
+
+    /// Renames the primary domain as `plan` says, in one journaled mutation: domain files, the
+    /// account's primary domain, service user logins and DNS zones. A certificate that does not
+    /// cover a new name is unbound so the site never serves a certificate for another name.
+    pub fn rename_primary_domain(
+        &self,
+        plan: &PrimaryRename,
+        opts: &MutationOptions,
+    ) -> Result<()> {
+        if &self.plan_primary_rename(&plan.account_id, &plan.name)? != plan {
+            return Err(conflict(
+                "the account's domains changed; review the rename again",
+            ));
+        }
+        let mut acc = self
+            .get_account_by_id(&plan.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        let eff = effective_plan(
+            &self
+                .get_plan(&acc.plan_id)?
+                .ok_or_else(|| not_found("account plan not found"))?,
+            &acc,
+        );
+        let server = self.get_server_settings()?;
+        let reserved = Self::reserved_loopback_ports_from_server(server.as_ref());
+        let certs = self.list_certificates(Some(&acc.id))?;
+        let covers = |cert_id: &str, host: &str| {
+            certs.iter().any(|c| {
+                c.id == cert_id
+                    && c.names.iter().any(|n| {
+                        n == host
+                            || n.strip_prefix("*.").is_some_and(|w| {
+                                host.split_once('.').is_some_and(|(_, rest)| rest == w)
+                            })
+                    })
+            })
+        };
+        let to_of = |id: &str| plan.moves.iter().find(|m| m.id == id).map(|m| m.to.clone());
+        let mut writes: Vec<(String, serde_json::Value, u32)> = Vec::new();
+        let mut removes: Vec<String> = Vec::new();
+        for mut d in self.list_domains(Some(&acc.id))? {
+            let Some(to) = to_of(&d.id) else { continue };
+            removes.push(crate::paths::account_domain(&acc.username, &d.name));
+            d.name = to;
+            if d.certificate_id
+                .as_deref()
+                .is_some_and(|c| !covers(c, &d.name))
+            {
+                d.certificate_id = None;
+            }
+            let d = validate_domain_file(&d, &acc, &eff, &reserved)?;
+            writes.push((
+                crate::paths::account_domain(&acc.username, &d.name),
+                serde_json::to_value(&d).map_err(|e| conflict(e.to_string()))?,
+                0o600,
+            ));
+        }
+        for m in &plan.moves {
+            let Some(mut z) = self.get_zone(&m.from)? else {
+                continue;
+            };
+            if z.account_id.as_deref() != Some(acc.id.as_str()) {
+                continue;
+            }
+            let (old_fqdn, new_fqdn) = (format!("{}.", m.from), format!("{}.", m.to));
+            z.name = m.to.clone();
+            for r in &mut z.records {
+                r.zone = m.to.clone();
+                if r.content == m.from || r.content == old_fqdn {
+                    r.content = r.content.replacen(&m.from, &m.to, 1);
+                } else if let Some(head) = r.content.strip_suffix(&format!(".{old_fqdn}")) {
+                    r.content = format!("{head}.{new_fqdn}");
+                } else if let Some(head) = r.content.strip_suffix(&format!(".{}", m.from)) {
+                    r.content = format!("{head}.{}", m.to);
+                }
+            }
+            let z = validate_dns_zone_file(&z)?;
+            removes.push(paths::zone(Scope::Account(&acc.username), &m.from));
+            writes.push((
+                paths::zone(Scope::Account(&acc.username), &z.name),
+                serde_json::to_value(&z).map_err(|e| conflict(e.to_string()))?,
+                0o600,
+            ));
+        }
+        for mut u in self.list_stored_service_users(Some(&acc.id))? {
+            let Some(to) = to_of(&u.domain_id) else {
+                continue;
+            };
+            u.login = format!("{}@{to}", u.local_part);
+            writes.push((
+                crate::paths::account_user(&acc.username, &u.id),
+                serde_json::to_value(&u).map_err(|e| conflict(e.to_string()))?,
+                0o640,
+            ));
+        }
+        acc.primary_domain = plan.name.clone();
+        let acc = validate_account_file(&acc)?;
+        writes.push((
+            crate::paths::account_file(&acc.username),
+            serde_json::to_value(&acc).map_err(|e| conflict(e.to_string()))?,
+            0o600,
+        ));
+        let written: BTreeSet<&str> = writes.iter().map(|(r, _, _)| r.as_str()).collect();
+        removes.retain(|r| !written.contains(r.as_str()));
+        let mut created = Vec::new();
+        let mut backups = Vec::new();
+        for rel in plan.files.iter() {
+            if self.path_for(rel)?.exists() {
+                backups.push(rel.as_str());
+            } else {
+                created.push(rel.clone());
+            }
+        }
+        self.run_locked_mutation_value("rename-primary-domain", opts, |lease| {
+            lease.record_intent("rename-primary-domain", created, &backups)?;
+            let result = writes
+                .iter()
+                .try_for_each(|(rel, v, mode)| {
+                    self.path_for(rel)
+                        .and_then(|p| lease.write_state_json(&p, v, *mode))
+                })
+                .and_then(|()| {
+                    removes.iter().try_for_each(|rel| {
+                        self.path_for(rel)
+                            .and_then(|p| lease.remove_state_path(&p))
+                            .map(|_| ())
+                    })
+                });
+            if let Err(err) = result {
+                let _ = lease.rollback_intent();
+                return Err(err);
             }
             Ok(())
         })?;
@@ -2097,7 +2564,7 @@ impl StateStore {
                 .map(|d| (d.id.clone(), d.clone()))
                 .collect();
             let raw: Vec<DomainCustomConfig> =
-                self.read_collection(&format!("accounts/{}/userdata", acc.username))?;
+                self.read_collection(&crate::paths::account_userdata_dir(&acc.username))?;
             for cfg in raw {
                 out.push(validate_domain_custom_config(&cfg, acc, &domains_by_id)?);
             }
@@ -2147,10 +2614,7 @@ impl StateStore {
             &acc,
             &domains_by_id,
         )?;
-        let rel = format!(
-            "accounts/{}/userdata/{}.json",
-            acc.username, valid.domain_id
-        );
+        let rel = crate::paths::account_userdata(&acc.username, &valid.domain_id);
         self.run_locked_mutation_value("upsert-domain-custom-config", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2176,7 +2640,7 @@ impl StateStore {
         let acc = self
             .get_account_by_id(&cfg.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let rel = format!("accounts/{}/userdata/{valid_id}.json", acc.username);
+        let rel = crate::paths::account_userdata(&acc.username, &valid_id);
         self.run_locked_mutation_value("delete-domain-custom-config", opts, |lease| {
             Self::remove_entity_locked(
                 lease,
@@ -2221,7 +2685,7 @@ impl StateStore {
                 .map(|d| (d.id.clone(), d.clone()))
                 .collect();
             let raw: Vec<StoredServiceUser> =
-                self.read_collection(&format!("accounts/{}/users", acc.username))?;
+                self.read_collection(&crate::paths::account_users_dir(&acc.username))?;
             for u in raw {
                 out.push(validate_service_user_file(&u, acc, &eff, &domains_by_id)?);
             }
@@ -2320,7 +2784,7 @@ impl StateStore {
             &eff,
             &domains_by_id,
         )?;
-        let rel = format!("accounts/{}/users/{}.json", acc.username, valid.id);
+        let rel = crate::paths::account_user(&acc.username, &valid.id);
         self.run_locked_mutation_value("create-service-user", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2373,7 +2837,7 @@ impl StateStore {
         }
 
         let valid = validate_service_user_file(&current, &acc, &eff, &domains_by_id)?;
-        let rel = format!("accounts/{}/users/{}.json", acc.username, valid.id);
+        let rel = crate::paths::account_user(&acc.username, &valid.id);
         self.run_locked_mutation_value("update-service-user", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2395,7 +2859,7 @@ impl StateStore {
         let acc = self
             .get_account_by_id(&user.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let rel = format!("accounts/{}/users/{valid_id}.json", acc.username);
+        let rel = crate::paths::account_user(&acc.username, &valid_id);
         self.run_locked_mutation_value("delete-service-user", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-service-user", &rel)
         })?;
@@ -2405,9 +2869,13 @@ impl StateStore {
     pub fn list_mail_domains(&self, account_id: Option<&str>) -> Result<Vec<MailDomainSummary>> {
         let domains = self.list_domains(account_id)?;
         let service_users = self.list_stored_service_users(account_id)?;
-        let email_fwds = self.extended.list_email_forwarders(account_id)?;
-        let domain_fwds = self.extended.list_domain_forwarders(account_id)?;
-
+        let routing = self.get_mail_routing()?.unwrap_or_default();
+        let field = |r: &serde_json::Value, k: &str| {
+            r.get(k)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        };
         let mut out = Vec::with_capacity(domains.len());
         for d in domains {
             let mailbox_count = service_users
@@ -2415,13 +2883,15 @@ impl StateStore {
                 .filter(|u| u.domain_id == d.id && u.services.email)
                 .count();
             let suffix = format!("@{}", d.name);
-            let forwarder_count = email_fwds
+            let forwarder_count = routing
+                .forwarders
                 .iter()
-                .filter(|f| f.source.ends_with(&suffix))
+                .filter(|f| field(f, "sourceAddress").ends_with(&suffix))
                 .count();
-            let domain_forwarder_count = domain_fwds
+            let domain_forwarder_count = routing
+                .domain_forwarders
                 .iter()
-                .filter(|f| f.from_domain == d.name)
+                .filter(|f| field(f, "sourceDomain") == d.name.to_ascii_lowercase())
                 .count();
             out.push(MailDomainSummary {
                 domain: d.name,
@@ -2439,6 +2909,15 @@ impl StateStore {
     // Databases & Users (MariaDB + PostgreSQL)
     // -----------------------------------------------------------------------
 
+    /// Database names are unique across MariaDB and PostgreSQL, so one name means one database.
+    fn database_name_taken(&self, name: &str) -> Result<bool> {
+        Ok(self.list_databases(None)?.iter().any(|d| d.name == name)
+            || self
+                .list_postgresql_databases(None)?
+                .iter()
+                .any(|d| d.name == name))
+    }
+
     pub fn list_databases(&self, account_id: Option<&str>) -> Result<Vec<Database>> {
         let accounts = self.list_stored_accounts(None)?;
         let mut out = Vec::new();
@@ -2448,8 +2927,10 @@ impl StateStore {
             {
                 continue;
             }
-            let raw: Vec<Database> =
-                self.read_collection(&format!("accounts/{}/databases", acc.username))?;
+            let raw: Vec<Database> = self.read_collection(&crate::paths::account_databases_dir(
+                &acc.username,
+                crate::paths::DatabaseEngine::Mariadb,
+            ))?;
             for d in raw {
                 out.push(validate_database_file(&d, acc)?);
             }
@@ -2483,7 +2964,7 @@ impl StateStore {
         assert_cap_available(eff.caps.databases, existing.len() as u64, 1, "databases")?;
 
         let db_name = assert_db_name_owned(&acc.username, name)?;
-        if self.list_databases(None)?.iter().any(|d| d.name == db_name) {
+        if self.database_name_taken(&db_name)? {
             return Err(already_exists(format!(
                 "database \"{db_name}\" already exists"
             )));
@@ -2500,7 +2981,11 @@ impl StateStore {
             },
             &acc,
         )?;
-        let rel = format!("accounts/{}/databases/{}.json", acc.username, db.name);
+        let rel = crate::paths::account_database(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &db.name,
+        );
         self.run_locked_mutation_value("create-database", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2510,6 +2995,98 @@ impl StateStore {
                 &db,
                 0o600,
             )
+        })?;
+        Ok(db)
+    }
+
+    /// Moves a database to the trash (`Some(at)`) or restores it (`None`). The data stays; the
+    /// host loses every grant on a trashed database.
+    pub fn set_database_trashed(
+        &self,
+        id: &str,
+        trashed_at: Option<String>,
+        opts: &MutationOptions,
+    ) -> Result<Database> {
+        let valid_id = assert_id(id, "id")?;
+        let mut db = self
+            .get_database(&valid_id)?
+            .ok_or_else(|| not_found(format!("database {valid_id} not found")))?;
+        let acc = self
+            .get_account_by_id(&db.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        db.trashed_at = trashed_at;
+        let db = validate_database_file(&db, &acc)?;
+        let rel = crate::paths::account_database(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &db.name,
+        );
+        self.run_locked_mutation_value("set-database-trashed", opts, |lease| {
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "set-database-trashed",
+                &rel,
+                &db,
+                0o600,
+            )
+        })?;
+        Ok(db)
+    }
+
+    /// Gives a database a new name. Grants refer to the database id, so they follow it.
+    pub fn rename_database(
+        &self,
+        id: &str,
+        new_name: &str,
+        opts: &MutationOptions,
+    ) -> Result<Database> {
+        let valid_id = assert_id(id, "id")?;
+        let mut db = self
+            .get_database(&valid_id)?
+            .ok_or_else(|| not_found(format!("database {valid_id} not found")))?;
+        let acc = self
+            .get_account_by_id(&db.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        if db.trashed_at.is_some() {
+            return Err(conflict(
+                "restore the database from the trash before renaming it",
+            ));
+        }
+        let name = assert_db_name_owned(&acc.username, new_name)?;
+        if self.database_name_taken(&name)? {
+            return Err(already_exists(format!(
+                "database \"{name}\" already exists"
+            )));
+        }
+        let old_rel = crate::paths::account_database(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &db.name,
+        );
+        db.name = name;
+        let db = validate_database_file(&db, &acc)?;
+        let new_rel = crate::paths::account_database(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &db.name,
+        );
+        self.run_locked_mutation_value("rename-database", opts, |lease| {
+            lease.record_intent(
+                "rename-database",
+                Vec::new(),
+                &[old_rel.as_str(), new_rel.as_str()],
+            )?;
+            let result = self
+                .path_for(&new_rel)
+                .and_then(|p| lease.write_state_json(&p, &db, 0o600))
+                .and_then(|()| self.path_for(&old_rel))
+                .and_then(|p| lease.remove_state_path(&p));
+            if let Err(err) = result {
+                let _ = lease.rollback_intent();
+                return Err(err);
+            }
+            Ok(())
         })?;
         Ok(db)
     }
@@ -2528,13 +3105,18 @@ impl StateStore {
             u.grants.retain(|g| g.database_id != db.id);
         }
 
-        let db_rel = format!("accounts/{}/databases/{}.json", acc.username, db.name);
+        let db_rel = crate::paths::account_database(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &db.name,
+        );
         self.run_locked_mutation_value("delete-database", opts, |lease| {
             let mut backup = vec![db_rel.clone()];
             for u in &users_to_update {
-                backup.push(format!(
-                    "accounts/{}/db-users/{}.json",
-                    acc.username, u.name
+                backup.push(crate::paths::account_database_user(
+                    &acc.username,
+                    crate::paths::DatabaseEngine::Mariadb,
+                    &u.name,
                 ));
             }
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
@@ -2545,9 +3127,10 @@ impl StateStore {
                 return Err(err);
             }
             for u in &users_to_update {
-                let u_path = self.path_for(&format!(
-                    "accounts/{}/db-users/{}.json",
-                    acc.username, u.name
+                let u_path = self.path_for(&crate::paths::account_database_user(
+                    &acc.username,
+                    crate::paths::DatabaseEngine::Mariadb,
+                    &u.name,
                 ))?;
                 if let Err(err) = lease.write_state_json(&u_path, u, 0o640) {
                     let _ = lease.rollback_intent();
@@ -2578,7 +3161,10 @@ impl StateStore {
                 .map(|d| (d.id.clone(), d.clone()))
                 .collect();
             let raw: Vec<StoredDatabaseUser> =
-                self.read_collection(&format!("accounts/{}/db-users", acc.username))?;
+                self.read_collection(&crate::paths::account_database_users_dir(
+                    &acc.username,
+                    crate::paths::DatabaseEngine::Mariadb,
+                ))?;
             for u in raw {
                 out.push(validate_database_user_file(&u, acc, &dbs_by_id)?);
             }
@@ -2651,7 +3237,11 @@ impl StateStore {
             &acc,
             &dbs_by_id,
         )?;
-        let rel = format!("accounts/{}/db-users/{}.json", acc.username, valid.name);
+        let rel = crate::paths::account_database_user(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &valid.name,
+        );
         self.run_locked_mutation_value("create-database-user", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2682,7 +3272,11 @@ impl StateStore {
             assert_db_auth(auth_plugin.or(Some(&current.auth_plugin)), auth_string)?;
         current.auth_plugin = plugin;
         current.auth_string = hash;
-        let rel = format!("accounts/{}/db-users/{}.json", acc.username, current.name);
+        let rel = crate::paths::account_database_user(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &current.name,
+        );
         self.run_locked_mutation_value("update-database-user-password", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2715,7 +3309,11 @@ impl StateStore {
             .collect();
         current.grants = grants;
         let valid = validate_database_user_file(&current, &acc, &dbs_by_id)?;
-        let rel = format!("accounts/{}/db-users/{}.json", acc.username, valid.name);
+        let rel = crate::paths::account_database_user(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &valid.name,
+        );
         self.run_locked_mutation_value("set-database-user-grants", opts, |lease| {
             Self::write_entity_locked(
                 lease,
@@ -2737,7 +3335,11 @@ impl StateStore {
         let acc = self
             .get_account_by_id(&user.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let rel = format!("accounts/{}/db-users/{}.json", acc.username, user.name);
+        let rel = crate::paths::account_database_user(
+            &acc.username,
+            crate::paths::DatabaseEngine::Mariadb,
+            &user.name,
+        );
         self.run_locked_mutation_value("delete-database-user", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-database-user", &rel)
         })?;
@@ -2759,13 +3361,30 @@ impl StateStore {
                 continue;
             }
             let raw: Vec<StoredPostgresqlUser> =
-                self.read_collection(&format!("accounts/{}/postgresql/users", acc.username))?;
+                self.read_collection(&crate::paths::account_database_users_dir(
+                    &acc.username,
+                    crate::paths::DatabaseEngine::Postgresql,
+                ))?;
             for u in raw {
                 out.push(validate_postgresql_user_file(&u, acc)?);
             }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
+    }
+
+    /// Accounts that are not being removed and have no PostgreSQL role yet.
+    pub fn accounts_without_postgresql_role(&self) -> Result<Vec<StoredAccount>> {
+        let with_role: BTreeSet<Id> = self
+            .list_stored_postgresql_users(None)?
+            .into_iter()
+            .map(|u| u.account_id)
+            .collect();
+        Ok(self
+            .list_stored_accounts(None)?
+            .into_iter()
+            .filter(|a| a.status != AccountStatus::Terminating && !with_role.contains(&a.id))
+            .collect())
     }
 
     pub fn list_postgresql_users(&self, account_id: Option<&str>) -> Result<Vec<PostgresqlUser>> {
@@ -2814,9 +3433,10 @@ impl StateStore {
             },
             &acc,
         )?;
-        let rel = format!(
-            "accounts/{}/postgresql/users/{}.json",
-            acc.username, valid.name
+        let rel = crate::paths::account_database_user(
+            &acc.username,
+            crate::paths::DatabaseEngine::Postgresql,
+            &valid.name,
         );
         self.run_locked_mutation_value("create-postgresql-user", opts, |lease| {
             Self::write_entity_locked(
@@ -2844,9 +3464,10 @@ impl StateStore {
             .get_account_by_id(&current.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
         current.auth_string = assert_postgresql_verifier(auth_string)?;
-        let rel = format!(
-            "accounts/{}/postgresql/users/{}.json",
-            acc.username, current.name
+        let rel = crate::paths::account_database_user(
+            &acc.username,
+            crate::paths::DatabaseEngine::Postgresql,
+            &current.name,
         );
         self.run_locked_mutation_value("update-postgresql-user-password", opts, |lease| {
             Self::write_entity_locked(
@@ -2876,9 +3497,10 @@ impl StateStore {
         {
             return Err(conflict("PostgreSQL user owns one or more databases"));
         }
-        let rel = format!(
-            "accounts/{}/postgresql/users/{}.json",
-            acc.username, user.name
+        let rel = crate::paths::account_database_user(
+            &acc.username,
+            crate::paths::DatabaseEngine::Postgresql,
+            &user.name,
         );
         self.run_locked_mutation_value("delete-postgresql-user", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-postgresql-user", &rel)
@@ -2904,8 +3526,10 @@ impl StateStore {
                 continue;
             }
             let owners = owners_by_acc.get(&acc.id).cloned().unwrap_or_default();
-            let raw: Vec<Database> =
-                self.read_collection(&format!("accounts/{}/postgresql/databases", acc.username))?;
+            let raw: Vec<Database> = self.read_collection(&crate::paths::account_databases_dir(
+                &acc.username,
+                crate::paths::DatabaseEngine::Postgresql,
+            ))?;
             for d in raw {
                 out.push(validate_postgresql_database_file(&d, acc, &owners)?);
             }
@@ -2947,13 +3571,9 @@ impl StateStore {
             .or_else(|| pg_users.first().map(|u| u.name.clone()))
             .ok_or_else(|| validation("create a PostgreSQL user before creating a database"))?;
         let db_name = assert_db_name_owned(&acc.username, name)?;
-        if self
-            .list_postgresql_databases(None)?
-            .iter()
-            .any(|d| d.name == db_name)
-        {
+        if self.database_name_taken(&db_name)? {
             return Err(already_exists(format!(
-                "PostgreSQL database \"{db_name}\" already exists"
+                "database \"{db_name}\" already exists"
             )));
         }
 
@@ -2969,9 +3589,10 @@ impl StateStore {
             &acc,
             &owners,
         )?;
-        let rel = format!(
-            "accounts/{}/postgresql/databases/{}.json",
-            acc.username, valid.name
+        let rel = crate::paths::account_database(
+            &acc.username,
+            crate::paths::DatabaseEngine::Postgresql,
+            &valid.name,
         );
         self.run_locked_mutation_value("create-postgresql-database", opts, |lease| {
             Self::write_entity_locked(
@@ -2986,6 +3607,45 @@ impl StateStore {
         Ok(valid)
     }
 
+    /// Moves a PostgreSQL database to the trash (`Some(at)`) or restores it (`None`).
+    pub fn set_postgresql_database_trashed(
+        &self,
+        id: &str,
+        trashed_at: Option<String>,
+        opts: &MutationOptions,
+    ) -> Result<Database> {
+        let valid_id = assert_id(id, "id")?;
+        let mut db = self
+            .get_postgresql_database(&valid_id)?
+            .ok_or_else(|| not_found(format!("PostgreSQL database {valid_id} not found")))?;
+        let acc = self
+            .get_account_by_id(&db.account_id)?
+            .ok_or_else(|| not_found("account not found"))?;
+        let owners: BTreeSet<String> = self
+            .list_stored_postgresql_users(Some(&acc.id))?
+            .into_iter()
+            .map(|u| u.name)
+            .collect();
+        db.trashed_at = trashed_at;
+        let db = validate_postgresql_database_file(&db, &acc, &owners)?;
+        let rel = crate::paths::account_database(
+            &acc.username,
+            crate::paths::DatabaseEngine::Postgresql,
+            &db.name,
+        );
+        self.run_locked_mutation_value("set-postgresql-database-trashed", opts, |lease| {
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "set-postgresql-database-trashed",
+                &rel,
+                &db,
+                0o600,
+            )
+        })?;
+        Ok(db)
+    }
+
     pub fn delete_postgresql_database(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
         let db = self
@@ -2994,9 +3654,10 @@ impl StateStore {
         let acc = self
             .get_account_by_id(&db.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let rel = format!(
-            "accounts/{}/postgresql/databases/{}.json",
-            acc.username, db.name
+        let rel = crate::paths::account_database(
+            &acc.username,
+            crate::paths::DatabaseEngine::Postgresql,
+            &db.name,
         );
         self.run_locked_mutation_value("delete-postgresql-database", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-postgresql-database", &rel)
@@ -3009,7 +3670,8 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn list_certificates(&self, account_id: Option<&str>) -> Result<Vec<StoredCertificate>> {
-        let raw: Vec<StoredCertificate> = self.read_collection("certificates")?;
+        let raw: Vec<StoredCertificate> =
+            self.read_collections(self.holding_rels(paths::certificates_dir)?)?;
         let mut out = Vec::new();
         for c in raw {
             if let Some(aid) = account_id
@@ -3025,9 +3687,12 @@ impl StateStore {
 
     pub fn get_certificate(&self, id: &str) -> Result<Option<StoredCertificate>> {
         let valid_id = assert_id(id, "id")?;
-        let Some(raw) =
-            self.read_json::<StoredCertificate>(&format!("certificates/{valid_id}.json"))?
+        let Some(rel) =
+            self.existing_rel(self.holding_rels(|s| paths::certificate(s, &valid_id))?)?
         else {
+            return Ok(None);
+        };
+        let Some(raw) = self.read_json::<StoredCertificate>(&rel)? else {
             return Ok(None);
         };
         Ok(Some(validate_certificate_file(&raw)?))
@@ -3058,23 +3723,24 @@ impl StateStore {
             last_error: None,
             renewed_at: Some(now_iso_utc()),
         })?;
-        let rel = format!("certificates/{}.json", valid.id);
-        self.run_locked_mutation_value("upsert-certificate", opts, |lease| {
-            Self::write_entity_locked(
-                lease,
-                &self.config.root,
-                "upsert-certificate",
-                &rel,
-                &valid,
-                0o600,
-            )
+        let rel = self.holder_rel(valid.account_id.as_deref(), |s| {
+            paths::certificate(s, &valid.id)
         })?;
+        let previous =
+            self.existing_rel(self.holding_rels(|s| paths::certificate(s, &valid.id))?)?;
+        self.write_moved_entity(
+            "upsert-certificate",
+            &rel,
+            previous.as_deref(),
+            &valid,
+            opts,
+        )?;
         Ok(valid)
     }
 
     pub fn delete_certificate(&self, id: &str, opts: &MutationOptions) -> Result<()> {
         let valid_id = assert_id(id, "id")?;
-        let rel = format!("certificates/{valid_id}.json");
+        let rel = self.certificate_file(&valid_id)?;
         self.run_locked_mutation_value("delete-certificate", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-certificate", &rel)
         })?;
@@ -3082,7 +3748,7 @@ impl StateStore {
     }
 
     pub fn list_zones(&self, account_id: Option<&str>) -> Result<Vec<DnsZoneState>> {
-        let raw: Vec<DnsZoneState> = self.read_collection("zones")?;
+        let raw: Vec<DnsZoneState> = self.read_collections(self.holding_rels(paths::zones_dir)?)?;
         let mut out = Vec::new();
         for z in raw {
             if let Some(aid) = account_id
@@ -3098,7 +3764,11 @@ impl StateStore {
 
     pub fn get_zone(&self, name: &str) -> Result<Option<DnsZoneState>> {
         let zone_name = validate_domain_name(name)?;
-        let Some(raw) = self.read_json::<DnsZoneState>(&format!("zones/{zone_name}.json"))? else {
+        let Some(rel) = self.existing_rel(self.holding_rels(|s| paths::zone(s, &zone_name))?)?
+        else {
+            return Ok(None);
+        };
+        let Some(raw) = self.read_json::<DnsZoneState>(&rel)? else {
             return Ok(None);
         };
         Ok(Some(validate_dns_zone_file(&raw)?))
@@ -3106,16 +3776,15 @@ impl StateStore {
 
     pub fn upsert_zone(&self, zone: &DnsZoneState, opts: &MutationOptions) -> Result<DnsZoneState> {
         let valid = validate_dns_zone_file(zone)?;
-        let rel = format!("zones/{}.json", valid.name);
-        self.run_locked_mutation_value("upsert-zone", opts, |lease| {
-            Self::write_entity_locked(lease, &self.config.root, "upsert-zone", &rel, &valid, 0o600)
-        })?;
+        let rel = self.holder_rel(valid.account_id.as_deref(), |s| paths::zone(s, &valid.name))?;
+        let previous = self.existing_rel(self.holding_rels(|s| paths::zone(s, &valid.name))?)?;
+        self.write_moved_entity("upsert-zone", &rel, previous.as_deref(), &valid, opts)?;
         Ok(valid)
     }
 
     pub fn delete_zone(&self, name: &str, opts: &MutationOptions) -> Result<()> {
         let zone_name = validate_domain_name(name)?;
-        let rel = format!("zones/{zone_name}.json");
+        let rel = self.zone_file(&zone_name)?;
         self.run_locked_mutation_value("delete-zone", opts, |lease| {
             Self::remove_entity_locked(lease, &self.config.root, "delete-zone", &rel)
         })?;
@@ -3177,7 +3846,7 @@ impl StateStore {
             {
                 continue;
             }
-            let rel = format!("accounts/{}/cron.json", acc.username);
+            let rel = crate::paths::account_cron(&acc.username);
             let Some(jobs) = self.read_json::<Vec<CronJobState>>(&rel)? else {
                 continue;
             };
@@ -3230,7 +3899,7 @@ impl StateStore {
             },
             &acc.id,
         )?;
-        let rel = format!("accounts/{}/cron.json", acc.username);
+        let rel = crate::paths::account_cron(&acc.username);
         let (res, _) = self.run_locked_mutation("create-cron-job", opts, |lease| {
             let mut jobs: Vec<CronJobState> = self
                 .read_json::<Vec<CronJobState>>(&rel)?
@@ -3270,7 +3939,7 @@ impl StateStore {
         let acc = self
             .get_account_by_id(&current.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let rel = format!("accounts/{}/cron.json", acc.username);
+        let rel = crate::paths::account_cron(&acc.username);
         let (res, _) = self.run_locked_mutation("update-cron-job", opts, |lease| {
             let mut jobs: Vec<CronJobState> = self
                 .read_json::<Vec<CronJobState>>(&rel)?
@@ -3321,7 +3990,7 @@ impl StateStore {
         let acc = self
             .get_account_by_id(&current.account_id)?
             .ok_or_else(|| not_found("account not found"))?;
-        let rel = format!("accounts/{}/cron.json", acc.username);
+        let rel = crate::paths::account_cron(&acc.username);
         self.run_locked_mutation_value("delete-cron-job", opts, |lease| {
             let mut jobs: Vec<CronJobState> = self
                 .read_json::<Vec<CronJobState>>(&rel)?
@@ -3351,7 +4020,10 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn get_firewall_state(&self) -> Result<StoredFirewallState> {
-        let Some(raw) = self.read_json::<StoredFirewallState>("firewall.json")? else {
+        let Some(raw) = self.read_json::<StoredFirewallState>(&crate::paths::server_record(
+            crate::paths::ServerRecord::Firewall,
+        ))?
+        else {
             return Ok(StoredFirewallState::default());
         };
         validate_stored_firewall_state(&raw)
@@ -3368,7 +4040,7 @@ impl StateStore {
                 lease,
                 &self.config.root,
                 "save-firewall",
-                "firewall.json",
+                &crate::paths::server_record(crate::paths::ServerRecord::Firewall),
                 &valid,
                 0o600,
             )
@@ -3424,7 +4096,10 @@ impl StateStore {
     }
 
     pub fn get_ip_pool(&self) -> Result<Vec<ServerIpEntry>> {
-        let Some(raw) = self.read_json::<Vec<ServerIpEntry>>("ip-pool.json")? else {
+        let Some(raw) = self.read_json::<Vec<ServerIpEntry>>(&crate::paths::server_record(
+            crate::paths::ServerRecord::IpPool,
+        ))?
+        else {
             return Ok(Vec::new());
         };
         validate_ip_pool(&raw)
@@ -3441,12 +4116,52 @@ impl StateStore {
                 lease,
                 &self.config.root,
                 "save-ip-pool",
-                "ip-pool.json",
+                &crate::paths::server_record(crate::paths::ServerRecord::IpPool),
                 &valid,
                 0o600,
             )
         })?;
         Ok(valid)
+    }
+
+    /// Clears release holds the agent verified (`releasable_holds`); a hold that changed since it
+    /// was evaluated (another `since`) stays. Returns the addresses released.
+    pub fn clear_ip_releasing(
+        &self,
+        holds: &[(String, String)],
+        opts: &MutationOptions,
+    ) -> Result<Vec<String>> {
+        let clear = |pool: &mut Vec<ServerIpEntry>| {
+            let mut cleared = Vec::new();
+            for entry in pool.iter_mut() {
+                if entry.releasing.as_ref().is_some_and(|h| {
+                    holds
+                        .iter()
+                        .any(|(id, since)| *id == entry.id && *since == h.since)
+                }) {
+                    entry.releasing = None;
+                    cleared.push(entry.address.clone());
+                }
+            }
+            cleared
+        };
+        if clear(&mut self.get_ip_pool()?).is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut cleared = Vec::new();
+        self.run_locked_mutation_value("clear-ip-releasing", opts, |lease| {
+            let mut pool = self.get_ip_pool()?;
+            cleared = clear(&mut pool);
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "clear-ip-releasing",
+                &crate::paths::server_record(crate::paths::ServerRecord::IpPool),
+                &validate_ip_pool(&pool)?,
+                0o600,
+            )
+        })?;
+        Ok(cleared)
     }
 
     pub fn mark_ip_releasing(
@@ -3469,7 +4184,10 @@ impl StateStore {
     }
 
     pub fn get_ipv6_ranges(&self) -> Result<Vec<Ipv6Range>> {
-        let Some(raw) = self.read_json::<Vec<Ipv6Range>>("ip-ranges.json")? else {
+        let Some(raw) = self.read_json::<Vec<Ipv6Range>>(&crate::paths::server_record(
+            crate::paths::ServerRecord::Ipv6Ranges,
+        ))?
+        else {
             return Ok(Vec::new());
         };
         validate_ipv6_ranges(&raw)
@@ -3483,12 +4201,17 @@ impl StateStore {
         let valid = validate_ipv6_ranges(ranges)?;
         self.run_locked_mutation_value("save-ipv6-ranges", opts, |lease| {
             if valid.is_empty() {
-                if self.path_for("ip-ranges.json")?.exists() {
+                if self
+                    .path_for(&crate::paths::server_record(
+                        crate::paths::ServerRecord::Ipv6Ranges,
+                    ))?
+                    .exists()
+                {
                     Self::remove_entity_locked(
                         lease,
                         &self.config.root,
                         "save-ipv6-ranges",
-                        "ip-ranges.json",
+                        &crate::paths::server_record(crate::paths::ServerRecord::Ipv6Ranges),
                     )?;
                 }
                 Ok(())
@@ -3497,7 +4220,7 @@ impl StateStore {
                     lease,
                     &self.config.root,
                     "save-ipv6-ranges",
-                    "ip-ranges.json",
+                    &crate::paths::server_record(crate::paths::ServerRecord::Ipv6Ranges),
                     &valid,
                     0o600,
                 )
@@ -3507,7 +4230,10 @@ impl StateStore {
     }
 
     pub fn get_mail_ip_config(&self) -> Result<Option<MailIpConfig>> {
-        let Some(raw) = self.read_json::<MailIpConfig>("mail-ips.json")? else {
+        let Some(raw) = self.read_json::<MailIpConfig>(&crate::paths::server_record(
+            crate::paths::ServerRecord::MailIps,
+        ))?
+        else {
             return Ok(None);
         };
         Ok(Some(validate_mail_ip_config(&raw)?))
@@ -3524,7 +4250,7 @@ impl StateStore {
                 lease,
                 &self.config.root,
                 "save-mail-ip-config",
-                "mail-ips.json",
+                &crate::paths::server_record(crate::paths::ServerRecord::MailIps),
                 &valid,
                 0o600,
             )
@@ -3533,175 +4259,115 @@ impl StateStore {
     }
 
     pub fn get_mail_routing(&self) -> Result<Option<MailRoutingState>> {
-        let f = self
-            .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/forwarders.json")?
-            .unwrap_or_default();
-        let df = self
-            .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/domain-forwarders.json")?
-            .unwrap_or_default();
-        let da = self
-            .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/default-addresses.json")?
-            .unwrap_or_default();
-        let flt = self
-            .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/filters.json")?
-            .unwrap_or_default();
-        let vacation_dir = self.path_for("extended/webmail/vacation")?;
-        let mut vacations = Vec::new();
-        for vac_path in list_json_files(&vacation_dir)? {
-            if let Some(val) = read_json_value_if_exists(&vac_path)? {
-                vacations.push(val);
-            }
-        }
-        let ar = self
-            .extended
-            .read_if_exists::<Vec<serde_json::Value>>("mail/autoresponders.json")?
-            .filter(|v| !v.is_empty());
-
-        if f.is_empty()
-            && df.is_empty()
-            && da.is_empty()
-            && flt.is_empty()
-            && vacations.is_empty()
-            && ar.is_none()
-        {
-            return Ok(None);
-        }
-
-        Ok(Some(MailRoutingState {
-            forwarders: f,
-            domain_forwarders: df,
-            default_addresses: da,
-            filters: flt,
-            vacations,
-            autoresponders: ar,
-        }))
+        crate::account_mail::read(&self.config.root)
     }
 
-    pub fn save_mail_routing(
-        &self,
-        routing: &MailRoutingState,
-        opts: &MutationOptions,
-    ) -> Result<MailRoutingState> {
-        let mut vacation_writes: Vec<(String, serde_json::Value)> =
-            Vec::with_capacity(routing.vacations.len());
-        let mut seen_vacation_paths = BTreeSet::new();
-        for vacation in &routing.vacations {
-            let mailbox = vacation
-                .get("mailbox")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    validation("mailRouting vacation entry requires a non-empty mailbox")
-                })?;
-            let rel = format!(
-                "extended/webmail/vacation/{}.json",
-                encode_uri_component(mailbox)
-            );
-            if !seen_vacation_paths.insert(rel.clone()) {
-                return Err(validation(format!(
-                    "duplicate mailRouting vacation for mailbox \"{mailbox}\""
-                )));
-            }
-            vacation_writes.push((rel, vacation.clone()));
+    /// Who owns each mail record: the current accounts and their domains.
+    fn mail_owners(&self) -> Result<crate::account_mail::MailOwners> {
+        let accounts = self.list_stored_accounts(None)?;
+        let mut domains = Vec::new();
+        for acc in &accounts {
+            let raw: Vec<Domain> =
+                self.read_collection(&crate::paths::account_domains_dir(&acc.username))?;
+            domains.extend(raw.into_iter().map(|d| (d.name, acc.id.clone())));
         }
+        Ok(crate::account_mail::MailOwners::new(
+            accounts
+                .iter()
+                .map(|a| (a.id.as_str(), a.username.as_str())),
+            domains.iter().map(|(d, a)| (d.as_str(), a.as_str())),
+        ))
+    }
 
-        self.run_locked_mutation_value("save-mail-routing", opts, |lease| {
-            let mut created = Vec::new();
-            let mut backup = Vec::new();
-            let mut removes = Vec::new();
-            let pairs: Vec<(&str, serde_json::Value)> = vec![
-                (
-                    "extended/mail/forwarders.json",
-                    serde_json::to_value(&routing.forwarders).unwrap_or_default(),
-                ),
-                (
-                    "extended/mail/domain-forwarders.json",
-                    serde_json::to_value(&routing.domain_forwarders).unwrap_or_default(),
-                ),
-                (
-                    "extended/mail/default-addresses.json",
-                    serde_json::to_value(&routing.default_addresses).unwrap_or_default(),
-                ),
-                (
-                    "extended/mail/filters.json",
-                    serde_json::to_value(&routing.filters).unwrap_or_default(),
-                ),
-            ];
-            for (rel, _) in &pairs {
-                if self.path_for(rel)?.exists() {
-                    backup.push((*rel).to_owned());
+    /// Reads the saved mail routing (forwarders, domain forwarders, default addresses, filters,
+    /// autoresponders, mailing lists, spam policies, mailbox vacations), lets `f` change it, and
+    /// writes back the account files that changed under one lock and one write intent, so
+    /// concurrent edits never lose a record and a failed write leaves every file as it was.
+    pub fn update_mail_routing<T>(
+        &self,
+        opts: &MutationOptions,
+        f: impl FnOnce(&mut MailRoutingState) -> Result<T>,
+    ) -> Result<T> {
+        let mut out = None;
+        self.run_locked_mutation_value("update-mail-routing", opts, |lease| {
+            let before = self.get_mail_routing()?.unwrap_or_default();
+            let mut routing = before.clone();
+            out = Some(f(&mut routing)?);
+            if routing == before {
+                return Ok(());
+            }
+            let owners = self.mail_owners()?;
+            let next = crate::account_mail::split(&routing, &owners)?;
+            // A saved record whose account or domain is gone is dropped with it; a new record
+            // must name an existing owner.
+            let saved = [
+                &before.forwarders,
+                &before.domain_forwarders,
+                &before.default_addresses,
+                &before.filters,
+                &before.vacations,
+            ]
+            .into_iter()
+            .chain(before.autoresponders.as_ref())
+            .chain(before.mailing_lists.as_ref())
+            .chain(before.spam_policies.as_ref())
+            .flatten()
+            .collect::<Vec<_>>();
+            if next.orphans.iter().any(|r| !saved.contains(&r)) {
+                return Err(validation(
+                    "a mail record belongs to no account; save it under an existing account",
+                ));
+            }
+            let current = crate::account_mail::existing_files(&self.config.root)?;
+            let mut writes = Vec::new();
+            for (rel, value) in &next.files {
+                let unchanged = current.contains(rel)
+                    && read_json_value_if_exists(&self.path_for(rel)?)?.as_ref() == Some(value);
+                if !unchanged {
+                    writes.push((rel.as_str(), value));
+                }
+            }
+            let removals: Vec<&str> = current
+                .iter()
+                .filter(|rel| !next.files.contains_key(*rel))
+                .map(String::as_str)
+                .collect();
+            if writes.is_empty() && removals.is_empty() {
+                return Ok(());
+            }
+            let (mut created, mut backup) = (Vec::new(), Vec::new());
+            for rel in writes
+                .iter()
+                .map(|(r, _)| *r)
+                .chain(removals.iter().copied())
+            {
+                if current.contains(rel) {
+                    backup.push(rel);
                 } else {
-                    created.push((*rel).to_owned());
+                    created.push(rel.to_owned());
                 }
             }
-            let ar_rel = "extended/mail/autoresponders.json";
-            let ar_exists = self.path_for(ar_rel)?.exists();
-            if routing.autoresponders.is_some() {
-                if ar_exists {
-                    backup.push(ar_rel.to_owned());
-                } else {
-                    created.push(ar_rel.to_owned());
+            lease.record_intent("update-mail-routing", created, &backup)?;
+            let applied = (|| {
+                for (rel, value) in &writes {
+                    lease.write_state_json(
+                        &self.path_for(rel)?,
+                        value,
+                        crate::account_mail::MAIL_FILE_MODE,
+                    )?;
                 }
-            } else if ar_exists {
-                backup.push(ar_rel.to_owned());
-                removes.push(ar_rel.to_owned());
-            }
-
-            let vacation_dir = self.path_for("extended/webmail/vacation")?;
-            for existing_path in list_json_files(&vacation_dir)? {
-                if let Ok(rel_path) = existing_path.strip_prefix(&self.config.root) {
-                    let rel_str = rel_path.to_string_lossy().replace('\\', "/");
-                    if !seen_vacation_paths.contains(&rel_str) {
-                        backup.push(rel_str.clone());
-                        removes.push(rel_str);
-                    }
+                for rel in &removals {
+                    lease.remove_state_path(&self.path_for(rel)?)?;
                 }
-            }
-            for (rel, _) in &vacation_writes {
-                if self.path_for(rel)?.exists() {
-                    backup.push(rel.clone());
-                } else {
-                    created.push(rel.clone());
-                }
-            }
-
-            let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
-            lease.record_intent("save-mail-routing", created, &backup_refs)?;
-            for (rel, val) in &pairs {
-                let path = self.path_for(rel)?;
-                if let Err(err) = lease.write_state_json(&path, val, 0o600) {
-                    let _ = lease.rollback_intent();
-                    return Err(err);
-                }
-            }
-            if let Some(ar) = &routing.autoresponders {
-                let path = self.path_for(ar_rel)?;
-                if let Err(err) = lease.write_state_json(&path, ar, 0o600) {
-                    let _ = lease.rollback_intent();
-                    return Err(err);
-                }
-            }
-            for (rel, val) in &vacation_writes {
-                let path = self.path_for(rel)?;
-                if let Err(err) = lease.write_state_json(&path, val, 0o600) {
-                    let _ = lease.rollback_intent();
-                    return Err(err);
-                }
-            }
-            for rel in &removes {
-                let path = self.path_for(rel)?;
-                if let Err(err) = lease.remove_state_path(&path) {
-                    let _ = lease.rollback_intent();
-                    return Err(err);
-                }
+                Ok(())
+            })();
+            if let Err(err) = applied {
+                let _ = lease.rollback_intent();
+                return Err(err);
             }
             Ok(())
         })?;
-        Ok(routing.clone())
+        out.ok_or_else(|| validation("mail routing update did not run"))
     }
 
     // -----------------------------------------------------------------------
@@ -3710,11 +4376,13 @@ impl StateStore {
     // -----------------------------------------------------------------------
 
     pub fn get_panel_branding(&self) -> Result<PanelBrandingView> {
-        let raw_val = self.extended.read_value_if_exists("panel/branding.json")?;
+        let raw_val = self
+            .server_settings
+            .read_value_if_exists("panel/branding.json")?;
         let Some(val) = raw_val else {
             return Ok(PanelBrandingView {
                 state: "default".to_owned(),
-                branding: None,
+                branding: Some(crate::types::PanelBrandingValue::default()),
                 updated_at: None,
                 revision: panel_config_revision("branding", &serde_json::json!(null)),
             });
@@ -3771,7 +4439,8 @@ impl StateStore {
             favicon,
             updated_at: now_iso_utc(),
         })?;
-        self.extended.write_json("panel/branding.json", &rec)?;
+        self.server_settings
+            .write_json("panel/branding.json", &rec)?;
         self.get_panel_branding()
     }
 
@@ -3787,7 +4456,7 @@ impl StateStore {
         };
         let hash = assert_sha256_hex(sha256, "asset.sha256")?;
         let clean_ext = safe_rel_segment(ext.trim_start_matches('.'), "asset extension")?;
-        self.extended
+        self.server_settings
             .resolve_rel(&format!("panel/branding/{kind_str}-{hash}.{clean_ext}"))
     }
 
@@ -3834,10 +4503,13 @@ impl StateStore {
     }
 
     pub fn get_panel_settings(&self) -> Result<PanelSettingsView> {
-        let Some(val) = self.extended.read_value_if_exists("panel/settings.json")? else {
+        let Some(val) = self
+            .server_settings
+            .read_value_if_exists("panel/settings.json")?
+        else {
             return Ok(PanelSettingsView {
                 state: "default".to_owned(),
-                settings: None,
+                settings: Some(PanelSettingsFields::default()),
                 updated_at: None,
                 revision: panel_config_revision("settings", &serde_json::json!(null)),
             });
@@ -3875,14 +4547,15 @@ impl StateStore {
             reverse_proxy_allowed_hosts: valid.reverse_proxy_allowed_hosts,
             updated_at: now_iso_utc(),
         })?;
-        self.extended.write_json("panel/settings.json", &rec)?;
+        self.server_settings
+            .write_json("panel/settings.json", &rec)?;
         self.get_panel_settings()
     }
 
     pub fn get_panel_gate(&self) -> Result<SecRecord<PanelGatePolicy>> {
         let Some(rec) = self
-            .extended
-            .read_if_exists::<SecRecord<PanelGatePolicy>>("server/sec-panel-gate.json")?
+            .server_settings
+            .read_if_exists::<SecRecord<PanelGatePolicy>>("sec-panel-gate.json")?
         else {
             return Ok(SecRecord {
                 version: 1,
@@ -3902,15 +4575,15 @@ impl StateStore {
             },
             validate_panel_gate_policy,
         )?;
-        self.extended
-            .write_json("server/sec-panel-gate.json", &rec)?;
+        self.server_settings
+            .write_json("sec-panel-gate.json", &rec)?;
         Ok(rec)
     }
 
     pub fn get_sec_panel_access(&self) -> Result<SecRecord<SecPanelAccessPolicy>> {
         let Some(rec) = self
-            .extended
-            .read_if_exists::<SecRecord<SecPanelAccessPolicy>>("server/sec-panel-access.json")?
+            .server_settings
+            .read_if_exists::<SecRecord<SecPanelAccessPolicy>>("sec-panel-access.json")?
         else {
             return Ok(SecRecord {
                 version: 1,
@@ -3933,15 +4606,15 @@ impl StateStore {
             },
             validate_sec_panel_access_policy,
         )?;
-        self.extended
-            .write_json("server/sec-panel-access.json", &rec)?;
+        self.server_settings
+            .write_json("sec-panel-access.json", &rec)?;
         Ok(rec)
     }
 
     pub fn get_panel_temporary_logins(&self) -> Result<PanelTemporaryLogins> {
         let Some(raw) = self
-            .extended
-            .read_if_exists::<PanelTemporaryLogins>("server/sec-panel-temporary-logins.json")?
+            .server_settings
+            .read_if_exists::<PanelTemporaryLogins>("sec-panel-temporary-logins.json")?
         else {
             return Ok(PanelTemporaryLogins::default());
         };
@@ -3953,14 +4626,14 @@ impl StateStore {
         logins: &PanelTemporaryLogins,
     ) -> Result<PanelTemporaryLogins> {
         let valid = validate_panel_temporary_logins(logins)?;
-        self.extended
-            .write_json("server/sec-panel-temporary-logins.json", &valid)?;
+        self.server_settings
+            .write_json("sec-panel-temporary-logins.json", &valid)?;
         Ok(valid)
     }
 
     pub fn get_sign_in_policy(&self) -> Result<SignInPolicyView> {
         let Some(val) = self
-            .extended
+            .server_settings
             .read_value_if_exists("panel/sign-in-policy.json")?
         else {
             return Ok(SignInPolicyView {
@@ -4006,13 +4679,13 @@ impl StateStore {
             session: valid.session,
             updated_at: now_iso_utc(),
         };
-        self.extended
+        self.server_settings
             .write_json("panel/sign-in-policy.json", &rec)?;
         self.get_sign_in_policy()
     }
 
     pub fn get_external_auth(&self) -> Result<ExternalAuthFile> {
-        self.extended
+        self.server_settings
             .read_or_default("panel/external-auth.json", ExternalAuthFile::default())
     }
 
@@ -4025,32 +4698,60 @@ impl StateStore {
             assert_line(&p.issuer, 512, "provider.issuer", false)?;
             assert_line(&p.client_id, 256, "provider.clientId", false)?;
         }
-        self.extended
+        self.server_settings
             .write_json("panel/external-auth.json", &normalized)?;
         Ok(normalized)
     }
 
     pub fn get_account_team(&self, account_id: &str) -> Result<TeamFile> {
         let valid_id = assert_id(account_id, "accountId")?;
-        self.extended.read_or_default(
-            &format!("accounts/team/{valid_id}.json"),
-            TeamFile::default(),
-        )
+        Ok(self
+            .read_account_setting(&valid_id, crate::paths::AccountSetting::Team)?
+            .unwrap_or_default())
     }
 
     pub fn save_account_team(&self, account_id: &str, team: &TeamFile) -> Result<TeamFile> {
         let valid_id = assert_id(account_id, "accountId")?;
         let mut normalized = team.clone();
         normalized.version = 1;
-        self.extended
-            .write_json(&format!("accounts/team/{valid_id}.json"), &normalized)?;
+        self.write_account_setting(&valid_id, crate::paths::AccountSetting::Team, &normalized)?;
         Ok(normalized)
+    }
+
+    pub fn get_web_extras(&self, account_id: &str) -> Result<WebExtrasConfig> {
+        Ok(self
+            .read_account_setting(account_id, crate::paths::AccountSetting::WebExtras)?
+            .unwrap_or_else(|| WebExtrasConfig {
+                account_id: account_id.to_owned(),
+                ip_blocker: Vec::new(),
+                updated_at: now_iso_utc(),
+            }))
+    }
+
+    pub fn save_web_extras(&self, cfg: &WebExtrasConfig) -> Result<()> {
+        self.write_account_setting(
+            &cfg.account_id,
+            crate::paths::AccountSetting::WebExtras,
+            cfg,
+        )
+    }
+
+    pub fn get_installed_app(
+        &self,
+        account_id: &str,
+        id: &str,
+    ) -> Result<Option<InstalledAppRecord>> {
+        let id = crate::server_settings::safe_segment(id)?;
+        match self.get_account_by_id(account_id)? {
+            Some(acc) => self.read_json(&crate::paths::account_web_app(&acc.username, &id)),
+            None => Ok(None),
+        }
     }
 
     pub fn get_sec_waf(&self) -> Result<Option<SecRecord<SecWafPolicy>>> {
         let Some(rec) = self
-            .extended
-            .read_if_exists::<SecRecord<SecWafPolicy>>("server/sec-waf.json")?
+            .server_settings
+            .read_if_exists::<SecRecord<SecWafPolicy>>("sec-waf.json")?
         else {
             return Ok(None);
         };
@@ -4066,14 +4767,14 @@ impl StateStore {
             },
             validate_sec_waf_policy,
         )?;
-        self.extended.write_json("server/sec-waf.json", &rec)?;
+        self.server_settings.write_json("sec-waf.json", &rec)?;
         Ok(rec)
     }
 
     pub fn get_sec_waf_sites(&self) -> Result<Option<SecRecord<SecWafSites>>> {
         let Some(rec) = self
-            .extended
-            .read_if_exists::<SecRecord<SecWafSites>>("server/sec-waf-sites.json")?
+            .server_settings
+            .read_if_exists::<SecRecord<SecWafSites>>("sec-waf-sites.json")?
         else {
             return Ok(None);
         };
@@ -4089,15 +4790,15 @@ impl StateStore {
             },
             validate_sec_waf_sites,
         )?;
-        self.extended
-            .write_json("server/sec-waf-sites.json", &rec)?;
+        self.server_settings
+            .write_json("sec-waf-sites.json", &rec)?;
         Ok(rec)
     }
 
     pub fn get_sec_flood(&self) -> Result<Option<SecRecord<SecFloodPolicy>>> {
         let Some(rec) = self
-            .extended
-            .read_if_exists::<SecRecord<SecFloodPolicy>>("server/sec-flood.json")?
+            .server_settings
+            .read_if_exists::<SecRecord<SecFloodPolicy>>("sec-flood.json")?
         else {
             return Ok(None);
         };
@@ -4113,43 +4814,14 @@ impl StateStore {
             },
             validate_sec_flood_policy,
         )?;
-        self.extended.write_json("server/sec-flood.json", &rec)?;
-        Ok(rec)
-    }
-
-    pub fn get_sec_dns_cluster(&self) -> Result<Option<SecRecord<SecDnsClusterConfig>>> {
-        let Some(rec) = self
-            .extended
-            .read_if_exists::<SecRecord<SecDnsClusterConfig>>("dns/sec-cluster.json")?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(validate_sec_record(
-            &rec,
-            validate_sec_dns_cluster_config,
-        )?))
-    }
-
-    pub fn save_sec_dns_cluster(
-        &self,
-        cfg: &SecDnsClusterConfig,
-    ) -> Result<SecRecord<SecDnsClusterConfig>> {
-        let rec = validate_sec_record(
-            &SecRecord {
-                version: 1,
-                policy: cfg.clone(),
-                updated_at: now_iso_utc(),
-            },
-            validate_sec_dns_cluster_config,
-        )?;
-        self.extended.write_json("dns/sec-cluster.json", &rec)?;
+        self.server_settings.write_json("sec-flood.json", &rec)?;
         Ok(rec)
     }
 
     pub fn get_sec_compiler_access(&self) -> Result<Option<SecRecord<SecCompilerAccessPolicy>>> {
         let Some(rec) = self
-            .extended
-            .read_if_exists::<SecRecord<SecCompilerAccessPolicy>>("server/compiler-access.json")?
+            .server_settings
+            .read_if_exists::<SecRecord<SecCompilerAccessPolicy>>("compiler-access.json")?
         else {
             return Ok(None);
         };
@@ -4171,8 +4843,8 @@ impl StateStore {
             },
             validate_sec_compiler_access_policy,
         )?;
-        self.extended
-            .write_json("server/compiler-access.json", &rec)?;
+        self.server_settings
+            .write_json("compiler-access.json", &rec)?;
         Ok(rec)
     }
 

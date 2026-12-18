@@ -12,7 +12,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -28,6 +28,7 @@ import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import type { WorkspaceViewProps } from '../../WorkspaceView.tsx'
 import { EventDrawer } from './EventDrawer.tsx'
@@ -49,7 +50,6 @@ import {
   type CalendarOccurrence,
   type PimCalendar,
   type PimCalendarEvent,
-  type PimCalendarWorkspace,
 } from './pim-api.ts'
 import {
   formatAsciiTimeMinutes,
@@ -71,9 +71,16 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
   const viewerZone = useMemo(() => resolveViewerTimezone(), [])
   const todayDay = useMemo(() => todayDayNumber(), [])
 
-  const [workspace, setWorkspace] = useState<PimCalendarWorkspace | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ readonly message: string; readonly unknownOutcome: boolean } | null>(null)
+  const { data: workspace, loading, error, reload: loadWorkspace } = useLiveResource(() => fetchCalendarsWorkspace())
+  const loadError: { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } | null = !error
+    ? null
+    : error instanceof ApiError
+      ? {
+          message: error.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : error.message,
+          unknownOutcome: error.unknownOutcome,
+          hostGated: error.hostGated,
+        }
+      : { message: t('states.errorDefaultBody'), unknownOutcome: false, hostGated: false }
 
   const [viewMode, setViewMode] = useState<CalendarViewMode>('month')
   const [anchorDay, setAnchorDay] = useState<number>(() => todayDayNumber())
@@ -89,28 +96,6 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
   const [importIcsText, setImportIcsText] = useState('')
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
-
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await fetchCalendarsWorkspace()
-      setWorkspace(data)
-    } catch (err) {
-      if (err instanceof ApiError) {
-        const message = err.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : err.message
-        setLoadError({ message, unknownOutcome: err.unknownOutcome })
-      } else {
-        setLoadError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
-      }
-    } finally {
-      setLoading(false)
-    }
-  }, [pt, t])
-
-  useEffect(() => {
-    void loadWorkspace()
-  }, [loadWorkspace])
 
   const calendars = workspace?.calendars ?? []
   const writableCalendars = useMemo(() => calendars.filter(cal => cal.canWrite), [calendars])
@@ -181,14 +166,8 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
     setDrawerOpen(true)
   }
 
-  const handleCalendarSaved = (updated: PimCalendar) => {
-    setWorkspace(prev => {
-      if (!prev) return prev
-      return {
-        ...prev,
-        calendars: prev.calendars.map(cal => (cal.id === updated.id ? updated : cal)),
-      }
-    })
+  const handleCalendarSaved = () => {
+    void loadWorkspace()
   }
 
   const handleExportActiveCalendar = async () => {
@@ -237,7 +216,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
         ics: importIcsText,
         expectedRevision: target.revision,
       })
-      handleCalendarSaved(res.calendar)
+      await loadWorkspace()
       setImportOpen(false)
       pushToast({
         title: pt('cal.icsImported', { count: formatNumber(res.importedCount, locale) }),
@@ -336,7 +315,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
     return grouped
   }, [activeRange.first, activeRange.last, occurrencesByDay])
 
-  const capabilityState = loadError ? 'unavailable' : (page.disposition ?? 'verified')
+  const capabilityState = loadError ? (loadError.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
 
   return (
     <div className="space-y-4">
@@ -365,6 +344,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
           <ErrorState
             message={loadError.message}
             unknownOutcome={loadError.unknownOutcome}
+            hostGated={loadError.hostGated}
             onRetry={() => {
               void loadWorkspace()
             }}
@@ -397,7 +377,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                 >
                   <ChevronRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />
                 </Button>
-                <h2 className="m-0 ms-2 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
+                <h2 className="ms-2 text-[16px] leading-[24px] font-semibold text-text tabular-nums">
                   <Bdi>{periodLabel}</Bdi>
                 </h2>
               </div>
@@ -668,7 +648,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                     {agendaDays.map((group) => (
                       <section key={group.day} className="space-y-2">
                         <div className="flex items-center gap-2 pb-1 border-b border-line">
-                          <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text tabular-nums">
+                          <h3 className="text-[14px] leading-[22px] font-semibold text-text tabular-nums">
                             <Bdi>{formatDayMonthYear(dateFromDayNumber(group.day), locale)}</Bdi>
                           </h3>
                           {group.day === todayDay && (
@@ -763,7 +743,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
 
               <div className="pt-3">
                 {selectedDayEvents.length === 0 ? (
-                  <p className="m-0 text-[13px] leading-[20px] text-muted">
+                  <p className="text-[13px] leading-[20px] text-muted">
                     {pt('cal.noEventsOnDay', { date: formatDayMonthYear(dateFromDayNumber(selectedDay), locale) })}
                   </p>
                 ) : (

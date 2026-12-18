@@ -1,7 +1,5 @@
 //! Canonical JSON response builders for `xpanel-agent` account & host endpoints.
 
-use std::path::Path;
-
 use serde_json::{Value, json};
 use xpanel_core::Limit;
 
@@ -162,60 +160,6 @@ fn read_kernel_release() -> String {
         .unwrap_or_else(|_| "linux".to_owned())
 }
 
-/// Canonical payload for `/accounts/{username}/pgp` (`PgpView`).
-pub fn build_account_pgp_view(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
-    let mailboxes: Vec<String> = store
-        .list_service_users(&acc.account.id)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|u| u.services.email)
-        .map(|u| u.login)
-        .collect();
-    let rev = sha256_hex(format!("pgp:{}", acc.account.id).as_bytes());
-    let has_gpg = Path::new("/usr/bin/gpg").exists();
-    json!({
-        "revision": rev,
-        "keys": [],
-        "mailboxes": mailboxes,
-        "capabilities": {
-            "generate": has_gpg,
-            "import": has_gpg,
-            "export": has_gpg,
-            "delete": has_gpg,
-        },
-        "username": acc.account.username,
-        "gpgPresent": has_gpg,
-    })
-}
-
-/// Canonical payload for `/accounts/{username}/website-backups` (`WebsiteBackupView`).
-pub fn build_account_website_backups(
-    store: &FileDesiredStateStore,
-    acc: &AccountRecord,
-    archives: &[crate::backups::AccountBackupArchive],
-) -> Value {
-    let domains: Vec<Value> = store
-        .list_domains(Some(&acc.account.id))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| json!({ "id": d.id, "name": d.name }))
-        .collect();
-    let databases: Vec<String> = store
-        .list_databases(&acc.account.id)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| d.name)
-        .collect();
-    json!({
-        "domains": domains,
-        "databases": databases,
-        "contactEmail": acc.account.contact_email,
-        "job": Value::Null,
-        "selected": Value::Null,
-        "backups": archives,
-    })
-}
-
 /// Canonical payload for `/accounts/{username}/database-insights` (`DatabaseInsightsResponse`).
 pub fn build_account_db_insights(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
     let dbs = store.list_databases(&acc.account.id).unwrap_or_default();
@@ -264,41 +208,6 @@ pub fn build_account_db_insights(store: &FileDesiredStateStore, acc: &AccountRec
     })
 }
 
-/// Canonical payload for `/accounts/{username}/site-publisher/{domainId}` (`SitePublisherView`).
-pub fn build_site_publisher_view(
-    store: &FileDesiredStateStore,
-    acc: &AccountRecord,
-    domain_id: &str,
-) -> Value {
-    let dom = store
-        .list_domains(Some(&acc.account.id))
-        .unwrap_or_default()
-        .into_iter()
-        .find(|d| d.id == domain_id);
-    let dom_name = dom
-        .as_ref()
-        .map(|d| d.name.clone())
-        .unwrap_or_else(|| acc.account.primary_domain.clone());
-    let path = dom
-        .as_ref()
-        .map(|d| d.doc_root.clone())
-        .unwrap_or_else(|| format!("{}/public_html", acc.account.home));
-    let rev = sha256_hex(format!("pub:{domain_id}").as_bytes());
-    json!({
-        "context": {
-            "accountId": acc.account.id,
-            "domainId": domain_id,
-            "domainName": dom_name,
-            "path": path,
-        },
-        "revision": rev,
-        "files": [],
-        "recovery": { "status": "none", "createdAt": Value::Null },
-        "capabilities": { "canPublish": false, "canRollback": false },
-        "application": { "status": "read", "nativeQualified": false },
-    })
-}
-
 /// Canonical payload for `/accounts/{username}/traffic-monitor` (`TrafficMonitorView`).
 pub fn build_account_traffic_view(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
     let domains: Vec<String> = store
@@ -314,8 +223,8 @@ pub fn build_account_traffic_view(store: &FileDesiredStateStore, acc: &AccountRe
             "domain": domains.first().cloned(),
             "domains": domains,
         },
-        "state": "read",
-        "observedAt": now_iso_millis_utc(),
+        "state": "unavailable",
+        "observedAt": Value::Null,
         "summary": Value::Null,
         "dailyVisitors": [],
         "recentRequests": [],
@@ -325,32 +234,20 @@ pub fn build_account_traffic_view(store: &FileDesiredStateStore, acc: &AccountRe
     })
 }
 
-fn parse_combined_access_line(line: &str, host: &str) -> Option<Value> {
-    let (before_time, rest) = line.split_once(" [")?;
-    let ip = before_time.split_whitespace().next()?;
-    let (time, after_time) = rest.split_once("] \"")?;
-    let (req, after_req) = after_time.split_once('"')?;
-    let mut req_parts = req.split_whitespace();
-    let method = req_parts.next()?;
-    let uri = req_parts.next()?;
-    let mut tail_parts = after_req.split_whitespace();
-    let status: u16 = tail_parts.next()?.parse().ok()?;
-    let bytes: u64 = tail_parts.next()?.parse().ok()?;
-    let mut quoted = after_req.split('"');
-    let _ = quoted.next();
-    let referer = quoted.next().unwrap_or("-");
-    let _ = quoted.next();
-    let agent = quoted.next().unwrap_or("-");
+/// One `xpanel_metrics` line of a site access log, as the log view shows it.
+fn parse_access_line(line: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("-").to_string();
     Some(json!({
-        "time": time,
-        "host": host,
-        "ip": ip,
-        "method": method,
-        "uri": uri,
-        "status": status,
-        "bytes": bytes,
-        "referer": referer,
-        "agent": agent,
+        "time": text("time"),
+        "host": text("host"),
+        "ip": text("ip"),
+        "method": text("method"),
+        "uri": text("uri"),
+        "status": v.get("status").and_then(Value::as_u64)?,
+        "bytes": v.get("body_bytes").and_then(Value::as_u64).unwrap_or(0),
+        "referer": text("referer"),
+        "agent": text("agent"),
     }))
 }
 
@@ -371,28 +268,34 @@ fn parse_error_log_line(line: &str) -> Value {
     })
 }
 
+/// The bytes read from the end of a site log for its view.
+pub const LOG_VIEW_MAX_BYTES: u64 = 256 * 1024;
+/// The newest lines a site log view shows.
+pub const LOG_VIEW_MAX_LINES: usize = 200;
+
 /// Canonical payload for `/accounts/{username}/logs/{domainId}/{access|error}` (`AccountLogView`).
 pub fn build_account_log_view(
     store: &FileDesiredStateStore,
     acc: &AccountRecord,
     domain_id: &str,
     kind: &str,
-    raw: &str,
+    site: &str,
+    tail: &crate::log_security::LogTail,
 ) -> Value {
-    let dom = store
+    let dom_name = store
         .list_domains(Some(&acc.account.id))
         .unwrap_or_default()
         .into_iter()
-        .find(|d| d.id == domain_id);
-    let dom_name = dom
-        .as_ref()
-        .map(|d| d.name.clone())
-        .unwrap_or_else(|| acc.account.primary_domain.clone());
+        .find(|d| d.id == domain_id)
+        .map(|d| d.name)
+        .unwrap_or_else(|| site.to_string());
+    let lines: Vec<&str> = tail.text.lines().filter(|l| !l.trim().is_empty()).collect();
     let mut entries = Vec::new();
     let mut unparsed_lines = 0usize;
-    for line in raw.lines().rev().take(200).filter(|l| !l.trim().is_empty()) {
+    // The newest lines in file order, oldest first; the page shows them newest first.
+    for line in &lines[lines.len().saturating_sub(LOG_VIEW_MAX_LINES)..] {
         if kind == "access" {
-            match parse_combined_access_line(line, &dom_name) {
+            match parse_access_line(line) {
                 Some(entry) => entries.push(entry),
                 None => unparsed_lines += 1,
             }
@@ -405,125 +308,43 @@ pub fn build_account_log_view(
             "accountId": acc.account.id,
             "domainId": domain_id,
             "domainName": dom_name,
-            "site": dom_name,
+            "site": site,
             "kind": kind,
         },
         "file": {
-            "exists": !raw.is_empty(),
-            "sizeBytes": raw.len(),
-            "mtime": Value::Null,
-            "truncated": false,
+            "exists": tail.exists,
+            "sizeBytes": tail.size,
+            "mtime": tail.mtime,
+            "truncated": !tail.complete || lines.len() > LOG_VIEW_MAX_LINES,
         },
-        "limits": { "maxBytes": 262144, "maxLines": 200, "linesDropped": 0 },
+        "limits": {
+            "maxBytes": LOG_VIEW_MAX_BYTES,
+            "maxLines": LOG_VIEW_MAX_LINES,
+            "linesDropped": lines.len().saturating_sub(LOG_VIEW_MAX_LINES),
+        },
         "observedAt": now_iso_millis_utc(),
         "entries": entries,
         "unparsedLines": unparsed_lines,
     })
 }
 
-/// Canonical payload for `/accounts/{username}/applications` (`SwApplicationsView`).
-pub fn build_account_applications_view(
-    store: &FileDesiredStateStore,
-    acc: &AccountRecord,
-) -> Value {
-    let domains: Vec<Value> = store
-        .list_domains(Some(&acc.account.id))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| json!({ "id": d.id, "name": d.name }))
-        .collect();
-    let first_dom_id = domains
-        .first()
-        .and_then(|d| d.get("id"))
-        .and_then(Value::as_str)
-        .unwrap_or("primary");
-    json!({
-        "context": {
-            "accountId": acc.account.id,
-            "username": acc.account.username,
-        },
-        "catalog": {
-            "state": "unavailable",
-            "reason": Value::Null,
-            "revision": Value::Null,
-            "sequence": Value::Null,
-            "expiresAt": Value::Null,
-            "applications": [],
-        },
-        "domains": domains,
-        "instances": [],
-        "selected": {
-            "domainId": first_dom_id,
-            "path": "/public_html",
-            "state": "unavailable",
-            "reason": Value::Null,
-            "revision": Value::Null,
-            "installation": Value::Null,
-        },
-    })
-}
+#[cfg(test)]
+mod log_view_tests {
+    use super::*;
 
-/// Canonical payload for `/accounts/{username}/runtime` (`AccountRuntimeView`).
-pub fn build_account_runtime_view(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
-    let domains: Vec<Value> = store
-        .list_domains(Some(&acc.account.id))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| json!({ "id": d.id, "name": d.name }))
-        .collect();
-    let rev = sha256_hex(format!("runtime:{}", acc.account.id).as_bytes());
-    let has_node = Path::new("/usr/bin/node").exists();
-    let has_python = Path::new("/usr/bin/python3").exists();
-    json!({
-        "context": {
-            "accountId": acc.account.id,
-            "username": acc.account.username,
-            "home": acc.account.home,
-        },
-        "revision": rev,
-        "plan": {
-            "apps": false,
-            "cache": false,
-            "containers": false,
-            "cacheMaxMb": 64,
-            "memoryMb": Value::Null,
-            "cpuPercent": Value::Null,
-            "maxProcesses": Value::Null,
-            "maxApps": 0,
-            "maxContainers": 0,
-        },
-        "host": {
-            "runtimes": [
-                { "kind": "node", "available": has_node, "version": Value::Null, "reason": if has_node { Value::Null } else { json!("not_installed") } },
-                { "kind": "python", "available": has_python, "version": Value::Null, "reason": if has_python { Value::Null } else { json!("not_installed") } },
-            ],
-            "cache": [
-                { "service": "redis", "available": false, "version": Value::Null, "binary": Value::Null, "reason": "not_installed" },
-                { "service": "memcached", "available": false, "version": Value::Null, "binary": Value::Null, "reason": "not_installed" },
-            ],
-            "containers": { "available": false, "version": Value::Null, "reason": "host_unavailable" },
-        },
-        "domains": domains,
-        "apps": [],
-        "cache": [],
-        "containers": [],
-        "stacks": [],
-    })
-}
-
-/// Canonical payload for `/accounts/{username}/packages` (`AccountPackagesView`).
-pub fn build_account_packages_view(acc: &AccountRecord) -> Value {
-    let rev = sha256_hex(format!("packages:{}", acc.account.id).as_bytes());
-    json!({
-        "ecosystem": "pear",
-        "library": format!("{}/php", acc.account.home),
-        "includeSnippet": format!("set_include_path('{}/php:' . get_include_path());", acc.account.home),
-        "phpVersion": "8.3",
-        "engine": false,
-        "requiredPackage": Value::Null,
-        "revision": rev,
-        "packages": [],
-        "system": [],
-        "results": [],
-    })
+    #[test]
+    fn access_lines_come_from_the_metrics_log_newest_first() {
+        let line = |uri: &str, status: u16| {
+            json!({"time":"2026-12-17T10:00:00+00:00","host":"a.test","ip":"203.0.113.7","method":"GET","uri":uri,"status":status,"body_bytes":512,"bytes":700,"referer":"-","agent":"curl/8"}).to_string()
+        };
+        let first = parse_access_line(&line("/", 200)).unwrap();
+        assert_eq!(first["bytes"], 512);
+        assert_eq!(first["ip"], "203.0.113.7");
+        assert!(
+            parse_access_line("127.0.0.1 - - [17/Dec/2026] \"GET / HTTP/1.1\" 200 1").is_none()
+        );
+        let error = parse_error_log_line("2026/12/17 10:00:00 [warn] 12#12: *3 upstream timed out");
+        assert_eq!(error["level"], "warn");
+        assert_eq!(error["time"], "2026/12/17 10:00:00");
+    }
 }

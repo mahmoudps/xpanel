@@ -1,5 +1,5 @@
 import { Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ActionMenu,
   Bdi,
@@ -23,6 +23,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -37,7 +38,7 @@ interface ServerIpEntry {
   readonly version: 4 | 6
   readonly prefixLength: number
   readonly interfaceName: string
-  readonly role: 'shared' | 'dedicated' | 'reserved' | 'mail'
+  readonly role: 'shared' | 'dedicated' | 'mail'
   readonly isPrimary: boolean
   readonly reserved?: boolean
   readonly ptrHostname: string | null
@@ -48,8 +49,9 @@ interface ServerIpEntry {
 interface Ipv6Range {
   readonly id: string
   readonly cidr: string
-  readonly label?: string
-  readonly prefixLength?: number
+  readonly ownerKind: 'root' | 'reseller' | 'account'
+  readonly ownerId: string | null
+  readonly notes: string
 }
 
 interface ServerIpsOverviewResponse {
@@ -82,45 +84,32 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [overview, setOverview] = useState<ServerIpsOverviewResponse | null>(null)
-  const [usageRows, setUsageRows] = useState<readonly IpUsageRow[]>([])
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const ov = await apiGet<ServerIpsOverviewResponse>('/api/server/ips/overview', { signal })
+    let usageRows: readonly IpUsageRow[]
+    try {
+      const usage = await apiGet<{ ips: readonly IpUsageRow[] }>('/api/ips/usage', { signal })
+      usageRows = usage.ips
+    } catch {
+      usageRows = []
+    }
+    return { overview: ov, usageRows }
+  })
+  const overview = data?.overview ?? null
+  const usageRows = useMemo(() => data?.usageRows ?? [], [data])
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
   const [addOpen, setAddOpen] = useState(false)
   const [address, setAddress] = useState('')
   const [prefixLength, setPrefixLength] = useState('24')
   const [interfaceName, setInterfaceName] = useState('eth0')
-  const [role, setRole] = useState<'shared' | 'dedicated' | 'reserved' | 'mail'>('shared')
+  const [role, setRole] = useState<'shared' | 'dedicated' | 'mail'>('shared')
   const [ptrHostname, setPtrHostname] = useState('')
   const [notes, setNotes] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
   const [deleteTarget, setDeleteTarget] = useState<ServerIpEntry | null>(null)
   const [rangeCidr, setRangeCidr] = useState('')
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const ov = await apiGet<ServerIpsOverviewResponse>('/api/server/ips/overview')
-      setOverview(ov)
-      try {
-        const usage = await apiGet<{ ips: readonly IpUsageRow[] }>('/api/ips/usage')
-        setUsageRows(usage.ips)
-      } catch {
-        setUsageRows([])
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const usageById = useMemo(() => new Map(usageRows.map(u => [u.id, u])), [usageRows])
 
@@ -185,7 +174,8 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
     if (!overview || !rangeCidr.trim()) return
     setSubmitting(true)
     try {
-      const next = [...overview.ipv6Ranges, { id: crypto.randomUUID(), cidr: rangeCidr.trim() }]
+      const added: Ipv6Range = { id: crypto.randomUUID(), cidr: rangeCidr.trim(), ownerKind: 'root', ownerId: null, notes: '' }
+      const next = [...overview.ipv6Ranges, added]
       await apiPut('/api/ips/ranges', { ranges: next })
       setRangeCidr('')
       pushToast({ title: bi(locale, 'IPv6 range saved', 'تم حفظ نطاق IPv6'), tone: 'ok' })
@@ -282,9 +272,9 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       mobileRole: 'primary',
     },
     {
-      id: 'label',
-      header: bi(locale, 'Label', 'التسمية'),
-      cell: row => <span className="text-text-2">{row.label ?? '—'}</span>,
+      id: 'notes',
+      header: bi(locale, 'Notes', 'ملاحظات'),
+      cell: row => <span className="text-text-2">{row.notes || '—'}</span>,
       mobileRole: 'secondary',
     },
   ], [locale])
@@ -385,7 +375,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                   <CardHeader title={bi(locale, 'Registered ACL profiles', 'ملفات ACL المسجلة')} />
                   <CardBody className="space-y-2">
                     {(overview?.aclLists ?? []).length === 0 ? (
-                      <p className="m-0 text-[13px] text-muted">{bi(locale, 'No reseller ACL lists saved.', 'لا توجد قوائم ACL محفوظة.')}</p>
+                      <p className="text-[13px] text-muted">{bi(locale, 'No reseller ACL lists saved.', 'لا توجد قوائم ACL محفوظة.')}</p>
                     ) : (
                       overview?.aclLists.map(acl => (
                         <div key={acl.name} className="rounded-control border border-line p-3 flex items-center justify-between gap-2">
@@ -434,7 +424,6 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                 options={[
                   { value: 'shared', label: 'shared' },
                   { value: 'dedicated', label: 'dedicated' },
-                  { value: 'reserved', label: 'reserved' },
                   { value: 'mail', label: 'mail' },
                 ]}
               />

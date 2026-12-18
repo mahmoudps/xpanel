@@ -1,5 +1,5 @@
 import { Activity, AlertTriangle, Plus, RefreshCw, Save, Send, Trash2, Webhook } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -13,6 +13,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Skeleton,
@@ -23,6 +24,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -73,11 +75,18 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [intData, setIntData] = useState<IntegrationsResponse | null>(null)
-  const [metricsData, setMetricsData] = useState<MetricsExportResponse | null>(null)
-  const [errRepData, setErrRepData] = useState<ErrorReportingResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [intRes, metRes, errRes] = await Promise.all([
+      apiGet<IntegrationsResponse>('/api/server/integrations', { signal }),
+      apiGet<MetricsExportResponse>('/api/server/metrics-export', { signal }).catch(() => null),
+      apiGet<ErrorReportingResponse>('/api/server/error-reporting', { signal }).catch(() => null),
+    ])
+    return { intData: intRes, metricsData: metRes, errRepData: errRes }
+  })
+  const intData = data?.intData ?? null
+  const metricsData = data?.metricsData ?? null
+  const errRepData = data?.errRepData ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
@@ -87,49 +96,52 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
   const [epEvents, setEpEvents] = useState<string[]>([])
   const [savingEndpoint, setSavingEndpoint] = useState(false)
   const [deleteTargetIndex, setDeleteTargetIndex] = useState<number | null>(null)
+  // The revision the drawer or delete dialog was opened at: rows are addressed by index, so a
+  // concurrent change must make the save fail (409) rather than edit or remove a shifted row.
+  const [openedRevision, setOpenedRevision] = useState('')
   const [testingId, setTestingId] = useState<string | null>(null)
 
-  const [metricsEnabled, setMetricsEnabled] = useState(false)
-  const [metricsAllowText, setMetricsAllowText] = useState('')
+  const savedMetrics = useMemo(
+    () =>
+      metricsData
+        ? {
+            metricsEnabled: metricsData.config.enabled,
+            metricsAllowText: metricsData.config.allow.join('\n'),
+            revision: metricsData.revision,
+          }
+        : null,
+    [metricsData],
+  )
+  const metricsForm = useLiveForm(savedMetrics, { metricsEnabled: false, metricsAllowText: '', revision: '' })
+  const { metricsEnabled, metricsAllowText } = metricsForm.values
+  const setMetricsEnabled = (value: boolean) => metricsForm.set('metricsEnabled', value)
+  const setMetricsAllowText = (value: string) => metricsForm.set('metricsAllowText', value)
   const [savingMetrics, setSavingMetrics] = useState(false)
 
-  const [sentryDsn, setSentryDsn] = useState('')
-  const [sentryEnv, setSentryEnv] = useState('production')
-  const [sentrySampleRate, setSentrySampleRate] = useState('0.1')
+  const savedErrRep = useMemo(
+    () =>
+      errRepData
+        ? {
+            sentryDsn: errRepData.config.dsn ?? '',
+            sentryEnv: errRepData.config.environment,
+            sentrySampleRate: String(errRepData.config.sampleRate),
+            revision: errRepData.revision,
+          }
+        : null,
+    [errRepData],
+  )
+  const errRepForm = useLiveForm(savedErrRep, {
+    sentryDsn: '',
+    sentryEnv: 'production',
+    sentrySampleRate: '0.1',
+    revision: '',
+  })
+  const { sentryDsn, sentryEnv, sentrySampleRate } = errRepForm.values
+  const setSentryDsn = (value: string) => errRepForm.set('sentryDsn', value)
+  const setSentryEnv = (value: string) => errRepForm.set('sentryEnv', value)
+  const setSentrySampleRate = (value: string) => errRepForm.set('sentrySampleRate', value)
   const [savingErrRep, setSavingErrRep] = useState(false)
   const [testingErrRep, setTestingErrRep] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [intRes, metRes, errRes] = await Promise.all([
-        apiGet<IntegrationsResponse>('/api/server/integrations'),
-        apiGet<MetricsExportResponse>('/api/server/metrics-export').catch(() => null),
-        apiGet<ErrorReportingResponse>('/api/server/error-reporting').catch(() => null),
-      ])
-      setIntData(intRes)
-      setMetricsData(metRes)
-      setErrRepData(errRes)
-      if (metRes) {
-        setMetricsEnabled(metRes.config.enabled)
-        setMetricsAllowText(metRes.config.allow.join('\n'))
-      }
-      if (errRes) {
-        setSentryDsn(errRes.config.dsn ?? '')
-        setSentryEnv(errRes.config.environment)
-        setSentrySampleRate(String(errRes.config.sampleRate))
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const openAddDrawer = () => {
     setEditingIndex(null)
@@ -137,6 +149,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     setEpSecret('')
     setEpActive(true)
     setEpEvents([...(intData?.events ?? []).slice(0, 3)])
+    setOpenedRevision(intData?.savedRevision ?? '')
     setDrawerOpen(true)
   }
 
@@ -146,6 +159,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     setEpSecret('')
     setEpActive(row.active)
     setEpEvents([...row.events])
+    setOpenedRevision(intData?.savedRevision ?? '')
     setDrawerOpen(true)
   }
 
@@ -177,12 +191,12 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
           ? current.map((item, idx) => (idx === editingIndex ? nextItem : item))
           : [...current, nextItem]
 
-      const res = await apiPut<IntegrationsResponse>('/api/server/integrations', {
+      await apiPut<IntegrationsResponse>('/api/server/integrations', {
         config: { endpoints: nextEndpoints },
-        expectedSavedRevision: intData.savedRevision,
+        expectedSavedRevision: openedRevision,
       })
-      setIntData(res)
       setDrawerOpen(false)
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Webhook endpoint saved', 'تم حفظ نقطة Webhook'),
@@ -202,11 +216,11 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
   const handleDeleteEndpoint = async () => {
     if (!intData || deleteTargetIndex === null) return
     const nextEndpoints = intData.endpoints.filter((_, idx) => idx !== deleteTargetIndex)
-    const res = await apiPut<IntegrationsResponse>('/api/server/integrations', {
+    await apiPut<IntegrationsResponse>('/api/server/integrations', {
       config: { endpoints: nextEndpoints },
-      expectedSavedRevision: intData.savedRevision,
+      expectedSavedRevision: openedRevision,
     })
-    setIntData(res)
+    await loadAll()
     pushToast({
       tone: 'ok',
       title: bi(locale, 'Webhook endpoint removed', 'تمت إزالة نقطة Webhook'),
@@ -239,14 +253,15 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     if (!metricsData) return
     setSavingMetrics(true)
     try {
-      const res = await apiPut<MetricsExportResponse>('/api/server/metrics-export', {
+      await apiPut<MetricsExportResponse>('/api/server/metrics-export', {
         config: {
           enabled: metricsEnabled,
           allow: parseCommaOrLineList(metricsAllowText),
         },
-        expectedRevision: metricsData.revision,
+        expectedRevision: metricsForm.values.revision,
       })
-      setMetricsData(res)
+      metricsForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Metrics export settings saved', 'تم حفظ إعدادات تصدير القياسات'),
@@ -275,15 +290,16 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
     }
     setSavingErrRep(true)
     try {
-      const res = await apiPut<ErrorReportingResponse>('/api/server/error-reporting', {
+      await apiPut<ErrorReportingResponse>('/api/server/error-reporting', {
         config: {
           dsn: sentryDsn.trim() || null,
           environment: sentryEnv.trim() || 'production',
           sampleRate: rate,
         },
-        expectedRevision: errRepData.revision,
+        expectedRevision: errRepForm.values.revision,
       })
-      setErrRepData(res)
+      errRepForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Error reporting configuration saved', 'تم حفظ إعدادات تقارير الأخطاء'),
@@ -374,7 +390,10 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                 size="sm"
                 variant="ghost"
                 aria-label={t('common.delete')}
-                onClick={() => setDeleteTargetIndex(idx)}
+                onClick={() => {
+                  setOpenedRevision(intData?.savedRevision ?? '')
+                  setDeleteTargetIndex(idx)
+                }}
               >
                 <Trash2 className="size-4" />
               </Button>
@@ -383,7 +402,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
         },
       },
     ],
-    [intData?.endpoints, locale, t, testingId],
+    [intData?.endpoints, intData?.savedRevision, locale, t, testingId],
   )
 
   return (
@@ -459,6 +478,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                     actions={<Activity className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
+                    <LiveFormNotice form={metricsForm} />
                     <Switch
                       checked={metricsEnabled}
                       onCheckedChange={setMetricsEnabled}
@@ -502,6 +522,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                     actions={<AlertTriangle className="size-4 text-text-2" />}
                   />
                   <CardBody className="ds-form">
+                    <LiveFormNotice form={errRepForm} />
                     <Field
                       label={bi(locale, 'Sentry DSN (leave empty to disable)', 'رابط DSN (اتركه فارغاً للتعطيل)')}
                     >

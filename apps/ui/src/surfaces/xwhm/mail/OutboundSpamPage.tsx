@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -12,6 +12,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   PageHeader,
   Select,
   StatusBadge,
@@ -23,6 +24,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
@@ -94,11 +96,24 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
   const { pushToast } = useToast();
 
   const [activeTab, setActiveTab] = useState('holds');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<OutboundSpamResponse | null>(null);
-  const [serverData, setServerData] = useState<OutboundServerResponse | null>(null);
-  const [policyDraft, setPolicyDraft] = useState<OutboundPolicy | null>(null);
+  const outbound = useLiveResource(async (signal) => {
+    const [spam, server] = await Promise.all([
+      apiGet<OutboundSpamResponse>('/api/server/sec/outbound-spam', { signal }),
+      apiGet<OutboundServerResponse>('/api/server/mail-server/outbound', { signal }),
+    ]);
+    return { spam, server };
+  });
+  const { loading, reload: loadData } = outbound;
+  const error = outbound.error ? extractErrorMessage(outbound.error, locale).message : null;
+  const data = outbound.data?.spam ?? null;
+  const serverData = outbound.data?.server ?? null;
+  const savedPolicy = useMemo(
+    () => (data ? { policy: data.policy as OutboundPolicy | null, revision: data.revision } : null),
+    [data],
+  );
+  const policyForm = useLiveForm(savedPolicy, { policy: null, revision: '' });
+  const policyDraft = policyForm.values.policy;
+  const setPolicyDraft = (value: OutboundPolicy) => policyForm.set('policy', value);
   const [saving, setSaving] = useState(false);
 
   const [holdAction, setHoldAction] = useState<{
@@ -112,42 +127,20 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
   const [newHourly, setNewHourly] = useState('100');
   const [newDaily, setNewDaily] = useState('500');
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [spamRes, srvRes] = await Promise.all([
-        apiGet<OutboundSpamResponse>('/api/server/sec/outbound-spam'),
-        apiGet<OutboundServerResponse>('/api/server/mail-server/outbound'),
-      ]);
-      setData(spamRes);
-      setPolicyDraft(spamRes.policy);
-      setServerData(srvRes);
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
   const handleSavePolicy = async (nextPolicy: OutboundPolicy) => {
     if (!data) return;
     setSaving(true);
     try {
-      const updated = await apiPut<OutboundSpamResponse>('/api/server/sec/outbound-spam', {
-        expectedRevision: data.revision,
+      await apiPut<OutboundSpamResponse>('/api/server/sec/outbound-spam', {
+        expectedRevision: policyForm.values.revision,
         policy: nextPolicy,
       });
-      setData(updated);
-      setPolicyDraft(updated.policy);
+      policyForm.markSaved();
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Outbound rate policy updated', 'تم تحديث سياسة معدل الصادر'),
       });
+      await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -242,7 +235,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
-        <div className="ds-cluster-xs ds-justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-end">
           <Button
             size="sm"
             variant="secondary"
@@ -351,14 +344,9 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Enforce hourly/daily sending quotas, review held senders, and inspect Postfix rate settings.',
-          'تطبيق حصص الإرسال الساعية واليومية ومراجعة المرسلين المعلقين وفحص إعدادات Postfix.',
-        )}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           data ? (
@@ -428,11 +416,12 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
               value: 'policy',
               label: bi(locale, 'Rate limits & overrides', 'الحدود والاستثناءات'),
               content: policyDraft ? (
-                <div className="ds-stack-lg">
+                <div className="space-y-6">
                   <Card>
                     <CardHeader title={bi(locale, 'Global outbound quotas', 'حصص الإرسال الصادر العامة')} />
                     <CardBody>
-                      <div className="ds-stack-md">
+                      <div className="space-y-4">
+                        <LiveFormNotice form={policyForm} className="mb-4" />
                         <Switch
                           checked={policyDraft.enabled}
                           onCheckedChange={(checked) =>
@@ -440,7 +429,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                           }
                           label={bi(locale, 'Enforce outbound rate limits', 'تطبيق حدود معدل الإرسال الصادر')}
                         />
-                        <div className="ds-form-grid">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <Field label={bi(locale, 'Mailbox hourly', 'الساعة لصندوق البريد')}>
                             {({ id, describedBy }) => (
                               <Input
@@ -614,12 +603,12 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                     }
                   />
                   <CardBody>
-                    <div className="ds-stack-sm">
+                    <div className="space-y-2">
                       {(serverData?.settings ?? []).map((item) => (
-                        <div key={item.key} className="ds-split-row">
-                          <div className="ds-stack-xs">
+                        <div key={item.key} className="flex items-center justify-between gap-2">
+                          <div className="space-y-2">
                             <Bdi>{item.key}</Bdi>
-                            <span className="ds-text-muted ds-text-xs">
+                            <span className="text-muted text-[12px]">
                               <Bdi>{item.observed ?? '-'}</Bdi>
                             </span>
                           </div>
@@ -649,7 +638,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
         onOpenChange={setAddRuleOpen}
         title={bi(locale, 'Add outbound rate override', 'إضافة استثناء معدل صادر')}
         footer={
-          <div className="ds-cluster-sm">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setAddRuleOpen(false)}>
               {t('common.cancel')}
             </Button>
@@ -659,7 +648,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
           </div>
         }
       >
-        <div className="ds-stack-md">
+        <div className="space-y-4">
           <Field label={bi(locale, 'Scope', 'النطاق')}>
             {({ id, describedBy }) => (
               <Select
@@ -688,7 +677,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
               />
             )}
           </Field>
-          <div className="ds-form-grid">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label={bi(locale, 'Hourly limit', 'الحد الساعي')} required>
               {({ id, describedBy }) => (
                 <Input

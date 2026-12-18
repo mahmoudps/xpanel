@@ -878,6 +878,10 @@ pub struct ServerSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php_function_exceptions: Option<Vec<PhpFunctionException>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_ini: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_pool_defaults: Option<FpmSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<ServerWebSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ftp: Option<ServerFtpSettings>,

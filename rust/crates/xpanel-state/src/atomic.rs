@@ -1,4 +1,4 @@
-//! Atomic file-system primitives for the desired-state tree (`/var/lib/xpanel/state`).
+//! Atomic file-system primitives for the desired-state tree (`paths::STATE_ROOT`).
 //!
 //! Every write goes to a sibling temporary file created exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW`),
 //! enforces the target mode, `fsync`s the file descriptor, runs an optional pre-commit hook (such

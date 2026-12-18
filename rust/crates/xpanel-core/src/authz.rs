@@ -1374,6 +1374,21 @@ fn is_read_method(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS")
 }
 
+/// The API token scope a route needs: `resource:read` or `resource:write`, from the policy or,
+/// when it names none, from the method.
+pub fn required_scope(policy: &RoutePolicy, method: &str) -> String {
+    let write = match policy.scope_access {
+        Some(ScopeAccess::Read) => false,
+        Some(ScopeAccess::Write) => true,
+        None => !is_read_method(method),
+    };
+    format!(
+        "{}:{}",
+        policy.resource,
+        if write { "write" } else { "read" }
+    )
+}
+
 /// Route authorization policy table matching `apps/api/src/authorization.ts::policyForRequest`.
 pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     let read = is_read_method(method);
@@ -1410,7 +1425,7 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             &["email-accounts"],
         ));
     }
-    if pathname == "/api/events/recent" {
+    if pathname == "/api/events/recent" || pathname == "/api/ws" {
         return Ok(p("events", None, None, false, &[]));
     }
     if pathname == "/api/catalog" {
@@ -2951,15 +2966,6 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             Some(ResellerAcl::EditAccount),
             false,
             &["account-cache-services"],
-        ));
-    }
-    if pathname.starts_with("/api/containers/") || pathname == "/api/containers" {
-        return Ok(p(
-            "containers",
-            None,
-            Some(ResellerAcl::EditAccount),
-            false,
-            &["account-containers"],
         ));
     }
     if pathname.starts_with("/api/apps/") || pathname == "/api/apps" {

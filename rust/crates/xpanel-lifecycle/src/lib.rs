@@ -1,7 +1,6 @@
 //! Host lifecycle coordinator, trust verification, unit rendering, kernel quota,
-//! management TLS, release verification, installation transitions, and cutover.
+//! management TLS, release verification and installation transitions.
 
-pub mod cutover;
 pub mod error;
 pub mod kernel_quota;
 pub mod release;

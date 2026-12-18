@@ -73,7 +73,8 @@
     "surfaceXwhm": "xWHM",
     "surfaceXmail": "xMail",
     "breadcrumb": "Breadcrumb",
-    "primaryNav": "Primary navigation"
+    "primaryNav": "Primary navigation",
+    "useToolsInterface": "Switch to the tools interface"
   },
   "auth": {
     "signInTitle": "Sign in to {product}",
@@ -127,13 +128,15 @@
     "hostGated": "Host-gated",
     "unavailable": "Unavailable",
     "unknownOutcomeTitle": "Outcome unverified",
+    "partialDataTitle": "Some data is missing",
     "unknownOutcomeBody": "The operation did not return a final confirmation. Review the current server state before retrying.",
     "emptyDefaultTitle": "Nothing here yet",
     "emptyDefaultBody": "Create your first record to populate this view.",
     "noResultsTitle": "No matching records",
     "noResultsBody": "No items match \"{query}\". Clear filters to view all entries.",
     "errorDefaultTitle": "Could not load data",
-    "errorDefaultBody": "An unexpected error prevented loading this section."
+    "errorDefaultBody": "An unexpected error prevented loading this section.",
+    "notSetOnServer": "Not set on this server"
   },
   "table": {
     "selectAll": "Select all rows on this page",
@@ -431,5 +434,104 @@
         "security": "Password & security"
       }
     }
+  },
+  "security": {
+    "firewallAction": {
+      "allow": "Allow",
+      "deny": "Deny",
+      "reject": "Reject"
+    },
+    "engineState": {
+      "read": "Installed",
+      "notInstalled": "Not installed",
+      "unavailable": "Unavailable"
+    }
+  },
+  "backupDestinations": {
+    "emptyDescription": "Add an S3, Backblaze B2, SFTP, rsync, FTP or separate local disk destination.",
+    "endpointLabel": "Endpoint"
+  },
+  "toolsGrid": {
+    "homeTitle": "Tools",
+    "searchTools": "Search tools",
+    "searchPlaceholder": "Find a tool (press /)",
+    "matchCount": "Matching tools: {count}",
+    "noMatches": "No tool matches “{query}”.",
+    "useStandardInterface": "Switch to the standard interface",
+    "rail": {
+      "tools": "Tools"
+    },
+    "tools": {
+      "passwordSecurity": "Password & security"
+    },
+    "info": {
+      "general": "General information",
+      "currentUser": "Current user",
+      "primaryDomain": "Primary domain",
+      "sharedIp": "Shared IP address",
+      "dedicatedIp": "Dedicated IP address",
+      "homeDirectory": "Home directory",
+      "plan": "Plan",
+      "lastSignIn": "Last sign-in",
+      "accountOverview": "Account overview",
+      "serverInformation": "Server information",
+      "statistics": "Statistics",
+      "diskUsage": "Disk usage",
+      "bandwidth": "Bandwidth this month",
+      "addonDomains": "Addon domains",
+      "subdomains": "Subdomains",
+      "aliases": "Aliases",
+      "emailAccounts": "Email accounts",
+      "ftpAccounts": "FTP accounts",
+      "databases": "Databases",
+      "processes": "Processes",
+      "memory": "Memory",
+      "notMeasured": "Not measured yet",
+      "unlimited": "Unlimited",
+      "notices": "Notices"
+    },
+    "mail": {
+      "homeTitle": "Webmail",
+      "webmail": "Mail",
+      "calendarsContacts": "Calendars and contacts",
+      "emailTools": "Mailbox tools",
+      "preferences": "Preferences",
+      "emailAddress": "Email address",
+      "mailboxOverview": "Mailbox overview",
+      "configureClient": "Set up a mail app"
+    },
+    "whm": {
+      "homeTitle": "Server tools",
+      "serverConfiguration": "Server configuration",
+      "support": "Support",
+      "networking": "Networking setup",
+      "securityCenter": "Security center",
+      "serverContacts": "Server contacts",
+      "resellers": "Resellers",
+      "serviceConfiguration": "Service configuration",
+      "locales": "Locales",
+      "backup": "Backup",
+      "clusters": "Clusters",
+      "serverStatus": "Server status",
+      "accountInformation": "Account information",
+      "accountFunctions": "Account functions",
+      "transfers": "Transfers",
+      "themes": "Themes",
+      "packages": "Packages",
+      "dnsFunctions": "DNS functions",
+      "databaseServices": "Database services",
+      "ipFunctions": "IP functions",
+      "software": "Software",
+      "email": "Email",
+      "systemHealth": "System health",
+      "panel": "Panel",
+      "sslTls": "SSL/TLS",
+      "development": "Development",
+      "plugins": "Plugins"
+    }
+  },
+  "live": {
+    "changedUnderneath": "These settings changed on the server while you were editing. Saving now is refused until you load the latest values.",
+    "loadLatest": "Load latest"
   }
 }

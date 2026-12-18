@@ -1,5 +1,5 @@
 import { FileCode2, Plus, RefreshCw, ShieldCheck, Trash2, Wrench } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -10,6 +10,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -21,6 +22,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -128,10 +130,17 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const [activeTab, setActiveTab] = useState<string>(() =>
     isRoot && location.pathname === '/whm/dns/more' ? 'tools' : 'zones',
   )
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [zones, setZones] = useState<readonly DnsZoneItem[]>([])
-  const [accounts, setAccounts] = useState<readonly AccountSummary[]>([])
+  const zonesResource = useLiveResource(async (signal) => {
+    const [zonesRes, accRes] = await Promise.all([
+      apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones', { signal }),
+      apiGet<{ accounts: AccountSummary[] }>('/api/accounts', { signal }),
+    ])
+    return { zones: zonesRes.zones ?? [], accounts: accRes.accounts ?? [] }
+  })
+  const { loading, reload: loadZones } = zonesResource
+  const error = zonesResource.error ? extractErrorMessage(zonesResource.error, locale) : null
+  const zones: readonly DnsZoneItem[] = zonesResource.data?.zones ?? []
+  const accounts: readonly AccountSummary[] = zonesResource.data?.accounts ?? []
 
   // Create zone dialog
   const [createOpen, setCreateOpen] = useState(false)
@@ -142,8 +151,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const [createZoneError, setCreateZoneError] = useState<string | null>(null)
 
   // Selected zone & record editor
-  const [selectedZoneName, setSelectedZoneName] = useState<string>('')
-  const [draftRecords, setDraftRecords] = useState<DnsRecordRow[]>([])
+  const [selectedZoneChoice, setSelectedZoneName] = useState<string>('')
+  const selectedZoneName =
+    selectedZoneChoice && zones.some(z => z.name === selectedZoneChoice) ? selectedZoneChoice : zones[0]?.name ?? ''
   const [savingZone, setSavingZone] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<DnsZoneItem | null>(null)
 
@@ -163,16 +173,42 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const [zoneFileBusy, setZoneFileBusy] = useState(false)
 
   // DNSSEC tab state
-  const [dnssecData, setDnssecData] = useState<DnssecStatus | null>(null)
-  const [dnssecLoading, setDnssecLoading] = useState(false)
-  const [dnssecError, setDnssecError] = useState<string | null>(null)
+  const [dnssecZone, setDnssecZone] = useState('')
+  const dnssecResource = useLiveResource(
+    (signal) =>
+      dnssecZone
+        ? apiGet<DnssecStatus>(`/api/dns/zones/${encodeURIComponent(dnssecZone)}/dnssec`, { signal })
+        : Promise.resolve(null),
+    { deps: [dnssecZone] },
+  )
+  const dnssecData = dnssecResource.data ?? null
+  const dnssecError = dnssecResource.error ? extractErrorMessage(dnssecResource.error, locale).message : null
+  const [dnssecActing, setDnssecLoading] = useState(false)
+  const dnssecLoading = dnssecActing || (dnssecZone !== '' && dnssecResource.loading)
   const [dnssecDisableOpen, setDnssecDisableOpen] = useState(false)
 
   // Diagnostics & TTL tools tab state (root)
-  const [toolsData, setToolsData] = useState<DnsToolsOverview | null>(null)
-  const [toolsLoading, setToolsLoading] = useState(false)
+  // Loaded on first visit to the tools tab, then kept live.
+  const [toolsRequested, setToolsRequested] = useState(false)
+  const toolsResource = useLiveResource(
+    async (signal) => {
+      if (!isRoot || !toolsRequested) return null
+      try {
+        return await apiGet<DnsToolsOverview>('/api/server/dns-tools', { signal })
+      } catch (err) {
+        if (!signal.aborted) {
+          pushToast({ title: bi(locale, 'DNS tools unavailable', 'تعذر تحميل أدوات DNS'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
+        }
+        throw err
+      }
+    },
+    { deps: [isRoot, toolsRequested] },
+  )
+  const toolsData = toolsResource.data ?? null
+  const [toolsActing, setToolsLoading] = useState(false)
+  const toolsLoading = toolsActing || (toolsRequested && toolsResource.loading)
   const [bulkTtlValue, setBulkTtlValue] = useState('3600')
-  const [bulkTtlZones, setBulkTtlZones] = useState<string[]>([])
+  const bulkTtlZones = useMemo(() => (toolsData?.zones ?? []).slice(0, 10).map(z => z.zone), [toolsData])
   const [bulkTtlPreview, setBulkTtlPreview] = useState<readonly { zone: string; state: string; changes: number; revision: string | null }[] | null>(null)
   const [compareRows, setCompareRows] = useState<readonly { zone: string; drift: readonly string[]; saved: { stateSerial: number | null }; live: { state: string; serial: number | null } }[]>([])
   const [nsRows, setNsRows] = useState<readonly { zone: string; soa: string; nameservers: readonly { host: string; result: string }[] }[]>([])
@@ -184,71 +220,32 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     [zones, selectedZoneName],
   )
 
-  const loadZones = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [zonesRes, accRes] = await Promise.all([
-        apiGet<{ zones: DnsZoneItem[] }>('/api/dns/zones', { signal }),
-        apiGet<{ accounts: AccountSummary[] }>('/api/accounts', { signal }),
-      ])
-      const list = zonesRes.zones ?? []
-      setZones(list)
-      setAccounts(accRes.accounts ?? [])
-      setSelectedZoneName((prev) => {
-        if (prev && list.some(z => z.name === prev)) return prev
-        return list[0]?.name ?? ''
-      })
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
+  // The record editor: seeded from the selected zone's saved records and its revision.
+  const savedZone = useMemo(
+    () => (selectedZone ? { records: selectedZone.records.map(r => ({ ...r })), revision: selectedZone.revision } : null),
+    [selectedZone],
+  )
+  const zoneForm = useLiveForm<{ records: DnsRecordRow[]; revision: string }>(savedZone, { records: [], revision: '' })
+  const draftRecords = zoneForm.values.records
+  const setDraftRecords = (next: (prev: DnsRecordRow[]) => DnsRecordRow[]) =>
+    zoneForm.setValues(current => ({ ...current, records: next(current.records) }))
+  const discardZoneEdits = zoneForm.discard
+  // Switching zones shows the newly selected zone's records, as before.
   useEffect(() => {
-    const controller = new AbortController()
-    void loadZones(controller.signal)
-    return () => controller.abort()
-  }, [loadZones])
+    discardZoneEdits()
+  }, [selectedZoneName, discardZoneEdits])
 
-  useEffect(() => {
-    if (selectedZone) {
-      setDraftRecords(selectedZone.records.map(r => ({ ...r })))
-    } else {
-      setDraftRecords([])
-    }
-  }, [selectedZone])
-
-  const loadDnssec = useCallback(async (zoneName: string) => {
+  const loadDnssec = async (zoneName: string) => {
     if (!zoneName) return
-    setDnssecLoading(true)
-    setDnssecError(null)
-    try {
-      const data = await apiGet<DnssecStatus>(`/api/dns/zones/${encodeURIComponent(zoneName)}/dnssec`)
-      setDnssecData(data)
-    } catch (err) {
-      setDnssecData(null)
-      setDnssecError(extractErrorMessage(err, locale).message)
-    } finally {
-      setDnssecLoading(false)
-    }
-  }, [locale])
+    if (zoneName === dnssecZone) await dnssecResource.reload()
+    else setDnssecZone(zoneName)
+  }
 
-  const loadTools = useCallback(async () => {
+  const loadTools = async () => {
     if (!isRoot) return
-    setToolsLoading(true)
-    try {
-      const data = await apiGet<DnsToolsOverview>('/api/server/dns-tools')
-      setToolsData(data)
-      setBulkTtlZones(data.zones.slice(0, 10).map(z => z.zone))
-    } catch (err) {
-      pushToast({ title: bi(locale, 'DNS tools unavailable', 'تعذر تحميل أدوات DNS'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
-    } finally {
-      setToolsLoading(false)
-    }
-  }, [isRoot, locale, pushToast])
+    if (toolsRequested) await toolsResource.reload()
+    else setToolsRequested(true)
+  }
 
   const handleCreateZone = async () => {
     if (creatingZone) return
@@ -302,8 +299,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
       await apiPut(`/api/dns/zones/${encodeURIComponent(selectedZone.name)}`, {
         records: draftRecords,
         accountId: selectedZone.accountId,
-        expectedZoneRevision: selectedZone.revision,
+        expectedZoneRevision: zoneForm.values.revision,
       })
+      zoneForm.markSaved()
       pushToast({
         title: bi(locale, 'DNS zone saved', 'تم حفظ منطقة DNS'),
         description: selectedZone.name,
@@ -428,9 +426,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
     if (!selectedZone) return
     setDnssecLoading(true)
     try {
-      const res = await apiPost<DnssecStatus>(`/api/dns/zones/${encodeURIComponent(selectedZone.name)}/dnssec`, body)
-      setDnssecData(res)
+      await apiPost<DnssecStatus>(`/api/dns/zones/${encodeURIComponent(selectedZone.name)}/dnssec`, body)
       pushToast({ title: bi(locale, 'DNSSEC updated', 'تم تحديث DNSSEC'), description: selectedZone.name, tone: 'ok' })
+      await loadDnssec(selectedZone.name)
     } catch (err) {
       pushToast({ title: bi(locale, 'DNSSEC request failed', 'فشل طلب DNSSEC'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     } finally {
@@ -668,6 +666,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
 
   const editorTab = (
     <div className="space-y-4">
+      <LiveFormNotice form={zoneForm} />
       <DataTable
         rows={draftRecords}
         columns={recordColumns}
@@ -824,7 +823,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                   />
                 )}
               </Field>
-              <p className="m-0 text-[13px] text-muted">
+              <p className="text-[13px] text-muted">
                 {bi(
                   locale,
                   `Selected zones (${formatNumber(bulkTtlZones.length, locale)}): ${bulkTtlZones.slice(0, 5).join(', ')}${bulkTtlZones.length > 5 ? '…' : ''}`,
@@ -832,7 +831,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 )}
               </p>
               {bulkTtlPreview && (
-                <ul className="m-0 ps-5 space-y-1 text-[13px] text-text-2">
+                <ul className="ps-5 space-y-1 text-[13px] text-text-2">
                   {bulkTtlPreview.map(row => (
                     <li key={row.zone}>
                       <Bdi className="font-mono">{row.zone}</Bdi> — {row.state} ({formatNumber(row.changes, locale)})
@@ -862,17 +861,17 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           <CardBody>
             {cleanupPreview ? (
               <div className="space-y-2 text-[13px]">
-                <p className="m-0 font-medium text-text">
+                <p className="font-medium text-text">
                   {bi(locale, `Orphaned zones found: ${formatNumber(cleanupPreview.removedZones.length, locale)}`, `المناطق اليتيمة المكتشفة: ${formatNumber(cleanupPreview.removedZones.length, locale)}`)}
                 </p>
                 {cleanupPreview.removedZones.length > 0 && (
-                  <p className="m-0 font-mono text-text-2">
+                  <p className="font-mono text-text-2">
                     <Bdi>{cleanupPreview.removedZones.join(', ')}</Bdi>
                   </p>
                 )}
               </div>
             ) : (
-              <p className="m-0 text-[13px] text-muted">
+              <p className="text-[13px] text-muted">
                 {bi(locale, 'Run a dry-run scan before deleting orphaned zones.', 'شغّل فحصاً تجريبياً قبل حذف المناطق اليتيمة.')}
               </p>
             )}
@@ -1143,14 +1142,14 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           </Field>
           {zoneFilePreview && (
             <div className="rounded-control border border-line bg-subtle p-3 space-y-2 text-[13px]">
-              <p className="m-0 font-semibold text-text">
+              <p className="font-semibold text-text">
                 {bi(
                   locale,
                   `Changes detected: ${formatNumber(zoneFilePreview.differences.length, locale)}`,
                   `التغييرات المكتشفة: ${formatNumber(zoneFilePreview.differences.length, locale)}`,
                 )}
               </p>
-              <ul className="m-0 ps-5 space-y-1 text-text-2 max-h-40 overflow-y-auto">
+              <ul className="ps-5 space-y-1 text-text-2 max-h-40 overflow-y-auto">
                 {zoneFilePreview.differences.map((d, idx) => (
                   <li key={idx}>
                     <StatusBadge tone={d.action === 'add' ? 'ok' : d.action === 'remove' ? 'bad' : 'warn'} label={d.action} />{' '}

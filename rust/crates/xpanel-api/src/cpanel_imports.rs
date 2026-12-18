@@ -1,0 +1,1158 @@
+//! cPanel account import: the saved import records, the chunked archive upload, and the account
+//! a reviewed plan builds. The agent reads the archive (`/transfers/cpanel-imports/{id}/inspect`)
+//! and, once the account is saved and applied, restores its home, databases and certificates
+//! (`/restore`). A failed import removes only the account it created.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::Mutex;
+
+use axum::http::Method;
+use base64::Engine as _;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+use xpanel_core::{Account, DomainKind, ErrorCode, Limit, SiteType, XpanelError};
+use xpanel_state::validate::panel_config_revision;
+use xpanel_state::{
+    DatabaseGrant, DnsRecord, DnsZoneState, DomainPatch, MutationOptions, NewAccount,
+    NewDatabaseUser, NewDomain, NewServiceUser, ServiceUserServices, StateStore,
+};
+
+use crate::routes::{ApiError, CallerContext};
+use crate::{AppState, default_php_settings, parse_mail_auth_options, provision_default_zone};
+
+const DOC: &str = "transfers/cpanel-imports.json";
+const UPLOAD_DIR: &str = "transfers/cpanel";
+pub(crate) const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const UPLOAD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_IMPORTS: usize = 100;
+const CRON_COMMENT: &str = "Imported from cPanel; review before enabling";
+
+/// Serializes every read-modify-write of the import records in this process.
+static DOC_LOCK: Mutex<()> = Mutex::new(());
+/// Imports whose archive read or restore runs in this process now.
+static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn invalid(message: impl Into<String>) -> XpanelError {
+    XpanelError::new(ErrorCode::Validation, message)
+}
+
+fn unchanged(code: ErrorCode, message: impl Into<String>) -> XpanelError {
+    XpanelError::with_detail(
+        code,
+        message,
+        [("stateChanged".to_owned(), json!(false))].into(),
+    )
+}
+
+fn running(id: &str) -> bool {
+    RUNNING.lock().is_ok_and(|r| r.contains(id))
+}
+
+/// Forgets a run this request started but that never reached its background task.
+pub(crate) fn stop(id: &str) {
+    set_running(id, false);
+}
+
+fn set_running(id: &str, on: bool) {
+    if let Ok(mut r) = RUNNING.lock() {
+        if on {
+            r.insert(id.to_owned());
+        } else {
+            r.remove(id);
+        }
+    }
+}
+
+fn read_all(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
+    let doc: Value = store
+        .server_settings()
+        .read_or_default(DOC, json!({ "imports": [] }))?;
+    Ok(doc["imports"].as_array().cloned().unwrap_or_default())
+}
+
+fn write_all(store: &StateStore, imports: &[Value]) -> xpanel_core::Result<()> {
+    store
+        .server_settings()
+        .write_json(DOC, &json!({ "version": 1, "imports": imports }))
+}
+
+/// Runs `f` on the record `id` under the record lock and saves what it returns.
+fn update<T>(
+    store: &StateStore,
+    id: &str,
+    f: impl FnOnce(&mut Value) -> xpanel_core::Result<T>,
+) -> xpanel_core::Result<T> {
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    let rec = imports
+        .iter_mut()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let out = f(rec)?;
+    rec["updatedAt"] = json!(crate::session::now_iso_utc());
+    let settled = matches!(
+        rec["state"].as_str(),
+        Some("review" | "failed" | "imported")
+    );
+    write_all(store, &imports)?;
+    // A run ends with the record that settles it, under the same lock, so a reader that sees the
+    // settled state never finds the run still marked as running.
+    if settled {
+        set_running(id, false);
+    }
+    Ok(out)
+}
+
+fn revision(rec: &Value) -> String {
+    panel_config_revision("cpanel-import", rec)
+}
+
+fn project(rec: &Value) -> Value {
+    let mut out = rec.clone();
+    out["revision"] = json!(revision(rec));
+    out["running"] = json!(rec["id"].as_str().is_some_and(running));
+    out
+}
+
+/// The records for the transfer workspace, newest first. An archive read or restore that no
+/// longer runs in this process (the API restarted) is recorded as failed, never left pending.
+pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    let mut changed = false;
+    for rec in &mut imports {
+        let pending = matches!(
+            rec["state"].as_str(),
+            Some("fetching" | "inspecting" | "importing")
+        );
+        if pending && !rec["id"].as_str().is_some_and(running) {
+            let imported = rec["state"] == "importing";
+            rec["state"] = json!("failed");
+            rec["error"] = json!(if imported {
+                "the import stopped when the panel restarted; the account it created needs review before it is used or removed"
+            } else if rec["state"] == "fetching" {
+                "fetching the archive stopped when the panel restarted; discard it and fetch it again"
+            } else {
+                "reading the archive stopped when the panel restarted; discard it and upload it again"
+            });
+            rec["updatedAt"] = json!(crate::session::now_iso_utc());
+            changed = true;
+        }
+    }
+    if changed {
+        write_all(store, &imports)?;
+    }
+    let mut out: Vec<Value> = imports.iter().map(project).collect();
+    out.sort_by(|a, b| b["createdAt"].as_str().cmp(&a["createdAt"].as_str()));
+    Ok(out)
+}
+
+fn part_rel(id: &str) -> String {
+    format!("{UPLOAD_DIR}/{id}.part")
+}
+
+fn archive_rel(id: &str) -> String {
+    format!("{UPLOAD_DIR}/{id}.tar.gz")
+}
+
+fn io_err(e: std::io::Error) -> XpanelError {
+    XpanelError::new(
+        ErrorCode::ServiceUnavailable,
+        format!("the upload could not be stored: {e}"),
+    )
+}
+
+fn only_keys(body: &Value, allowed: &[&str]) -> xpanel_core::Result<()> {
+    let obj = body
+        .as_object()
+        .ok_or_else(|| invalid("a JSON object is required"))?;
+    match obj.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(k) => Err(invalid(format!("unsupported field {k}"))),
+        None => Ok(()),
+    }
+}
+
+fn target_username(body: &Value) -> xpanel_core::Result<Option<String>> {
+    match body.get("targetUsername") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
+        Some(Value::String(s)) => xpanel_os::validate::validate_username(s.trim()).map(Some),
+        Some(_) => Err(invalid("targetUsername must be a string")),
+    }
+}
+
+/// `transfers.cpanel_imports.create`: a record waiting for its archive.
+pub(crate) fn create(
+    store: &StateStore,
+    caller: &CallerContext,
+    body: &Value,
+) -> xpanel_core::Result<Value> {
+    only_keys(body, &["filename", "bytes", "targetUsername"])?;
+    let filename = body["filename"]
+        .as_str()
+        .map(str::trim)
+        .filter(|f| {
+            (1..=255).contains(&f.len())
+                && !f.contains('/')
+                && !f.chars().any(char::is_control)
+                && (f.ends_with(".tar.gz") || f.ends_with(".tgz"))
+        })
+        .ok_or_else(|| invalid("filename must be a .tar.gz or .tgz file name"))?
+        .to_owned();
+    let bytes = body["bytes"]
+        .as_u64()
+        .filter(|b| (1..=UPLOAD_MAX_BYTES).contains(b))
+        .ok_or_else(|| {
+            XpanelError::new(
+                ErrorCode::LimitExceeded,
+                format!("the archive must be 1 to {UPLOAD_MAX_BYTES} bytes"),
+            )
+        })?;
+    let target = target_username(body)?;
+    let id = Uuid::new_v4().to_string();
+    let now = crate::session::now_iso_utc();
+    let rec = json!({
+        "id": id, "origin": "upload", "filename": filename, "source": null,
+        "actor": caller.username(), "createdAt": now, "updatedAt": now, "state": "uploading",
+        "targetUsername": target, "bytes": bytes, "received": 0, "sha256": null, "plan": null,
+        "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
+    });
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    if imports.len() >= MAX_IMPORTS {
+        return Err(XpanelError::new(
+            ErrorCode::LimitExceeded,
+            format!("at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"),
+        ));
+    }
+    let part = store.server_settings().resolve_rel(&part_rel(&id))?;
+    if let Some(dir) = part.parent() {
+        xpanel_state::atomic::ensure_state_dir(dir, store.state_gid())?;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o640)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&part)
+        .map_err(io_err)?;
+    imports.push(rec.clone());
+    write_all(store, &imports)?;
+    Ok(
+        json!({ "cpanelImport": project(&rec), "chunkBytes": CHUNK_BYTES, "capabilities": crate::transfer_sessions::capabilities() }),
+    )
+}
+
+/// The source of an SSH fetch, checked before anything is saved; the host checks it again.
+fn ssh_source(body: &Value) -> xpanel_core::Result<Value> {
+    only_keys(
+        body,
+        &[
+            "host",
+            "port",
+            "hostKeyFingerprint",
+            "cpanelUser",
+            "targetUsername",
+        ],
+    )?;
+    let host = body["host"]
+        .as_str()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| {
+            (1..=253).contains(&h.len())
+                && h.contains('.')
+                && !h.starts_with(['-', '.'])
+                && h.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        })
+        .ok_or_else(|| invalid("the source host must be a DNS name or an IPv4 address"))?;
+    let port = body["port"]
+        .as_u64()
+        .filter(|p| (1..=65_535).contains(p))
+        .ok_or_else(|| invalid("the SSH port must be 1 to 65535"))?;
+    let user = body["cpanelUser"]
+        .as_str()
+        .filter(|u| {
+            (1..=16).contains(&u.len())
+                && u.starts_with(|c: char| c.is_ascii_lowercase())
+                && u.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+        .ok_or_else(|| invalid("the cPanel username is invalid"))?;
+    let fingerprint = body["hostKeyFingerprint"]
+        .as_str()
+        .map(str::trim)
+        .filter(|f| {
+            f.strip_prefix("SHA256:").is_some_and(|r| {
+                let r = r.strip_suffix('=').unwrap_or(r);
+                r.len() == 43
+                    && r.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+            })
+        })
+        .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
+    Ok(json!({ "host": host, "port": port, "cpanelUser": user, "hostKeyFingerprint": fingerprint }))
+}
+
+/// `transfers.cpanel_imports.fetch`: a record for the archive the host fetches over SSH.
+pub(crate) fn fetch_create(
+    store: &StateStore,
+    caller: &CallerContext,
+    body: &Value,
+) -> xpanel_core::Result<Value> {
+    let source = ssh_source(body)?;
+    let target = target_username(body)?;
+    let id = Uuid::new_v4().to_string();
+    let now = crate::session::now_iso_utc();
+    let rec = json!({
+        "id": id, "origin": "ssh",
+        "filename": format!("cpmove-{}.tar.gz", source["cpanelUser"].as_str().unwrap_or_default()),
+        "source": source["host"], "hostKeyFingerprint": source["hostKeyFingerprint"],
+        "actor": caller.username(), "createdAt": now, "updatedAt": now, "state": "fetching",
+        "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
+        "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
+    });
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    if imports.len() >= MAX_IMPORTS {
+        return Err(XpanelError::new(
+            ErrorCode::LimitExceeded,
+            format!("at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"),
+        ));
+    }
+    let dir = store.server_settings().resolve_rel(UPLOAD_DIR)?;
+    xpanel_state::atomic::ensure_state_dir(&dir, store.state_gid())?;
+    imports.push(rec.clone());
+    write_all(store, &imports)?;
+    set_running(&id, true);
+    Ok(
+        json!({ "cpanelImport": project(&rec), "source": source, "capabilities": crate::transfer_sessions::capabilities() }),
+    )
+}
+
+/// Has the host fetch the archive over the pinned SSH connection, then reads it exactly like an
+/// uploaded archive.
+pub(crate) async fn fetch(state: AppState, caller: CallerContext, id: String, source: Value) {
+    let answer = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/transfers/cpanel-imports/{id}/fetch"),
+            Some(source),
+        )
+        .await;
+    let store = state.store.clone();
+    let id_c = id.clone();
+    let fetched = tokio::task::spawn_blocking(move || match answer {
+        Ok(got) => update(&store, &id_c, |rec| {
+            rec["bytes"] = got["bytes"].clone();
+            rec["sha256"] = got["sha256"].clone();
+            rec["state"] = json!("inspecting");
+            Ok(())
+        })
+        .is_ok(),
+        Err(e) => {
+            record_failure(&store, &id_c, &e.message);
+            false
+        }
+    })
+    .await
+    .unwrap_or(false);
+    if fetched {
+        inspect(state, caller, id).await;
+    } else {
+        set_running(&id, false);
+    }
+}
+
+fn sha256_file(path: &std::path::Path) -> xpanel_core::Result<String> {
+    let mut f = std::fs::File::open(path).map_err(io_err)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(io_err)?;
+        if n == 0 {
+            return Ok(hex::encode(hash.finalize()));
+        }
+        hash.update(&buf[..n]);
+    }
+}
+
+/// `transfers.cpanel_imports.put`: appends one chunk at its exact offset. The last chunk seals
+/// the archive and starts its read (`complete: true`).
+pub(crate) fn put(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default().to_owned();
+    let body = &params["body"];
+    only_keys(body, &["offset", "data"])?;
+    let offset = body["offset"]
+        .as_u64()
+        .ok_or_else(|| invalid("offset is required"))?;
+    let encoded = body["data"]
+        .as_str()
+        .filter(|d| !d.is_empty() && d.len() as u64 <= CHUNK_BYTES.div_ceil(3) * 4)
+        .ok_or_else(|| invalid("data must be one base64 chunk of at most 4 MiB"))?;
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| invalid("data is not base64"))?;
+    let part = store.server_settings().resolve_rel(&part_rel(&id))?;
+    let (complete, rec) = update(store, &id, |rec| {
+        if rec["state"] != "uploading" {
+            return Err(unchanged(
+                ErrorCode::Conflict,
+                "this import is not waiting for archive data",
+            ));
+        }
+        let total = rec["bytes"].as_u64().unwrap_or(0);
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&part)
+            .map_err(io_err)?;
+        let size = f.metadata().map_err(io_err)?.len();
+        if size != offset {
+            let mut e = unchanged(
+                ErrorCode::Conflict,
+                format!("the upload continues at byte {size}"),
+            );
+            e.detail.insert("received".to_owned(), json!(size));
+            return Err(e);
+        }
+        if size + data.len() as u64 > total {
+            return Err(unchanged(
+                ErrorCode::Validation,
+                "the chunk runs past the announced archive size",
+            ));
+        }
+        f.write_all(&data).map_err(io_err)?;
+        f.sync_data().map_err(io_err)?;
+        let received = size + data.len() as u64;
+        rec["received"] = json!(received);
+        if received < total {
+            return Ok((false, rec.clone()));
+        }
+        rec["sha256"] = json!(sha256_file(&part)?);
+        std::fs::rename(
+            &part,
+            store.server_settings().resolve_rel(&archive_rel(&id))?,
+        )
+        .map_err(io_err)?;
+        rec["state"] = json!("inspecting");
+        set_running(&id, true);
+        Ok((true, rec.clone()))
+    })?;
+    Ok(json!({
+        "received": rec["received"],
+        "complete": complete,
+        "cpanelImport": project(&rec),
+        "capabilities": crate::transfer_sessions::capabilities(),
+    }))
+}
+
+/// Who already uses the archive's account name or one of its domains here.
+fn conflicts(store: &StateStore, plan: &Value) -> xpanel_core::Result<Vec<Value>> {
+    let mut out = Vec::new();
+    let username = plan["account"]["username"].as_str().unwrap_or_default();
+    if store.get_account(username)?.is_some() {
+        out.push(json!({ "kind": "username", "value": username }));
+    }
+    let existing: BTreeSet<String> = store
+        .list_domains(None)?
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    for d in plan["domains"].as_array().into_iter().flatten() {
+        if let Some(name) = d["name"].as_str().filter(|n| existing.contains(*n)) {
+            out.push(json!({ "kind": "domain", "value": name }));
+        }
+    }
+    Ok(out)
+}
+
+fn record_failure(store: &StateStore, id: &str, message: &str) {
+    let _ = update(store, id, |rec| {
+        rec["state"] = json!("failed");
+        rec["error"] = json!(message.chars().take(500).collect::<String>());
+        Ok(())
+    });
+}
+
+/// Reads the sealed archive on the host and saves its plan for review.
+pub(crate) async fn inspect(state: AppState, caller: CallerContext, id: String) {
+    let target = state
+        .store
+        .server_settings()
+        .read_or_default(DOC, json!({ "imports": [] }))
+        .ok()
+        .and_then(|doc: Value| {
+            doc["imports"]
+                .as_array()?
+                .iter()
+                .find(|r| r["id"] == id.as_str())
+                .map(|r| r["targetUsername"].clone())
+        })
+        .unwrap_or(Value::Null);
+    let answer = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/transfers/cpanel-imports/{id}/inspect"),
+            Some(json!({ "targetUsername": target })),
+        )
+        .await;
+    let store = state.store.clone();
+    let id_c = id.clone();
+    let _ = tokio::task::spawn_blocking(move || match answer {
+        Ok(read) => {
+            let found = conflicts(&store, &read["plan"]);
+            let saved = update(&store, &id_c, |rec| {
+                if read["sha256"] != rec["sha256"] || read["bytes"] != rec["bytes"] {
+                    rec["state"] = json!("failed");
+                    rec["error"] = json!("the archive on the server differs from the upload");
+                    return Ok(());
+                }
+                rec["plan"] = read["plan"].clone();
+                rec["unmapped"] = read["unmapped"].clone();
+                rec["source"] = read["plan"]["sourceUsername"].clone();
+                rec["targetUsername"] = read["plan"]["account"]["username"].clone();
+                match &found {
+                    Ok(c) => {
+                        rec["conflicts"] = json!(c);
+                        rec["state"] = json!("review");
+                    }
+                    Err(e) => {
+                        rec["state"] = json!("failed");
+                        rec["error"] = json!(e.message);
+                    }
+                }
+                Ok(())
+            });
+            if let Err(e) = saved {
+                tracing::error!(error = ?e, "saving the cPanel archive review failed");
+            }
+        }
+        Err(e) => record_failure(&store, &id_c, &e.message),
+    })
+    .await;
+    set_running(&id, false);
+}
+
+/// `transfers.cpanel_imports.discard`: removes a record that is not running, and its archive.
+pub(crate) fn discard(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default();
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    let at = imports
+        .iter()
+        .position(|r| r["id"] == id)
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    check_revision(&imports[at], &params["body"])?;
+    if running(id) {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "this import is running; wait for it to finish",
+        ));
+    }
+    imports.remove(at);
+    for rel in [part_rel(id), archive_rel(id)] {
+        store.server_settings().remove(&rel)?;
+    }
+    write_all(store, &imports)?;
+    Ok(json!({ "discarded": true, "capabilities": crate::transfer_sessions::capabilities() }))
+}
+
+fn check_revision(rec: &Value, body: &Value) -> xpanel_core::Result<()> {
+    if body["expectedRevision"].as_str() != Some(revision(rec).as_str()) {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "the import changed since it was loaded; reload and try again",
+        ));
+    }
+    Ok(())
+}
+
+fn limit_of(v: &Value) -> Limit {
+    serde_json::from_value(v.clone()).unwrap_or(Limit::Unlimited)
+}
+
+/// Parents before children; an alias or subdomain names its parent domain.
+pub(crate) fn parents_first(domains: Vec<Value>, primary: &str) -> xpanel_core::Result<Vec<Value>> {
+    let mut placed = BTreeSet::from([primary.to_owned()]);
+    let (mut out, mut rest) = (Vec::new(), domains);
+    while !rest.is_empty() {
+        let at = rest
+            .iter()
+            .position(|d| d["parent"].as_str().is_none_or(|p| placed.contains(p)))
+            .ok_or_else(|| {
+                unchanged(
+                    ErrorCode::PreconditionFailed,
+                    "a domain in the archive refers to a parent that is not imported",
+                )
+            })?;
+        let d = rest.remove(at);
+        placed.insert(d["name"].as_str().unwrap_or_default().to_owned());
+        out.push(d);
+    }
+    Ok(out)
+}
+
+/// The account model stores every privilege as ALL PRIVILEGES and has no DELETE HISTORY.
+fn grant_privileges(list: &[String]) -> Vec<String> {
+    if xpanel_os::db::MARIADB_PRIVILEGES
+        .iter()
+        .all(|p| list.iter().any(|l| l == p))
+    {
+        return vec!["ALL PRIVILEGES".to_owned()];
+    }
+    list.iter()
+        .filter(|p| *p != "DELETE HISTORY")
+        .cloned()
+        .collect()
+}
+
+fn unknown_native_hash() -> xpanel_core::Result<String> {
+    xpanel_os::db::mysql_native_password_hash(&crate::auth::random_token_b64url(32))
+}
+
+/// `transfers.cpanel_imports.import`: saves the reviewed account. Nothing is kept when a step
+/// fails; the host applies the account after this returns, then the agent restores the archive.
+pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default().to_owned();
+    let body = &params["body"];
+    only_keys(body, &["expectedRevision", "action", "planId"])?;
+    let plan_id = body["planId"]
+        .as_str()
+        .ok_or_else(|| invalid("planId is required"))?;
+    if store.get_plan(plan_id)?.is_none() {
+        return Err(unchanged(ErrorCode::NotFound, "plan not found"));
+    }
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    let rec = imports
+        .iter_mut()
+        .find(|r| r["id"] == id.as_str())
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    check_revision(rec, body)?;
+    if rec["state"] != "review" || running(&id) {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "only a reviewed import that is not running can be imported",
+        ));
+    }
+    let plan = rec["plan"].clone();
+    if let Some(c) = conflicts(store, &plan)?.first() {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            format!(
+                "{} {} already exists here",
+                c["kind"].as_str().unwrap_or_default(),
+                c["value"].as_str().unwrap_or_default()
+            ),
+        ));
+    }
+    let acc = &plan["account"];
+    let username = acc["username"].as_str().unwrap_or_default().to_owned();
+    let primary = acc["primaryDomain"].as_str().unwrap_or_default().to_owned();
+    let opts = MutationOptions::default();
+    let (account, _) = store.create_account(
+        &NewAccount {
+            username: username.clone(),
+            primary_domain: primary.clone(),
+            plan_id: plan_id.to_owned(),
+            owner_id: None,
+            contact_email: acc["contactEmail"]
+                .as_str()
+                .map_or_else(|| format!("{username}@{primary}"), str::to_owned),
+            ipv4: crate::resolve_create_ipv4(store, &json!({}), None, plan_id)?,
+            ipv6: None,
+            extra_ips: None,
+            shell: xpanel_core::ShellAccess::None,
+            home_base: None,
+            php: default_php_settings(store),
+        },
+        &opts,
+    )?;
+    let built = build(store, &account, &plan, params);
+    let summary = match built {
+        Ok(s) => s,
+        Err(mut e) => {
+            // Nothing reached the host yet: taking the saved account back undoes the import.
+            if store.delete_account(&account.id, &opts).is_err() {
+                e.message = format!(
+                    "{}; the partly saved account {username} could not be taken back, review it before retrying",
+                    e.message
+                );
+                e.detail
+                    .insert("verificationRequired".to_owned(), json!(true));
+                e.detail.insert("stateChanged".to_owned(), json!(true));
+            } else {
+                e.detail.insert("stateChanged".to_owned(), json!(false));
+            }
+            return Err(e);
+        }
+    };
+    rec["state"] = json!("importing");
+    rec["createdAccountId"] = json!(account.id);
+    rec["result"] = summary;
+    rec["error"] = Value::Null;
+    rec["updatedAt"] = json!(crate::session::now_iso_utc());
+    set_running(&id, true);
+    let projected = project(rec);
+    write_all(store, &imports)?;
+    Ok(json!({
+        "account": Account::from(&account),
+        "cpanelImport": projected,
+        "_initialPasswordHash": params["_initialPasswordHash"],
+        "_forcePasswordChange": true,
+    }))
+}
+
+fn build(
+    store: &StateStore,
+    account: &xpanel_state::StoredAccount,
+    plan: &Value,
+    params: &Value,
+) -> xpanel_core::Result<Value> {
+    let opts = MutationOptions::default();
+    let aid = account.id.clone();
+    let home = account.home.clone();
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let template = crate::account_templates::records_for_new_account(
+        store,
+        &account.plan_id,
+        &account.primary_domain,
+    )?;
+    provision_default_zone(
+        store,
+        account,
+        parse_mail_auth_options(&json!({}))?,
+        template.as_deref(),
+    )?;
+    let php = default_php_settings(store);
+    let doc_root = |d: &Value| -> xpanel_core::Result<String> {
+        let rel = d["docRoot"].as_str().unwrap_or_default();
+        xpanel_os::validate::validate_doc_root(&home, rel)
+    };
+    let mut domains: HashMap<String, (String, String)> = store
+        .list_domains(Some(&aid))?
+        .into_iter()
+        .map(|d| (d.name.clone(), (d.id, d.doc_root)))
+        .collect();
+    let planned = list(&plan["domains"]);
+    let primary = account.primary_domain.clone();
+    if let Some(p) = planned.iter().find(|d| d["name"] == primary.as_str()) {
+        let root = doc_root(p)?;
+        let (pid, _) = domains[&primary].clone();
+        store.update_domain(
+            &pid,
+            &DomainPatch {
+                doc_root: Some(root.clone()),
+                wildcard: Some(p["wildcard"] == true),
+                ..DomainPatch::default()
+            },
+            &opts,
+        )?;
+        domains.insert(primary.clone(), (pid, root));
+    }
+    let others: Vec<Value> = planned
+        .into_iter()
+        .filter(|d| d["name"] != primary.as_str())
+        .collect();
+    for d in parents_first(others, &primary)? {
+        let name = d["name"].as_str().unwrap_or_default().to_owned();
+        let kind: DomainKind = serde_json::from_value(d["kind"].clone())
+            .map_err(|_| invalid(format!("{name} has an unknown domain kind")))?;
+        let parent = d["parent"].as_str().and_then(|p| domains.get(p)).cloned();
+        let root = match (&kind, &parent) {
+            (DomainKind::Alias, Some((_, parent_root))) => parent_root.clone(),
+            _ => doc_root(&d)?,
+        };
+        let created = store.create_domain(
+            &NewDomain {
+                account_id: aid.clone(),
+                name: name.clone(),
+                kind,
+                parent_id: parent.map(|(id, _)| id),
+                doc_root: root,
+                site_type: SiteType::Php,
+                upstream: None,
+                redirect: None,
+                php: php.clone(),
+                wildcard: d["wildcard"] == true,
+                certificate_id: None,
+                suspended: false,
+                expires_at: None,
+                path_quota_mb: Limit::Unlimited,
+                index_files: None,
+                ipv4: None,
+                ipv6: None,
+                proxy: None,
+                force_https: None,
+                site: None,
+            },
+            &opts,
+        )?;
+        domains.insert(name, (created.id, created.doc_root));
+    }
+    let mut databases = BTreeMap::new();
+    for db in list(&plan["databases"]) {
+        let name = db["name"].as_str().unwrap_or_default();
+        databases.insert(
+            name.to_owned(),
+            store.create_database(&aid, name, &opts)?.id,
+        );
+    }
+    let users = list(&plan["dbUsers"]);
+    for user in &users {
+        let created = store.create_database_user(
+            &NewDatabaseUser {
+                account_id: aid.clone(),
+                name: user["name"].as_str().unwrap_or_default().to_owned(),
+                auth_string: unknown_native_hash()?,
+                auth_plugin: Some("mysql_native_password".to_owned()),
+                initial_grant: None,
+            },
+            &opts,
+        )?;
+        let grants: Vec<DatabaseGrant> = list(&user["grants"])
+            .iter()
+            .filter_map(|g| {
+                let privileges: Vec<String> =
+                    serde_json::from_value(g["privileges"].clone()).ok()?;
+                Some(DatabaseGrant {
+                    database_id: databases.get(g["database"].as_str()?)?.clone(),
+                    privileges: grant_privileges(&privileges),
+                })
+            })
+            .filter(|g| !g.privileges.is_empty())
+            .collect();
+        if !grants.is_empty() {
+            store.set_database_user_grants(&created.id, grants, &opts)?;
+        }
+    }
+    let mailbox_hash = params["_servicePasswordHash"]
+        .as_str()
+        .ok_or_else(|| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                "the mailbox password was not prepared",
+            )
+        })?
+        .to_owned();
+    let mailboxes = list(&plan["mailboxes"]);
+    for m in &mailboxes {
+        store.create_service_user(
+            &NewServiceUser {
+                id: None,
+                account_id: aid.clone(),
+                login: m["address"].as_str().unwrap_or_default().to_owned(),
+                password_hash: mailbox_hash.clone(),
+                services: ServiceUserServices {
+                    email: true,
+                    ftp: false,
+                    webdisk: false,
+                },
+                mailbox_quota_mb: limit_of(&m["quotaMb"]),
+                ftp_dir: String::new(),
+                webdisk_read_only: None,
+            },
+            &opts,
+        )?;
+    }
+    let zones = import_zones(store, account, plan, &domains)?;
+    let cron = list(&plan["cronJobs"]);
+    for job in &cron {
+        store.create_cron_job(
+            &aid,
+            job["schedule"].as_str().unwrap_or_default(),
+            job["command"].as_str().unwrap_or_default(),
+            CRON_COMMENT,
+            false,
+            None,
+            &opts,
+        )?;
+    }
+    let leech = list(&plan["leechProtection"]);
+    if !leech.is_empty() {
+        store.write_setting_json(
+            &xpanel_state::paths::account_setting(
+                &account.username,
+                xpanel_state::paths::AccountSetting::EdgeLeech,
+            ),
+            &json!({ "version": 1, "folders": leech, "updatedAt": crate::session::now_iso_utc() }),
+            0o600,
+        )?;
+    }
+    let mut names: Vec<&String> = domains.keys().collect();
+    names.sort();
+    Ok(json!({
+        "username": account.username,
+        "domains": names,
+        "databases": databases.keys().collect::<Vec<_>>(),
+        "databaseUsers": users.len(),
+        "mailboxes": mailboxes.len(),
+        "zones": zones,
+        "cronJobsPaused": cron.len(),
+        "leechProtection": leech.len(),
+        "certificates": 0,
+        "home": null,
+        "passwordResetRequired": true,
+    }))
+}
+
+/// The archive's zones with this server's name servers at the apex; A records that named the
+/// old server's address name the account's address.
+pub(crate) fn import_zones(
+    store: &StateStore,
+    account: &xpanel_state::StoredAccount,
+    plan: &Value,
+    domains: &HashMap<String, (String, String)>,
+) -> xpanel_core::Result<Vec<String>> {
+    let nameservers = store
+        .get_server_settings()?
+        .map(|s| s.settings.nameservers)
+        .unwrap_or_default();
+    let source_ip = plan["account"]["sourceIp"].as_str();
+    let mut out = Vec::new();
+    for zone in plan["dnsZones"].as_array().into_iter().flatten() {
+        let name = zone["zone"].as_str().unwrap_or_default().to_owned();
+        if !domains.contains_key(&name) {
+            continue;
+        }
+        let existing = store.get_zone(&name)?;
+        if existing
+            .as_ref()
+            .is_some_and(|z| z.account_id.as_deref() != Some(account.id.as_str()))
+        {
+            return Err(unchanged(
+                ErrorCode::PreconditionFailed,
+                format!("the DNS zone {name} belongs to another account here"),
+            ));
+        }
+        let mut records = Vec::new();
+        for r in zone["records"].as_array().into_iter().flatten() {
+            let kind = r["type"].as_str().unwrap_or_default();
+            if kind == "NS" && r["name"] == "@" && !nameservers.is_empty() {
+                continue;
+            }
+            let content = match (kind, r["content"].as_str(), source_ip) {
+                ("A", Some(c), Some(ip)) if c == ip => account.ipv4.clone(),
+                (_, c, _) => c.unwrap_or_default().to_owned(),
+            };
+            records.push(DnsRecord {
+                id: Uuid::new_v4().to_string(),
+                zone: name.clone(),
+                name: r["name"].as_str().unwrap_or("@").to_owned(),
+                r#type: serde_json::from_value(json!(kind))
+                    .map_err(|_| invalid(format!("{name} has an unsupported record type")))?,
+                ttl: r["ttl"]
+                    .as_u64()
+                    .and_then(|t| u32::try_from(t).ok())
+                    .unwrap_or(3600),
+                content,
+                priority: r["priority"].as_u64().and_then(|p| u16::try_from(p).ok()),
+            });
+        }
+        for ns in &nameservers {
+            records.push(DnsRecord {
+                id: Uuid::new_v4().to_string(),
+                zone: name.clone(),
+                name: "@".to_owned(),
+                r#type: serde_json::from_value(json!("NS"))
+                    .map_err(|_| invalid("NS records are not supported"))?,
+                ttl: 86_400,
+                content: format!("{}.", ns.trim_end_matches('.')),
+                priority: None,
+            });
+        }
+        let serial = existing.as_ref().map_or(0, |z| z.serial).saturating_add(1);
+        store.upsert_zone(
+            &DnsZoneState {
+                id: existing.map_or_else(|| Uuid::new_v4().to_string(), |z| z.id),
+                account_id: Some(account.id.clone()),
+                name: name.clone(),
+                serial,
+                records,
+                replica: None,
+            },
+            &MutationOptions::default(),
+        )?;
+        out.push(name);
+    }
+    Ok(out)
+}
+
+/// `transfers.cpanel_imports.complete`: binds the restored certificates and records the result.
+pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default().to_owned();
+    let restored = &params["restore"];
+    let rec = read_all(store)?
+        .into_iter()
+        .find(|r| r["id"] == id.as_str())
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let aid = rec["createdAccountId"]
+        .as_str()
+        .filter(|_| rec["state"] == "importing")
+        .ok_or_else(|| unchanged(ErrorCode::Conflict, "this import is not restoring"))?
+        .to_owned();
+    let opts = MutationOptions::default();
+    let mut bound = 0;
+    for c in restored["certificates"].as_array().into_iter().flatten() {
+        let domain = store
+            .list_domains(Some(&aid))?
+            .into_iter()
+            .find(|d| d.name == c["domain"].as_str().unwrap_or_default())
+            .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?;
+        let saved = crate::save_uploaded_certificate(store, Some(&aid), c, &opts)?;
+        store.update_domain(
+            &domain.id,
+            &DomainPatch {
+                certificate_id: Some(Some(saved.id)),
+                ..DomainPatch::default()
+            },
+            &opts,
+        )?;
+        bound += 1;
+    }
+    let rec = update(store, &id, |rec| {
+        rec["state"] = json!("imported");
+        rec["result"]["certificates"] = json!(bound);
+        rec["result"]["home"] = restored["home"].clone();
+        rec["result"]["leechProtectionApplied"] = params["leechApplied"].clone();
+        Ok(rec.clone())
+    })?;
+    Ok(json!({ "cpanelImport": project(&rec) }))
+}
+
+/// The archive certificates the restore installs: each with its key, for a domain of the account.
+fn certificate_choices(plan: &Value) -> Vec<Value> {
+    let domains: BTreeSet<&str> = plan["domains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["name"].as_str())
+        .collect();
+    let mut out = Vec::new();
+    for (index, cert) in plan["certificates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let names: Vec<&str> = cert["names"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|n| n.strip_prefix("*.").unwrap_or(n))
+            .collect();
+        let owner = names.iter().find(|n| domains.contains(*n));
+        if cert["hasKey"] == true
+            && let Some(owner) = owner
+            && names.iter().all(|n| domains.contains(n))
+        {
+            out.push(json!({ "index": index, "domain": owner }));
+        }
+    }
+    out
+}
+
+/// Restores the archive into the account the import created, then records the result. Any
+/// failure removes that account, so a retry starts clean.
+pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String) {
+    let outcome = restore_steps(&state, &caller, &id).await;
+    if let Err(e) = outcome {
+        rollback(&state, &caller, &id, e.message).await;
+    }
+    set_running(&id, false);
+}
+
+async fn restore_steps(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+) -> std::result::Result<(), ApiError> {
+    let rec = read_all(&state.store)
+        .map_err(ApiError::from_xpanel)?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let plan = &rec["plan"];
+    let username = plan["account"]["username"].as_str().unwrap_or_default();
+    let databases: Vec<Value> = plan["databases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| json!({ "sourceName": d["sourceName"], "target": d["name"] }))
+        .collect();
+    let restored = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            &format!("/transfers/cpanel-imports/{id}/restore"),
+            Some(json!({
+                "username": username,
+                "sha256": rec["sha256"],
+                "databases": databases,
+                "certificates": certificate_choices(plan),
+            })),
+        )
+        .await?;
+    let mut applied = 0;
+    for folder in plan["leechProtection"].as_array().into_iter().flatten() {
+        state
+            .forward_agent_json(
+                Some(caller),
+                Method::POST,
+                &format!("/accounts/{username}/leech-protection"),
+                Some(json!({ "op": "apply", "path": folder["path"] })),
+            )
+            .await?;
+        applied += 1;
+    }
+    state
+        .store_mutate(
+            caller,
+            "transfers.cpanel_imports.complete",
+            json!({ "id": id, "restore": restored, "leechApplied": applied }),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Removes the account an import created (by id) and records the failure honestly.
+pub(crate) async fn rollback(state: &AppState, caller: &CallerContext, id: &str, cause: String) {
+    let created = read_all(&state.store)
+        .ok()
+        .and_then(|all| all.into_iter().find(|r| r["id"] == id))
+        .and_then(|r| r["createdAccountId"].as_str().map(str::to_owned));
+    let account = created.and_then(|aid| state.store.get_account_by_id(&aid).ok().flatten());
+    let message = match account {
+        None => cause,
+        Some(acc) => {
+            match crate::routes::xwhm::terminate_account(state, caller, &Account::from(&acc)).await
+            {
+                Ok(_) => format!("{cause}; the partial account was removed"),
+                Err(e) => format!(
+                    "{cause}; the partial account could not be removed ({}), review it before retrying",
+                    e.message
+                ),
+            }
+        }
+    };
+    record_failure(&state.store, id, &message);
+}

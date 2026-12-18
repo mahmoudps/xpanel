@@ -1,5 +1,5 @@
 import { KeyRound, Mail, PauseCircle, Pencil, PlayCircle, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
   Bdi,
@@ -22,6 +22,7 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ALL_RESELLER_ACLS,
   bi,
@@ -46,11 +47,21 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [resellers, setResellers] = useState<readonly ResellerRecord[]>([])
-  const [usageById, setUsageById] = useState<Readonly<Record<string, ResellerUsageEntry>>>({})
-  const [accounts, setAccounts] = useState<readonly AccountRecord[]>([])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => {
+      const [resList, usageRes, accRes] = await Promise.all([
+        apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }),
+        apiGet<ResellersUsageResponse>('/api/resellers/usage', { signal }).catch(() => ({ resellers: {} as Record<string, ResellerUsageEntry> })),
+        apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts', { signal }).catch(() => ({ accounts: [] as AccountRecord[] })),
+      ])
+      return { resellers: resList.resellers ?? [], usageById: usageRes.resellers ?? {}, accounts: accRes.accounts ?? [] }
+    },
+    { topics: ['state', 'job'] },
+  )
+  const resellers: readonly ResellerRecord[] = data?.resellers ?? []
+  const usageById: Readonly<Record<string, ResellerUsageEntry>> = data?.usageById ?? {}
+  const accounts: readonly AccountRecord[] = data?.accounts ?? []
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
   const [createOpen, setCreateOpen] = useState(false)
   const [newUsername, setNewUsername] = useState('')
@@ -83,29 +94,6 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
   const [emailSubject, setEmailSubject] = useState('')
   const [emailBody, setEmailBody] = useState('')
   const [sendingEmail, setSendingEmail] = useState(false)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [resList, usageRes, accRes] = await Promise.all([
-        apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers'),
-        apiGet<ResellersUsageResponse>('/api/resellers/usage').catch(() => ({ resellers: {} as Record<string, ResellerUsageEntry> })),
-        apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts').catch(() => ({ accounts: [] as AccountRecord[] })),
-      ])
-      setResellers(resList.resellers ?? [])
-      setUsageById(usageRes.resellers ?? {})
-      setAccounts(accRes.accounts ?? [])
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const ownedCountById = useMemo(() => {
     const map = new Map<string, number>()
@@ -181,7 +169,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     setSavingEdit(true)
     try {
       await apiPatch(`/api/resellers/${editing.id}`, {
-        contactEmail: editEmail.trim() || undefined,
+        contactEmail: editEmail.trim() || null,
         maxAccounts,
         totalDiskMb,
         totalBandwidthMb,

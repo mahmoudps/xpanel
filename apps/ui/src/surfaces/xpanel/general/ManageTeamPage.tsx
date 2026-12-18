@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -27,9 +27,10 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
-import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { ApiError, apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { bi, buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
 
@@ -120,9 +121,10 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
-  const [team, setTeam] = useState<TeamViewResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const { data: team, loading, error: loadError, reload: loadTeam } = useLiveResource((signal) =>
+    apiGet<TeamViewResponse>('/api/account/team', { signal }),
+  )
+  const error = loadError ? extractErrorMessage(loadError, locale) : null
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingMember, setEditingMember] = useState<TeamMemberRow | null>(null)
@@ -134,11 +136,13 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
   const [expiryReason, setExpiryReason] = useState('')
   const [formSaving, setFormSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [formRevision, setFormRevision] = useState('')
 
   const [suspendingMember, setSuspendingMember] = useState<TeamMemberRow | null>(null)
   const [suspendReason, setSuspendReason] = useState('')
   const [suspendPending, setSuspendPending] = useState(false)
   const [suspendError, setSuspendError] = useState<string | null>(null)
+  const [suspendRevision, setSuspendRevision] = useState('')
 
   const [deletingMember, setDeletingMember] = useState<TeamMemberRow | null>(null)
 
@@ -156,26 +160,6 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const loadTeam = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<TeamViewResponse>('/api/account/team', { signal })
-      if (!signal?.aborted) setTeam(res)
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      if (!signal?.aborted) setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadTeam(controller.signal)
-    return () => controller.abort()
-  }, [loadTeam])
-
   const openCreateDrawer = () => {
     setEditingMember(null)
     setUsername('')
@@ -185,6 +169,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     setExpiresLocal('')
     setExpiryReason('')
     setFormError(null)
+    setFormRevision(team?.revision ?? '')
     setDrawerOpen(true)
   }
 
@@ -197,6 +182,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     setExpiresLocal(toDatetimeLocalValue(member.expiresAt))
     setExpiryReason(member.expiryReason ?? '')
     setFormError(null)
+    setFormRevision(team?.revision ?? '')
     setDrawerOpen(true)
   }
 
@@ -237,23 +223,23 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     setFormError(null)
     try {
       if (editingMember) {
-        const updated = await apiPut<TeamViewResponse>(`/api/account/team/${encodeURIComponent(editingMember.id)}`, {
-          expectedRevision: team.revision,
+        await apiPut<TeamViewResponse>(`/api/account/team/${encodeURIComponent(editingMember.id)}`, {
+          expectedRevision: formRevision,
           contactEmail: emailVal,
           roles,
           notes: notes.trim(),
           expiresAt: expiresAtIso,
           expiryReason: reasonVal,
         })
-        setTeam(updated)
+        await loadTeam()
         pushToast({
           title: bi(locale, 'Team member updated', 'تم تحديث عضو الفريق'),
           description: editingMember.username,
           tone: 'ok',
         })
       } else {
-        const created = await apiPost<TeamViewResponse>('/api/account/team', {
-          expectedRevision: team.revision,
+        await apiPost<TeamViewResponse>('/api/account/team', {
+          expectedRevision: formRevision,
           username: username.trim().toLowerCase(),
           contactEmail: emailVal,
           roles,
@@ -261,7 +247,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           expiresAt: expiresAtIso,
           expiryReason: reasonVal,
         })
-        setTeam(created)
+        await loadTeam()
         pushToast({
           title: bi(locale, 'Team member added', 'تمت إضافة عضو الفريق'),
           description: username.trim().toLowerCase(),
@@ -290,7 +276,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
       const res = await apiPost<TeamViewResponse>(`/api/account/team/${encodeURIComponent(member.id)}/password-link`, {
         expectedRevision: team.revision,
       })
-      setTeam(res)
+      await loadTeam()
       if (res.passwordLink) {
         const fullUrl = `${window.location.origin}${res.passwordLink.path}`
         setGeneratedLink({
@@ -326,11 +312,11 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
     setSuspendPending(true)
     setSuspendError(null)
     try {
-      const updated = await apiPost<TeamViewResponse>(
+      await apiPost<TeamViewResponse>(
         `/api/account/team/${encodeURIComponent(suspendingMember.id)}/suspend`,
-        { expectedRevision: team.revision, reason },
+        { expectedRevision: suspendRevision, reason },
       )
-      setTeam(updated)
+      await loadTeam()
       setSuspendingMember(null)
       setSuspendReason('')
       pushToast({
@@ -348,11 +334,11 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
   const handleReinstate = async (member: TeamMemberRow) => {
     if (!team) return
     try {
-      const updated = await apiPost<TeamViewResponse>(
+      await apiPost<TeamViewResponse>(
         `/api/account/team/${encodeURIComponent(member.id)}/reinstate`,
         { expectedRevision: team.revision },
       )
-      setTeam(updated)
+      await loadTeam()
       pushToast({
         title: bi(locale, 'Team member reinstated', 'تمت إعادة تفعيل عضو الفريق'),
         description: member.username,
@@ -370,14 +356,14 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
 
   const handleDeleteMember = async () => {
     if (!team || !deletingMember) return
-    const updated = await apiDelete<TeamViewResponse>(
+    await apiDelete<TeamViewResponse>(
       `/api/account/team/${encodeURIComponent(deletingMember.id)}`,
       {
         expectedRevision: team.revision,
         confirmUsername: deletingMember.username,
       },
     )
-    setTeam(updated)
+    await loadTeam()
     pushToast({
       title: bi(locale, 'Team member removed', 'تمت إزالة عضو الفريق'),
       description: deletingMember.username,
@@ -537,6 +523,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
                     setSuspendingMember(row)
                     setSuspendReason('')
                     setSuspendError(null)
+                    setSuspendRevision(team?.revision ?? '')
                   },
                 }
               : {
@@ -556,7 +543,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
         />
       ),
     },
-  ], [locale, t, team?.signIn.available])
+  ], [locale, t, team])
 
   return (
     <div className="space-y-6">
@@ -583,15 +570,19 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           <TableSkeleton rows={5} columns={5} />
         </div>
       ) : error && !team ? (
-        <ErrorState
-          message={error.message}
-          unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadTeam() }}
-        />
+        loadError instanceof ApiError && loadError.reason === 'impersonated_session' ? (
+          <ErrorState
+            message={bi(locale, 'Team users are managed only when the account owner signs in. A session opened from xWHM cannot change them.', 'يُدار فريق الحساب فقط عند دخول صاحب الحساب بنفسه، ولا يمكن تعديله من جلسة مفتوحة من xWHM.')}
+          />
+        ) : (
+          <ErrorState
+            message={error.message}
+            unknownOutcome={error.unknownOutcome}
+            onRetry={() => { void loadTeam() }}
+          />
+        )
       ) : team ? (
         <>
-          <StatStrip items={stats} />
-
           {generatedLink && (
             <Card className="border-ok-line bg-ok-soft">
               <CardHeader
@@ -624,7 +615,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
                     {copiedLink ? bi(locale, 'Copied', 'تم النسخ') : bi(locale, 'Copy link', 'نسخ الرابط')}
                   </Button>
                 </div>
-                <p className="m-0 text-[12px] leading-[18px] text-text-2 tabular-nums">
+                <p className="text-[12px] leading-[18px] text-text-2 tabular-nums">
                   {bi(locale, 'Expires', 'ينتهي في')}: <Bdi>{formatDateTime(generatedLink.expiresAt, locale)}</Bdi>
                 </p>
               </CardBody>
@@ -652,6 +643,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
               </Button>
             }
           />
+          <StatStrip items={stats} />
         </>
       ) : null}
 
@@ -725,7 +717,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           </Field>
 
           <div className="pt-2 border-t border-line space-y-2">
-            <p className="m-0 text-[14px] leading-[22px] font-medium text-text">
+            <p className="text-[14px] leading-[22px] font-medium text-text">
               {bi(locale, 'Delegated roles', 'الأدوار المفوضة')}
             </p>
             {TEAM_ROLE_DEFS.map(def => (

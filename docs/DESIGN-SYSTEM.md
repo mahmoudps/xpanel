@@ -44,6 +44,7 @@ All colors derive from one canonical `apps/ui/src/tokens/tokens.json` source and
 | **Status (12)** | `--ok`, `--ok-soft`, `--ok-line` | `#047857`, `#ECFDF5`, `#A7F3D0` | `#34D399`, `rgba(52, 211, 153, 0.14)`, `rgba(52, 211, 153, 0.34)` | Healthy, active, succeeded |
 | | `--warn`, `--warn-soft`, `--warn-line` | `#9A4506`, `#FFFBEB`, `#FDE68A` | `#FBBF24`, `rgba(251, 191, 36, 0.14)`, `rgba(251, 191, 36, 0.34)` | Warning, pending, host-gated |
 | | `--bad`, `--bad-soft`, `--bad-line` | `#B91C1C`, `#FEF2F2`, `#FECACA` | `#F87171`, `rgba(248, 113, 113, 0.14)`, `rgba(248, 113, 113, 0.34)` | Error, failed, destructive |
+| | `--bad-fill` | `#B91C1C` | `#B91C1C` | Destructive button fill under `--on-accent` text |
 | | `--info`, `--info-soft`, `--info-line` | `#1A51C2`, `#EFF5FF`, `#BFDBFE` | `#7EB0FF`, `rgba(126, 176, 255, 0.14)`, `rgba(126, 176, 255, 0.32)` | Informational & in-progress |
 | **Code & Chart (4)** | `--code`, `--code-text`, `--code-muted`, `--chart-2` | `#0B1220`, `#E2E8F0`, `#94A3B8`, `#B45309` | `#060A12`, `#E2E8F0`, `#94A3B8`, `#2DD4BF` | Code blocks, terminal, secondary series |
 | **Nav Rail (3 core)** | `--nav`, `--nav-2`, `--nav-line` | `#FFFFFF`, `#F1F5F9`, `#E2E8F0` (xPanel/xMail) / `#0A1830`, `#132647`, `#1C355E` (xWHM) | `#070B13`, `#131C2E`, `#1E293B` | Rail background, hover, divider |
@@ -75,6 +76,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 ### 3.3 Digits, Alignment & Bidi Isolation
 - **ASCII Digits Only:** Every rendered number, date, percentage, quota, count, and identifier uses ASCII `0-9` with `font-variant-numeric: tabular-nums`.
 - **Technical Isolation:** Wrap domains, emails, IPs, paths, usernames, systemd units, and formatted timestamps in `<bdi dir="ltr">`.
+  Inside a translated sentence, render it with `IsolatedText` (`components/Bdi.tsx`) so each named file name or pattern (`composer.json`, `cpmove-*.tar.gz`) gets its own isolate; mark `Select` options that list domains or paths `technical`.
 - **Field-Value Alignment:** Labels sit directly above controls/values (`8px` gap) aligned on the inline-start edge; LTR values inside RTL forms keep their inline-start placement without flipping to the opposite side.
 - **Logical CSS Only:** Use `margin-inline`, `padding-inline`, `inset-inline-start`, `border-inline-start`, and `text-align: start/end`. Physical `left`/`right` properties are prohibited.
 
@@ -99,9 +101,12 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 
 ### 4.3 Above-the-Fold Y-Budget (`1440x900`)
 - **Single-Band Page Header:** Breadcrumb + `h1` + status pill + 1 primary CTA + secondary `ActionMenu`. Never repeat `h1` inside a nested card heading above the workspace, and never stack static informational banners above primary KPIs or tables.
+  - A host-gated read (the API answers `ENGINE_UNAVAILABLE` or `PRECONDITION_FAILED`) is a state, not an error: the status pill reads `Host-gated` and names what is missing as its detail. The error banner stays for real failures.
+  - A page-wide scope (a time window) sits on the header's status line; a create form opens in a `Dialog` or `Drawer` from the primary CTA; a per-table scope (domain, account) and its filters sit in the table's attached toolbar, where each control sizes to its content.
 - **Y-Budget Thresholds:**
   - List / Table pages: table `thead` top `y <= 290px`, first visible data row top `y <= 340px`.
   - Dashboards, Wizards & Focused Workspaces: primary workspace (KPI strip, active wizard step, file/mail list) `y <= 260px`.
+  - The page template in the route catalog decides which budget applies (`data-ds-template`); a `StatStrip` (`data-ds-kpi-strip`) is a dashboard's primary workspace. On a list page the table is the primary data, so its summary `StatStrip` follows the table.
 - **Pagination & Bulk Selection:** Default `<= 25` rows per page. Place `Select all` inside the table header column; render the contextual bulk bar **only when `>= 1` row is selected** (`0 selected` occupies `0px`).
 
 ---
@@ -127,7 +132,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 
 Every UI and design-system change must pass:
 1. **`pnpm --filter @xpanel/ui typecheck`:** Strict TypeScript checking (`exit 0`).
-2. **Static Design & i18n Gates (`node scripts/design-qa-gates.mjs --static`, `node scripts/i18n-catalog.mjs check`):** Zero raw hex outside `apps/ui/src/tokens/tokens.json`, zero physical `left`/`right` CSS properties, zero `!important`, zero inline `style=` (except chart widths), zero forbidden prelaunch identifiers, EN/AR key parity with ASCII `0-9` digits, and 100% route parity between `apps/ui/src/surfaces/` and `rust/crates/xpanel-core/src/catalog_manifest.json` (`200` canonical + `18` aliases).
+2. **Static Design & i18n Gates (`node scripts/design-qa-gates.mjs --static`, `node scripts/i18n-catalog.mjs check`):** Zero raw hex outside `apps/ui/src/tokens/tokens.json`, zero physical `left`/`right` CSS properties, zero `!important`, zero inline `style=` (except chart widths and the Radix-owned tab list and panel styles), zero forbidden prelaunch identifiers, EN/AR key parity with ASCII `0-9` digits, and 100% route parity between `apps/ui/src/surfaces/` and `rust/crates/xpanel-core/src/catalog_manifest.json` (`200` canonical + `18` aliases).
 3. **Bundle Size Gate (`pnpm --filter @xpanel/ui build` && `pnpm --filter @xpanel/ui check:bundle`):** Initial JS `<= 200 KB` gzip, per-route lazy chunk `<= 60 KB` gzip (excluding the isolated `@xterm/*` terminal vendor chunk), CSS `<= 40 KB` gzip.
 4. **Automated Browser Gate (`node scripts/design-qa-gates.mjs --browser` & `node tests/ui/playwright-spa-smoke.mjs --rust`):** Across `en`/`ar` × `light`/`dark` × `desktop (1440x900)` / `mobile (390x844)`:
    - `axe-core` WCAG 2.2 AA (`0` serious/critical violations, visible focus, Escape/focus-return)

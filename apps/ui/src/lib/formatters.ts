@@ -83,38 +83,39 @@ export function formatDuration(totalSeconds: number, locale: LocaleCode): string
   return parts.slice(0, 2).join(' ')
 }
 
+/** Owner format `YYYY-MM-DD HH:mm <zone>` with ASCII digits in every locale. No zone means UTC;
+ * `local` is the browser's zone; an unknown zone falls back to UTC. */
 export function formatDateTime(
   value: string | number | Date | null | undefined,
-  locale: LocaleCode,
+  _locale: LocaleCode,
   timeZone?: string | null,
 ): string {
   if (value === null || value === undefined || value === '') return '—'
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return '—'
 
-  const tz = timeZone && timeZone !== 'local' ? timeZone : undefined
+  const wanted = !timeZone ? 'UTC' : timeZone === 'local' ? Intl.DateTimeFormat().resolvedOptions().timeZone : timeZone
+  const partsIn = (zone: string) =>
+    new Intl.DateTimeFormat('en-US-u-nu-latn', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      timeZone: zone,
+    }).formatToParts(date)
+  let zone = wanted
+  let parts: Intl.DateTimeFormatPart[]
   try {
-    const formatted = new Intl.DateTimeFormat(resolveDateLocale(locale), {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      ...(tz ? { timeZone: tz } : {}),
-    }).format(date)
-    return toAsciiDigits(formatted)
+    parts = partsIn(zone)
   } catch {
-    const fallback = new Intl.DateTimeFormat(resolveDateLocale(locale), {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(date)
-    return toAsciiDigits(fallback)
+    zone = 'UTC'
+    parts = partsIn(zone)
   }
+  const p = Object.fromEntries(parts.map((part) => [part.type, part.value]))
+  const label = zone === 'Etc/UTC' ? 'UTC' : zone
+  return toAsciiDigits(`${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${label}`)
 }
 
 export function formatRelativeTime(value: string | number | Date, locale: LocaleCode): string {

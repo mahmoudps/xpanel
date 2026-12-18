@@ -18,7 +18,8 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatDuration, formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useLiveEvents, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { jobStatusBadge, pick } from './i18n.ts'
 import type { HostJobLogPayload, HostJobView, WorkspacePageProps } from './types.ts'
 
@@ -32,55 +33,46 @@ export default function JobsPage(props: WorkspacePageProps) {
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
   const [cancelTarget, setCancelTarget] = useState<HostJobView | null>(null)
-  const [logRefreshTick, setLogRefreshTick] = useState(0)
 
-  const jobsResource = useApiResource<{ readonly jobs: readonly HostJobView[] } | null>(
+  const jobsResource = useLiveResource<{ readonly jobs: readonly HostJobView[] } | null>(
     async (signal) => {
       if (!isRoot) return null
       const params = new URLSearchParams({ limit: '100' })
       if (statusFilter !== 'all') params.set('status', statusFilter)
       return apiGet<{ readonly jobs: readonly HostJobView[] }>(`/api/jobs?${params.toString()}`, { signal })
     },
-    [isRoot, statusFilter],
+    { deps: [isRoot, statusFilter], topics: ['state', 'job'] },
   )
 
-  const detailResource = useApiResource<{ readonly job: HostJobView } | null>(
+  const detailResource = useLiveResource<{ readonly job: HostJobView } | null>(
     async (signal) => {
       if (!isRoot || !selectedJobId) return null
       return apiGet<{ readonly job: HostJobView }>(`/api/jobs/${selectedJobId}`, { signal })
     },
-    [isRoot, selectedJobId, logRefreshTick],
+    { deps: [isRoot, selectedJobId], topics: ['state', 'job'] },
   )
 
-  const logResource = useApiResource<HostJobLogPayload | null>(
+  const logResource = useLiveResource<HostJobLogPayload | null>(
     async (signal) => {
       if (!isRoot || !selectedJobId) return null
       return apiGet<HostJobLogPayload>(`/api/jobs/${selectedJobId}/log?offset=0&limit=65536`, { signal })
     },
-    [isRoot, selectedJobId, logRefreshTick],
-  )
-
-  useLiveEvents(
-    (event) => event.type.startsWith('job.'),
-    (event) => {
-      if (!isRoot) return
-      jobsResource.reload()
-      const payloadJobId = typeof event.payload?.jobId === 'string' ? event.payload.jobId : typeof event.payload?.id === 'string' ? event.payload.id : null
-      if (selectedJobId && (!payloadJobId || payloadJobId === selectedJobId)) {
-        setLogRefreshTick(n => n + 1)
-      }
-    },
+    { deps: [isRoot, selectedJobId], topics: ['state', 'job'] },
   )
 
   const activeJob = detailResource.data?.job ?? null
+  const refreshSelectedJob = useCallback(() => {
+    void detailResource.reload()
+    void logResource.reload()
+  }, [detailResource.reload, logResource.reload])
+
+  // The log tail of a running job grows between job row updates.
   useEffect(() => {
     if (!selectedJobId || !activeJob) return
     if (activeJob.status !== 'queued' && activeJob.status !== 'running') return
-    const timer = window.setInterval(() => {
-      setLogRefreshTick(n => n + 1)
-    }, 3000)
+    const timer = window.setInterval(refreshSelectedJob, 3000)
     return () => window.clearInterval(timer)
-  }, [selectedJobId, activeJob])
+  }, [selectedJobId, activeJob, refreshSelectedJob])
 
   const handleCancelJob = useCallback(async () => {
     if (!cancelTarget) return
@@ -91,8 +83,8 @@ export default function JobsPage(props: WorkspacePageProps) {
       tone: 'warn',
     })
     jobsResource.reload()
-    if (selectedJobId === cancelTarget.id) setLogRefreshTick(n => n + 1)
-  }, [cancelTarget, jobsResource, locale, pushToast, selectedJobId])
+    if (selectedJobId === cancelTarget.id) refreshSelectedJob()
+  }, [cancelTarget, jobsResource, locale, pushToast, selectedJobId, refreshSelectedJob])
 
   const columns = useMemo<DataTableColumn<HostJobView>[]>(() => [
     {
@@ -258,7 +250,7 @@ export default function JobsPage(props: WorkspacePageProps) {
             <Button
               variant="secondary"
               leadingIcon={<RefreshCw className="size-4" />}
-              onClick={() => setLogRefreshTick(n => n + 1)}
+              onClick={refreshSelectedJob}
             >
               {t('common.refresh')}
             </Button>
@@ -268,7 +260,7 @@ export default function JobsPage(props: WorkspacePageProps) {
           </>
         }
       >
-        {detailResource.error && <ErrorState message={detailResource.error.message} onRetry={() => setLogRefreshTick(n => n + 1)} />}
+        {detailResource.error && <ErrorState message={detailResource.error.message} onRetry={refreshSelectedJob} />}
 
         {activeJob && (
           <div className="space-y-4">
@@ -305,10 +297,10 @@ export default function JobsPage(props: WorkspacePageProps) {
 
             {activeJob.steps.length > 0 && (
               <div className="space-y-2">
-                <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+                <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                   {pick(locale, 'Execution steps', 'خطوات التنفيذ')}
                 </h3>
-                <ul className="m-0 ps-0 list-none space-y-2">
+                <ul className="ps-0 list-none space-y-2">
                   {activeJob.steps.map((step) => (
                     <li
                       key={step.id}
@@ -343,13 +335,13 @@ export default function JobsPage(props: WorkspacePageProps) {
             )}
 
             <div className="space-y-2">
-              <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+              <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                 {pick(locale, 'Output log', 'سجل المخرجات')}
               </h3>
               {logResource.error ? (
-                <ErrorState message={logResource.error.message} onRetry={() => setLogRefreshTick(n => n + 1)} />
+                <ErrorState message={logResource.error.message} onRetry={refreshSelectedJob} />
               ) : (
-                <pre className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80 whitespace-pre-wrap break-all">
+                <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80 whitespace-pre-wrap break-all">
                   <Bdi>{logText || pick(locale, '(No output recorded yet)', '(لا توجد مخرجات مسجلة بعد)')}</Bdi>
                 </pre>
               )}

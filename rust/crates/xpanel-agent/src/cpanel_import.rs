@@ -1,0 +1,3385 @@
+//! cPanel account import. Reads a cPanel full backup (`cpmove-<user>.tar.gz` or
+//! `backup-<date>_<user>.tar.gz`) by its publicly documented layout in one streaming pass and
+//! turns it into a reviewable plan. Nothing from the archive is executed and no password is kept.
+//!
+//! Inspect reads the archive and writes nothing. Restore reads it again into a root-owned staging
+//! folder outside `/var/lib/xpanel` and `/run/xpanel` (accounts cannot traverse those): the home
+//! becomes a sanitized tar that the account user extracts into its own home, and each SQL dump is
+//! loaded by a MariaDB user confined to its one database.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use flate2::read::GzDecoder;
+use regex::Regex;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tar::EntryType;
+use xpanel_core::{ErrorCode, Result};
+use xpanel_os::validate as v;
+
+use crate::error::xpanel_err;
+use crate::executor::{HostAction, LinuxHostExecutor};
+use crate::ports::{AccountRecord, DatabaseRecord};
+
+/// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
+pub const IMPORT_STAGING_DIR: &str = "/var/lib/xpanel-import-staging";
+pub const MAX_ENTRIES: u64 = 500_000;
+pub const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const META_CAP: u64 = 4 * 1024 * 1024;
+const GRANTS_CAP: u64 = 32 * 1024 * 1024;
+const PEM_CAP: u64 = 256 * 1024;
+const HTACCESS_CAP: u64 = 64 * 1024;
+const LEECH_CONF_CAP: u64 = 4 * 1024;
+const QUOTA_CAP: u64 = 4096;
+const MAX_WARNINGS: usize = 1000;
+const MAX_CRON_JOBS: usize = 200;
+const LEECH_MAX_FOLDERS: usize = 100;
+const MB: u64 = 1024 * 1024;
+
+/// Top-level pkgacct items that carry nothing an xPanel account uses.
+const IGNORED_TOP: &[&str] = &[
+    "logs",
+    "bandwidth",
+    "bandwidth_db",
+    "counters",
+    "meta",
+    "version",
+    "pds",
+    "interchange",
+    "fp",
+    "httpfiles",
+    "apache_tls",
+    "ips",
+    "locale",
+    "resellerconfig",
+    "resellerfeatures",
+    "resellerpackages",
+    "nobodyfiles",
+    "mysql-timestamps",
+    "sds",
+    "sds2",
+    "shell",
+    "ssldomain",
+    "suspended",
+    "suspendinfo",
+    "vad",
+    "customizations",
+    "team",
+    "authnlinks",
+    "homedir_paths",
+    "pkgacct.version",
+    "cpuser",
+    "dnslink",
+    "has_sitejet",
+    "mailman",
+    "webcalls",
+    "ftp_shell",
+    "cpbandwidth",
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub max_entries: u64,
+    pub max_total_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_entries: MAX_ENTRIES,
+            max_total_bytes: MAX_TOTAL_BYTES,
+        }
+    }
+}
+
+fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).expect("static regex"))
+}
+
+fn invalid(message: impl Into<String>) -> xpanel_core::XpanelError {
+    xpanel_err(ErrorCode::Validation, message)
+}
+
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn has_control(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+fn is_domain(name: &str) -> bool {
+    v::is_domain_name(name) && name == name.to_ascii_lowercase()
+}
+
+fn is_address(a: &str) -> bool {
+    v::normalize_email(a, "address").is_ok()
+}
+
+fn is_hosted_address(a: &str) -> bool {
+    v::normalize_hosted_email(a, "address").is_ok()
+}
+
+fn is_local_part(l: &str) -> bool {
+    v::validate_email_local_part(l).is_ok() && l == l.to_ascii_lowercase()
+}
+
+fn is_username_syntax(u: &str) -> bool {
+    let b = u.as_bytes();
+    !b.is_empty()
+        && b.len() <= 16
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+// --- Parsers: all input is untrusted text; odd lines are skipped, never fatal -------------------
+
+/// `cp/<user>`: KEY=VALUE lines (PLAN, DNS, DNS1.., CONTACTEMAIL, MAXADDON, ...).
+pub fn parse_cp_user_file(text: &str) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    for line in text.lines() {
+        let Some(eq) = line.find('=').filter(|&e| e > 0) else {
+            continue;
+        };
+        let key = line[..eq].trim();
+        let ok_key = !key.is_empty()
+            && key.len() <= 64
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        let value = &line[eq + 1..];
+        if ok_key && value.len() <= 4096 && !has_control(value) {
+            m.insert(key.to_owned(), value.trim().to_owned());
+        }
+    }
+    m
+}
+
+/// Domains listed in DNS, DNS1, DNS2, ... in numeric order.
+pub fn cp_domains(cp: &BTreeMap<String, String>) -> Vec<String> {
+    let mut list: Vec<(i64, String)> = cp
+        .iter()
+        .filter_map(|(k, val)| {
+            let n = k.strip_prefix("DNS")?;
+            if n.is_empty() {
+                Some((-1, val.to_ascii_lowercase()))
+            } else {
+                n.parse::<i64>().ok().map(|n| (n, val.to_ascii_lowercase()))
+            }
+        })
+        .collect();
+    list.sort_by_key(|(n, _)| *n);
+    list.into_iter().map(|(_, d)| d).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Yaml {
+    Str(String),
+    List(Vec<String>),
+    Map(Vec<(String, String)>),
+}
+
+fn yaml_unquote(s: &str) -> String {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[0] == b'\'' && b[b.len() - 1] == b'\'' {
+        return s[1..s.len() - 1].replace("''", "'");
+    }
+    if b.len() >= 2 && b[0] == b'"' && b[b.len() - 1] == b'"' {
+        return s[1..s.len() - 1]
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\");
+    }
+    s.to_owned()
+}
+
+fn yaml_kv(line: &str) -> Option<(String, &str)> {
+    let t = line.trim_start();
+    let (key, rest) = if let Some(q @ (b'\'' | b'"')) = t.bytes().next() {
+        let end = t[1..].find(q as char)? + 1;
+        (
+            t[1..end].to_owned(),
+            t[end + 1..].trim_start().strip_prefix(':')?,
+        )
+    } else {
+        let at = t
+            .char_indices()
+            .find(|&(i, c)| c == ':' && t[i + 1..].chars().next().is_none_or(|n| n == ' '))?
+            .0;
+        (t[..at].trim().to_owned(), &t[at + 1..])
+    };
+    Some((key, rest))
+}
+
+/// The block YAML subset cPanel writes for `userdata/*`: top-level scalars, lists of scalars and
+/// one-level mappings of scalars. Every scalar stays a string (no tags, anchors or types); nested
+/// structures this import does not read are skipped.
+fn parse_yaml(text: &str) -> std::result::Result<BTreeMap<String, Yaml>, &'static str> {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#') && t != "---"
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    let nested = |l: &str| l.starts_with(' ') || l.starts_with('-');
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
+        if nested(line) {
+            continue;
+        }
+        let Some((key, rest)) = yaml_kv(line) else {
+            continue;
+        };
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            let value = match rest {
+                "[]" => Yaml::List(Vec::new()),
+                "{}" => Yaml::Map(Vec::new()),
+                _ => Yaml::Str(yaml_unquote(rest)),
+            };
+            out.insert(key, value);
+            continue;
+        }
+        let (mut list, mut map, mut indent) = (Vec::new(), Vec::new(), None);
+        while i < lines.len() && nested(lines[i]) {
+            let l = lines[i];
+            i += 1;
+            let ind = l.len() - l.trim_start().len();
+            if *indent.get_or_insert(ind) != ind {
+                continue;
+            }
+            let t = l.trim_start();
+            if let Some(item) = t.strip_prefix("- ") {
+                list.push(yaml_unquote(item));
+            } else if let Some((k, val)) = yaml_kv(t) {
+                map.push((k, yaml_unquote(val)));
+            }
+        }
+        out.insert(
+            key,
+            if list.is_empty() {
+                Yaml::Map(map)
+            } else {
+                Yaml::List(list)
+            },
+        );
+    }
+    if out.is_empty() && !lines.is_empty() {
+        return Err("the file is not a mapping");
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserdataMain {
+    pub main_domain: Option<String>,
+    /// addon domain -> backing subdomain
+    pub addon_domains: Vec<(String, String)>,
+    pub parked_domains: Vec<String>,
+    pub sub_domains: Vec<String>,
+}
+
+pub fn parse_userdata_main(text: &str) -> std::result::Result<UserdataMain, &'static str> {
+    let y = parse_yaml(text)?;
+    let list = |k: &str| match y.get(k) {
+        Some(Yaml::List(l)) => l.iter().map(|d| d.to_ascii_lowercase()).collect(),
+        _ => Vec::new(),
+    };
+    Ok(UserdataMain {
+        main_domain: match y.get("main_domain") {
+            Some(Yaml::Str(s)) => Some(s.to_ascii_lowercase()),
+            _ => None,
+        },
+        addon_domains: match y.get("addon_domains") {
+            Some(Yaml::Map(m)) => m
+                .iter()
+                .map(|(a, s)| (a.to_ascii_lowercase(), s.to_ascii_lowercase()))
+                .collect(),
+            _ => Vec::new(),
+        },
+        parked_domains: list("parked_domains"),
+        sub_domains: list("sub_domains"),
+    })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserdataDomain {
+    pub documentroot: Option<String>,
+    pub homedir: Option<String>,
+    pub serveralias: Vec<String>,
+    pub phpversion: Option<String>,
+}
+
+pub fn parse_userdata_domain(text: &str) -> std::result::Result<UserdataDomain, &'static str> {
+    let y = parse_yaml(text)?;
+    let s = |k: &str| match y.get(k) {
+        Some(Yaml::Str(s)) if !has_control(s) => Some(s.clone()),
+        _ => None,
+    };
+    Ok(UserdataDomain {
+        documentroot: s("documentroot"),
+        homedir: s("homedir"),
+        serveralias: s("serveralias")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect(),
+        phpversion: s("phpversion"),
+    })
+}
+
+/// ea-php81 / alt-php74 / php8.2 -> "8.1" / "7.4" / "8.2"; anything else -> None.
+pub fn php_version_hint(raw: Option<&str>) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let c = re(&RE, r"^(?:ea-php|alt-php|php)(\d)\.?(\d)$").captures(raw?.trim())?;
+    Some(format!("{}.{}", &c[1], &c[2]))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Dest {
+    Address(String),
+    LocalUser,
+    Fail,
+    Blackhole,
+    Pipe,
+    File,
+    Invalid,
+}
+
+impl Dest {
+    fn kind(&self) -> &'static str {
+        match self {
+            Dest::Address(_) => "address",
+            Dest::LocalUser => "local-user",
+            Dest::Fail => "fail",
+            Dest::Blackhole => "blackhole",
+            Dest::Pipe => "pipe",
+            Dest::File => "file",
+            Dest::Invalid => "invalid",
+        }
+    }
+}
+
+fn parse_dest(raw: &str) -> Dest {
+    let t = raw.trim();
+    let d = t
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .unwrap_or(t);
+    let lower = d.to_ascii_lowercase();
+    if d.starts_with('|') {
+        Dest::Pipe
+    } else if d.starts_with('/') {
+        Dest::File
+    } else if d == ":blackhole:" {
+        Dest::Blackhole
+    } else if is_address(&lower) {
+        Dest::Address(lower)
+    } else if is_username_syntax(&lower) {
+        Dest::LocalUser
+    } else {
+        Dest::Invalid
+    }
+}
+
+/// `va/<domain>`: "src: dest, dest" lines; `:fail:` takes the rest of the line as its message.
+fn parse_valiases(text: &str) -> Vec<(String, Vec<Dest>)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let Some(colon) = t.find(':').filter(|&c| c > 0) else {
+            continue;
+        };
+        let source = t[..colon].trim();
+        if source.contains(char::is_whitespace) {
+            continue;
+        }
+        let rest = t[colon + 1..].trim();
+        let dests = if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case(":fail:") {
+            vec![Dest::Fail]
+        } else {
+            rest.split(',')
+                .filter(|x| !x.trim().is_empty())
+                .map(parse_dest)
+                .collect()
+        };
+        out.push((source.to_ascii_lowercase(), dests));
+    }
+    out
+}
+
+/// `homedir/etc/<domain>/passwd`: local:x:uid:gid:gecos:maildir:home; usable local parts only.
+pub fn parse_mail_passwd(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut locals, mut rejected) = (Vec::new(), Vec::new());
+    for line in text.lines() {
+        let local = line.split(':').next().unwrap_or("").trim();
+        if local.is_empty() {
+            continue;
+        }
+        if is_local_part(local) {
+            if !locals.iter().any(|l| l == local) {
+                locals.push(local.to_owned());
+            }
+        } else {
+            rejected.push(clip(local, 64));
+        }
+    }
+    (locals, rejected)
+}
+
+/// `homedir/etc/<domain>/quota`: local:bytes.
+pub fn parse_mail_quota(text: &str) -> BTreeMap<String, u64> {
+    let mut m = BTreeMap::new();
+    for line in text.lines() {
+        let mut parts = line.split(':');
+        if let (Some(local), Some(bytes)) = (parts.next(), parts.next()) {
+            let bytes = bytes.trim();
+            if !local.trim().is_empty()
+                && bytes.len() <= 15
+                && let Ok(n) = bytes.parse::<u64>()
+            {
+                m.insert(local.trim().to_ascii_lowercase(), n);
+            }
+        }
+    }
+    m
+}
+
+/// A folder `.htaccess` that cPanel Leech Protection wrote, with its condition and rule removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeechHtaccess {
+    None,
+    Unreadable,
+    Rule {
+        max_logins: u32,
+        redirect_url: String,
+        content: Vec<u8>,
+    },
+}
+
+pub fn parse_leech_htaccess(text: &[u8]) -> LeechHtaccess {
+    static COND: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    static RULE: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    let has = |l: &[u8]| l.windows(12).any(|w| w == b"LeechProtect");
+    if !has(text) {
+        return LeechHtaccess::None;
+    }
+    let cond = COND.get_or_init(|| regex::bytes::Regex::new(r"^\s*RewriteCond\s+\$\{LeechProtect:[^:}]+:%\{REMOTE_USER\}:%\{REMOTE_ADDR\}:([0-9]{1,6})(?::[^}\s]*)?\}\s+leech\s*$").expect("static regex"));
+    let rule = RULE.get_or_init(|| {
+        regex::bytes::Regex::new(r"^\s*RewriteRule\s+\.\*\s+(\S+)(?:\s+\[[A-Za-z0-9=,]*\])?\s*$")
+            .expect("static regex")
+    });
+    let lines: Vec<&[u8]> = text.split(|&b| b == b'\n').collect();
+    let at = lines.iter().position(|l| has(l)).unwrap_or(0);
+    let c = cond.captures(lines[at]);
+    let r = lines.get(at + 1).and_then(|l| rule.captures(l));
+    let (Some(c), Some(r)) = (c, r) else {
+        return LeechHtaccess::Unreadable;
+    };
+    if lines[at + 1..].iter().any(|l| has(l)) {
+        return LeechHtaccess::Unreadable;
+    }
+    let max_logins = std::str::from_utf8(&c[1])
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let redirect_url = String::from_utf8_lossy(&r[1]).into_owned();
+    let kept: Vec<&[u8]> = lines[..at]
+        .iter()
+        .chain(&lines[at + 2..])
+        .copied()
+        .collect();
+    LeechHtaccess::Rule {
+        max_logins,
+        redirect_url,
+        content: kept.join(&b'\n'),
+    }
+}
+
+/// `<folder>/.leechprotect-conf`: email= and kill= lines.
+pub fn parse_leech_conf(text: &str) -> (Option<String>, bool) {
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")))
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let email = value("email");
+    ((!email.is_empty()).then_some(email), value("kill") == "1")
+}
+
+// --- GRANT parser: password material is recognised only to be discarded; nothing is executed ---
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedGrant {
+    pub user: String,
+    pub host: String,
+    pub privileges: Vec<String>,
+    /// Unescaped database name, `*` for global, or None for a wildcard pattern.
+    pub database: Option<String>,
+    pub pattern: String,
+    pub table: String,
+    pub with_grant_option: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GrantParse {
+    pub grants: Vec<ParsedGrant>,
+    pub users: Vec<(String, String)>,
+    pub ignored: usize,
+}
+
+/// Splits on `;` outside quotes, backticks and comments.
+pub fn split_sql(sql: &str) -> Vec<String> {
+    let chars: Vec<char> = sql.chars().collect();
+    let (mut out, mut cur, mut quote) = (Vec::new(), String::new(), None::<char>);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            cur.push(c);
+            if c == '\\' && q != '`' && i + 1 < chars.len() {
+                cur.push(chars[i + 1]);
+                i += 1;
+            } else if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        let next = chars.get(i + 1).copied();
+        if (c == '-' && next == Some('-')) || c == '#' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            let mut j = i + 2;
+            while j + 1 < chars.len() && !(chars[j] == '*' && chars[j + 1] == '/') {
+                j += 1;
+            }
+            i = j + 2;
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            quote = Some(c);
+        }
+        if c == ';' {
+            if !cur.trim().is_empty() {
+                out.push(cur.trim().to_owned());
+            }
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_owned());
+    }
+    out
+}
+
+fn sql_unquote(s: &str) -> Option<String> {
+    let t = s.trim();
+    let first = t.chars().next()?;
+    if matches!(first, '\'' | '"' | '`') && t.len() >= 2 && t.ends_with(first) {
+        let body = &t[1..t.len() - 1];
+        if first == '`' {
+            return Some(body.replace("``", "`"));
+        }
+        let mut out = String::new();
+        let mut it = body.chars();
+        while let Some(c) = it.next() {
+            if c == '\\' {
+                out.extend(it.next());
+            } else {
+                out.push(c);
+            }
+        }
+        let qq: String = [first, first].iter().collect();
+        return Some(out.replace(&qq, &first.to_string()));
+    }
+    t.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_.%-".contains(&b))
+        .then(|| t.to_owned())
+}
+
+/// `'user'@'host'` at the start of `s`, and the rest.
+fn parse_sql_account(s: &str) -> Option<(String, String, String)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let c = re(
+        &RE,
+        r#"(?s)^\s*('(?:[^'\\]|\\.|'')*'|`(?:[^`]|``)*`|"(?:[^"\\]|\\.|"")*"|[A-Za-z0-9_]+)\s*@\s*('(?:[^'\\]|\\.|'')*'|`(?:[^`]|``)*`|"(?:[^"\\]|\\.|"")*"|[A-Za-z0-9_.%-]+)(.*)$"#,
+    )
+    .captures(s)?;
+    Some((sql_unquote(&c[1])?, sql_unquote(&c[2])?, c[3].to_owned()))
+}
+
+/// MySQL grant database patterns escape `_` and `%` with a backslash; a bare `%` is a wildcard.
+pub fn unescape_db_pattern(p: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut it = p.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\\' && matches!(it.peek(), Some('_' | '%' | '\\')) {
+            out.extend(it.next());
+            continue;
+        }
+        if c == '%' {
+            return None;
+        }
+        out.push(c);
+    }
+    Some(out)
+}
+
+fn split_privileges(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
+    for c in s.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    out.push(cur);
+    out.iter()
+        .map(|p| {
+            p.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_uppercase()
+        })
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+fn parse_grant_target(t: &str) -> Option<(String, String)> {
+    static PROC: OnceLock<Regex> = OnceLock::new();
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let s = t.trim();
+    if re(&PROC, r"(?i)^(PROCEDURE|FUNCTION)\s").is_match(s) {
+        return None;
+    }
+    let c = re(
+        &RE,
+        r"^(`(?:[^`]|``)*`|\*|[A-Za-z0-9_$\\%]+)\s*\.\s*(`(?:[^`]|``)*`|\*|[A-Za-z0-9_$]+)$",
+    )
+    .captures(s)?;
+    let unbacktick = |x: &str| {
+        x.strip_prefix('`')
+            .and_then(|x| x.strip_suffix('`'))
+            .map_or_else(|| x.to_owned(), |x| x.replace("``", "`"))
+    };
+    Some((unbacktick(&c[1]), unbacktick(&c[2])))
+}
+
+/// GRANT and CREATE USER statements of cPanel's `mysql.sql`; every other statement is counted
+/// as ignored.
+pub fn parse_grants(sql: &str) -> GrantParse {
+    static GRANT: OnceLock<Regex> = OnceLock::new();
+    static CREATE: OnceLock<Regex> = OnceLock::new();
+    static OPTION: OnceLock<Regex> = OnceLock::new();
+    let mut out = GrantParse::default();
+    let add_user = |users: &mut Vec<(String, String)>, u: &str, h: &str| {
+        if !users.iter().any(|(a, b)| a == u && b == h) {
+            users.push((u.to_owned(), h.to_owned()));
+        }
+    };
+    for st in split_sql(sql) {
+        if let Some(g) = re(&GRANT, r"(?is)^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+(.+)$").captures(&st)
+        {
+            let (Some((pattern, table)), Some((user, host, rest))) =
+                (parse_grant_target(&g[2]), parse_sql_account(&g[3]))
+            else {
+                out.ignored += 1;
+                continue;
+            };
+            let database = if pattern == "*" {
+                Some("*".to_owned())
+            } else {
+                unescape_db_pattern(&pattern)
+            };
+            add_user(&mut out.users, &user, &host);
+            out.grants.push(ParsedGrant {
+                privileges: split_privileges(&g[1]),
+                with_grant_option: re(&OPTION, r"(?i)\bWITH\s+GRANT\s+OPTION\b").is_match(&rest),
+                user,
+                host,
+                database,
+                pattern,
+                table,
+            });
+            continue;
+        }
+        let acct = re(
+            &CREATE,
+            r"(?is)^CREATE\s+USER\s+(?:IF\s+NOT\s+EXISTS\s+)?(.+)$",
+        )
+        .captures(&st)
+        .and_then(|c| parse_sql_account(&c[1]));
+        match acct {
+            Some((u, h, _)) => add_user(&mut out.users, &u, &h),
+            None => out.ignored += 1,
+        }
+    }
+    out
+}
+
+// --- Streaming read -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+struct SqlRef {
+    archive_path: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Default)]
+struct ReadState {
+    top: String,
+    format: &'static str,
+    source_user: String,
+    target: String,
+    cp: Option<BTreeMap<String, String>>,
+    main: Option<UserdataMain>,
+    userdata: BTreeMap<String, UserdataDomain>,
+    zones: BTreeMap<String, String>,
+    grants: Option<String>,
+    sql: BTreeMap<String, SqlRef>,
+    mail_passwd: BTreeMap<String, Vec<String>>,
+    mail_quota: BTreeMap<String, BTreeMap<String, u64>>,
+    maildirs: BTreeSet<String>,
+    valiases: BTreeMap<String, String>,
+    vfilters: BTreeMap<String, usize>,
+    certs: BTreeMap<String, String>,
+    keys: BTreeMap<String, String>,
+    quota: Option<String>,
+    cron: Option<String>,
+    leech_rules: BTreeMap<String, (u32, String)>,
+    leech_conf: BTreeMap<String, (Option<String>, bool)>,
+    /// Home paths (relative to it) that were not stored: a hardlink to one is skipped too.
+    unstored: HashSet<String>,
+    /// Archive paths of links: an entry below one would be written through it.
+    links: HashSet<String>,
+    files: u64,
+    directories: u64,
+    symlinks: u64,
+    bytes: u64,
+    skipped: u64,
+    warnings: Vec<Value>,
+    warning_count: usize,
+    reported_once: HashSet<String>,
+}
+
+impl ReadState {
+    fn warn(&mut self, code: &str, message: impl Into<String>, path: Option<&str>) {
+        self.warning_count += 1;
+        if self.warnings.len() < MAX_WARNINGS {
+            let mut w = json!({ "code": code, "message": message.into() });
+            if let Some(p) = path {
+                w["path"] = json!(clip(p, 512));
+            }
+            self.warnings.push(w);
+        }
+    }
+
+    fn warn_once(&mut self, key: &str, code: &str, message: impl Into<String>, path: Option<&str>) {
+        if self.reported_once.insert(key.to_owned()) {
+            self.warn(code, message, path);
+        }
+    }
+
+    /// A refused entry; inside the home it is remembered so a later hardlink cannot bring it back.
+    fn skip(&mut self, path: &str, code: &str, reason: &str) {
+        if let Some(rel) = path.strip_prefix(&format!("{}/homedir/", self.top)) {
+            self.unstored.insert(rel.to_owned());
+            self.skipped += 1;
+        }
+        self.warn(code, reason, Some(path));
+    }
+}
+
+/// Where restore writes: the sanitized home tar and the root-only SQL dumps.
+pub struct Sink {
+    home: tar::Builder<flate2::write::GzEncoder<std::fs::File>>,
+    sql_dir: PathBuf,
+}
+
+impl Sink {
+    pub fn new(home_tar: std::fs::File, sql_dir: PathBuf) -> Self {
+        let mut home = tar::Builder::new(flate2::write::GzEncoder::new(
+            home_tar,
+            flate2::Compression::fast(),
+        ));
+        home.mode(tar::HeaderMode::Complete);
+        Self { home, sql_dir }
+    }
+
+    pub fn finish(self) -> Result<()> {
+        let gz = self.home.into_inner().map_err(io_err)?;
+        gz.finish().map_err(io_err)?.sync_all().map_err(io_err)
+    }
+}
+
+fn io_err(e: std::io::Error) -> xpanel_core::XpanelError {
+    xpanel_err(
+        ErrorCode::ServiceUnavailable,
+        format!("staging the import failed: {e}"),
+    )
+}
+
+fn unreadable(e: std::io::Error) -> xpanel_core::XpanelError {
+    invalid(format!(
+        "the archive is not a readable .tar.gz: {}",
+        clip(&e.to_string(), 200)
+    ))
+}
+
+fn read_capped(r: &mut impl Read, cap: u64) -> Result<Option<Vec<u8>>> {
+    let mut buf = Vec::new();
+    r.take(cap + 1).read_to_end(&mut buf).map_err(unreadable)?;
+    Ok((buf.len() as u64 <= cap).then_some(buf))
+}
+
+fn text_of(s: &mut ReadState, r: &mut impl Read, cap: u64, path: &str) -> Result<Option<String>> {
+    match read_capped(r, cap)? {
+        Some(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+        None => {
+            s.warn(
+                "file-too-large",
+                format!("{path} exceeds {cap} bytes and was ignored"),
+                Some(path),
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Relative archive path without `.` and empty segments. `Ok(None)` for a name this import
+/// cannot represent (not UTF-8, control characters); an absolute name or `..` refuses the archive.
+fn clean_path(raw: &[u8]) -> Result<Option<String>> {
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return Ok(None);
+    };
+    if text.starts_with('/') || text.split('/').any(|seg| seg == "..") || text.contains('\\') {
+        return Err(invalid(format!(
+            "archive entry {} is outside the archive; nothing was imported",
+            clip(text, 200)
+        )));
+    }
+    if has_control(text) {
+        return Ok(None);
+    }
+    let segs: Vec<&str> = text
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    Ok((!segs.is_empty()).then(|| segs.join("/")))
+}
+
+/// `dir` + a relative link target, or None when it climbs above the archive root.
+fn resolve_link(dir: &str, target: &str) -> Option<String> {
+    let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn detect_top(path: &str) -> Result<(String, String, &'static str)> {
+    static CPMOVE: OnceLock<Regex> = OnceLock::new();
+    static BACKUP: OnceLock<Regex> = OnceLock::new();
+    let top = path.split('/').next().unwrap_or("");
+    if let Some(c) = re(&CPMOVE, r"^cpmove-([a-z][a-z0-9]{0,15})$").captures(top) {
+        return Ok((top.to_owned(), c[1].to_owned(), "cpmove"));
+    }
+    if let Some(c) = re(
+        &BACKUP,
+        r"^backup-\d{1,2}\.\d{1,2}\.\d{4}_\d{1,2}-\d{1,2}-\d{1,2}_([a-z][a-z0-9]{0,15})$",
+    )
+    .captures(top)
+    {
+        return Ok((top.to_owned(), c[1].to_owned(), "backup"));
+    }
+    Err(invalid(format!(
+        "not a cPanel account backup: unexpected top directory {}",
+        clip(top, 80)
+    )))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Dir,
+    Symlink,
+    Hardlink,
+}
+
+/// cPanel internals and credentials that never reach the new home.
+fn home_exclusion(rel: &str) -> Option<(&'static str, &'static str)> {
+    static AUTH: OnceLock<Regex> = OnceLock::new();
+    if re(
+        &AUTH,
+        r"^etc/[^/]+/(?:passwd|shadow|quota|@pwcache(?:/.*)?|_privs\.json)$",
+    )
+    .is_match(rel)
+    {
+        return Some((
+            "mail-auth-file",
+            "cPanel mail auth files are rebuilt, not copied",
+        ));
+    }
+    if rel == ".my.cnf" {
+        return Some((
+            "credentials-file-skipped",
+            "~/.my.cnf holds the old MySQL password and was not copied",
+        ));
+    }
+    if rel == ".cpanel" || rel.starts_with(".cpanel/") {
+        return Some(("cpanel-internal", "cPanel internal data is not imported"));
+    }
+    None
+}
+
+/// `mail/<domain>/<local>/...` is a mailbox store; `mail/cur|new|tmp` is the default inbox.
+fn note_mail_store(s: &mut ReadState, home_rel: &str, path: &str) {
+    let mut seg = home_rel.split('/');
+    let (Some("mail"), Some(domain), Some(local)) = (seg.next(), seg.next(), seg.next()) else {
+        return;
+    };
+    if matches!(domain, "cur" | "new" | "tmp") {
+        s.warn_once("main-inbox", "main-inbox-not-imported", "the cPanel default account inbox (~/mail/cur, new, tmp) was copied but no mailbox serves it; create one and move the messages if they are needed", Some(path));
+        return;
+    }
+    let address = format!(
+        "{}@{}",
+        local.to_ascii_lowercase(),
+        domain.to_ascii_lowercase()
+    );
+    if is_hosted_address(&address) {
+        s.maildirs.insert(address);
+    }
+}
+
+fn parent_dir(rel: &str) -> String {
+    rel.rsplit_once('/')
+        .map_or_else(|| ".".to_owned(), |(d, _)| d.to_owned())
+}
+
+struct HomeEntry<'a> {
+    kind: Kind,
+    path: &'a str,
+    rel: &'a str,
+    mode: u32,
+    mtime: u64,
+    size: u64,
+    link: Option<String>,
+}
+
+fn on_home(
+    s: &mut ReadState,
+    e: HomeEntry<'_>,
+    body: &mut impl Read,
+    sink: Option<&mut Sink>,
+) -> Result<()> {
+    static AUTH: OnceLock<Regex> = OnceLock::new();
+    let rel = e.rel;
+    if let Some(c) = re(&AUTH, r"^etc/([^/]+)/(passwd|quota)$").captures(rel)
+        && e.kind == Kind::File
+    {
+        s.unstored.insert(rel.to_owned());
+        let domain = c[1].to_ascii_lowercase();
+        let Some(t) = text_of(s, body, META_CAP, e.path)? else {
+            return Ok(());
+        };
+        if &c[2] == "passwd" {
+            let (locals, rejected) = parse_mail_passwd(&t);
+            s.mail_passwd.insert(domain.clone(), locals);
+            for r in rejected.iter().take(20) {
+                s.warn(
+                    "mailbox-skipped",
+                    format!(
+                        "mailbox {r}@{} has a name xPanel does not allow",
+                        clip(&domain, 100)
+                    ),
+                    None,
+                );
+            }
+        } else {
+            s.mail_quota.insert(domain, parse_mail_quota(&t));
+        }
+        return Ok(());
+    }
+    if let Some((code, message)) = home_exclusion(rel) {
+        s.unstored.insert(rel.to_owned());
+        if rel == ".my.cnf" || rel == ".cpanel" {
+            s.warn(code, message, Some(e.path));
+        }
+        return Ok(());
+    }
+    let prefix = format!("{}/homedir/", s.top);
+    let linked = match (&e.kind, &e.link) {
+        (Kind::Hardlink, Some(t)) => t.strip_prefix(&prefix).map(str::to_owned),
+        _ => None,
+    };
+    if e.kind == Kind::Hardlink && linked.as_ref().is_none_or(|l| s.unstored.contains(l)) {
+        // The target was excluded or skipped: linking to it would recreate it.
+        s.unstored.insert(rel.to_owned());
+        s.skipped += 1;
+        s.warn(
+            "hardlink-skipped",
+            "hardlink to content that is not imported",
+            Some(e.path),
+        );
+        return Ok(());
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let folder = parent_dir(rel);
+    if e.kind == Kind::File && name == ".leechprotect-conf" {
+        // cPanel's settings for the folder move into the xPanel Leech Protection record.
+        s.unstored.insert(rel.to_owned());
+        if let Some(t) = text_of(s, body, LEECH_CONF_CAP, e.path)? {
+            s.leech_conf.insert(folder, parse_leech_conf(&t));
+        }
+        return Ok(());
+    }
+    let mut replaced: Option<Vec<u8>> = None;
+    // shortcut: a larger .htaccess is copied unread, since xPanel manages none above 64 KiB either.
+    if e.kind == Kind::File && name == ".htaccess" && e.size <= HTACCESS_CAP {
+        let read = read_capped(body, HTACCESS_CAP)?.unwrap_or_default();
+        match parse_leech_htaccess(&read) {
+            LeechHtaccess::Unreadable => {
+                s.warn("leech-protection-unreadable", format!("{folder} has a Leech Protection rule in a form this import does not read; set Leech Protection again after the import"), Some(e.path));
+                replaced = Some(read);
+            }
+            LeechHtaccess::Rule {
+                max_logins,
+                redirect_url,
+                content,
+            } => {
+                s.leech_rules
+                    .insert(folder.clone(), (max_logins, redirect_url));
+                replaced = Some(content);
+            }
+            LeechHtaccess::None => replaced = Some(read),
+        }
+    }
+    note_mail_store(s, rel, e.path);
+    match e.kind {
+        Kind::Dir => s.directories += 1,
+        Kind::Symlink => s.symlinks += 1,
+        _ => s.files += 1,
+    }
+    s.bytes += e.size;
+    let Some(sink) = sink else {
+        return Ok(());
+    };
+    let mut h = tar::Header::new_gnu();
+    h.set_mode(e.mode & 0o777);
+    h.set_mtime(e.mtime);
+    h.set_size(0);
+    let w = &mut sink.home;
+    match e.kind {
+        Kind::Dir => {
+            h.set_entry_type(EntryType::Directory);
+            w.append_data(&mut h, rel, std::io::empty())
+        }
+        Kind::Symlink | Kind::Hardlink => {
+            let target = linked.or(e.link).unwrap_or_default();
+            h.set_entry_type(if e.kind == Kind::Symlink {
+                EntryType::Symlink
+            } else {
+                EntryType::Link
+            });
+            w.append_link(&mut h, rel, target)
+        }
+        Kind::File => {
+            h.set_entry_type(EntryType::Regular);
+            match replaced {
+                Some(bytes) => {
+                    h.set_size(bytes.len() as u64);
+                    w.append_data(&mut h, rel, bytes.as_slice())
+                }
+                None => {
+                    h.set_size(e.size);
+                    w.append_data(&mut h, rel, body)
+                }
+            }
+        }
+    }
+    .map_err(io_err)
+}
+
+fn on_meta_file(
+    s: &mut ReadState,
+    rel: &str,
+    path: &str,
+    body: &mut impl Read,
+    sink: Option<&mut Sink>,
+) -> Result<()> {
+    let seg: Vec<&str> = rel.split('/').collect();
+    let (dir, name) = (seg[0], seg.get(1).copied().unwrap_or(""));
+    let flat = seg.len() == 2;
+    if rel == "mysql.sql" {
+        s.grants = text_of(s, body, GRANTS_CAP, path)?;
+        return Ok(());
+    }
+    if dir == "mysql" && flat {
+        let Some(db) = name.strip_suffix(".sql") else {
+            return Ok(());
+        };
+        let ok = !db.is_empty()
+            && db.len() <= 64
+            && db
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !ok {
+            s.warn(
+                "database-skipped",
+                format!("database dump {} has an unsupported name", clip(name, 80)),
+                Some(path),
+            );
+            return Ok(());
+        }
+        let mut out = match &sink {
+            Some(k) => Some(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(k.sql_dir.join(name))
+                    .map_err(io_err)?,
+            ),
+            None => None,
+        };
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = body.read(&mut buf).map_err(unreadable)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            total += n as u64;
+            if let Some(f) = out.as_mut() {
+                std::io::Write::write_all(f, &buf[..n]).map_err(io_err)?;
+            }
+        }
+        s.sql.insert(
+            db.to_owned(),
+            SqlRef {
+                archive_path: path.to_owned(),
+                size: total,
+                sha256: hex_lower(&hash.finalize()),
+            },
+        );
+        return Ok(());
+    }
+    if dir == "dnszones" && flat {
+        if let Some(zone) = name.strip_suffix(".db")
+            && let Some(t) = text_of(s, body, META_CAP, path)?
+        {
+            s.zones.insert(zone.to_ascii_lowercase(), t);
+        }
+        return Ok(());
+    }
+    if dir == "userdata" && flat {
+        let n = name.to_ascii_lowercase();
+        let domain_file = is_domain(&n) || n.strip_prefix("_wildcard_.").is_some_and(is_domain);
+        if name != "main" && !domain_file {
+            return Ok(());
+        }
+        let Some(t) = text_of(s, body, META_CAP, path)? else {
+            return Ok(());
+        };
+        let parsed = if name == "main" {
+            parse_userdata_main(&t).map(|m| s.main = Some(m))
+        } else {
+            parse_userdata_domain(&t).map(|d| {
+                s.userdata.insert(n, d);
+            })
+        };
+        if let Err(e) = parsed {
+            s.warn("userdata-unreadable", format!("{name}: {e}"), Some(path));
+        }
+        return Ok(());
+    }
+    if dir == "cp" && flat {
+        if name != s.source_user {
+            s.warn(
+                "cp-file-ignored",
+                format!("cp/{} does not match the account", clip(name, 32)),
+                Some(path),
+            );
+            return Ok(());
+        }
+        if let Some(t) = text_of(s, body, META_CAP, path)? {
+            s.cp = Some(parse_cp_user_file(&t));
+        }
+        return Ok(());
+    }
+    if (dir == "va" || dir == "vf") && flat {
+        let Some(t) = text_of(s, body, META_CAP, path)? else {
+            return Ok(());
+        };
+        if dir == "va" {
+            s.valiases.insert(name.to_ascii_lowercase(), t);
+        } else {
+            let rules = t
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+                .count();
+            if rules > 0 {
+                s.vfilters.insert(name.to_ascii_lowercase(), rules);
+            }
+        }
+        return Ok(());
+    }
+    if (dir == "sslcerts" || dir == "sslkeys") && flat {
+        match read_capped(body, PEM_CAP)? {
+            Some(b) => {
+                let pem = String::from_utf8_lossy(&b).into_owned();
+                if dir == "sslcerts" {
+                    s.certs.insert(rel.to_owned(), pem);
+                } else {
+                    s.keys.insert(rel.to_owned(), pem);
+                }
+            }
+            None => s.warn(
+                "file-too-large",
+                format!("{rel} is too large for a PEM file"),
+                Some(path),
+            ),
+        }
+        return Ok(());
+    }
+    if rel == "quota" {
+        s.quota = text_of(s, body, QUOTA_CAP, path)?;
+        return Ok(());
+    }
+    if rel == "shadow" {
+        s.warn(
+            "password-not-kept",
+            "the account password is not imported; a reset is required",
+            None,
+        );
+        return Ok(());
+    }
+    if dir == "cron" && flat && name == s.source_user {
+        s.cron = text_of(s, body, META_CAP, path)?;
+        return Ok(());
+    }
+    if dir == "cron" {
+        s.warn_once(
+            "cron",
+            "cron-not-imported",
+            format!(
+                "{} does not belong to the account and was not imported",
+                clip(rel, 80)
+            ),
+            Some(path),
+        );
+        return Ok(());
+    }
+    if dir == "mm" && seg.len() >= 2 {
+        let list = clip(name, 64);
+        s.warn_once(
+            &format!("mm:{name}"),
+            "mailing-list-skipped",
+            format!("mailing list {list} is not imported; recreate it"),
+            Some(&format!("mm/{list}")),
+        );
+        return Ok(());
+    }
+    if dir == "mma" || dir == "mms" {
+        return Ok(());
+    }
+    if rel == "homedir.tar" {
+        s.warn(
+            "split-home-unsupported",
+            "homedir.tar archives are not supported; export with an inline homedir",
+            Some(path),
+        );
+        return Ok(());
+    }
+    if rel == "proftpdpasswd" || dir == "ftp" {
+        s.warn_once(
+            "ftp",
+            "ftp-accounts-not-imported",
+            "FTP accounts are not imported; recreate them",
+            Some(path),
+        );
+        return Ok(());
+    }
+    if dir == "domainkeys" {
+        s.warn_once(
+            "dkim",
+            "dkim-keys-not-imported",
+            "DKIM keys are regenerated; publish the new DKIM TXT records",
+            None,
+        );
+        return Ok(());
+    }
+    if IGNORED_TOP.contains(&dir) {
+        return Ok(());
+    }
+    s.warn_once(
+        &format!("top:{dir}"),
+        "unsupported-item",
+        format!("{} is not imported", clip(dir, 80)),
+        Some(path),
+    );
+    Ok(())
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A chosen certificate: its archive paths and PEM text, kept only for restore.
+#[derive(Debug, Clone)]
+pub struct CertificateChoice {
+    pub names: Vec<String>,
+    pub not_after: String,
+    pub cert_pem: String,
+    pub key_pem: Option<String>,
+}
+
+/// The plan, and what restore needs beyond it.
+#[derive(Debug, Clone)]
+pub struct ReadResult {
+    pub plan: Value,
+    pub unmapped: Vec<Value>,
+    pub certificates: Vec<CertificateChoice>,
+}
+
+/// Streams a cPanel account archive once. Traversal, absolute names, writes through links and
+/// hardlinks out of the home refuse the whole archive; symlinks leaving the home and device
+/// nodes are skipped and reported. With a sink, the home and the SQL dumps are staged.
+pub fn read_archive(
+    source: impl Read,
+    target_username: Option<&str>,
+    limits: Limits,
+    mut sink: Option<&mut Sink>,
+    now_iso: &str,
+) -> Result<ReadResult> {
+    if let Some(t) = target_username {
+        v::validate_username(t)?;
+    }
+    let mut s = ReadState::default();
+    let mut archive = tar::Archive::new(GzDecoder::new(std::io::BufReader::new(source)));
+    let (mut count, mut total) = (0u64, 0u64);
+    for entry in archive.entries().map_err(unreadable)? {
+        let mut entry = entry.map_err(unreadable)?;
+        count += 1;
+        total += entry.size();
+        if count > limits.max_entries || total > limits.max_total_bytes {
+            return Err(xpanel_err(
+                ErrorCode::LimitExceeded,
+                format!(
+                    "the archive exceeds the import limits of {} entries or {} bytes",
+                    limits.max_entries, limits.max_total_bytes
+                ),
+            ));
+        }
+        let kind = match entry.header().entry_type() {
+            EntryType::Regular | EntryType::Continuous => Kind::File,
+            EntryType::Directory => Kind::Dir,
+            EntryType::Symlink => Kind::Symlink,
+            EntryType::Link => Kind::Hardlink,
+            EntryType::XGlobalHeader => continue,
+            other => {
+                let raw = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+                let (code, reason) =
+                    if matches!(other, EntryType::Char | EntryType::Block | EntryType::Fifo) {
+                        ("special-file", "device and FIFO entries are never imported")
+                    } else {
+                        ("unsupported-type", "this tar entry type is not imported")
+                    };
+                s.skip(&raw, code, reason);
+                continue;
+            }
+        };
+        let Some(path) = clean_path(&entry.path_bytes())? else {
+            let raw = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+            s.skip(
+                &clip(&raw.replace(char::is_control, "?"), 200),
+                "control-chars",
+                "the entry name has control characters or is not UTF-8",
+            );
+            continue;
+        };
+        if s.top.is_empty() {
+            let (top, user, format) = detect_top(&path)?;
+            // A source name that is reserved here needs a target name: fail before the home streams.
+            s.target = v::validate_username(target_username.unwrap_or(&user))?;
+            s.top = top;
+            s.source_user = user;
+            s.format = format;
+        }
+        let top = s.top.clone();
+        if path != top && !path.starts_with(&format!("{top}/")) {
+            return Err(invalid(format!(
+                "archive entry {} is outside {top}/",
+                clip(&path, 200)
+            )));
+        }
+        let mut prefix = String::new();
+        for seg in path.split('/') {
+            if !prefix.is_empty() && s.links.contains(&prefix) {
+                return Err(invalid(format!(
+                    "archive entry {} is written through a link; nothing was imported",
+                    clip(&path, 200)
+                )));
+            }
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(seg);
+        }
+        let rel = if path == top {
+            String::new()
+        } else {
+            path[top.len() + 1..].to_owned()
+        };
+        let in_home = rel.starts_with("homedir/");
+        let mut link = None;
+        if matches!(kind, Kind::Symlink | Kind::Hardlink) {
+            s.links.insert(path.clone());
+            let target = entry
+                .link_name_bytes()
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            if kind == Kind::Hardlink {
+                let t = clean_path(target.as_bytes())?.unwrap_or_default();
+                if !t.starts_with(&format!("{top}/homedir/")) || !in_home {
+                    return Err(invalid(format!(
+                        "hardlink {} leaves the account home; nothing was imported",
+                        clip(&path, 200)
+                    )));
+                }
+                link = Some(t);
+            } else if in_home {
+                let home_root = format!("{top}/homedir");
+                let resolved = (!target.starts_with('/') && !has_control(&target))
+                    .then(|| resolve_link(&parent_dir(&path), &target))
+                    .flatten();
+                if !resolved
+                    .is_some_and(|r| r == home_root || r.starts_with(&format!("{home_root}/")))
+                {
+                    s.skip(
+                        &path,
+                        "symlink-escape",
+                        "the symlink points outside the account home",
+                    );
+                    continue;
+                }
+                link = Some(target);
+            }
+        }
+        if rel.is_empty() || rel == "homedir" {
+            continue;
+        }
+        if in_home {
+            let header = entry.header();
+            let e = HomeEntry {
+                kind,
+                path: &path,
+                rel: &rel["homedir/".len()..],
+                mode: header.mode().unwrap_or(0o644),
+                mtime: header.mtime().unwrap_or(0),
+                size: entry.size(),
+                link,
+            };
+            on_home(&mut s, e, &mut entry, sink.as_deref_mut())?;
+            continue;
+        }
+        if rel == "psql" || rel.starts_with("psql/") {
+            s.warn_once(
+                "psql",
+                "postgresql-unsupported",
+                "PostgreSQL databases are not supported",
+                Some(&path),
+            );
+            continue;
+        }
+        match kind {
+            Kind::Dir => continue,
+            Kind::File => {}
+            _ => {
+                s.warn(
+                    "link-ignored",
+                    "links outside homedir are ignored",
+                    Some(&path),
+                );
+                continue;
+            }
+        }
+        on_meta_file(&mut s, &rel, &path, &mut entry, sink.as_deref_mut())?;
+    }
+    if s.top.is_empty() {
+        return Err(invalid("the archive is empty"));
+    }
+    finalize(s, now_iso)
+}
+
+// --- Plan ---------------------------------------------------------------------------------------
+
+fn limit_of(raw: Option<&str>) -> Option<Value> {
+    let t = raw?.trim();
+    if t.eq_ignore_ascii_case("unlimited") {
+        return Some(json!("unlimited"));
+    }
+    (t.len() <= 12)
+        .then(|| t.parse::<u64>().ok())
+        .flatten()
+        .map(|n| json!(n))
+}
+
+fn mb_of(bytes: u64) -> Value {
+    if bytes == 0 {
+        json!("unlimited")
+    } else {
+        json!(bytes.div_ceil(MB))
+    }
+}
+
+fn is_plan_name(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 64
+        && p.as_bytes()[0].is_ascii_alphanumeric()
+        && p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+}
+
+fn primary_domain_of(s: &ReadState) -> Result<String> {
+    s.main
+        .as_ref()
+        .and_then(|m| m.main_domain.clone())
+        .or_else(|| {
+            s.cp.as_ref()
+                .and_then(|cp| cp_domains(cp).into_iter().next())
+        })
+        .filter(|d| is_domain(d))
+        .ok_or_else(|| invalid("the archive has no valid main domain"))
+}
+
+fn build_account(s: &mut ReadState, primary: &str) -> Value {
+    const CAPS: &[(&str, &str)] = &[
+        ("MAXADDON", "addonDomains"),
+        ("MAXPARK", "aliasDomains"),
+        ("MAXSUB", "subdomains"),
+        ("MAXPOP", "mailboxes"),
+        ("MAXSQL", "databases"),
+        ("MAXFTP", "ftpAccounts"),
+        ("MAXLST", "mailingLists"),
+    ];
+    let cp = s.cp.clone().unwrap_or_default();
+    let mut caps = serde_json::Map::new();
+    for (key, cap) in CAPS {
+        if let Some(l) = limit_of(cp.get(*key).map(String::as_str)) {
+            caps.insert((*cap).to_owned(), l);
+        }
+    }
+    let quota =
+        limit_of(s.quota.as_deref()).map(|q| if q == json!(0) { json!("unlimited") } else { q });
+    let bandwidth = limit_of(cp.get("BWLIMIT").map(String::as_str)).map(|b| match b.as_u64() {
+        Some(n) => mb_of(n),
+        None => b,
+    });
+    let contact = cp
+        .get("CONTACTEMAIL")
+        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| is_address(c));
+    let plan = cp.get("PLAN").cloned();
+    if plan.as_deref().is_some_and(|p| !is_plan_name(p)) {
+        s.warn(
+            "plan-name-unusable",
+            "the source plan name is not a valid plan name here; choose a plan on apply",
+            None,
+        );
+    }
+    let ip = cp
+        .get("IP")
+        .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
+        .cloned();
+    json!({
+        "username": s.target,
+        "primaryDomain": primary,
+        "contactEmail": contact,
+        "sourcePlan": plan.filter(|p| is_plan_name(p)),
+        "sourceIp": ip,
+        "diskQuotaMb": quota,
+        "bandwidthMbMonth": bandwidth,
+        "caps": caps,
+        "passwordResetRequired": true,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct PlanDomain {
+    name: String,
+    kind: &'static str,
+    parent: Option<String>,
+    doc_root: String,
+    server_aliases: Vec<String>,
+    php_version: Option<String>,
+    wildcard: bool,
+}
+
+impl PlanDomain {
+    fn to_json(&self) -> Value {
+        json!({
+            "name": self.name, "kind": self.kind, "parent": self.parent, "docRoot": self.doc_root,
+            "serverAliases": self.server_aliases, "phpVersion": self.php_version, "wildcard": self.wildcard,
+        })
+    }
+}
+
+/// A cPanel document root as a path relative to the new home, or None when it was outside the old one.
+fn rebase_docroot(docroot: Option<&str>, old_homes: &[String], new_home: &str) -> Option<String> {
+    let clean = docroot?.trim_end_matches('/');
+    old_homes.iter().find_map(|h| {
+        let rel = clean.strip_prefix(&format!("{h}/"))?;
+        let abs = v::validate_doc_root(new_home, rel).ok()?;
+        abs.strip_prefix(&format!("{new_home}/")).map(str::to_owned)
+    })
+}
+
+fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
+    let (source, target) = (s.source_user.clone(), s.target.clone());
+    let new_home = format!("/home/{target}");
+    let old_homes = |s: &ReadState, ud: &str| {
+        let mut homes = Vec::new();
+        if let Some(h) = s
+            .userdata
+            .get(ud)
+            .and_then(|u| u.homedir.as_deref())
+            .map(|h| h.trim_end_matches('/'))
+            .filter(|h| h.rsplit('/').next() == Some(source.as_str()))
+        {
+            homes.push(h.to_owned());
+        }
+        homes.push(format!("/home/{source}"));
+        homes.extend((2..=9).map(|n| format!("/home{n}/{source}")));
+        homes
+    };
+    let mut out: Vec<PlanDomain> = Vec::new();
+    let add = |s: &mut ReadState,
+               out: &mut Vec<PlanDomain>,
+               name: &str,
+               kind: &'static str,
+               parent: Option<String>,
+               ud_name: &str| {
+        if !is_domain(name) {
+            s.warn(
+                "domain-skipped",
+                format!("invalid domain {}", clip(name, 100)),
+                None,
+            );
+            return;
+        }
+        if out.iter().any(|d| d.name == name) {
+            return;
+        }
+        let ud = s.userdata.get(ud_name).cloned().unwrap_or_default();
+        let fallback = if kind == "primary" {
+            "public_html".to_owned()
+        } else {
+            name.to_owned()
+        };
+        let doc_root = match rebase_docroot(
+            ud.documentroot.as_deref(),
+            &old_homes(s, ud_name),
+            &new_home,
+        ) {
+            Some(d) => d,
+            None => {
+                if let Some(dr) = &ud.documentroot {
+                    s.warn("docroot-outside-home", format!("{name}: document root {} is not usable inside the new home; using {fallback}", clip(dr, 200)), None);
+                }
+                fallback
+            }
+        };
+        out.push(PlanDomain {
+            name: name.to_owned(),
+            kind,
+            parent,
+            doc_root,
+            server_aliases: ud
+                .serveralias
+                .iter()
+                .filter(|a| is_domain(a) || a.strip_prefix("*.").is_some_and(is_domain))
+                .cloned()
+                .collect(),
+            php_version: php_version_hint(ud.phpversion.as_deref()),
+            wildcard: false,
+        });
+    };
+    add(s, &mut out, primary, "primary", None, primary);
+    let Some(main) = s.main.clone() else {
+        s.warn(
+            "userdata-missing",
+            "userdata/main is missing; only the primary domain is imported",
+            None,
+        );
+        return out;
+    };
+    let mut backing = HashSet::new();
+    for (addon, sub) in &main.addon_domains {
+        backing.insert(sub.clone());
+        let ud = if s.userdata.contains_key(sub) {
+            sub
+        } else {
+            addon
+        };
+        add(s, &mut out, addon, "addon", None, ud);
+    }
+    let (primary_root, primary_php) = (out[0].doc_root.clone(), out[0].php_version.clone());
+    for parked in &main.parked_domains {
+        if !is_domain(parked) {
+            s.warn(
+                "domain-skipped",
+                format!("invalid parked domain {}", clip(parked, 100)),
+                None,
+            );
+            continue;
+        }
+        if out.iter().any(|d| &d.name == parked) {
+            continue;
+        }
+        out.push(PlanDomain {
+            name: parked.clone(),
+            kind: "alias",
+            parent: Some(primary.to_owned()),
+            doc_root: primary_root.clone(),
+            server_aliases: Vec::new(),
+            php_version: primary_php.clone(),
+            wildcard: false,
+        });
+    }
+    for sub in &main.sub_domains {
+        if backing.contains(sub) {
+            continue;
+        }
+        if let Some(base) = sub.strip_prefix("*.") {
+            let Some(idx) = out.iter().position(|d| d.name == base) else {
+                s.warn(
+                    "domain-skipped",
+                    format!("wildcard {} has no parent domain", clip(sub, 100)),
+                    None,
+                );
+                continue;
+            };
+            out[idx].wildcard = true;
+            let wild = s.userdata.get(&format!("_wildcard_.{base}")).cloned();
+            if let Some(dr) = wild.and_then(|w| w.documentroot)
+                && rebase_docroot(Some(&dr), &old_homes(s, base), &new_home).as_deref()
+                    != Some(out[idx].doc_root.as_str())
+            {
+                let root = out[idx].doc_root.clone();
+                s.warn(
+                    "wildcard-docroot",
+                    format!("*.{base} had its own document root; it now serves {root}"),
+                    None,
+                );
+            }
+            continue;
+        }
+        let parent = out
+            .iter()
+            .filter(|d| {
+                matches!(d.kind, "primary" | "addon") && sub.ends_with(&format!(".{}", d.name))
+            })
+            .max_by_key(|d| d.name.len())
+            .map(|d| d.name.clone());
+        match parent {
+            Some(p) => add(s, &mut out, sub, "subdomain", Some(p), sub),
+            None => s.warn(
+                "domain-skipped",
+                format!(
+                    "subdomain {} has no parent domain in this account",
+                    clip(sub, 100)
+                ),
+                None,
+            ),
+        }
+    }
+    out
+}
+
+/// `<source>_x` -> `<target>_x`; unprefixed or mixed-case names fold into the target's prefix.
+fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<String> {
+    let prefix = format!("{}_", s.source_user);
+    let mut rest = match src.strip_prefix(&prefix) {
+        Some(r) => r.to_owned(),
+        None => {
+            s.warn(
+                &format!("{what}-renamed"),
+                format!("{} was not prefixed with {prefix}", clip(src, 80)),
+                None,
+            );
+            src.to_owned()
+        }
+    };
+    if rest.bytes().any(|b| b.is_ascii_uppercase() || b == b'-') {
+        s.warn(
+            &format!("{what}-renamed"),
+            format!(
+                "{} contains uppercase letters or hyphens; renamed",
+                clip(src, 80)
+            ),
+            None,
+        );
+        rest = rest.to_ascii_lowercase().replace('-', "_");
+    }
+    let name = format!("{}_{rest}", s.target);
+    match v::assert_db_name_owned(&s.target, &name) {
+        Ok(n) if n.len() <= max => Some(n),
+        Ok(_) => {
+            s.warn(
+                &format!("{what}-skipped"),
+                format!(
+                    "{} cannot be mapped to a valid name: it is longer than {max} characters",
+                    clip(src, 80)
+                ),
+                None,
+            );
+            None
+        }
+        Err(e) => {
+            s.warn(
+                &format!("{what}-skipped"),
+                format!(
+                    "{} cannot be mapped to a valid name: {}",
+                    clip(src, 80),
+                    clip(&e.message, 200)
+                ),
+                None,
+            );
+            None
+        }
+    }
+}
+
+/// name, source name, hosts, and (database, privileges) grants of one planned database user.
+type PlanDbUser = (String, String, Vec<String>, Vec<(String, Vec<String>)>);
+
+const LOCAL_HOSTS: &[&str] = &["localhost", "127.0.0.1", "::1"];
+
+fn build_databases(s: &mut ReadState) -> (Vec<Value>, BTreeMap<String, String>) {
+    let mut map = BTreeMap::new();
+    let mut out = Vec::new();
+    for (src, sql) in s.sql.clone() {
+        let Some(name) = map_prefixed(s, &src, "database", 64) else {
+            continue;
+        };
+        if map.values().any(|n| n == &name) {
+            s.warn(
+                "database-skipped",
+                format!("{src} maps onto {name}, which another dump already uses"),
+                None,
+            );
+            continue;
+        }
+        map.insert(src.clone(), name.clone());
+        out.push(json!({ "sourceName": src, "name": name, "sql": { "archivePath": sql.archive_path, "size": sql.size, "sha256": sql.sha256 } }));
+    }
+    (out, map)
+}
+
+fn build_db_users(
+    s: &mut ReadState,
+    db_map: &BTreeMap<String, String>,
+) -> (Vec<Value>, Vec<String>) {
+    let grants = s.grants.as_deref().map(parse_grants).unwrap_or_default();
+    if grants.ignored > 0 {
+        s.warn(
+            "grant-unparsed",
+            format!(
+                "{} statement(s) in mysql.sql were not GRANT or CREATE USER and were ignored",
+                grants.ignored
+            ),
+            None,
+        );
+    }
+    // (name, sourceName, hosts, [(database, privileges)])
+    let mut users: Vec<PlanDbUser> = Vec::new();
+    let mut names: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut remote = BTreeSet::new();
+    for g in &grants.grants {
+        let who = clip(&g.user, 80);
+        if g.user == s.source_user {
+            continue;
+        }
+        let database = match g.database.as_deref() {
+            Some("*") => {
+                let extra: Vec<&str> = g
+                    .privileges
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|p| *p != "USAGE")
+                    .collect();
+                if !extra.is_empty() {
+                    s.warn(
+                        "grant-dropped",
+                        format!(
+                            "global privileges {} for {who} are not imported",
+                            clip(&extra.join(", "), 200)
+                        ),
+                        None,
+                    );
+                }
+                continue;
+            }
+            None => {
+                s.warn(
+                    "grant-dropped",
+                    format!(
+                        "wildcard grant on {} for {who} is not imported",
+                        clip(&g.pattern, 80)
+                    ),
+                    None,
+                );
+                continue;
+            }
+            Some(d) => d,
+        };
+        let Some(db) = db_map.get(database).cloned() else {
+            s.warn(
+                "grant-dropped",
+                format!("grant for {who} on missing database {}", clip(database, 80)),
+                None,
+            );
+            continue;
+        };
+        if g.table != "*" {
+            s.warn(
+                "grant-dropped",
+                format!(
+                    "table-level grant {}.{} for {who} is not widened to the database",
+                    clip(database, 80),
+                    clip(&g.table, 80)
+                ),
+                None,
+            );
+            continue;
+        }
+        if g.with_grant_option {
+            s.warn(
+                "grant-dropped",
+                format!("GRANT OPTION for {who} is not imported"),
+                None,
+            );
+        }
+        let mut privileges: Vec<String> = Vec::new();
+        for p in g.privileges.iter().filter(|p| *p != "USAGE") {
+            match xpanel_os::db::normalize_privileges(Some(std::slice::from_ref(p))) {
+                Ok(list) => privileges.extend(list.into_iter().map(str::to_owned)),
+                Err(_) => s.warn(
+                    "grant-dropped",
+                    format!("privilege {} for {who} is not allowed", clip(p, 60)),
+                    None,
+                ),
+            }
+        }
+        if privileges.is_empty() {
+            continue;
+        }
+        let host = match xpanel_os::db::assert_db_host(&g.host) {
+            Ok(h) => h,
+            Err(e) => {
+                s.warn(
+                    "grant-dropped",
+                    format!(
+                        "host {} for {who} is not allowed: {}",
+                        clip(&g.host, 80),
+                        clip(&e.message, 200)
+                    ),
+                    None,
+                );
+                continue;
+            }
+        };
+        if !names.contains_key(&g.user) {
+            let mapped = map_prefixed(s, &g.user, "database-user", xpanel_core::rules::DB_USER_MAX);
+            names.insert(g.user.clone(), mapped);
+        }
+        let Some(Some(name)) = names.get(&g.user).cloned() else {
+            continue;
+        };
+        if !LOCAL_HOSTS.contains(&host.as_str()) {
+            remote.insert(host.clone());
+        }
+        let idx = match users.iter().position(|u| u.0 == name) {
+            Some(i) => i,
+            None => {
+                users.push((name, g.user.clone(), Vec::new(), Vec::new()));
+                users.len() - 1
+            }
+        };
+        let u = &mut users[idx];
+        if !u.2.contains(&host) {
+            u.2.push(host);
+        }
+        match u.3.iter_mut().find(|(d, _)| *d == db) {
+            Some((_, existing)) => existing.extend(privileges),
+            None => u.3.push((db, privileges)),
+        }
+    }
+    if !remote.is_empty() {
+        let list: Vec<&str> = remote.iter().take(20).map(String::as_str).collect();
+        s.warn(
+            "remote-mysql-hosts",
+            format!("remote MySQL access from {} needs review", list.join(", ")),
+            None,
+        );
+    }
+    let out = users
+        .into_iter()
+        .map(|(name, source, hosts, grants)| {
+            let grants: Vec<Value> = grants
+                .into_iter()
+                .map(|(database, privs)| {
+                    let normalized = xpanel_os::db::normalize_privileges(Some(&privs)).unwrap_or_default();
+                    json!({ "database": database, "privileges": normalized })
+                })
+                .collect();
+            json!({ "sourceName": source, "name": name, "hosts": hosts, "grants": grants, "passwordResetRequired": true })
+        })
+        .collect();
+    (out, remote.into_iter().collect())
+}
+
+fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (zone, text) in s.zones.clone() {
+        if !own.contains(&zone) {
+            s.warn(
+                "zone-skipped",
+                format!("zone {} is not a domain of this account", clip(&zone, 100)),
+                None,
+            );
+            continue;
+        }
+        let parsed = match xpanel_os::dns::parse_bind_zone(&text, &zone) {
+            Ok(p) => p,
+            Err(e) => {
+                s.warn(
+                    "zone-unreadable",
+                    format!("{zone}: {}", clip(&e.message, 200)),
+                    None,
+                );
+                continue;
+            }
+        };
+        for k in parsed.skipped.iter().take(50) {
+            s.warn(
+                "dns-record-skipped",
+                format!("{zone}: {}", clip(k, 200)),
+                None,
+            );
+        }
+        let records: Vec<Value> = parsed
+            .records
+            .iter()
+            .filter(|r| r.record_type != xpanel_os::types::ZoneRecordType::Soa)
+            .map(|r| json!({ "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content, "priority": r.priority }))
+            .collect();
+        let ns: Vec<String> = parsed
+            .records
+            .iter()
+            .filter(|r| {
+                r.record_type == xpanel_os::types::ZoneRecordType::Ns
+                    && (r.name == "@" || r.name == format!("{zone}."))
+            })
+            .map(|r| r.content.trim_end_matches('.').to_owned())
+            .collect();
+        out.push(json!({ "zone": zone, "records": records, "sourceNameservers": ns }));
+    }
+    out
+}
+
+fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut addresses = BTreeSet::new();
+    for (domain, locals) in s.mail_passwd.clone() {
+        if !own.contains(&domain) {
+            s.warn(
+                "mailbox-skipped",
+                format!(
+                    "mail domain {} is not a domain of this account",
+                    clip(&domain, 100)
+                ),
+                None,
+            );
+            continue;
+        }
+        let quota = s.mail_quota.get(&domain).cloned().unwrap_or_default();
+        for local in locals {
+            let address = format!("{local}@{domain}");
+            if !is_hosted_address(&address) {
+                s.warn(
+                    "mailbox-skipped",
+                    format!("invalid mailbox {}", clip(&address, 100)),
+                    None,
+                );
+                continue;
+            }
+            out.push(json!({
+                "address": address, "quotaMb": mb_of(quota.get(&local).copied().unwrap_or(0)),
+                "maildir": format!("mail/{domain}/{local}"), "hasMaildir": s.maildirs.contains(&address),
+                "passwordResetRequired": true,
+            }));
+            addresses.insert(address);
+        }
+    }
+    for m in s.maildirs.clone() {
+        if !addresses.contains(&m) {
+            s.warn(
+                "maildir-orphan",
+                format!(
+                    "maildir for {} has no mail account; its files were copied",
+                    clip(&m, 100)
+                ),
+                None,
+            );
+        }
+    }
+    out
+}
+
+/// `va/<domain>` into forwarders and default addresses. Pipes and file deliveries are never kept.
+fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
+    let max = xpanel_os::mail_routing::MAX_FORWARD_TARGETS;
+    let mut out = Vec::new();
+    for (domain, text) in s.valiases.clone() {
+        if !own.contains(&domain) {
+            s.warn(
+                "forwarder-skipped",
+                format!(
+                    "forwarders for {} are not on this account",
+                    clip(&domain, 100)
+                ),
+                None,
+            );
+            continue;
+        }
+        let mut default = json!({ "kind": "reject" });
+        let mut forwarders: Vec<(String, Vec<String>)> = Vec::new();
+        for (source, dests) in parse_valiases(&text) {
+            if source == "*" {
+                match dests.first() {
+                    Some(Dest::Fail) => default = json!({ "kind": "reject" }),
+                    Some(Dest::Blackhole) => default = json!({ "kind": "discard" }),
+                    Some(Dest::Address(a)) => default = json!({ "kind": "forward", "to": [a] }),
+                    other => s.warn("default-address-skipped", format!("default address for {domain} ({}) is not imported; unknown recipients are rejected", other.map_or("empty", Dest::kind)), None),
+                }
+                continue;
+            }
+            let local = source
+                .rsplit_once('@')
+                .filter(|(l, d)| !l.is_empty() && *d == domain && is_local_part(l))
+                .map(|(l, _)| l.to_owned());
+            let Some(local) = local else {
+                s.warn(
+                    "forwarder-skipped",
+                    format!("invalid forwarder source {}", clip(&source, 100)),
+                    None,
+                );
+                continue;
+            };
+            let mut to: Vec<String> = Vec::new();
+            for d in dests {
+                match d {
+                    Dest::Address(a) => {
+                        if !to.contains(&a) {
+                            to.push(a);
+                        }
+                    }
+                    Dest::Pipe | Dest::File => s.warn(
+                        "forwarder-unsafe",
+                        format!(
+                            "{source} delivers to a {}; not imported and never executed",
+                            d.kind()
+                        ),
+                        None,
+                    ),
+                    other => s.warn(
+                        "forwarder-skipped",
+                        format!("{source} -> {} is not imported", other.kind()),
+                        None,
+                    ),
+                }
+            }
+            if to.len() > max {
+                s.warn(
+                    "forwarder-truncated",
+                    format!("{source} keeps its first {max} destinations"),
+                    None,
+                );
+            }
+            to.truncate(max);
+            match forwarders.iter_mut().find(|(l, _)| *l == local) {
+                Some((_, existing)) => {
+                    for t in to {
+                        if !existing.contains(&t) && existing.len() < max {
+                            existing.push(t);
+                        }
+                    }
+                }
+                None if !to.is_empty() => forwarders.push((local, to)),
+                None => {}
+            }
+        }
+        let forwarders: Vec<Value> = forwarders
+            .into_iter()
+            .map(|(local, to)| json!({ "local": local, "to": to }))
+            .collect();
+        out.push(json!({ "domain": domain, "forwarders": forwarders, "defaultAddress": default }));
+    }
+    for (domain, n) in s.vfilters.clone() {
+        if own.contains(&domain) {
+            s.warn("filters-not-imported", format!("{n} Exim filter line(s) for {domain} are not translated; recreate them as filters"), None);
+        }
+    }
+    out
+}
+
+fn covered_by(domains: &[PlanDomain], name: &str) -> bool {
+    let bare = name.strip_prefix("*.").unwrap_or(name);
+    domains
+        .iter()
+        .any(|d| bare == d.name || bare.ends_with(&format!(".{}", d.name)))
+}
+
+/// Certificates whose names all belong to the account and that are still valid, each with its
+/// matching key. Keys of foreign, expired or unreadable certificates never leave the archive.
+fn select_certificates(
+    s: &mut ReadState,
+    domains: &[PlanDomain],
+    now_iso: &str,
+) -> Vec<CertificateChoice> {
+    let mut keys = Vec::new();
+    for (path, pem) in s.keys.clone() {
+        match crate::ssl_store::parse_key(&pem) {
+            Ok(k) => keys.push((path, pem, k.public_key_sha256)),
+            Err(_) => s.warn(
+                "ssl-key-unreadable",
+                format!("{path} is not a readable private key"),
+                None,
+            ),
+        }
+    }
+    let mut out: Vec<(CertificateChoice, Option<String>)> = Vec::new();
+    for (path, pem) in s.certs.clone() {
+        if path.ends_with(".cabundle") {
+            continue;
+        }
+        let Ok(cert) = crate::ssl_store::parse_certificate(&pem) else {
+            s.warn(
+                "ssl-cert-unreadable",
+                format!("{path} is not a certificate"),
+                None,
+            );
+            continue;
+        };
+        let names = if cert.names.is_empty() {
+            cert.common_name
+                .iter()
+                .map(|c| c.to_ascii_lowercase())
+                .collect()
+        } else {
+            cert.names.clone()
+        };
+        if names.is_empty() || !names.iter().all(|n| covered_by(domains, n)) {
+            s.warn(
+                "ssl-cert-foreign",
+                format!("{path} covers names outside this account"),
+                None,
+            );
+            continue;
+        }
+        if cert.not_after.as_str() <= now_iso {
+            s.warn("ssl-cert-expired", format!("{path} has expired"), None);
+            continue;
+        }
+        let matched = keys
+            .iter()
+            .find(|(_, _, spki)| *spki == cert.public_key_sha256);
+        if matched.is_none() {
+            s.warn(
+                "ssl-key-missing",
+                format!("{path} has no matching private key; AutoSSL will issue a new certificate"),
+                None,
+            );
+        }
+        out.push((
+            CertificateChoice {
+                names,
+                not_after: cert.not_after.clone(),
+                cert_pem: pem,
+                key_pem: matched.map(|(_, k, _)| k.clone()),
+            },
+            matched.map(|(p, _, _)| p.clone()),
+        ));
+    }
+    for (path, _, _) in &keys {
+        if !out.iter().any(|(_, p)| p.as_ref() == Some(path)) {
+            s.warn(
+                "ssl-key-unused",
+                format!("{path} matches no imported certificate and was not copied"),
+                None,
+            );
+        }
+    }
+    out.into_iter().map(|(c, _)| c).collect()
+}
+
+/// The account crontab as jobs in the new home. Variable lines and `@reboot` are reported, not
+/// imported; every imported job starts paused so the owner reviews it before it runs here.
+fn build_cron(s: &mut ReadState) -> Vec<Value> {
+    static SCHEDULE: OnceLock<Regex> = OnceLock::new();
+    static VAR: OnceLock<Regex> = OnceLock::new();
+    static KEYWORD: OnceLock<Regex> = OnceLock::new();
+    static FIELDS: OnceLock<Regex> = OnceLock::new();
+    let Some(text) = s.cron.clone() else {
+        return Vec::new();
+    };
+    let schedule_re = re(
+        &SCHEDULE,
+        r"^(@(yearly|annually|monthly|weekly|daily|hourly)|[0-9*/,-]{1,64} [0-9*/,-]{1,64} [0-9*/,-]{1,64} [0-9A-Za-z*/,-]{1,64} [0-9A-Za-z*/,-]{1,64})$",
+    );
+    let (from, to) = (
+        format!("/home/{}/", s.source_user),
+        format!("/home/{}/", s.target),
+    );
+    let mut jobs = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if re(&VAR, r"^[A-Za-z_][A-Za-z0-9_]*\s*=").is_match(line) {
+            let name = clip(line.split('=').next().unwrap_or("").trim(), 32);
+            s.warn(
+                "cron-variable-skipped",
+                format!("cron variable {name} is not imported"),
+                None,
+            );
+            continue;
+        }
+        let parsed = re(&KEYWORD, r"^(@\w+)\s+(.+)$")
+            .captures(line)
+            .or_else(|| re(&FIELDS, r"^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+)$").captures(line))
+            .map(|c| {
+                (
+                    c[1].split_whitespace().collect::<Vec<_>>().join(" "),
+                    c[2].replace(&from, &to),
+                )
+            });
+        let ok = parsed.as_ref().is_some_and(|(sched, cmd)| {
+            schedule_re.is_match(sched) && !cmd.is_empty() && cmd.len() <= 4096 && !has_control(cmd)
+        });
+        let Some((schedule, command)) = parsed.filter(|_| ok) else {
+            s.warn(
+                "cron-line-skipped",
+                format!(
+                    "cron line \"{}\" is not a supported schedule",
+                    clip(line, 60)
+                ),
+                None,
+            );
+            continue;
+        };
+        if jobs.len() >= MAX_CRON_JOBS {
+            s.warn(
+                "cron-line-skipped",
+                format!("more than {MAX_CRON_JOBS} cron jobs; the rest were not imported"),
+                None,
+            );
+            break;
+        }
+        jobs.push(json!({ "schedule": schedule, "command": command }));
+    }
+    if !jobs.is_empty() {
+        let path = format!("cron/{}", s.source_user);
+        s.warn(
+            "cron-paused",
+            format!(
+                "{} cron jobs imported and paused until the owner reviews them",
+                jobs.len()
+            ),
+            Some(&path),
+        );
+    }
+    jobs
+}
+
+/// The archive's Leech Protection folders, checked by the rules the Leech Protection page saves
+/// with: what xPanel enforces, and one refusal per other folder.
+fn build_leech(s: &ReadState) -> (Vec<Value>, Vec<Value>) {
+    let (mut folders, mut refused) = (Vec::new(), Vec::new());
+    for (path, (max_logins, redirect)) in &s.leech_rules {
+        let (alert, disable) = s.leech_conf.get(path).cloned().unwrap_or((None, false));
+        let raw = json!({ "path": path, "maxLogins": max_logins, "redirectUrl": redirect, "alertEmail": alert, "disableUsers": disable });
+        let checked = if folders.len() >= LEECH_MAX_FOLDERS {
+            Err((
+                "folders",
+                format!("an account keeps at most {LEECH_MAX_FOLDERS} Leech Protection folders"),
+            ))
+        } else {
+            crate::leech_protection::parse_folder(&raw).map_err(|e| {
+                let field = e
+                    .detail
+                    .get("fields")
+                    .and_then(|f| f[0]["field"].as_str())
+                    .unwrap_or("settings")
+                    .to_owned();
+                let reason = match field.as_str() {
+                    "path" => "the folder is not a canonical folder inside the home",
+                    "maxLogins" => "the login limit is outside 1 to 1000",
+                    "redirectUrl" => "the redirect is not an absolute http or https URL",
+                    "alertEmail" => "the alert address is not a valid email address",
+                    _ => "its settings are incomplete",
+                };
+                (
+                    match field.as_str() {
+                        "path" => "path",
+                        "maxLogins" => "limit",
+                        "redirectUrl" => "redirect",
+                        "alertEmail" => "email",
+                        _ => "settings",
+                    },
+                    reason.to_owned(),
+                )
+            })
+        };
+        match checked {
+            Ok(f) => folders.push(serde_json::to_value(f).unwrap_or(raw)),
+            Err((kind, reason)) => {
+                let code = match kind {
+                    "folders" => "leech-protection-folder-limit".to_owned(),
+                    "settings" => "leech-protection-unreadable".to_owned(),
+                    k => format!("leech-protection-{k}-unsupported"),
+                };
+                refused.push(json!({ "tag": "skipped", "code": code, "message": format!("Leech Protection on {} was not imported: {reason}; set it again after the import", clip(path, 200)), "path": clip(path, 512) }));
+            }
+        }
+    }
+    (folders, refused)
+}
+
+fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
+    let source = s.source_user.clone();
+    if s.cp.is_none() {
+        s.warn(
+            "cp-file-missing",
+            format!("cp/{source} is missing; plan limits and contact data are unknown"),
+            None,
+        );
+    }
+    if let Some(u) =
+        s.cp.as_ref()
+            .and_then(|cp| cp.get("USER"))
+            .filter(|u| **u != source)
+            .cloned()
+    {
+        s.warn(
+            "cp-user-mismatch",
+            format!("cp file names user {}", clip(&u, 32)),
+            None,
+        );
+    }
+    let primary = primary_domain_of(&s)?;
+    let account = build_account(&mut s, &primary);
+    let domains = build_domains(&mut s, &primary);
+    let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
+    let (databases, map) = build_databases(&mut s);
+    let (db_users, remote) = build_db_users(&mut s, &map);
+    if !databases.is_empty() || !db_users.is_empty() {
+        s.warn(
+            "password-not-kept",
+            "database user passwords are not imported; set new ones",
+            None,
+        );
+    }
+    let zones = build_zones(&mut s, &own);
+    let mailboxes = build_mailboxes(&mut s, &own);
+    if !mailboxes.is_empty() {
+        s.warn(
+            "password-not-kept",
+            "mailbox passwords are not imported; set new ones",
+            None,
+        );
+    }
+    let mail = build_mail(&mut s, &own);
+    let certificates = select_certificates(&mut s, &domains, now_iso);
+    let cron = build_cron(&mut s);
+    let (leech, leech_refused) = build_leech(&s);
+    if s.warning_count > s.warnings.len() {
+        let more = s.warning_count - s.warnings.len();
+        s.warnings.push(
+            json!({ "code": "warnings-truncated", "message": format!("{more} more warnings") }),
+        );
+    }
+    let forwarders: usize = mail
+        .iter()
+        .map(|d| d["forwarders"].as_array().map_or(0, Vec::len))
+        .sum();
+    let mut unmapped: Vec<Value> = s
+        .warnings
+        .iter()
+        .map(|w| {
+            let tag = match w["code"].as_str().unwrap_or("") {
+                "cron-paused" => "paused",
+                "password-not-kept" => "reset",
+                "main-inbox-not-imported" | "filters-not-imported" => "partial",
+                _ => "skipped",
+            };
+            let mut item = json!({ "tag": tag, "code": w["code"], "message": w["message"] });
+            if !w["path"].is_null() {
+                item["path"] = w["path"].clone();
+            }
+            item
+        })
+        .collect();
+    if forwarders > 0 {
+        unmapped.push(json!({ "tag": "skipped", "code": "forwarders-not-imported", "message": format!("{forwarders} forwarders are listed in the review but not written; recreate them after the import"), "path": "va/" }));
+    }
+    unmapped.extend(leech_refused);
+    let plan = json!({
+        "format": s.format,
+        "topDir": s.top,
+        "sourceUsername": source,
+        "account": account,
+        "domains": domains.iter().map(PlanDomain::to_json).collect::<Vec<_>>(),
+        "databases": databases,
+        "dbUsers": db_users,
+        "remoteDbHosts": remote,
+        "dnsZones": zones,
+        "mailboxes": mailboxes,
+        "mail": mail,
+        "certificates": certificates.iter().map(|c| json!({ "names": c.names, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
+        "cronJobs": cron,
+        "leechProtection": leech,
+        "home": { "files": s.files, "directories": s.directories, "symlinks": s.symlinks, "bytes": s.bytes, "skipped": s.skipped },
+        "warnings": s.warnings,
+    });
+    Ok(ReadResult {
+        plan,
+        unmapped,
+        certificates,
+    })
+}
+
+// --- Host side ----------------------------------------------------------------------------------
+
+/// The uploaded or fetched archive of import `id`, opened without following links.
+pub fn open_archive(state_root: &Path, id: &str) -> Result<(PathBuf, std::fs::File)> {
+    if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
+        return Err(invalid("invalid archive reference"));
+    }
+    let path = state_root
+        .join("server/transfers/cpanel")
+        .join(format!("{id}.tar.gz"));
+    if let Ok(f) = crate::peer_auth::open_nofollow_readonly(&path)
+        && f.metadata().is_ok_and(|m| m.is_file())
+    {
+        return Ok((path, f));
+    }
+    Err(xpanel_err(
+        ErrorCode::NotFound,
+        "the cPanel archive is not on this server",
+    ))
+}
+
+fn sha256_of(f: &mut std::fs::File) -> Result<(u64, String)> {
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = f.read(&mut buf).map_err(io_err)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hash.update(&buf[..n]);
+    }
+    Ok((total, hex_lower(&hash.finalize())))
+}
+
+fn now_iso() -> String {
+    crate::ports::now_iso_utc()
+}
+
+/// Reads the archive without writing anything: its size, digest, plan and unmapped items.
+pub fn inspect(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
+    let target = match body.get("targetUsername") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(t)) => Some(t.as_str()),
+        Some(_) => return Err(invalid("invalid targetUsername")),
+    };
+    let (path, mut f) = open_archive(state_root, id)?;
+    let (bytes, sha256) = sha256_of(&mut f)?;
+    let f = crate::peer_auth::open_nofollow_readonly(&path)?;
+    let read = read_archive(f, target, Limits::default(), None, &now_iso())?;
+    Ok(
+        json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
+    )
+}
+
+/// GNU tar `--compare` lines that mean the restored home is not the archived one (owner and mode
+/// follow the new account).
+pub fn tar_compare_problems(stdout: &str) -> Vec<String> {
+    const MARKS: &[&str] = &[
+        ": Contents differ",
+        ": Size differs",
+        ": File type differs",
+        ": Symlink differs",
+        ": Not linked to",
+        ": Warning: Cannot stat",
+        "Cannot stat: No such file",
+    ];
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| MARKS.iter().any(|m| l.contains(m)))
+        .take(20)
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn run(executor: &LinuxHostExecutor, argv: Vec<String>, user: Option<&str>) -> Result<()> {
+    executor
+        .run_action(&HostAction::Exec {
+            argv,
+            run_as_user: user.map(str::to_owned),
+        })
+        .await
+        .map(|_| ())
+}
+
+fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+struct RestoreRequest {
+    sha256: String,
+    databases: Vec<(String, String)>,
+    certificates: Vec<(usize, String)>,
+}
+
+fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
+    let obj = body
+        .as_object()
+        .ok_or_else(|| invalid("a JSON object is required"))?;
+    if obj
+        .keys()
+        .any(|k| !["username", "sha256", "databases", "certificates"].contains(&k.as_str()))
+    {
+        return Err(invalid("unsupported restore fields"));
+    }
+    let sha256 = obj
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        .ok_or_else(|| invalid("invalid archive digest"))?
+        .to_owned();
+    let list = |key: &str| match obj.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(a)) if a.len() <= 1000 => Ok(a.clone()),
+        Some(_) => Err(invalid(format!("{key} must be a bounded list"))),
+    };
+    let mut databases = Vec::new();
+    for item in list("databases")? {
+        let source = item["sourceName"].as_str().filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        });
+        let target = item["target"]
+            .as_str()
+            .and_then(|t| v::assert_db_name_owned(username, t).ok());
+        match (source, target) {
+            (Some(s), Some(t)) => databases.push((s.to_owned(), t)),
+            _ => return Err(invalid("invalid database mapping")),
+        }
+    }
+    let mut certificates = Vec::new();
+    for item in list("certificates")? {
+        let index = item["index"].as_u64().filter(|i| *i < 1000);
+        let domain = item["domain"].as_str().filter(|d| is_domain(d));
+        match (index, domain) {
+            (Some(i), Some(d)) => certificates.push((i as usize, d.to_owned())),
+            _ => return Err(invalid("invalid certificate mapping")),
+        }
+    }
+    Ok(RestoreRequest {
+        sha256,
+        databases,
+        certificates,
+    })
+}
+
+/// Restores the reviewed archive into the account: the home as the account user, each dump by a
+/// MariaDB user confined to its database, and the chosen certificates through the SSL store.
+pub async fn restore(
+    executor: &LinuxHostExecutor,
+    state_root: &Path,
+    id: &str,
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    body: &Value,
+) -> Result<Value> {
+    let acc = &account.account;
+    let user = acc.username.clone();
+    let req = parse_restore(body, &user)?;
+    let (path, mut f) = open_archive(state_root, id)?;
+    if sha256_of(&mut f)?.1 != req.sha256 {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "the cPanel archive changed since it was reviewed",
+        ));
+    }
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: IMPORT_STAGING_DIR.to_owned(),
+            mode: 0o711,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        })
+        .await?;
+    let stage =
+        PathBuf::from(IMPORT_STAGING_DIR).join(format!("{id}-{}", uuid::Uuid::new_v4().simple()));
+    let result = restore_in(
+        executor, state_root, &path, &stage, account, databases, &req,
+    )
+    .await;
+    let _ = executor
+        .run_action(&HostAction::RemovePath {
+            path: stage.to_string_lossy().into_owned(),
+        })
+        .await;
+    result
+}
+
+async fn restore_in(
+    executor: &LinuxHostExecutor,
+    state_root: &Path,
+    archive: &Path,
+    stage: &Path,
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    req: &RestoreRequest,
+) -> Result<Value> {
+    let acc = &account.account;
+    let user = acc.username.clone();
+    let stage_s = stage.to_string_lossy().into_owned();
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: stage_s.clone(),
+            mode: 0o710,
+            owner: "root".to_owned(),
+            group: user.clone(),
+        })
+        .await?;
+    let sql_dir = stage.join("sql");
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: sql_dir.to_string_lossy().into_owned(),
+            mode: 0o700,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        })
+        .await?;
+    let home_tar = stage.join("home.tar.gz");
+    let home_s = home_tar.to_string_lossy().into_owned();
+    let (archive_path, target, home_path) = (archive.to_path_buf(), user.clone(), home_tar.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        let out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o640)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&home_path)
+            .map_err(io_err)?;
+        let mut sink = Sink::new(out, sql_dir);
+        let f = crate::peer_auth::open_nofollow_readonly(&archive_path)?;
+        let read = read_archive(
+            f,
+            Some(&target),
+            Limits::default(),
+            Some(&mut sink),
+            &now_iso(),
+        )?;
+        sink.finish()?;
+        Ok::<_, xpanel_core::XpanelError>(read)
+    })
+    .await
+    .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"))??;
+    run(
+        executor,
+        vec![
+            "/bin/chown".into(),
+            format!("root:{user}"),
+            "--".into(),
+            home_s.clone(),
+        ],
+        None,
+    )
+    .await?;
+    run(
+        executor,
+        vec![
+            "/usr/bin/tar".into(),
+            "--extract".into(),
+            "--gzip".into(),
+            format!("--file={home_s}"),
+            format!("--directory={}", acc.home),
+            "--no-same-owner".into(),
+            "--no-overwrite-dir".into(),
+        ],
+        Some(&user),
+    )
+    .await?;
+    let compared = executor
+        .run_command_as(
+            &owned(&[
+                "/usr/bin/tar",
+                "--compare",
+                "--gzip",
+                &format!("--file={home_s}"),
+                &format!("--directory={}", acc.home),
+            ]),
+            Some(&user),
+        )
+        .await?;
+    if compared.code > 1 {
+        return Err(xpanel_err(
+            ErrorCode::ConfigTestFailed,
+            "the restored home could not be compared with the archive",
+        ));
+    }
+    let problems = tar_compare_problems(&compared.stdout);
+    if !problems.is_empty() {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!(
+                "the restored home differs from the archive: {}",
+                clip(&problems.join("; "), 300)
+            ),
+        ));
+    }
+    let mut loaded = Vec::new();
+    for (source, target) in &req.databases {
+        let dump = stage.join("sql").join(format!("{source}.sql"));
+        if !dump.is_file() {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("the archive has no dump for {source}"),
+            ));
+        }
+        let reader = vec![
+            "/usr/bin/cat".to_owned(),
+            "--".to_owned(),
+            dump.to_string_lossy().into_owned(),
+        ];
+        crate::mariadb_ops::load_into_database(executor, account, databases, target, &reader, None)
+            .await?;
+        loaded.push(json!({ "name": target }));
+    }
+    let mut certificates = Vec::new();
+    for (index, domain) in &req.certificates {
+        let chosen = read.certificates.get(*index);
+        let (Some(c), Some(key)) = (chosen, chosen.and_then(|c| c.key_pem.clone())) else {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the archive certificate or its key is missing",
+            ));
+        };
+        let store = xpanel_state::StateStore::new(xpanel_state::StateStoreConfig {
+            root: state_root.to_path_buf(),
+            state_gid: None,
+        });
+        let body = json!({ "domain": domain, "fullchainPem": c.cert_pem, "privateKeyPem": key });
+        let account_id = acc.id.clone();
+        let ack = tokio::task::spawn_blocking(move || {
+            crate::ssl_store::prepare_domain_certificate(
+                &store,
+                Path::new(xpanel_os::web::XP_SSL_DIR),
+                &account_id,
+                &body,
+            )
+        })
+        .await
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the certificate check stopped",
+            )
+        })??;
+        certificates.push(json!({ "domain": domain, "certificate": ack["certificate"] }));
+    }
+    Ok(json!({
+        "home": { "files": read.plan["home"]["files"], "directories": read.plan["home"]["directories"], "bytes": read.plan["home"]["bytes"], "compared": true },
+        "databases": loaded,
+        "certificates": certificates,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+
+    enum Item<'a> {
+        File(&'a str, &'a [u8]),
+        Dir(&'a str),
+        Symlink(&'a str, &'a str),
+        Hardlink(&'a str, &'a str),
+        Fifo(&'a str),
+        /// A name written straight into the header, bypassing the builder's own path checks.
+        RawName(&'a str),
+    }
+
+    fn archive(items: &[Item<'_>]) -> Vec<u8> {
+        let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for item in items {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            h.set_size(0);
+            match item {
+                Item::File(p, data) => {
+                    h.set_size(data.len() as u64);
+                    b.append_data(&mut h, p, *data).unwrap();
+                }
+                Item::Dir(p) => {
+                    h.set_entry_type(EntryType::Directory);
+                    b.append_data(&mut h, p, std::io::empty()).unwrap();
+                }
+                Item::Symlink(p, t) | Item::Hardlink(p, t) => {
+                    h.set_entry_type(if matches!(item, Item::Symlink(..)) {
+                        EntryType::Symlink
+                    } else {
+                        EntryType::Link
+                    });
+                    b.append_link(&mut h, p, t).unwrap();
+                }
+                Item::Fifo(p) => {
+                    h.set_entry_type(EntryType::Fifo);
+                    b.append_data(&mut h, p, std::io::empty()).unwrap();
+                }
+                Item::RawName(p) => {
+                    h.as_gnu_mut().unwrap().name[..p.len()].copy_from_slice(p.as_bytes());
+                    h.set_cksum();
+                    b.append(&h, std::io::empty()).unwrap();
+                }
+            }
+        }
+        b.into_inner().unwrap().finish().unwrap()
+    }
+
+    const CP: &[u8] = b"USER=bob\nDNS=bob.example\nDNS1=shop.example\nPLAN=basic\nCONTACTEMAIL=Owner@Bob.Example\nMAXSQL=5\nMAXPOP=unlimited\nBWLIMIT=1073741824\nIP=192.0.2.5\n";
+    const MAIN: &[u8] = b"---\naddon_domains:\n  shop.example: shop.bob.example\nmain_domain: bob.example\nparked_domains:\n  - bob.net\nsub_domains:\n  - shop.bob.example\n  - blog.bob.example\n  - '*.bob.example'\n";
+    const UD: &[u8] = b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\nphpversion: ea-php82\nserveralias: www.bob.example mail.bob.example\nservername: bob.example\n";
+    const GRANTS: &[u8] =
+        b"GRANT USAGE ON *.* TO 'bob'@'localhost' IDENTIFIED BY PASSWORD '*AAA';\n\
+GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO 'bob_wpuser'@'localhost';\n\
+GRANT SELECT, INSERT ON `bob\\_wp`.* TO 'bob_wpuser'@'192.0.2.9' WITH GRANT OPTION;\n\
+GRANT SELECT ON `bob\\_%`.* TO 'bob_any'@'localhost';\n\
+GRANT FILE ON *.* TO 'bob_wpuser'@'localhost';\n\
+DROP DATABASE bob_wp;\n";
+
+    fn sample(extra: &[Item<'_>]) -> Vec<u8> {
+        let mut items = vec![
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/userdata/main", MAIN),
+            Item::File("cpmove-bob/userdata/bob.example", UD),
+            Item::File("cpmove-bob/mysql.sql", GRANTS),
+            Item::File("cpmove-bob/mysql/bob_wp.sql", b"CREATE TABLE t (id int);\n"),
+            Item::File("cpmove-bob/cron/bob", b"MAILTO=x@bob.example\n*/5 * * * * php /home/bob/public_html/cron.php\n@reboot /bin/true\nnot a schedule\n"),
+            Item::File("cpmove-bob/shadow", b"$6$secret"),
+            Item::Dir("cpmove-bob/homedir"),
+            Item::File("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
+            Item::File("cpmove-bob/homedir/.my.cnf", b"[client]\npassword=old\n"),
+            Item::File("cpmove-bob/homedir/etc/bob.example/passwd", b"info:x:1:1::/home/bob/mail/bob.example/info:/home/bob\nBad Name:x\n"),
+            Item::File("cpmove-bob/homedir/etc/bob.example/quota", b"info:52428800\n"),
+            Item::File("cpmove-bob/homedir/mail/bob.example/info/cur/1", b"Subject: hi\n"),
+            Item::Symlink("cpmove-bob/homedir/www", "public_html"),
+            Item::File("cpmove-bob/homedir/public_html/members/.htaccess", b"RewriteEngine on\nRewriteCond ${LeechProtect:/home/bob/public_html/members:%{REMOTE_USER}:%{REMOTE_ADDR}:4} leech\nRewriteRule .* https://bob.example/stop [R]\nOptions -Indexes"),
+            Item::File("cpmove-bob/homedir/public_html/members/.leechprotect-conf", b"email=alerts@bob.example\nkill=1\n"),
+        ];
+        items.extend(extra.iter().map(|i| match i {
+            Item::File(p, d) => Item::File(p, d),
+            Item::Dir(p) => Item::Dir(p),
+            Item::Symlink(p, t) => Item::Symlink(p, t),
+            Item::Hardlink(p, t) => Item::Hardlink(p, t),
+            Item::Fifo(p) => Item::Fifo(p),
+            Item::RawName(p) => Item::RawName(p),
+        }));
+        archive(&items)
+    }
+
+    fn codes(plan: &Value) -> Vec<String> {
+        plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["code"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    const NOW: &str = "2026-12-16T00:00:00.000Z";
+
+    #[test]
+    fn reads_a_cpmove_archive_into_a_plan() {
+        let read = read_archive(
+            sample(&[]).as_slice(),
+            Some("bobby"),
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        assert_eq!(plan["format"], "cpmove");
+        assert_eq!(plan["sourceUsername"], "bob");
+        assert_eq!(plan["account"]["username"], "bobby");
+        assert_eq!(plan["account"]["primaryDomain"], "bob.example");
+        assert_eq!(plan["account"]["contactEmail"], "owner@bob.example");
+        assert_eq!(plan["account"]["sourcePlan"], "basic");
+        assert_eq!(plan["account"]["sourceIp"], "192.0.2.5");
+        assert_eq!(plan["account"]["bandwidthMbMonth"], 1024);
+        assert_eq!(
+            plan["account"]["caps"],
+            json!({ "databases": 5, "mailboxes": "unlimited" })
+        );
+        let domains: Vec<(String, String, String)> = plan["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                (
+                    d["name"].as_str().unwrap().into(),
+                    d["kind"].as_str().unwrap().into(),
+                    d["docRoot"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            domains,
+            vec![
+                ("bob.example".into(), "primary".into(), "public_html".into()),
+                ("shop.example".into(), "addon".into(), "shop.example".into()),
+                ("bob.net".into(), "alias".into(), "public_html".into()),
+                (
+                    "blog.bob.example".into(),
+                    "subdomain".into(),
+                    "blog.bob.example".into()
+                ),
+            ]
+        );
+        assert_eq!(plan["domains"][0]["phpVersion"], "8.2");
+        assert_eq!(plan["domains"][0]["wildcard"], true);
+        assert_eq!(
+            plan["domains"][0]["serverAliases"],
+            json!(["www.bob.example", "mail.bob.example"])
+        );
+        assert_eq!(plan["databases"][0]["name"], "bobby_wp");
+        assert_eq!(plan["databases"][0]["sourceName"], "bob_wp");
+        let users = plan["dbUsers"].as_array().unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0]["name"], "bobby_wpuser");
+        assert_eq!(users[0]["hosts"], json!(["localhost", "192.0.2.9"]));
+        assert_eq!(users[0]["grants"][0]["database"], "bobby_wp");
+        assert_eq!(plan["remoteDbHosts"], json!(["192.0.2.9"]));
+        assert_eq!(
+            plan["mailboxes"],
+            json!([{ "address": "info@bob.example", "quotaMb": 50, "maildir": "mail/bob.example/info", "hasMaildir": true, "passwordResetRequired": true }])
+        );
+        assert_eq!(
+            plan["cronJobs"],
+            json!([{ "schedule": "*/5 * * * *", "command": "php /home/bobby/public_html/cron.php" }])
+        );
+        assert_eq!(
+            plan["leechProtection"],
+            json!([{ "path": "public_html/members", "maxLogins": 4, "redirectUrl": "https://bob.example/stop", "alertEmail": "alerts@bob.example", "disableUsers": true }])
+        );
+        let c = codes(plan);
+        for expected in [
+            "credentials-file-skipped",
+            "password-not-kept",
+            "grant-dropped",
+            "grant-unparsed",
+            "cron-variable-skipped",
+            "cron-line-skipped",
+            "cron-paused",
+            "mailbox-skipped",
+            "remote-mysql-hosts",
+        ] {
+            assert!(c.iter().any(|x| x == expected), "{expected} in {c:?}");
+        }
+        assert!(
+            read.unmapped
+                .iter()
+                .any(|u| u["tag"] == "paused" && u["code"] == "cron-paused")
+        );
+        assert!(read.unmapped.iter().any(|u| u["tag"] == "reset"));
+    }
+
+    #[test]
+    fn restore_staging_keeps_only_sanitized_home_and_dumps() {
+        let dir = std::env::temp_dir().join(format!(
+            "xpanel-cpanel-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(dir.join("sql")).unwrap();
+        let home = std::fs::File::create(dir.join("home.tar.gz")).unwrap();
+        let mut sink = Sink::new(home, dir.join("sql"));
+        read_archive(
+            sample(&[]).as_slice(),
+            None,
+            Limits::default(),
+            Some(&mut sink),
+            NOW,
+        )
+        .unwrap();
+        sink.finish().unwrap();
+        let mut names = Vec::new();
+        let mut htaccess = String::new();
+        let mut a = tar::Archive::new(GzDecoder::new(
+            std::fs::File::open(dir.join("home.tar.gz")).unwrap(),
+        ));
+        for e in a.entries().unwrap() {
+            let mut e = e.unwrap();
+            let name = e.path().unwrap().to_string_lossy().into_owned();
+            if name.ends_with(".htaccess") {
+                e.read_to_string(&mut htaccess).unwrap();
+            }
+            names.push(name);
+        }
+        assert!(
+            names.contains(&"public_html/index.php".to_owned()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"www".to_owned()));
+        for gone in [
+            ".my.cnf",
+            "etc/bob.example/passwd",
+            "etc/bob.example/quota",
+            "public_html/members/.leechprotect-conf",
+        ] {
+            assert!(!names.contains(&gone.to_owned()), "{gone} in {names:?}");
+        }
+        assert_eq!(htaccess, "RewriteEngine on\nOptions -Indexes");
+        let sql = dir.join("sql/bob_wp.sql");
+        assert_eq!(
+            std::fs::read_to_string(&sql).unwrap(),
+            "CREATE TABLE t (id int);\n"
+        );
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&sql).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_traversal_absolute_names_and_foreign_tops() {
+        for bad in ["cpmove-bob/../../etc/passwd", "/etc/passwd"] {
+            let data = archive(&[Item::Dir("cpmove-bob"), Item::RawName(bad)]);
+            let err =
+                read_archive(data.as_slice(), None, Limits::default(), None, NOW).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Validation, "{bad}");
+        }
+        let data = archive(&[Item::Dir("cpmove-bob"), Item::File("other/x", b"1")]);
+        assert!(read_archive(data.as_slice(), None, Limits::default(), None, NOW).is_err());
+        let data = archive(&[Item::Dir("not-cpanel")]);
+        assert!(
+            read_archive(data.as_slice(), None, Limits::default(), None, NOW)
+                .unwrap_err()
+                .message
+                .contains("not a cPanel account backup")
+        );
+    }
+
+    #[test]
+    fn skips_escaping_symlinks_and_devices_and_refuses_escaping_hardlinks() {
+        let data = sample(&[
+            Item::Symlink("cpmove-bob/homedir/abs", "/etc/shadow"),
+            Item::Symlink("cpmove-bob/homedir/up", "../../../etc"),
+            Item::Fifo("cpmove-bob/homedir/pipe"),
+            Item::Hardlink("cpmove-bob/homedir/cnf", "cpmove-bob/homedir/.my.cnf"),
+        ]);
+        let plan = read_archive(data.as_slice(), None, Limits::default(), None, NOW)
+            .unwrap()
+            .plan;
+        let c = codes(&plan);
+        assert_eq!(
+            c.iter().filter(|x| *x == "symlink-escape").count(),
+            2,
+            "{c:?}"
+        );
+        assert!(c.iter().any(|x| x == "special-file"));
+        assert!(c.iter().any(|x| x == "hardlink-skipped"));
+        assert_eq!(plan["home"]["symlinks"], 1);
+        assert_eq!(plan["home"]["skipped"], 4);
+        let out = sample(&[Item::Hardlink("cpmove-bob/homedir/x", "cpmove-bob/cp/bob")]);
+        let err = read_archive(out.as_slice(), None, Limits::default(), None, NOW).unwrap_err();
+        assert!(
+            err.message.contains("leaves the account home"),
+            "{}",
+            err.message
+        );
+        let through = sample(&[Item::File("cpmove-bob/homedir/www/x.php", b"1")]);
+        let err = read_archive(through.as_slice(), None, Limits::default(), None, NOW).unwrap_err();
+        assert!(
+            err.message.contains("written through a link"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn enforces_entry_and_size_limits() {
+        let data = sample(&[]);
+        let few = Limits {
+            max_entries: 3,
+            max_total_bytes: MAX_TOTAL_BYTES,
+        };
+        assert_eq!(
+            read_archive(data.as_slice(), None, few, None, NOW)
+                .unwrap_err()
+                .code,
+            ErrorCode::LimitExceeded
+        );
+        let small = Limits {
+            max_entries: MAX_ENTRIES,
+            max_total_bytes: 64,
+        };
+        assert_eq!(
+            read_archive(data.as_slice(), None, small, None, NOW)
+                .unwrap_err()
+                .code,
+            ErrorCode::LimitExceeded
+        );
+        let big = vec![b'x'; (META_CAP + 1) as usize];
+        let data = sample(&[Item::File("cpmove-bob/va/bob.example", &big)]);
+        let plan = read_archive(data.as_slice(), None, Limits::default(), None, NOW)
+            .unwrap()
+            .plan;
+        assert!(codes(&plan).iter().any(|c| c == "file-too-large"));
+    }
+
+    #[test]
+    fn grant_parser_reads_quoting_patterns_and_options_strictly() {
+        let sql = "-- comment; not a split\nGRANT SELECT, INSERT, UPDATE (col1, col2) ON `a\\_b`.* TO 'u''x'@'localhost' WITH GRANT OPTION;\n\
+            /* block; comment */ GRANT ALL ON `a\\_%`.`t` TO `v`@`%`;\n\
+            GRANT USAGE ON *.* TO \"w\"@\"10.0.0.1\" IDENTIFIED BY PASSWORD 'x;y';\n\
+            GRANT EXECUTE ON PROCEDURE `a`.`p` TO 'u'@'localhost';\n\
+            CREATE USER IF NOT EXISTS 'n'@'localhost';\nSET PASSWORD = 'z';";
+        let p = parse_grants(sql);
+        assert_eq!(p.grants.len(), 3);
+        let g = &p.grants[0];
+        assert_eq!((g.user.as_str(), g.host.as_str()), ("u'x", "localhost"));
+        assert_eq!(
+            g.privileges,
+            vec!["SELECT", "INSERT", "UPDATE (COL1, COL2)"]
+        );
+        assert_eq!(g.database.as_deref(), Some("a_b"));
+        assert!(g.with_grant_option);
+        assert_eq!(p.grants[1].database, None);
+        assert_eq!(p.grants[1].table, "t");
+        assert_eq!(p.grants[2].database.as_deref(), Some("*"));
+        assert_eq!(
+            p.users,
+            vec![
+                ("u'x".into(), "localhost".into()),
+                ("v".into(), "%".into()),
+                ("w".into(), "10.0.0.1".into()),
+                ("n".into(), "localhost".into())
+            ]
+        );
+        assert_eq!(p.ignored, 2);
+        assert_eq!(unescape_db_pattern("a\\_b\\%c"), Some("a_b%c".into()));
+        assert_eq!(unescape_db_pattern("a%"), None);
+    }
+
+    #[test]
+    fn small_parsers_read_cpanel_layouts() {
+        let m = parse_userdata_main("---\nmain_domain: a.example\naddon_domains: {}\nparked_domains: []\nsub_domains:\n- x.a.example\n").unwrap();
+        assert_eq!(m.main_domain.as_deref(), Some("a.example"));
+        assert_eq!(m.sub_domains, vec!["x.a.example"]);
+        assert!(parse_userdata_main("- just\n- a list\n").is_err());
+        assert_eq!(php_version_hint(Some("alt-php74")).as_deref(), Some("7.4"));
+        assert_eq!(php_version_hint(Some("inherit")), None);
+        assert_eq!(
+            cp_domains(&parse_cp_user_file(
+                "DNS2=c.example\nDNS=a.example\nDNS1=b.example\nBAD KEY=x\n"
+            )),
+            vec!["a.example", "b.example", "c.example"]
+        );
+        assert_eq!(
+            parse_leech_htaccess(
+                b"RewriteCond ${LeechProtect:x:%{REMOTE_USER}:%{REMOTE_ADDR}:3} leech\n"
+            ),
+            LeechHtaccess::Unreadable
+        );
+        assert_eq!(
+            parse_leech_htaccess(b"Options -Indexes\n"),
+            LeechHtaccess::None
+        );
+        let va = parse_valiases(
+            "*: :fail: No such user\nsales@a.example: a@b.example, |/bin/evil, /tmp/file, bob\n",
+        );
+        assert_eq!(va[0].1, vec![Dest::Fail]);
+        assert_eq!(
+            va[1].1,
+            vec![
+                Dest::Address("a@b.example".into()),
+                Dest::Pipe,
+                Dest::File,
+                Dest::LocalUser
+            ]
+        );
+        assert_eq!(
+            tar_compare_problems("x: Uid differs\ny: Contents differ\n"),
+            vec!["y: Contents differ"]
+        );
+    }
+}

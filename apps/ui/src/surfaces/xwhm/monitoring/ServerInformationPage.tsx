@@ -13,7 +13,8 @@ import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { HostInfoPayload, WorkspacePageProps } from './types.ts'
 
@@ -31,14 +32,14 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const navigate = useNavigate()
 
-  const infoResource = useApiResource<HostInfoPayload>(
+  const infoResource = useLiveResource<HostInfoPayload>(
     (signal) => apiGet<HostInfoPayload>('/api/server/info', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics', 'host:services'] },
   )
 
-  const servicesResource = useApiResource<ServicesPayload>(
+  const servicesResource = useLiveResource<ServicesPayload>(
     (signal) => apiGet<ServicesPayload>('/api/server/services', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics', 'host:services'] },
   )
 
   const info = infoResource.data
@@ -104,7 +105,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <span className="tabular-nums text-[13px]">
-          {formatBytes(row.usedBytes, locale)} / {formatBytes(row.totalBytes, locale)}
+          <Bdi>{`${formatBytes(row.usedBytes, locale)} / ${formatBytes(row.totalBytes, locale)}`}</Bdi>
         </span>
       ),
       mobileRole: 'secondary',
@@ -220,7 +221,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
               <CardBody className="space-y-4">
                 {(info?.certificates ?? []).length > 0 && (
                   <div className="space-y-2">
-                    <h3 className="m-0 text-[13px] font-semibold text-text">
+                    <h3 className="text-[13px] font-semibold text-text">
                       {pick(locale, 'Listener certificates', 'شهادات المنفذ')}
                     </h3>
                     {(info?.certificates ?? []).map((cert, idx) => (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Eye, FileCode2, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   Bdi,
@@ -13,6 +13,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -53,9 +54,10 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
   const { locale, text } = useSecurityText()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<unknown>(null)
-  const [domains, setDomains] = useState<readonly DefaultIndexDomainRow[]>([])
+  const { data, loading, error, reload: loadList } = useLiveResource((signal) =>
+    apiGet<DefaultIndexListResp>('/api/server/default-index', { signal }),
+  )
+  const domains = data?.domains ?? []
 
   const [activeDomain, setActiveDomain] = useState<string | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -63,24 +65,6 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
   const [indexFilesText, setIndexFilesText] = useState('')
   const [previewLines, setPreviewLines] = useState<readonly string[] | null>(null)
   const [confirmMode, setConfirmMode] = useState<'save' | 'reset' | null>(null)
-
-  const loadList = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<DefaultIndexListResp>('/api/server/default-index')
-      setDomains(res.domains ?? [])
-    } catch (err) {
-      setError(err)
-      setDomains([])
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadList()
-  }, [loadList])
 
   const openDomain = async (domainName: string) => {
     setActiveDomain(domainName)
@@ -273,7 +257,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
         }
       >
         {detailLoading ? (
-          <p className="m-0 text-[14px] text-muted">{text('Loading domain configuration...', 'جارٍ تحميل إعدادات النطاق...')}</p>
+          <p className="text-[14px] text-muted">{text('Loading domain configuration...', 'جارٍ تحميل إعدادات النطاق...')}</p>
         ) : detail ? (
           <div className="ds-form">
             <div className="flex flex-wrap items-center gap-2">
@@ -306,7 +290,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
             </Field>
 
             {previewLines && previewLines.length > 0 && (
-              <pre className="m-0 rounded-control bg-code p-3 font-mono text-[12px] text-code-text overflow-x-auto">
+              <pre className="rounded-control bg-code p-3 font-mono text-[12px] text-code-text overflow-x-auto">
                 {previewLines.join('\n')}
               </pre>
             )}

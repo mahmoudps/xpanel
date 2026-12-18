@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Copy, KeyRound, Plus, RefreshCw, Save, Shuffle, Trash2 } from 'lucide-react'
 import {
   Bdi,
@@ -11,6 +11,7 @@ import {
   Dialog,
   Field,
   Input,
+  LiveFormNotice,
   Select,
   StatusBadge,
   Switch,
@@ -19,6 +20,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -99,31 +101,100 @@ export function PanelAccessPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'allowlist' | 'gate' | 'temporary'>('allowlist')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [summary, setSummary] = useState<AccessSummaryPayload | null>(null)
-  const [secAccess, setSecAccess] = useState<SecPanelAccessResponse | null>(null)
-  const [panelGate, setPanelGate] = useState<PanelAccessResponse | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
+    const [sumRes, secRes, gateRes] = await Promise.allSettled([
+      apiGet<AccessSummaryPayload>('/api/server/security/access-summary', { signal }),
+      apiGet<SecPanelAccessResponse>('/api/server/sec/panel-access', { signal }),
+      apiGet<PanelAccessResponse>('/api/server/panel-access', { signal }),
+    ])
+    if (secRes.status === 'rejected' && gateRes.status === 'rejected') throw secRes.reason
+    return {
+      summary: sumRes.status === 'fulfilled' ? sumRes.value : null,
+      secAccess: secRes.status === 'fulfilled' ? secRes.value : null,
+      panelGate: gateRes.status === 'fulfilled' ? gateRes.value : null,
+    }
+  })
+  const summary = data?.summary ?? null
+  const secAccess = data?.secAccess ?? null
+  const panelGate = data?.panelGate ?? null
 
   // Allowlist state per listener
-  const [allowXwhm, setAllowXwhm] = useState('')
-  const [allowXpanel, setAllowXpanel] = useState('')
-  const [allowXmail, setAllowXmail] = useState('')
+  const savedAllowlists = useMemo(
+    () =>
+      secAccess
+        ? {
+            xwhm: secAccess.policy ? formatAllowlistLines(secAccess.policy.listeners.xwhm) : '',
+            xpanel: secAccess.policy ? formatAllowlistLines(secAccess.policy.listeners.xpanel) : '',
+            xmail: secAccess.policy ? formatAllowlistLines(secAccess.policy.listeners.xmail) : '',
+            revision: secAccess.revision,
+          }
+        : null,
+    [secAccess],
+  )
+  const allowlistForm = useLiveForm(savedAllowlists, { xwhm: '', xpanel: '', xmail: '', revision: '' })
+  const { xwhm: allowXwhm, xpanel: allowXpanel, xmail: allowXmail } = allowlistForm.values
+  const setAllowXwhm = (value: string) => allowlistForm.set('xwhm', value)
+  const setAllowXpanel = (value: string) => allowlistForm.set('xpanel', value)
+  const setAllowXmail = (value: string) => allowlistForm.set('xmail', value)
 
   // Gate state
-  const [entranceEnabled, setEntranceEnabled] = useState(false)
-  const [entrancePath, setEntrancePath] = useState('')
-  const [entranceListeners, setEntranceListeners] = useState<SecListener[]>(['xwhm'])
-  const [responseKind, setResponseKind] = useState<'not-found' | 'forbidden' | 'blank' | 'redirect'>('not-found')
-  const [responseUrl, setResponseUrl] = useState('')
-  const [basicAuthEnabled, setBasicAuthEnabled] = useState(false)
-  const [basicUsername, setBasicUsername] = useState('gateadmin')
+  const savedGate = useMemo(() => {
+    if (!panelGate) return null
+    const g = panelGate.gate
+    return {
+      entranceEnabled: Boolean(g?.entrance),
+      entrancePath: g?.entrance?.path ?? '',
+      entranceListeners: g?.entrance?.listeners.length ? [...g.entrance.listeners] : (['xwhm'] as SecListener[]),
+      responseKind: g?.response.kind ?? 'not-found',
+      responseUrl: g?.response.url ?? '',
+      basicAuthEnabled: Boolean(g?.basicAuth),
+      basicUsername: g?.basicAuth?.username ?? 'gateadmin',
+      basicListeners: g?.basicAuth?.listeners.length ? [...g.basicAuth.listeners] : (['xwhm'] as SecListener[]),
+      stopXpanel: g?.stopped.includes('xpanel') ?? false,
+      stopXmail: g?.stopped.includes('xmail') ?? false,
+      revision: panelGate.revision,
+    }
+  }, [panelGate])
+  const gateForm = useLiveForm(savedGate, {
+    entranceEnabled: false,
+    entrancePath: '',
+    entranceListeners: ['xwhm'] as SecListener[],
+    responseKind: 'not-found' as 'not-found' | 'forbidden' | 'blank' | 'redirect',
+    responseUrl: '',
+    basicAuthEnabled: false,
+    basicUsername: 'gateadmin',
+    basicListeners: ['xwhm'] as SecListener[],
+    stopXpanel: false,
+    stopXmail: false,
+    revision: '',
+  })
+  const {
+    entranceEnabled,
+    entrancePath,
+    entranceListeners,
+    responseKind,
+    responseUrl,
+    basicAuthEnabled,
+    basicUsername,
+    basicListeners,
+    stopXpanel,
+    stopXmail,
+  } = gateForm.values
+  const setEntranceEnabled = (value: boolean) => gateForm.set('entranceEnabled', value)
+  const setEntrancePath = (value: string) => gateForm.set('entrancePath', value)
+  const setEntranceListeners = (value: SecListener[]) => gateForm.set('entranceListeners', value)
+  const setResponseKind = (value: 'not-found' | 'forbidden' | 'blank' | 'redirect') =>
+    gateForm.set('responseKind', value)
+  const setResponseUrl = (value: string) => gateForm.set('responseUrl', value)
+  const setBasicAuthEnabled = (value: boolean) => gateForm.set('basicAuthEnabled', value)
+  const setBasicUsername = (value: string) => gateForm.set('basicUsername', value)
+  const setBasicListeners = (value: SecListener[]) => gateForm.set('basicListeners', value)
+  const setStopXpanel = (value: boolean) => gateForm.set('stopXpanel', value)
+  const setStopXmail = (value: boolean) => gateForm.set('stopXmail', value)
+  // Write-only: never seeded from the server, cleared after each successful gate save.
   const [basicPassword, setBasicPassword] = useState('')
-  const [basicListeners, setBasicListeners] = useState<SecListener[]>(['xwhm'])
-  const [stopXpanel, setStopXpanel] = useState(false)
-  const [stopXmail, setStopXmail] = useState(false)
 
   // Temporary login modal
   const [tempOpen, setTempOpen] = useState(false)
@@ -131,58 +202,12 @@ export function PanelAccessPage(props: WorkspacePageProps) {
   const [tempMinutes, setTempMinutes] = useState('60')
   const [issuedUrl, setIssuedUrl] = useState<string | null>(null)
 
-  const syncForms = useCallback((sec: SecPanelAccessResponse | null, gateResp: PanelAccessResponse | null) => {
-    if (sec?.policy) {
-      setAllowXwhm(formatAllowlistLines(sec.policy.listeners.xwhm))
-      setAllowXpanel(formatAllowlistLines(sec.policy.listeners.xpanel))
-      setAllowXmail(formatAllowlistLines(sec.policy.listeners.xmail))
-    }
-    const g = gateResp?.gate
-    if (g) {
-      setEntranceEnabled(Boolean(g.entrance))
-      setEntrancePath(g.entrance?.path ?? '')
-      setEntranceListeners(g.entrance?.listeners.length ? [...g.entrance.listeners] : ['xwhm'])
-      setResponseKind(g.response.kind)
-      setResponseUrl(g.response.url ?? '')
-      setBasicAuthEnabled(Boolean(g.basicAuth))
-      setBasicUsername(g.basicAuth?.username ?? 'gateadmin')
-      setBasicPassword('')
-      setBasicListeners(g.basicAuth?.listeners.length ? [...g.basicAuth.listeners] : ['xwhm'])
-      setStopXpanel(g.stopped.includes('xpanel'))
-      setStopXmail(g.stopped.includes('xmail'))
-    }
-  }, [])
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [sumRes, secRes, gateRes] = await Promise.allSettled([
-      apiGet<AccessSummaryPayload>('/api/server/security/access-summary'),
-      apiGet<SecPanelAccessResponse>('/api/server/sec/panel-access'),
-      apiGet<PanelAccessResponse>('/api/server/panel-access'),
-    ])
-    if (sumRes.status === 'fulfilled') setSummary(sumRes.value)
-    if (secRes.status === 'fulfilled') setSecAccess(secRes.value)
-    else if (gateRes.status === 'rejected') setError(secRes.reason)
-    if (gateRes.status === 'fulfilled') setPanelGate(gateRes.value)
-
-    syncForms(
-      secRes.status === 'fulfilled' ? secRes.value : null,
-      gateRes.status === 'fulfilled' ? gateRes.value : null,
-    )
-    setLoading(false)
-  }, [syncForms])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
-
   const handleSaveAllowlists = async () => {
     if (!secAccess) return
     setSaving(true)
     try {
       await apiPut('/api/server/sec/panel-access', {
-        expectedRevision: secAccess.revision,
+        expectedRevision: allowlistForm.values.revision,
         policy: {
           listeners: {
             xwhm: parseAllowlistLines(allowXwhm),
@@ -191,6 +216,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
           },
         },
       })
+      allowlistForm.markSaved()
       pushToast({
         tone: 'ok',
         title: text('Panel IP allowlists saved', 'تم حفظ قوائم السماح للوحة'),
@@ -230,7 +256,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       if (stopXmail) stopped.push('xmail')
 
       await apiPut('/api/server/panel-access/gate', {
-        expectedRevision: panelGate.revision,
+        expectedRevision: gateForm.values.revision,
         entrance: entranceEnabled
           ? { path: entrancePath.trim(), listeners: entranceListeners }
           : null,
@@ -247,6 +273,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
           : null,
         stopped,
       })
+      gateForm.markSaved()
       pushToast({
         tone: 'ok',
         title: text('Access gate & entrance updated', 'تم تحديث بوابة الدخول والمدخل السري'),
@@ -269,7 +296,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
     try {
       const res = await apiPost<TemporaryLoginRow & { url: string }>('/api/server/panel-access/temporary-logins', {
         note: tempNote.trim() || text('Support session', 'جلسة دعم'),
-        expiresInMinutes: Number(tempMinutes),
+        lifetimeMinutes: Number(tempMinutes),
       })
       setIssuedUrl(res.url)
       setTempNote('')
@@ -481,6 +508,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                     )}
                   />
                   <CardBody>
+                    <LiveFormNotice form={allowlistForm} className="mb-4" />
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                       <ListTextareaField
                         label={text('xWHM (:2087) allowlist', 'قائمة سماح xWHM (:2087)')}
@@ -529,6 +557,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                   />
                   <CardBody>
                     <div className="ds-form">
+                      <LiveFormNotice form={gateForm} />
                       <Switch
                         checked={entranceEnabled}
                         onCheckedChange={setEntranceEnabled}
@@ -736,7 +765,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
       >
         {issuedUrl ? (
           <div className="space-y-3">
-            <p className="m-0 text-[13px] text-text-2">
+            <p className="text-[13px] text-text-2">
               {text('Copy this link now; it is shown only once.', 'انسخ هذا الرابط الآن؛ يُعرض لمرة واحدة فقط.')}
             </p>
             <div className="flex items-center gap-2 rounded-control border border-line bg-subtle p-3">

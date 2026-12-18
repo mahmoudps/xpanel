@@ -1,5 +1,5 @@
 import { Box, Play, Plus, RefreshCw, RotateCw, Square, Terminal, Trash2, Wrench } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -10,6 +10,7 @@ import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -19,7 +20,9 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApiErrorBanner,
   FactGrid,
@@ -31,7 +34,6 @@ import {
   biTpl,
   parseApiFailure,
   useWhmPageMeta,
-  type ParsedApiFailure,
   type WorkspacePageProps,
 } from './shared.tsx'
 
@@ -232,6 +234,7 @@ interface CtrPolicyResponse {
   readonly feedUrl: string | null
   readonly configPath: string
   readonly stackPath: string
+  readonly actions: { readonly save: boolean; readonly importCatalog: boolean }
 }
 
 interface JobResult {
@@ -248,14 +251,7 @@ export function ContainersPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'host' | 'accounts'>('host')
-  const [hostData, setHostData] = useState<HostContainersResponse | null>(null)
-  const [accountsData, setAccountsData] = useState<CtrAccountsResponse | null>(null)
-  const [policyData, setPolicyData] = useState<CtrPolicyResponse | null>(null)
-  const [selectedAccount, setSelectedAccount] = useState('')
-  const [scopeData, setScopeData] = useState<CtrScopeResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [scopeLoading, setScopeLoading] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [chosenAccount, setSelectedAccount] = useState('')
   const [receipt, setReceipt] = useState<{ readonly id: string; readonly message: string } | null>(null)
 
   const [pendingHostOp, setPendingHostOp] = useState<{
@@ -268,6 +264,7 @@ export function ContainersPage(props: WorkspacePageProps) {
     readonly op: 'stack.start' | 'stack.stop' | 'stack.restart' | 'stack.update' | 'stack.remove'
   } | null>(null)
 
+  const [dialogRevision, setDialogRevision] = useState('')
   const [stackEditorOpen, setStackEditorOpen] = useState(false)
   const [stackName, setStackName] = useState('')
   const [stackTemplate, setStackTemplate] = useState('__custom__')
@@ -288,58 +285,41 @@ export function ContainersPage(props: WorkspacePageProps) {
   const [detailLoading, setDetailLoading] = useState(false)
   const [stackLogsTarget, setStackLogsTarget] = useState<CtrLogsResponse | null>(null)
 
-  const loadScope = useCallback(
-    async (account: string) => {
-      if (!account) {
-        setScopeData(null)
-        return
-      }
-      setScopeLoading(true)
-      try {
-        const res = await apiGet<CtrScopeResponse>(
-          `/api/server/software/containers/scope?account=${encodeURIComponent(account)}`,
-        )
-        setScopeData(res)
-      } catch (err) {
-        setError(parseApiFailure(err, locale))
-      } finally {
-        setScopeLoading(false)
-      }
-    },
-    [locale],
-  )
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const main = useLiveResource(
+    async (signal) => {
       const [host, accs, pol] = await Promise.all([
-        apiGet<HostContainersResponse>('/api/server/software/containers'),
-        apiGet<CtrAccountsResponse>('/api/server/software/containers/accounts').catch(() => null),
-        apiGet<CtrPolicyResponse>('/api/server/software/containers/policy').catch(() => null),
+        apiGet<HostContainersResponse>('/api/server/software/containers', { signal }),
+        apiGet<CtrAccountsResponse>('/api/server/software/containers/accounts', { signal }).catch(() => null),
+        apiGet<CtrPolicyResponse>('/api/server/software/containers/policy', { signal }).catch(() => null),
       ])
-      setHostData(host)
-      setAccountsData(accs)
-      setPolicyData(pol)
-      const firstAccount = accs?.accounts[0]?.username ?? ''
-      const targetAccount =
-        selectedAccount && accs?.accounts.some(a => a.username === selectedAccount)
-          ? selectedAccount
-          : firstAccount
-      if (targetAccount !== selectedAccount) setSelectedAccount(targetAccount)
-      if (targetAccount) {
-        await loadScope(targetAccount)
-      }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, selectedAccount, loadScope])
+      return { hostData: host, accountsData: accs, policyData: pol }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const hostData = main.data?.hostData ?? null
+  const accountsData = main.data?.accountsData ?? null
+  const policyData = main.data?.policyData ?? null
+  const loading = main.loading
+  const loadAll = main.reload
+  const selectedAccount =
+    chosenAccount && accountsData?.accounts.some(a => a.username === chosenAccount)
+      ? chosenAccount
+      : (accountsData?.accounts[0]?.username ?? '')
 
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
+  const scope = useLiveResource(
+    (signal) =>
+      selectedAccount
+        ? apiGet<CtrScopeResponse>(
+            `/api/server/software/containers/scope?account=${encodeURIComponent(selectedAccount)}`,
+            { signal },
+          )
+        : Promise.resolve(null),
+    { topics: ['state', 'job', 'host:services'], deps: [selectedAccount] },
+  )
+  const scopeData = scope.data
+  const scopeLoading = scope.loading
+  const loadError = main.error ?? scope.error
+  const error = loadError ? parseApiFailure(loadError, locale) : null
 
   const hostRows = useMemo<HostFlatRow[]>(() => {
     if (!hostData) return []
@@ -392,19 +372,20 @@ export function ContainersPage(props: WorkspacePageProps) {
     await loadAll()
   }
 
-  const runAccountOp = async (action: Record<string, unknown>, okTitle: string) => {
+  // Dialogs pass the revision they opened with, so a concurrent change is refused instead of overwritten.
+  const runAccountOp = async (action: Record<string, unknown>, okTitle: string, revision?: string) => {
     if (!scopeData || !selectedAccount) return
     try {
       const res = await apiPost<JobResult>('/api/server/software/containers/op', {
         account: selectedAccount,
-        expectedRevision: scopeData.revision,
+        expectedRevision: revision ?? scopeData.revision,
         action,
       })
       if (res.job?.id) {
         setReceipt({ id: res.job.id, message: okTitle })
       }
       pushToast({ tone: 'ok', title: okTitle })
-      await loadScope(selectedAccount)
+      await scope.reload()
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
       pushToast({ tone: 'bad', title: bi(locale, 'Operation refused', 'تم رفض العملية'), description: parsed.message })
@@ -424,6 +405,7 @@ export function ContainersPage(props: WorkspacePageProps) {
   }
 
   const openEditStack = (stack?: CtrStackRow) => {
+    setDialogRevision(scopeData?.revision ?? '')
     if (stack) {
       setStackName(stack.name)
       setStackTemplate('__custom__')
@@ -465,6 +447,7 @@ export function ContainersPage(props: WorkspacePageProps) {
           template: stackTemplate === '__custom__' ? null : stackTemplate,
         },
         biTpl(locale, 'Stack {name} saved.', 'تم حفظ المكدس {name}.', { name: stackName.trim() }),
+        dialogRevision,
       )
       setStackEditorOpen(false)
     } finally {
@@ -474,6 +457,7 @@ export function ContainersPage(props: WorkspacePageProps) {
 
   const openInstallApp = () => {
     const first = policyData?.apps[0]
+    setDialogRevision(scopeData?.revision ?? '')
     setInstallAppId(first?.id ?? '')
     setInstallReleaseName(first?.id ?? '')
     setInstallVersion(first?.version ?? '')
@@ -498,6 +482,7 @@ export function ContainersPage(props: WorkspacePageProps) {
           cpuPercent: null,
         },
         biTpl(locale, 'Application {name} installed.', 'تم تثبيت التطبيق {name}.', { name: installReleaseName.trim() }),
+        dialogRevision,
       )
       setInstallAppOpen(false)
     } finally {
@@ -665,7 +650,7 @@ export function ContainersPage(props: WorkspacePageProps) {
           <Button size="sm" variant="ghost" onClick={() => openStackLogs(s.name)}>
             {bi(locale, 'Logs', 'السجلات')}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => openEditStack(s)}>
+          <Button size="sm" variant="ghost" disabled={!scopeData?.actions.write} onClick={() => openEditStack(s)}>
             {bi(locale, 'Edit', 'تعديل')}
           </Button>
           <Button
@@ -747,16 +732,11 @@ export function ContainersPage(props: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Inspect Podman and Docker host containers and manage rootless per-account Compose stacks.',
-          'فحص حاويات Podman وDocker على الخادم وإدارة مكدسات Compose المعزولة لكل حساب.',
-        )}
         breadcrumbs={breadcrumbs}
         statusPill={
           <LiveReadState
             state={capability}
-            detail={hostData?.reason ?? undefined}
+            detail={containerReasonLabel(locale, hostData?.reason)}
           />
         }
         primaryAction={{
@@ -781,6 +761,24 @@ export function ContainersPage(props: WorkspacePageProps) {
               label: bi(locale, 'Host Containers', 'حاويات الخادم'),
               content: (
                 <div className="space-y-6">
+                  <DataTable
+                    rows={hostRows}
+                    columns={hostColumns}
+                    getRowId={r => `${r.engine}:${r.id}`}
+                    getRowLabel={r => r.name}
+                    searchPlaceholder={bi(locale, 'Filter containers or images…', 'تصفية الحاويات أو الصور…')}
+                    searchMatcher={(r, q) =>
+                      r.name.toLowerCase().includes(q) ||
+                      r.image.toLowerCase().includes(q) ||
+                      r.engine.toLowerCase().includes(q)
+                    }
+                    emptyTitle={bi(locale, 'No host containers found', 'لا توجد حاويات على الخادم')}
+                    emptyDescription={bi(
+                      locale,
+                      'Host Podman and Docker engines reported zero containers.',
+                      'لم تبلغ محركات Podman وDocker على الخادم عن أي حاويات.',
+                    )}
+                  />
                   {hostData && (
                     <StatStrip
                       items={[
@@ -809,25 +807,6 @@ export function ContainersPage(props: WorkspacePageProps) {
                       ]}
                     />
                   )}
-
-                  <DataTable
-                    rows={hostRows}
-                    columns={hostColumns}
-                    getRowId={r => `${r.engine}:${r.id}`}
-                    getRowLabel={r => r.name}
-                    searchPlaceholder={bi(locale, 'Filter containers or images…', 'تصفية الحاويات أو الصور…')}
-                    searchMatcher={(r, q) =>
-                      r.name.toLowerCase().includes(q) ||
-                      r.image.toLowerCase().includes(q) ||
-                      r.engine.toLowerCase().includes(q)
-                    }
-                    emptyTitle={bi(locale, 'No host containers found', 'لا توجد حاويات على الخادم')}
-                    emptyDescription={bi(
-                      locale,
-                      'Host Podman and Docker engines reported zero containers.',
-                      'لم تبلغ محركات Podman وDocker على الخادم عن أي حاويات.',
-                    )}
-                  />
                 </div>
               ),
             },
@@ -836,96 +815,81 @@ export function ContainersPage(props: WorkspacePageProps) {
               label: bi(locale, 'Account Stacks & Workspaces', 'مكدسات ومساحات الحسابات'),
               content: (
                 <div className="space-y-6">
-                  <Card>
-                    <CardHeader
-                      title={bi(locale, 'Rootless Account Workspace', 'مساحة الحساب المعزولة')}
-                      subtitle={
-                        accountsData?.version
-                          ? biTpl(locale, 'Runtime version: {ver}', 'إصدار بيئة التشغيل: {ver}', { ver: accountsData.version })
-                          : undefined
-                      }
-                      actions={
-                        <div className="flex flex-wrap items-center gap-2">
-                          {policyData && policyData.apps.length > 0 && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              disabled={!scopeData?.actions.write}
-                              onClick={openInstallApp}
-                              leadingIcon={<Box className="size-4" aria-hidden="true" />}
-                            >
-                              {bi(locale, 'Install Catalog App', 'تثبيت تطبيق من الدليل')}
-                            </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            disabled={!scopeData?.actions.write}
-                            onClick={() => openEditStack()}
-                            leadingIcon={<Plus className="size-4" aria-hidden="true" />}
-                          >
-                            {bi(locale, 'New Stack', 'مكدس جديد')}
-                          </Button>
-                        </div>
-                      }
-                    />
-                    <CardBody>
-                      <div className="max-w-sm">
-                        <Field label={bi(locale, 'Account', 'الحساب')}>
-                          {({ id, describedBy, invalid }) => (
-                            <Select
-                              id={id}
-                              ariaDescribedBy={describedBy}
-                              invalid={invalid}
-                              value={selectedAccount}
-                              onValueChange={val => {
-                                setSelectedAccount(val)
-                                void loadScope(val)
-                              }}
-                              placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
-                              options={(accountsData?.accounts ?? []).map(acc => ({
-                                value: acc.username,
-                                label: `${acc.username} (${formatNumber(acc.stacks, locale)} / ${formatNumber(acc.running, locale)})`,
-                              }))}
-                            />
-                          )}
-                        </Field>
-                      </div>
-                    </CardBody>
-                  </Card>
-
                   {scopeLoading ? (
                     <TableSkeleton rows={4} />
-                  ) : !scopeData ? (
-                    <EmptyState
-                      title={bi(locale, 'No account workspace loaded', 'لم يتم تحميل مساحة حساب')}
-                      description={bi(
-                        locale,
-                        'Select an account above to inspect its rootless Compose stacks and live containers.',
-                        'اختر حساباً أعلاه لفحص مكدسات Compose والحاويات الحية الخاصة به.',
-                      )}
-                    />
                   ) : (
                     <>
+                      {scopeData && !scopeData.actions.write && (
+                        <p role="note" className="text-sm text-muted">
+                          {bi(
+                            locale,
+                            'This server reads containers but cannot change them. Start, stop and edit them on the server itself.',
+                            'يقرأ هذا الخادم الحاويات ولا يستطيع تغييرها. شغّلها وأوقفها وعدّلها على الخادم نفسه.',
+                          )}
+                        </p>
+                      )}
                       <DataTable
-                        rows={scopeData.stacks}
+                        rows={scopeData?.stacks ?? []}
                         columns={stackColumns}
                         getRowId={s => s.name}
                         getRowLabel={s => s.name}
                         searchPlaceholder={bi(locale, 'Filter stacks…', 'تصفية المكدسات…')}
                         searchMatcher={(s, q) => s.name.toLowerCase().includes(q) || (s.app ?? '').toLowerCase().includes(q)}
+                        toolbarExtra={
+                          <>
+                            <div className="w-56">
+                              <Select
+                                ariaLabel={bi(locale, 'Account', 'الحساب')}
+                                value={selectedAccount}
+                                onValueChange={setSelectedAccount}
+                                placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
+                                options={(accountsData?.accounts ?? []).map(acc => ({
+                                  value: acc.username,
+                                  label: `${acc.username} (${formatNumber(acc.stacks, locale)} / ${formatNumber(acc.running, locale)})`,
+                                }))}
+                              />
+                            </div>
+                            {accountsData?.version && (
+                              <span className="text-[12px] leading-[18px] text-muted">
+                                {biTpl(locale, 'Runtime version: {ver}', 'إصدار بيئة التشغيل: {ver}', { ver: accountsData.version })}
+                              </span>
+                            )}
+                            {policyData && policyData.apps.length > 0 && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={!scopeData?.actions.write}
+                                onClick={openInstallApp}
+                                leadingIcon={<Box className="size-4" aria-hidden="true" />}
+                              >
+                                {bi(locale, 'Install Catalog App', 'تثبيت تطبيق من الدليل')}
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={!scopeData?.actions.write}
+                              onClick={() => openEditStack()}
+                              leadingIcon={<Plus className="size-4" aria-hidden="true" />}
+                            >
+                              {bi(locale, 'New Stack', 'مكدس جديد')}
+                            </Button>
+                          </>
+                        }
                         emptyTitle={bi(locale, 'No Compose stacks in this account', 'لا توجد مكدسات Compose في هذا الحساب')}
                       />
 
-                      <DataTable
-                        rows={scopeData.stats}
-                        columns={statColumns}
-                        getRowId={r => r.id}
-                        getRowLabel={r => r.name}
-                        searchPlaceholder={bi(locale, 'Filter running stats…', 'تصفية إحصاءات التشغيل…')}
-                        searchMatcher={(r, q) => r.name.toLowerCase().includes(q)}
-                        emptyTitle={bi(locale, 'No active rootless containers', 'لا توجد حاويات معزولة نشطة')}
-                      />
+                      {scopeData && (
+                        <DataTable
+                          rows={scopeData.stats}
+                          columns={statColumns}
+                          getRowId={r => r.id}
+                          getRowLabel={r => r.name}
+                          searchPlaceholder={bi(locale, 'Filter running stats…', 'تصفية إحصاءات التشغيل…')}
+                          searchMatcher={(r, q) => r.name.toLowerCase().includes(q)}
+                          emptyTitle={bi(locale, 'No active rootless containers', 'لا توجد حاويات معزولة نشطة')}
+                        />
+                      )}
                     </>
                   )}
                 </div>
@@ -993,7 +957,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             <Button
               variant="primary"
               loading={savingStack}
-              disabled={!stackName.trim() || !stackYaml.trim()}
+              disabled={!scopeData?.actions.write || !stackName.trim() || !stackYaml.trim()}
               onClick={() => void handleSaveStack()}
             >
               {bi(locale, 'Save Stack', 'حفظ المكدس')}
@@ -1083,7 +1047,7 @@ export function ContainersPage(props: WorkspacePageProps) {
             <Button
               variant="primary"
               loading={installingApp}
-              disabled={!installAppId || !installReleaseName.trim() || !installVersion.trim()}
+              disabled={!scopeData?.actions.write || !installAppId || !installReleaseName.trim() || !installVersion.trim()}
               onClick={() => void handleInstallApp()}
             >
               {bi(locale, 'Install', 'تثبيت')}
@@ -1193,8 +1157,8 @@ export function ContainersPage(props: WorkspacePageProps) {
             />
             {detailTarget.mounts.length > 0 && (
               <div className="space-y-2">
-                <h3 className="m-0 text-[15px] font-semibold text-text">{bi(locale, 'Mounts', 'نقاط الربط')}</h3>
-                <ul className="m-0 ps-4 space-y-1 text-[13px] text-text-2">
+                <h3 className="text-[15px] font-semibold text-text">{bi(locale, 'Mounts', 'نقاط الربط')}</h3>
+                <ul className="ps-4 space-y-1 text-[13px] text-text-2">
                   {detailTarget.mounts.map((m, i) => (
                     <li key={`${m.target}-${i}`}>
                       <Tech>{`${m.source} -> ${m.target}`}</Tech> ({m.readOnly ? 'ro' : 'rw'})
@@ -1204,7 +1168,7 @@ export function ContainersPage(props: WorkspacePageProps) {
               </div>
             )}
             <div className="space-y-2">
-              <h3 className="m-0 text-[15px] font-semibold text-text flex items-center gap-2">
+              <h3 className="text-[15px] font-semibold text-text flex items-center gap-2">
                 <Terminal className="size-4" aria-hidden="true" />
                 <span>{bi(locale, 'Recent Logs', 'السجلات الأخيرة')}</span>
               </h3>
@@ -1239,18 +1203,17 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'runtime' | 'images' | 'storage' | 'policy'>('runtime')
-  const [engineData, setEngineData] = useState<HostContainerEngineResponse | null>(null)
-  const [accountsData, setAccountsData] = useState<CtrAccountsResponse | null>(null)
-  const [selectedAccount, setSelectedAccount] = useState('')
-  const [scopeData, setScopeData] = useState<CtrScopeResponse | null>(null)
-  const [policyData, setPolicyData] = useState<CtrPolicyResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [chosenAccount, setSelectedAccount] = useState('')
   const [receipt, setReceipt] = useState<{ readonly id: string; readonly message: string } | null>(null)
 
+  const [dialogRevision, setDialogRevision] = useState('')
+  const openDialog = (setOpen: (open: boolean) => void) => {
+    setDialogRevision(scopeData?.revision ?? '')
+    setOpen(true)
+  }
   const [pullOpen, setPullOpen] = useState(false)
   const [pullImageRef, setPullImageRef] = useState('')
-  const [searchRegistry, setSearchRegistry] = useState('docker.io')
+  const [chosenRegistry, setSearchRegistry] = useState('')
   const [searchTerm, setSearchTerm] = useState('')
   const [searchResults, setSearchResults] = useState<CtrSearchResponse | null>(null)
   const [searching, setSearching] = useState(false)
@@ -1267,77 +1230,69 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
   const [volumeOpen, setVolumeOpen] = useState(false)
   const [volumeName, setVolumeName] = useState('')
 
-  const [feedUrlDraft, setFeedUrlDraft] = useState('')
   const [savingPolicy, setSavingPolicy] = useState(false)
   const [catalogEnvelopeOpen, setCatalogEnvelopeOpen] = useState(false)
   const [catalogUrlInput, setCatalogUrlInput] = useState('')
   const [catalogEnvelopeInput, setCatalogEnvelopeInput] = useState('')
 
-  const loadScope = useCallback(
-    async (account: string) => {
-      if (!account) {
-        setScopeData(null)
-        return
-      }
-      try {
-        const res = await apiGet<CtrScopeResponse>(
-          `/api/server/software/containers/scope?account=${encodeURIComponent(account)}`,
-        )
-        setScopeData(res)
-      } catch (err) {
-        setError(parseApiFailure(err, locale))
-      }
-    },
-    [locale],
-  )
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const main = useLiveResource(
+    async (signal) => {
       const [eng, accs, pol] = await Promise.all([
-        apiGet<HostContainerEngineResponse>('/api/server/software/containers/engine'),
-        apiGet<CtrAccountsResponse>('/api/server/software/containers/accounts').catch(() => null),
-        apiGet<CtrPolicyResponse>('/api/server/software/containers/policy').catch(() => null),
+        apiGet<HostContainerEngineResponse>('/api/server/software/containers/engine', { signal }),
+        apiGet<CtrAccountsResponse>('/api/server/software/containers/accounts', { signal }).catch(() => null),
+        apiGet<CtrPolicyResponse>('/api/server/software/containers/policy', { signal }).catch(() => null),
       ])
-      setEngineData(eng)
-      setAccountsData(accs)
-      setPolicyData(pol)
-      setFeedUrlDraft(pol?.feedUrl ?? '')
-      if (pol?.registries[0]?.host) setSearchRegistry(pol.registries[0].host)
-      const firstAccount = accs?.accounts[0]?.username ?? ''
-      const targetAccount =
-        selectedAccount && accs?.accounts.some(a => a.username === selectedAccount)
-          ? selectedAccount
-          : firstAccount
-      if (targetAccount !== selectedAccount) setSelectedAccount(targetAccount)
-      if (targetAccount) {
-        await loadScope(targetAccount)
-      }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, selectedAccount, loadScope])
+      return { engineData: eng, accountsData: accs, policyData: pol }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const engineData = main.data?.engineData ?? null
+  const accountsData = main.data?.accountsData ?? null
+  const policyData = main.data?.policyData ?? null
+  const loading = main.loading
+  const loadAll = main.reload
+  const searchRegistry = chosenRegistry || policyData?.registries[0]?.host || 'docker.io'
+  const selectedAccount =
+    chosenAccount && accountsData?.accounts.some(a => a.username === chosenAccount)
+      ? chosenAccount
+      : (accountsData?.accounts[0]?.username ?? '')
 
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
+  const scope = useLiveResource(
+    (signal) =>
+      selectedAccount
+        ? apiGet<CtrScopeResponse>(
+            `/api/server/software/containers/scope?account=${encodeURIComponent(selectedAccount)}`,
+            { signal },
+          )
+        : Promise.resolve(null),
+    { topics: ['state', 'job', 'host:services'], deps: [selectedAccount] },
+  )
+  const scopeData = scope.data
+  const loadError = main.error ?? scope.error
+  const error = loadError ? parseApiFailure(loadError, locale) : null
 
-  const runOp = async (action: Record<string, unknown>, okTitle: string) => {
+  const savedPolicy = useMemo(
+    () => (policyData ? { feedUrlDraft: policyData.feedUrl ?? '', revision: policyData.revision } : null),
+    [policyData],
+  )
+  const policyForm = useLiveForm(savedPolicy, { feedUrlDraft: '', revision: '' })
+  const feedUrlDraft = policyForm.values.feedUrlDraft
+  const setFeedUrlDraft = (value: string) => policyForm.set('feedUrlDraft', value)
+
+  // Dialogs pass the revision they opened with, so a concurrent change is refused instead of overwritten.
+  const runOp = async (action: Record<string, unknown>, okTitle: string, revision?: string) => {
     if (!scopeData || !selectedAccount) return
     try {
       const res = await apiPost<JobResult>('/api/server/software/containers/op', {
         account: selectedAccount,
-        expectedRevision: scopeData.revision,
+        expectedRevision: revision ?? scopeData.revision,
         action,
       })
       if (res.job?.id) {
         setReceipt({ id: res.job.id, message: okTitle })
       }
       pushToast({ tone: 'ok', title: okTitle })
-      await loadScope(selectedAccount)
+      await scope.reload()
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
       pushToast({ tone: 'bad', title: bi(locale, 'Operation refused', 'تم رفض العملية'), description: parsed.message })
@@ -1364,15 +1319,16 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
     if (!policyData) return
     setSavingPolicy(true)
     try {
-      const updated = await apiPost<CtrPolicyResponse>('/api/server/software/containers/policy', {
-        expectedRevision: policyData.revision,
+      await apiPost<CtrPolicyResponse>('/api/server/software/containers/policy', {
+        expectedRevision: policyForm.values.revision,
         policy: {
           registries: policyData.registries,
           templates: policyData.templates,
           feedUrl: feedUrlDraft.trim() ? feedUrlDraft.trim() : null,
         },
       })
-      setPolicyData(updated)
+      policyForm.markSaved()
+      await loadAll()
       pushToast({ tone: 'ok', title: bi(locale, 'Container policy saved', 'تم حفظ سياسة الحاويات') })
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
@@ -1384,12 +1340,12 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
 
   const handleImportCatalog = async () => {
     try {
-      const updated = await apiPost<CtrPolicyResponse>('/api/server/software/containers/catalog', {
+      await apiPost<CtrPolicyResponse>('/api/server/software/containers/catalog', {
         envelope: catalogEnvelopeInput.trim() ? catalogEnvelopeInput.trim() : null,
         url: catalogUrlInput.trim() ? catalogUrlInput.trim() : null,
       })
-      setPolicyData(updated)
       setCatalogEnvelopeOpen(false)
+      void loadAll()
       pushToast({ tone: 'ok', title: bi(locale, 'Catalog feed updated', 'تم تحديث دليل التطبيقات') })
     } catch (err) {
       const parsed = parseApiFailure(err, locale)
@@ -1408,7 +1364,6 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             value={selectedAccount}
             onValueChange={val => {
               setSelectedAccount(val)
-              void loadScope(val)
             }}
             placeholder={bi(locale, 'Select an account', 'اختر حساباً')}
             options={(accountsData?.accounts ?? []).map(a => ({
@@ -1433,7 +1388,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
           'فحص خصائص محركات Podman وDocker على الخادم، والصور والشبكات ووحدات التخزين وسياسة الثقة.',
         )}
         breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={capability} detail={engineData?.reason ?? undefined} />}
+        statusPill={<LiveReadState state={capability} detail={containerReasonLabel(locale, engineData?.reason)} />}
         primaryAction={{
           label: bi(locale, 'Refresh', 'تحديث'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
@@ -1460,7 +1415,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     <Card key={eng.engine}>
                       <CardHeader
                         title={<span className="capitalize">{eng.engine}</span>}
-                        subtitle={eng.version ?? eng.reason ?? undefined}
+                        subtitle={eng.version ?? containerReasonLabel(locale, eng.reason)}
                         actions={<ServiceStateBadge state={eng.state} locale={locale} />}
                       />
                       <CardBody className="space-y-4">
@@ -1502,7 +1457,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                         ) : (
                           <EmptyState
                             title={biTpl(locale, '{engine} runtime facts unavailable', 'بيانات {engine} غير متوفرة', { engine: eng.engine })}
-                            description={eng.reason ?? undefined}
+                            description={containerReasonLabel(locale, eng.reason)}
                           />
                         )}
                       </CardBody>
@@ -1545,7 +1500,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             size="sm"
                             variant="secondary"
                             disabled={!scopeData?.actions.jobs}
-                            onClick={() => setPullOpen(true)}
+                            onClick={() => openDialog(setPullOpen)}
                             leadingIcon={<Plus className="size-4" aria-hidden="true" />}
                           >
                             {bi(locale, 'Pull Image', 'سحب صورة')}
@@ -1554,7 +1509,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                             size="sm"
                             variant="secondary"
                             disabled={!scopeData?.actions.write}
-                            onClick={() => setLoginOpen(true)}
+                            onClick={() => openDialog(setLoginOpen)}
                           >
                             {bi(locale, 'Registry Login', 'تسجيل دخول السجل')}
                           </Button>
@@ -1629,7 +1584,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                                   variant="secondary"
                                   onClick={() => {
                                     setPullImageRef(`${searchResults.registry}/${r.name}`)
-                                    setPullOpen(true)
+                                    openDialog(setPullOpen)
                                   }}
                                 >
                                   {bi(locale, 'Pull', 'سحب')}
@@ -1697,7 +1652,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     <CardBody className="flex flex-wrap items-end justify-between gap-4">
                       {accountSelector}
                       <div className="flex flex-wrap gap-2">
-                        <Button size="sm" variant="secondary" disabled={!scopeData?.actions.write} onClick={() => setNetworkOpen(true)}>
+                        <Button size="sm" variant="secondary" disabled={!scopeData?.actions.write} onClick={() => openDialog(setNetworkOpen)}>
                           {bi(locale, 'Create Network', 'إنشاء شبكة')}
                         </Button>
                         <Button
@@ -1708,7 +1663,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                         >
                           {bi(locale, 'Prune Networks', 'تنظيف الشبكات')}
                         </Button>
-                        <Button size="sm" variant="secondary" disabled={!scopeData?.actions.write} onClick={() => setVolumeOpen(true)}>
+                        <Button size="sm" variant="secondary" disabled={!scopeData?.actions.write} onClick={() => openDialog(setVolumeOpen)}>
                           {bi(locale, 'Create Volume', 'إنشاء وحدة تخزين')}
                         </Button>
                         <Button
@@ -1788,16 +1743,26 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                       title={bi(locale, 'Container Trust Policy & Signed Catalog', 'سياسة الثقة والدليل الموقع')}
                       actions={
                         <div className="flex flex-wrap gap-2">
-                          <Button size="sm" variant="secondary" onClick={() => setCatalogEnvelopeOpen(true)}>
+                          <Button size="sm" variant="secondary" disabled={!policyData?.actions.importCatalog} onClick={() => setCatalogEnvelopeOpen(true)}>
                             {bi(locale, 'Import Signed Catalog', 'استيراد دليل موقع')}
                           </Button>
-                          <Button size="sm" variant="primary" loading={savingPolicy} onClick={() => void handleSavePolicy()}>
+                          <Button size="sm" variant="primary" loading={savingPolicy} disabled={!policyData?.actions.save} onClick={() => void handleSavePolicy()}>
                             {bi(locale, 'Save Policy', 'حفظ السياسة')}
                           </Button>
                         </div>
                       }
                     />
                     <CardBody className="space-y-4">
+                      <LiveFormNotice form={policyForm} />
+                      {!policyData.actions.save && (
+                        <p role="note" className="text-sm text-muted">
+                          {bi(
+                            locale,
+                            'This server reads containers but cannot change them, so the trust policy and catalog are shown only.',
+                            'يقرأ هذا الخادم الحاويات ولا يستطيع تغييرها، لذا تُعرض سياسة الثقة والدليل للاطلاع فقط.',
+                          )}
+                        </p>
+                      )}
                       <FactGrid
                         columns={3}
                         items={[
@@ -1861,7 +1826,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
               variant="primary"
               disabled={!pullImageRef.trim()}
               onClick={async () => {
-                await runOp({ op: 'image.pull', image: pullImageRef.trim() }, bi(locale, 'Image pull queued', 'تمت جدولة سحب الصورة'))
+                await runOp({ op: 'image.pull', image: pullImageRef.trim() }, bi(locale, 'Image pull queued', 'تمت جدولة سحب الصورة'), dialogRevision)
                 setPullOpen(false)
                 setPullImageRef('')
               }}
@@ -1899,6 +1864,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                 await runOp(
                   { op: 'registry.login', host: loginHost.trim(), username: loginUser.trim(), password: loginPassword },
                   bi(locale, 'Registry credentials stored', 'تم حفظ بيانات دخول السجل'),
+                  dialogRevision,
                 )
                 setLoginPassword('')
                 setLoginOpen(false)
@@ -1944,6 +1910,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                     labels: [],
                   },
                   bi(locale, 'Network created', 'تم إنشاء الشبكة'),
+                  dialogRevision,
                 )
                 setNetworkOpen(false)
                 setNetworkName('')
@@ -1979,6 +1946,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                 await runOp(
                   { op: 'volume.create', name: volumeName.trim(), options: [], labels: [] },
                   bi(locale, 'Volume created', 'تم إنشاء وحدة التخزين'),
+                  dialogRevision,
                 )
                 setVolumeOpen(false)
                 setVolumeName('')
@@ -2003,7 +1971,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
             <Button variant="ghost" onClick={() => setCatalogEnvelopeOpen(false)}>{bi(locale, 'Cancel', 'إلغاء')}</Button>
             <Button
               variant="primary"
-              disabled={!catalogUrlInput.trim() && !catalogEnvelopeInput.trim()}
+              disabled={!policyData?.actions.importCatalog || (!catalogUrlInput.trim() && !catalogEnvelopeInput.trim())}
               onClick={() => void handleImportCatalog()}
             >
               {bi(locale, 'Import', 'استيراد')}

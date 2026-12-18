@@ -1,38 +1,256 @@
-//! Host and account operational handlers covering SSH keys, SSL/AutoSSL store,
-//! host mail administration, extended backups/downloads, FTP/Cron/Logs/DB inspection,
+//! Host and account operational handlers covering SSH keys,
+//! host mail administration, server backups/downloads, FTP/Cron/Logs/DB inspection,
 //! WHMCS module/provisioning, and DynDNS (`/nic/update`).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::IpAddr;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use uuid::Uuid;
 use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, Result};
 use xpanel_db::NewAuditEntry;
-use xpanel_os::SupportedOs;
 use xpanel_os::systemd::cron_unit_names;
 
-use crate::backups::{
-    PANEL_BACKUP_SUBDIR, backup_media_type, is_valid_account_backup_name,
-    is_valid_control_snapshot_name,
-};
+use crate::backups::{PANEL_BACKUP_SUBDIR, backup_media_type, is_valid_control_snapshot_name};
 use crate::crypto_util::sha256_hex;
-use crate::error::xpanel_err;
+use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
-use crate::host_info::{build_host_info, read_host_services};
+use crate::host_info::build_host_info;
 use crate::peer_auth::open_nofollow_readonly;
 use crate::ports::{
-    AccountRecord, AgentDbPort, LiveEventScope, is_account_home, is_valid_domain_name,
-    is_valid_username, is_valid_uuid, now_iso_millis_utc, now_iso_utc,
+    AccountRecord, AgentDbPort, LiveEventScope, is_account_home, is_valid_username, is_valid_uuid,
+    now_iso_millis_utc,
 };
 use crate::reconciler::HostReconciler;
-use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
+use crate::state_store::FileDesiredStateStore;
 
-const SSL_STORE_DIR: &str = "/etc/xpanel/ssl";
-const DB_PROFILES_PATH: &str = "/etc/xpanel/db-profiles.json";
+const SSH_MAX_KEYS: usize = 100;
+const SSH_MIN_RSA_BITS: u32 = 3072;
+const SSH_ADDABLE: [&str; 5] = [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa",
+];
+
+/// One authorized_keys line per sshd(8) AUTHORIZED_KEYS FILE FORMAT: the key and whether an
+/// options prefix (comma-separated, spaces only inside double quotes) comes before it.
+fn parse_authorized_line(line: &str) -> Option<(crate::root_ssh_keys::PublicKey, bool)> {
+    let l = line.trim_start_matches([' ', '\t']).replace('\t', " ");
+    if l.is_empty() || l.starts_with('#') {
+        return None;
+    }
+    if let Ok(k) = crate::root_ssh_keys::parse_public_key(&l) {
+        return Some((k, false));
+    }
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, c) in l.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ' ' if !quoted => {
+                return crate::root_ssh_keys::parse_public_key(l[i..].trim_start())
+                    .ok()
+                    .map(|k| (k, true));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn ssh_key_addable(k: &crate::root_ssh_keys::PublicKey) -> bool {
+    SSH_ADDABLE.contains(&k.key_type.as_str())
+        && (k.key_type != "ssh-rsa" || k.bits >= SSH_MIN_RSA_BITS)
+}
+
+/// The account owner's authorized_keys view the SSH and Git pages store after every call.
+fn ssh_keys_view(
+    store: &FileDesiredStateStore,
+    account: &AccountRecord,
+    raw: Option<&str>,
+    directory: Option<&'static str>,
+    status: &str,
+) -> serde_json::Value {
+    let content = raw.unwrap_or_default();
+    let mut keys = Vec::new();
+    let mut unrecognized = Vec::new();
+    for (idx, line) in content.split('\n').enumerate() {
+        let t = line.trim_matches([' ', '\t', '\r']);
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        match parse_authorized_line(t) {
+            Some((k, has_options)) => keys.push(serde_json::json!({
+                "line": idx + 1,
+                "type": k.key_type,
+                "fingerprint": k.fingerprint,
+                "comment": k.comment,
+                "bits": k.bits,
+                "hasOptions": has_options,
+                "allowed": ssh_key_addable(&k),
+            })),
+            None => unrecognized.push(idx + 1),
+        }
+    }
+    let usable = matches!(directory, None | Some("directory"));
+    let reason = if !usable {
+        Value::from("directory_unmanageable")
+    } else if keys.len() >= SSH_MAX_KEYS {
+        Value::from("capacity")
+    } else {
+        Value::Null
+    };
+    let plan_shell = store
+        .get_plan(&account.account.plan_id)
+        .ok()
+        .flatten()
+        .and_then(|p| p.shell)
+        .map(|s| format!("{s:?}").to_ascii_lowercase())
+        .unwrap_or_else(|| "disabled".to_owned());
+    let port = store
+        .get_server_settings()
+        .ok()
+        .flatten()
+        .map(|s| s.ssh_port);
+    serde_json::json!({
+        "context": { "accountId": account.account.id, "username": account.account.username },
+        "username": account.account.username,
+        "file": {
+            "path": ".ssh/authorized_keys",
+            "exists": raw.is_some(),
+            "revision": sha256_hex(content.as_bytes()),
+            "directory": { "exists": directory.is_some(), "kind": directory },
+        },
+        "capacity": { "maxKeys": SSH_MAX_KEYS, "used": keys.len() },
+        "capabilities": {
+            "canAdd": usable && keys.len() < SSH_MAX_KEYS,
+            "canRemove": usable && !keys.is_empty(),
+            "reason": reason,
+        },
+        "keys": keys,
+        "unrecognizedLines": unrecognized,
+        "login": {
+            "enabled": account.account.shell != xpanel_core::ShellAccess::None,
+            "accountShell": format!("{:?}", account.account.shell).to_ascii_lowercase(),
+            "planShell": plan_shell,
+            "port": port,
+            "source": "saved-configuration",
+        },
+        "openSessions": { "state": "unavailable", "count": Value::Null },
+        "application": { "status": status },
+    })
+}
+
+fn path_kind(p: &Path) -> Option<&'static str> {
+    let meta = fs::symlink_metadata(p).ok()?;
+    let t = meta.file_type();
+    Some(if t.is_symlink() {
+        "symlink"
+    } else if t.is_dir() {
+        "directory"
+    } else {
+        "file"
+    })
+}
+
+/// The key file after one add or remove, the outcome and the key's fingerprint; the request names
+/// exactly its fields and the revision of `current`.
+fn plan_ssh_change(
+    current: &str,
+    method: &str,
+    body: &serde_json::Value,
+) -> Result<(String, &'static str, String)> {
+    let unchanged = |code, msg: &str| {
+        crate::error::xpanel_err_detail(code, msg, &[("stateChanged", serde_json::json!(false))])
+    };
+    let fields: &[&str] = match method {
+        "POST" => &["expectedRevision", "key"],
+        "DELETE" => &["expectedRevision", "fingerprint"],
+        _ => {
+            return Err(unchanged(
+                ErrorCode::Validation,
+                "Unsupported SSH key method",
+            ));
+        }
+    };
+    let obj = body.as_object();
+    if obj.is_none_or(|o| o.len() != 2 || fields.iter().any(|f| !o[*f].is_string())) {
+        return Err(unchanged(
+            ErrorCode::Validation,
+            &format!("SSH key requests take only {}", fields.join(" and ")),
+        ));
+    }
+    if body["expectedRevision"].as_str() != Some(sha256_hex(current.as_bytes()).as_str()) {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "the key file changed; read it before retrying",
+        ));
+    }
+    let (next, status, fingerprint) = if method == "POST" {
+        let key = crate::root_ssh_keys::parse_public_key(body["key"].as_str().unwrap_or_default())?;
+        if !ssh_key_addable(&key) {
+            return Err(unchanged(
+                ErrorCode::Validation,
+                "only ssh-ed25519, ecdsa-sha2-nistp256/384/521 and ssh-rsa keys of 3072 bits or more can be added",
+            ));
+        }
+        let keys = listed_keys(current);
+        if keys.len() >= SSH_MAX_KEYS {
+            return Err(unchanged(
+                ErrorCode::PreconditionFailed,
+                "the key file holds the most keys allowed",
+            ));
+        }
+        if keys.iter().any(|(_, k)| k.fingerprint == key.fingerprint) {
+            return Err(unchanged(
+                ErrorCode::Conflict,
+                "this key is already authorized",
+            ));
+        }
+        let sep = if current.is_empty() || current.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        (
+            format!("{current}{sep}{}\n", key.canonical_line),
+            "added",
+            key.fingerprint,
+        )
+    } else {
+        let fp = body["fingerprint"].as_str().unwrap_or_default();
+        let drop: std::collections::BTreeSet<usize> = listed_keys(current)
+            .into_iter()
+            .filter(|(_, k)| k.fingerprint == fp)
+            .map(|(i, _)| i)
+            .collect();
+        if drop.is_empty() {
+            return Err(unchanged(ErrorCode::NotFound, "key not found"));
+        }
+        let kept: Vec<&str> = current
+            .split('\n')
+            .enumerate()
+            .filter(|(i, _)| !drop.contains(i))
+            .map(|(_, l)| l)
+            .collect();
+        (kept.join("\n"), "removed", fp.to_owned())
+    };
+    Ok((next, status, fingerprint))
+}
+
+fn listed_keys(content: &str) -> Vec<(usize, crate::root_ssh_keys::PublicKey)> {
+    content
+        .split('\n')
+        .enumerate()
+        .filter_map(|(i, l)| parse_authorized_line(l.trim_end_matches('\r')).map(|(k, _)| (i, k)))
+        .collect()
+}
 
 pub async fn account_ssh_keys(
     executor: &LinuxHostExecutor,
@@ -49,277 +267,303 @@ pub async fn account_ssh_keys(
             "Invalid account home path",
         ));
     }
+    let unchanged = |code, msg: &str| {
+        crate::error::xpanel_err_detail(code, msg, &[("stateChanged", serde_json::json!(false))])
+    };
     let ssh_dir = PathBuf::from(home).join(".ssh");
     let auth_path = ssh_dir.join("authorized_keys");
     let auth_str = auth_path.to_string_lossy().to_string();
-
-    let read_keys = |raw: &str| -> Vec<serde_json::Value> {
-        raw.lines()
-            .enumerate()
-            .filter_map(|(idx, line)| {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    return None;
-                }
-                let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                let key_type = parts.first().copied().unwrap_or("");
-                let comment = parts.get(2).copied().unwrap_or("");
-                let fp = sha256_hex(trimmed.as_bytes());
-                Some(serde_json::json!({
-                    "id": &fp[..16],
-                    "line": idx + 1,
-                    "type": key_type,
-                    "comment": comment,
-                    "bits": Value::Null,
-                    "hasOptions": !trimmed.starts_with("ssh-") && !trimmed.starts_with("ecdsa-"),
-                    "allowed": true,
-                    "key": trimmed,
-                    "fingerprint": format!("SHA256:{}", &fp[..32]),
-                }))
-            })
-            .collect()
+    let read = || async {
+        // A symlinked directory or key file belongs to the account, so root never follows it.
+        let dir = path_kind(&ssh_dir);
+        let file = path_kind(&auth_path);
+        let dir = if file.is_some_and(|k| k != "file") {
+            Some("symlink")
+        } else {
+            dir
+        };
+        let raw = if dir == Some("directory") {
+            executor.read_file(&auth_str).await?
+        } else {
+            None
+        };
+        Ok::<_, xpanel_core::XpanelError>((dir, raw))
     };
+    let (dir, raw) = read().await?;
+    if method == "GET" {
+        return Ok(ssh_keys_view(store, account, raw.as_deref(), dir, "read"));
+    }
+    if !matches!(dir, None | Some("directory")) {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "the .ssh folder is not a plain directory, so keys cannot be changed here",
+        ));
+    }
+    let current = raw.clone().unwrap_or_default();
+    let (next, status, fingerprint) = plan_ssh_change(&current, method, body)?;
+    if dir.is_none() {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&ssh_dir)
+            .and_then(|_| {
+                std::os::unix::fs::lchown(
+                    &ssh_dir,
+                    Some(account.account.uid),
+                    Some(account.account.gid),
+                )
+            })
+            .map_err(|e| {
+                unchanged(
+                    ErrorCode::PreconditionFailed,
+                    &format!("the .ssh folder could not be created: {e}"),
+                )
+            })?;
+    }
+    executor
+        .write_file(&auth_str, &next, 0o600, username, username)
+        .await?;
+    // The change is reported only once a fresh read shows it.
+    let (dir, raw) = read().await?;
+    let saved = raw.clone().unwrap_or_default();
+    let present = listed_keys(&saved)
+        .iter()
+        .any(|(_, k)| k.fingerprint == fingerprint);
+    if saved != next || present != (status == "added") {
+        return Err(crate::error::xpanel_err_detail(
+            ErrorCode::ServiceUnavailable,
+            "the key file write could not be verified; read it before retrying",
+            &[
+                ("stateChanged", serde_json::json!(true)),
+                ("unknownOutcome", serde_json::json!(true)),
+            ],
+        ));
+    }
+    Ok(ssh_keys_view(store, account, raw.as_deref(), dir, status))
+}
 
-    match method {
-        "GET" => {
-            let raw = executor.read_file(&auth_str).await?.unwrap_or_default();
-            let keys = read_keys(&raw);
-            let rev = sha256_hex(raw.as_bytes());
-            let plan_shell = store
-                .get_plan(&account.account.plan_id)
-                .ok()
-                .flatten()
-                .and_then(|p| p.shell)
-                .map(|s| format!("{s:?}").to_ascii_lowercase())
-                .unwrap_or_else(|| "disabled".to_owned());
-            Ok(serde_json::json!({
-                "username": username,
-                "file": { "exists": !raw.is_empty(), "revision": rev },
-                "keys": keys,
-                "capacity": { "maxKeys": 50, "used": keys.len() },
-                "login": {
-                    "enabled": account.account.shell != xpanel_core::ShellAccess::None,
-                    "accountShell": format!("{:?}", account.account.shell).to_ascii_lowercase(),
-                    "planShell": plan_shell,
-                    "port": 22,
-                },
-                "openSessions": { "state": "unavailable", "count": Value::Null },
-                "capabilities": { "canAdd": true, "canRemove": true, "reason": Value::Null },
+/// Failed sshd logins from `journalctl --output=json` lines, newest first, at most 200:
+/// `Failed <method> for [invalid user ]<user> from <address> port <port> ssh2`.
+pub fn sshd_failures(journal_json: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = journal_json
+        .lines()
+        .filter_map(|line| {
+            let v: Value = serde_json::from_str(line).ok()?;
+            let micros: i128 = v["__REALTIME_TIMESTAMP"].as_str()?.parse().ok()?;
+            let message = v["MESSAGE"].as_str()?;
+            let rest = message.strip_prefix("Failed ")?;
+            let (method, rest) = rest.split_once(" for ")?;
+            let rest = rest.strip_prefix("invalid user ").unwrap_or(rest);
+            let (username, rest) = rest.rsplit_once(" from ")?;
+            let address = rest.split_whitespace().next()?.parse::<IpAddr>().ok()?;
+            let at = time::OffsetDateTime::from_unix_timestamp_nanos(micros * 1000).ok()?;
+            let clean = |t: &str| t.chars().filter(|c| !c.is_control()).take(64).collect::<String>();
+            Some(serde_json::json!({
+                "at": format!(
+                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+                    at.year(), at.month() as u8, at.day(), at.hour(), at.minute(), at.second(), at.millisecond()
+                ),
+                "address": address.to_string(),
+                "username": clean(username),
+                "method": clean(method),
             }))
-        }
-        "POST" => {
-            let key = body
-                .get("publicKey")
-                .or_else(|| body.get("key"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
-            if !is_valid_ssh_pubkey(key) {
-                return Err(xpanel_err(
-                    ErrorCode::Validation,
-                    "Public key must be a single-line ssh-ed25519, ssh-rsa, or ecdsa-sha2 public key",
-                ));
-            }
-            if !ssh_dir.exists() {
-                fs::create_dir_all(&ssh_dir).map_err(|e| {
-                    xpanel_err(
-                        ErrorCode::PreconditionFailed,
-                        format!("Failed creating .ssh dir: {e}"),
-                    )
-                })?;
-                let _ = fs::set_permissions(&ssh_dir, fs::Permissions::from_mode(0o700));
-            }
-            let existing = executor.read_file(&auth_str).await?.unwrap_or_default();
-            let mut lines: Vec<String> = existing
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-            if !lines.iter().any(|l| l == key) {
-                lines.push(key.to_string());
-            }
-            let mut content = lines.join("\n");
-            if !content.is_empty() {
-                content.push('\n');
-            }
-            executor
-                .write_file(&auth_str, &content, 0o600, username, username)
-                .await?;
-            Ok(serde_json::json!({
-                "username": username,
-                "keys": read_keys(&content),
-            }))
-        }
-        "DELETE" => {
-            let target_id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let target_key = body.get("key").and_then(|v| v.as_str()).map(str::trim);
-            let existing = executor.read_file(&auth_str).await?.unwrap_or_default();
-            let kept: Vec<String> = existing
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| {
-                    if l.is_empty() {
-                        return false;
-                    }
-                    let fp = sha256_hex(l.as_bytes());
-                    if !target_id.is_empty() && fp.starts_with(target_id) {
-                        return false;
-                    }
-                    if let Some(tk) = target_key
-                        && l == tk
-                    {
-                        return false;
-                    }
-                    true
-                })
-                .collect();
-            let mut content = kept.join("\n");
-            if !content.is_empty() {
-                content.push('\n');
-            }
-            if auth_path.exists() {
-                executor
-                    .write_file(&auth_str, &content, 0o600, username, username)
-                    .await?;
-            }
-            Ok(serde_json::json!({
-                "username": username,
-                "keys": read_keys(&content),
-            }))
-        }
-        _ => Err(xpanel_err(
-            ErrorCode::Validation,
-            "Unsupported SSH key method",
-        )),
+        })
+        .collect();
+    out.reverse();
+    out.truncate(200);
+    out
+}
+
+/// The SSH daemon's unit: Debian names it `ssh`, RHEL `sshd`.
+pub(crate) fn ssh_unit() -> &'static str {
+    if Path::new("/lib/systemd/system/ssh.service").exists()
+        || Path::new("/usr/lib/systemd/system/ssh.service").exists()
+    {
+        "ssh.service"
+    } else {
+        "sshd.service"
     }
 }
 
-fn is_valid_ssh_pubkey(key: &str) -> bool {
-    if key.is_empty() || key.len() > 8192 || key.contains('\n') || key.contains('\r') {
+const SSH_COUNT_LINES: usize = 30_000;
+
+/// Each sign-in attempt logs one Accepted or Failed line; the journal keeps only what its
+/// retention keeps, so `complete` is false when the read hit its line bound.
+fn count_ssh_logins(stdout: &str) -> Value {
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
+    serde_json::json!({
+        "accepted": lines.iter().filter(|l| l.starts_with("Accepted ")).count(),
+        "failed": lines.iter().filter(|l| l.starts_with("Failed ")).count(),
+        "complete": lines.len() < SSH_COUNT_LINES,
+    })
+}
+
+/// One open session is one unprivileged OpenSSH worker: `sshd: user@pts/0` or
+/// `sshd-session: user@notty`, never the `[priv]`, `[net]` or `[accepted]` helpers.
+fn is_ssh_session_worker(status: &str, cmdline: &str) -> bool {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .map(str::trim)
+    };
+    if !matches!(field("Name:"), Some("sshd" | "sshd-session")) {
         return false;
     }
-    let mut parts = key.split_whitespace();
-    let kind = parts.next().unwrap_or("");
-    let blob = parts.next().unwrap_or("");
-    matches!(
-        kind,
-        "ssh-ed25519"
-            | "ssh-rsa"
-            | "ecdsa-sha2-nistp256"
-            | "ecdsa-sha2-nistp384"
-            | "ecdsa-sha2-nistp521"
-            | "sk-ssh-ed25519@openssh.com"
-            | "sk-ecdsa-sha2-nistp256@openssh.com"
-    ) && blob.len() >= 32
-        && blob
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    if field("PPid:")
+        .and_then(|p| p.parse::<u32>().ok())
+        .unwrap_or(0)
+        <= 1
+    {
+        return false;
+    }
+    let cmd = cmdline.trim_end_matches('\0').replace('\0', " ");
+    if ["[priv]", "[net]", "[accepted]", "[listener]"]
+        .iter()
+        .any(|m| cmd.contains(m))
+    {
+        return false;
+    }
+    let Some(rest) = cmd
+        .strip_prefix("sshd-session: ")
+        .or_else(|| cmd.strip_prefix("sshd: "))
+    else {
+        return false;
+    };
+    let user = rest.split(['@', ' ']).next().unwrap_or("");
+    !user.is_empty()
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+pub(crate) fn count_ssh_sessions() -> Option<usize> {
+    let mut n = 0;
+    for entry in fs::read_dir("/proc").ok()?.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let dir = entry.path();
+        let (Ok(status), Ok(cmdline)) = (
+            fs::read_to_string(dir.join("status")),
+            fs::read(dir.join("cmdline")),
+        ) else {
+            continue;
+        };
+        if is_ssh_session_worker(&status, &String::from_utf8_lossy(&cmdline)) {
+            n += 1;
+        }
+    }
+    Some(n)
+}
+
+/// The SSH page's host facts: the daemon's unit state, sign-in counts from its journal and
+/// the open sessions. A journal that cannot be read is an error, never a zero count.
+pub async fn ssh_counters(executor: &LinuxHostExecutor) -> Result<Value> {
+    let unit = ssh_unit();
+    let show = executor
+        .run_command(&[
+            "/usr/bin/systemctl".to_string(),
+            "show".to_string(),
+            unit.to_string(),
+            "--property=ActiveState,SubState,UnitFileState".to_string(),
+        ])
+        .await
+        .ok()
+        .filter(|r| r.ok);
+    let prop = |key: &str| {
+        show.as_ref().and_then(|r| {
+            r.stdout
+                .lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        })
+    };
+    let mut counts = Vec::new();
+    for today in [true, false] {
+        let mut argv = vec![
+            "/usr/bin/journalctl".to_string(),
+            "--unit".to_string(),
+            unit.to_string(),
+            "--no-pager".to_string(),
+            "--output=cat".to_string(),
+            format!("--lines={SSH_COUNT_LINES}"),
+        ];
+        if today {
+            argv.extend(["--since".to_string(), "today".to_string()]);
+        }
+        let res = executor.run_command(&argv).await?;
+        if !res.ok {
+            return Err(xpanel_err(
+                ErrorCode::EngineUnavailable,
+                "the SSH journal could not be read",
+            ));
+        }
+        counts.push(count_ssh_logins(&res.stdout));
+    }
+    let sessions = count_ssh_sessions();
+    Ok(serde_json::json!({
+        "observedAt": now_iso_millis_utc(),
+        "service": {
+            "active": prop("ActiveState"),
+            "substate": prop("SubState"),
+            "enabled": prop("UnitFileState"),
+        },
+        "today": counts[0],
+        "total": counts[1],
+        "openSessions": match sessions {
+            Some(n) => serde_json::json!({ "state": "read", "count": n }),
+            None => serde_json::json!({ "state": "unavailable", "count": null }),
+        },
+    }))
 }
 
 pub async fn host_security_ssh(
     executor: &LinuxHostExecutor,
-    method: &str,
-    subpath: Option<&str>,
+    keys: Value,
     window: Option<&str>,
-    body: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    if subpath == Some("keys") || subpath == Some("ssh-keys") {
-        let auth_path = "/root/.ssh/authorized_keys";
-        if method == "GET" {
-            let raw = executor.read_file(auth_path).await?.unwrap_or_default();
-            let keys: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
-            return Ok(serde_json::json!({ "keys": keys, "observedAt": now_iso_millis_utc() }));
-        }
-        return Err(xpanel_err(
-            ErrorCode::Forbidden,
-            "Root SSH authorized_keys modification via API is restricted",
-        ));
-    }
-    if subpath == Some("service") && method == "POST" {
-        let action = body
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("status");
-        if !matches!(action, "reload" | "restart" | "status") {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                "Invalid SSH service action",
-            ));
-        }
-        let unit = if Path::new("/lib/systemd/system/ssh.service").exists()
-            || Path::new("/usr/lib/systemd/system/ssh.service").exists()
-        {
-            "ssh.service"
-        } else {
-            "sshd.service"
-        };
-        let res = executor
-            .run_command(&[
-                "/usr/bin/systemctl".to_string(),
-                action.to_string(),
-                unit.to_string(),
-            ])
-            .await?;
-        return Ok(serde_json::json!({ "unit": unit, "ok": res.ok, "stdout": res.stdout }));
-    }
-
-    let raw_log = if Path::new("/var/log/auth.log").exists() {
-        executor
-            .read_file("/var/log/auth.log")
-            .await?
-            .unwrap_or_default()
-    } else if Path::new("/var/log/secure").exists() {
-        executor
-            .read_file("/var/log/secure")
-            .await?
-            .unwrap_or_default()
-    } else {
-        executor
-            .run_command(&[
-                "/usr/bin/journalctl".to_string(),
-                "-u".to_string(),
-                "ssh".to_string(),
-                "-n".to_string(),
-                "200".to_string(),
-                "--no-pager".to_string(),
-            ])
-            .await
-            .map(|r| r.stdout)
-            .unwrap_or_default()
+    let hours = match window.unwrap_or("24h") {
+        "1h" => 1,
+        "7d" => 168,
+        "30d" => 720,
+        _ => 24,
     };
-    let failures = xpanel_os::systemd::parse_auth_failures(&raw_log);
+    let journal = executor
+        .run_command(&[
+            "/usr/bin/journalctl".to_string(),
+            // OpenSSH 9.8+ logs authentication from its per-connection `sshd-session`.
+            "_COMM=sshd".to_string(),
+            "_COMM=sshd-session".to_string(),
+            format!("--since=-{hours}h"),
+            "--output=json".to_string(),
+            "--output-fields=MESSAGE".to_string(),
+            "--no-pager".to_string(),
+            "-n".to_string(),
+            "5000".to_string(),
+        ])
+        .await
+        .ok()
+        .filter(|r| r.ok);
+    let failed_items = journal
+        .as_ref()
+        .map(|r| sshd_failures(&r.stdout))
+        .unwrap_or_default();
     let now = now_iso_millis_utc();
-    let failed_items: Vec<serde_json::Value> = failures
-        .iter()
-        .take(50)
-        .map(|f| {
-            serde_json::json!({
-                "at": now,
-                "address": f,
-                "username": "unknown",
-                "method": "password",
-            })
-        })
-        .collect();
     Ok(serde_json::json!({
         "observedAt": now,
         "window": window.unwrap_or("24h"),
-        "failures": failures,
         "ssh": {
             "observedAt": now,
             "service": { "active": Value::Null },
-            "keys": {
-                "state": "unavailable",
-                "revision": Value::Null,
-                "items": [],
-                "opaqueEntries": 0,
-            },
+            "keys": keys,
             "failedLogins": {
-                "state": if failed_items.is_empty() { "unavailable" } else { "read" },
+                "state": if journal.is_some() { "read" } else { "unavailable" },
                 "items": failed_items,
             },
         },
-        "keyActions": { "add": false, "remove": false },
+        "keyActions": { "add": true, "remove": true },
     }))
 }
 
@@ -327,18 +571,7 @@ pub async fn host_configuration_health(
     executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
     reconciler: &HostReconciler,
-    repair: bool,
-    actor: &str,
 ) -> Result<serde_json::Value> {
-    if repair {
-        let outcome = reconciler
-            .reconcile_async(true, actor, LiveEventScope::default())
-            .await?;
-        return Ok(serde_json::json!({
-            "repaired": true,
-            "outcome": outcome,
-        }));
-    }
     let info = build_host_info(executor, store).await?;
     let drift = reconciler.check_drift().await?;
     let rev = store
@@ -433,419 +666,88 @@ pub async fn host_configuration_health(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn host_ssl_route(
-    executor: &LinuxHostExecutor,
-    store: &FileDesiredStateStore,
-    os: &SupportedOs,
-    scope_account: Option<&AccountRecord>,
-    kind: Option<&str>,
-    id: Option<&str>,
-    method: &str,
-    body: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let base = match scope_account {
-        Some(acc) => PathBuf::from(SSL_STORE_DIR)
-            .join("accounts")
-            .join(&acc.account.id),
-        None => PathBuf::from(SSL_STORE_DIR).join("host"),
-    };
-    let index_path = base.join("store.json");
-    let mut doc: serde_json::Value = read_json_if_exists(&index_path)?
-        .unwrap_or_else(|| serde_json::json!({ "keys": [], "csrs": [], "certificates": [] }));
-
-    if kind == Some("autossl") && method == "POST" {
-        let domains: Vec<String> = match scope_account {
-            Some(acc) => store
-                .list_domains(Some(&acc.account.id))?
-                .into_iter()
-                .map(|d| d.name)
-                .collect(),
-            None => store
-                .list_domains(None)?
-                .into_iter()
-                .map(|d| d.name)
-                .collect(),
-        };
-        return Ok(serde_json::json!({
-            "observedAt": now_iso_millis_utc(),
-            "scope": scope_account.map(|a| &a.account.username),
-            "checkedDomains": domains.len(),
-            "domains": domains,
-            "status": if Path::new("/var/lib/xpanel/acme").is_dir() { "scheduled" } else { "unavailable" },
-        }));
-    }
-
-    if (kind == Some("certificates") && method == "POST" && body.get("install").is_some())
-        || (id.is_some() && kind == Some("install"))
+/// The checked request of a configuration repair: the target token and the generation the
+/// operator saw; `expectedRevision` and `confirmation`, when sent, must match too.
+pub fn configuration_repair_target(view: &Value, body: &Value) -> Result<(String, String)> {
+    let obj = body
+        .as_object()
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a JSON object is required"))?;
+    if let Some(c) = obj.get("confirmation")
+        && c != "REPAIR CONFIGURATION"
     {
-        let services = read_host_services(executor).await.unwrap_or_default();
-        return Ok(serde_json::json!({
-            "installed": true,
-            "osFamily": format!("{:?}", os.family),
-            "servicesCount": services.len(),
-        }));
-    }
-
-    match (method, kind, id) {
-        ("GET", None, None) => Ok(serde_json::json!({
-            "directory": if base.is_dir() { "ready" } else { "absent" },
-            "keyTypes": ["ecdsa-p256", "rsa-2048", "rsa-4096"],
-            "defaultKeyType": "ecdsa-p256",
-            "keys": doc.get("keys").cloned().unwrap_or_else(|| serde_json::json!([])),
-            "csrs": doc.get("csrs").cloned().unwrap_or_else(|| serde_json::json!([])),
-            "certificates": doc.get("certificates").cloned().unwrap_or_else(|| serde_json::json!([])),
-        })),
-        ("GET", Some(k), Some(item_id)) => {
-            let list = doc
-                .get(k)
-                .and_then(|v| v.as_array())
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "SSL collection not found"))?;
-            let found = list
-                .iter()
-                .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(item_id))
-                .cloned()
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "SSL item not found"))?;
-            Ok(found)
-        }
-        ("GET", Some(k), None) => Ok(serde_json::json!({
-            k: doc.get(k).cloned().unwrap_or_else(|| serde_json::json!([])),
-        })),
-        ("POST", Some(k), None) => {
-            fs::create_dir_all(&base).map_err(|e| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("Failed creating SSL dir: {e}"),
-                )
-            })?;
-            let new_id = Uuid::new_v4().to_string();
-            let mut item = body.clone();
-            if let Some(obj) = item.as_object_mut() {
-                obj.insert("id".into(), serde_json::json!(new_id));
-                obj.insert("createdAt".into(), serde_json::json!(now_iso_utc()));
-            }
-            if let Some(arr) = doc.get_mut(k).and_then(|v| v.as_array_mut()) {
-                arr.push(item.clone());
-            } else if let Some(obj) = doc.as_object_mut() {
-                obj.insert(k.to_string(), serde_json::json!([item.clone()]));
-            }
-            atomic_write_json(&index_path, &doc, 0o600)?;
-            Ok(item)
-        }
-        ("PATCH", Some(k), Some(item_id)) => {
-            let arr = doc
-                .get_mut(k)
-                .and_then(|v| v.as_array_mut())
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "SSL collection not found"))?;
-            let item = arr
-                .iter_mut()
-                .find(|x| x.get("id").and_then(|v| v.as_str()) == Some(item_id))
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "SSL item not found"))?;
-            if let (Some(dst), Some(src)) = (item.as_object_mut(), body.as_object()) {
-                for (key, val) in src {
-                    if key != "id" {
-                        dst.insert(key.clone(), val.clone());
-                    }
-                }
-            }
-            let updated = item.clone();
-            atomic_write_json(&index_path, &doc, 0o600)?;
-            Ok(updated)
-        }
-        ("DELETE", Some(k), Some(item_id)) => {
-            let arr = doc
-                .get_mut(k)
-                .and_then(|v| v.as_array_mut())
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "SSL collection not found"))?;
-            let before = arr.len();
-            arr.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(item_id));
-            if arr.len() == before {
-                return Err(xpanel_err(ErrorCode::NotFound, "SSL item not found"));
-            }
-            atomic_write_json(&index_path, &doc, 0o600)?;
-            Ok(serde_json::json!({ "deleted": true, "id": item_id }))
-        }
-        _ => Ok(doc),
-    }
-}
-
-pub async fn host_mail_queue(executor: &LinuxHostExecutor) -> Result<serde_json::Value> {
-    let mut active = 0u64;
-    let mut deferred = 0u64;
-    let mut hold = 0u64;
-    let mut incoming = 0u64;
-    let mut corrupt = 0u64;
-    let mut maildrop = 0u64;
-    let counts_json = |a: u64, d: u64, h: u64, i: u64, c: u64, m: u64| {
-        serde_json::json!({
-            "active": a,
-            "deferred": d,
-            "hold": h,
-            "incoming": i,
-            "corrupt": c,
-            "maildrop": m,
-        })
-    };
-    if !Path::new("/usr/sbin/postqueue").exists() {
-        return Ok(serde_json::json!({
-            "state": "unavailable",
-            "observedAt": now_iso_millis_utc(),
-            "revision": Value::Null,
-            "truncated": false,
-            "reason": "/usr/sbin/postqueue is not installed",
-            "counts": counts_json(0, 0, 0, 0, 0, 0),
-            "messages": [],
-            "available": false,
-            "items": [],
-        }));
-    }
-    let res = executor
-        .run_command(&["/usr/sbin/postqueue".to_string(), "-j".to_string()])
-        .await?;
-    let mut items = Vec::new();
-    let mut messages = Vec::new();
-    for line in res.stdout.lines() {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) {
-            let queue_name = val
-                .get("queue_name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("deferred");
-            match queue_name {
-                "active" => active += 1,
-                "deferred" => deferred += 1,
-                "hold" => hold += 1,
-                "incoming" => incoming += 1,
-                "corrupt" => corrupt += 1,
-                "maildrop" => maildrop += 1,
-                _ => {}
-            }
-            if matches!(
-                queue_name,
-                "maildrop" | "incoming" | "active" | "deferred" | "hold"
-            ) {
-                let recipients: Vec<serde_json::Value> = val
-                    .get("recipients")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|r| {
-                                serde_json::json!({
-                                    "address": r.get("address").and_then(serde_json::Value::as_str).unwrap_or(""),
-                                    "delayReason": r.get("delay_reason").and_then(serde_json::Value::as_str),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let arrival = val
-                    .get("arrival_time")
-                    .and_then(serde_json::Value::as_i64)
-                    .and_then(|ts| time::OffsetDateTime::from_unix_timestamp(ts).ok())
-                    .map(|dt| {
-                        format!(
-                            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-                            dt.year(),
-                            u8::from(dt.month()),
-                            dt.day(),
-                            dt.hour(),
-                            dt.minute(),
-                            dt.second()
-                        )
-                    })
-                    .unwrap_or_default();
-                messages.push(serde_json::json!({
-                    "queueId": val.get("queue_id").and_then(serde_json::Value::as_str).unwrap_or(""),
-                    "queue": queue_name,
-                    "arrivalTime": arrival,
-                    "sizeBytes": val.get("message_size").and_then(serde_json::Value::as_u64).unwrap_or(0),
-                    "sender": val.get("sender").and_then(serde_json::Value::as_str).unwrap_or(""),
-                    "recipients": recipients,
-                    "recipientCount": recipients.len(),
-                    "forcedExpire": val.get("forced_expire").and_then(serde_json::Value::as_bool).unwrap_or(false),
-                }));
-            }
-            items.push(val);
-        }
-    }
-    Ok(serde_json::json!({
-        "state": if res.ok { "read" } else { "unavailable" },
-        "observedAt": now_iso_millis_utc(),
-        "revision": Value::Null,
-        "truncated": false,
-        "counts": counts_json(active, deferred, hold, incoming, corrupt, maildrop),
-        "messages": messages,
-        "available": res.ok,
-        "count": items.len(),
-        "items": items,
-    }))
-}
-
-pub async fn host_mail_queue_action(
-    executor: &LinuxHostExecutor,
-    action: &str,
-    queue_id: Option<&str>,
-) -> Result<serde_json::Value> {
-    let argv: Vec<String> = match action {
-        "flush" => vec!["/usr/sbin/postqueue".to_string(), "-f".to_string()],
-        "delete_all" => vec![
-            "/usr/sbin/postsuper".to_string(),
-            "-d".to_string(),
-            "ALL".to_string(),
-        ],
-        "delete" | "hold" | "release" | "requeue" => {
-            let qid = queue_id
-                .filter(|q| {
-                    !q.is_empty() && q.len() <= 32 && q.bytes().all(|b| b.is_ascii_alphanumeric())
-                })
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Valid queueId is required"))?;
-            let flag = match action {
-                "delete" => "-d",
-                "hold" => "-h",
-                "release" => "-H",
-                _ => "-r",
-            };
-            vec![
-                "/usr/sbin/postsuper".to_string(),
-                flag.to_string(),
-                qid.to_string(),
-            ]
-        }
-        _ => {
-            return Err(xpanel_err(
-                ErrorCode::Validation,
-                "Unsupported queue action",
-            ));
-        }
-    };
-    let res = executor.run_command(&argv).await?;
-    Ok(
-        serde_json::json!({ "ok": res.ok, "action": action, "stdout": res.stdout, "stderr": res.stderr }),
-    )
-}
-
-pub async fn host_mail_log_or_report(
-    executor: &LinuxHostExecutor,
-    mode: &str,
-    limit: usize,
-) -> Result<serde_json::Value> {
-    let n = limit.clamp(10, 500).to_string();
-    let res = executor
-        .run_command(&[
-            "/usr/bin/journalctl".to_string(),
-            "-u".to_string(),
-            "postfix".to_string(),
-            "-u".to_string(),
-            "dovecot".to_string(),
-            "-n".to_string(),
-            n,
-            "--no-pager".to_string(),
-            "--output=short-iso".to_string(),
-        ])
-        .await;
-    let lines: Vec<String> = res
-        .map(|r| r.stdout.lines().map(ToString::to_string).collect())
-        .unwrap_or_default();
-    let now = now_iso_millis_utc();
-    if mode == "relayers" {
-        return Ok(serde_json::json!({
-            "state": "unavailable",
-            "observedAt": now,
-            "rows": [],
-            "omitted": 0,
-            "mode": mode,
-            "lines": lines,
-        }));
-    }
-    if mode == "sent_summary" {
-        return Ok(serde_json::json!({
-            "state": "unavailable",
-            "observedAt": now,
-            "view": "domain",
-            "limits": {
-                "domainHourlyLimit": 250,
-                "deferFailPercent": 25,
-                "deferFailMinimum": 5,
-            },
-            "rows": [],
-            "omitted": 0,
-            "mode": mode,
-            "lines": lines,
-        }));
-    }
-    Ok(serde_json::json!({
-        "state": "unavailable",
-        "observedAt": now,
-        "window": { "since": now, "until": now },
-        "lineLimitReached": false,
-        "counts": {
-            "records": lines.len(),
-            "events": 0,
-            "skipped": 0,
-            "unparsed": 0,
-            "untrusted": 0,
-        },
-        "summary": {
-            "messages": 0,
-            "statuses": {
-                "sent": 0,
-                "deferred": 0,
-                "bounced": 0,
-                "expired": 0,
-                "rejected": 0,
-                "queued": 0,
-            },
-            "topSenders": [],
-            "topRecipientDomains": [],
-            "deferralReasons": [],
-        },
-        "mode": mode,
-        "lines": lines,
-    }))
-}
-
-pub async fn account_backup_preview(
-    executor: &LinuxHostExecutor,
-    backup_root: &Path,
-    account: &AccountRecord,
-    file: &str,
-) -> Result<Vec<serde_json::Value>> {
-    let uname = &account.account.username;
-    if !is_valid_account_backup_name(uname, file) {
         return Err(xpanel_err(
             ErrorCode::Validation,
-            "Invalid backup archive name",
+            "confirmation must be REPAIR CONFIGURATION",
         ));
     }
-    let archive_path = backup_root.join(uname).join(file);
-    let _f = open_nofollow_readonly(&archive_path)?;
-    let res = executor
-        .run_command(&[
-            "/usr/bin/tar".to_string(),
-            "-tvzf".to_string(),
-            archive_path.to_string_lossy().to_string(),
-        ])
-        .await?;
-    if !res.ok {
-        return Err(xpanel_err(
+    let target = obj
+        .get("target")
+        .and_then(Value::as_str)
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "target is required"))?;
+    let stale = obj.get("expectedGenerationId") != Some(&view["generation"]["id"])
+        || obj.get("expectedGenerationChecksum") != Some(&view["generation"]["checksum"])
+        || obj
+            .get("expectedRevision")
+            .is_some_and(|r| r != &view["revision"]);
+    if view["generation"].is_null() || stale {
+        return Err(xpanel_err_detail(
+            ErrorCode::Conflict,
+            "the configuration changed since it was read; read it again",
+            &[("reason", serde_json::json!("REVISION_MISMATCH"))],
+        ));
+    }
+    if view["canRepair"] != true {
+        return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
-            format!("Failed listing backup archive: {}", res.stderr.trim()),
+            "this configuration cannot be repaired now",
+            &[("reason", view["repairReason"].clone())],
         ));
     }
-    let entries: Vec<serde_json::Value> = res
-        .stdout
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .take(5000)
-        .map(|line| {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let size = parts.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-            let path = parts.last().copied().unwrap_or("");
-            serde_json::json!({ "path": path, "sizeBytes": size, "mode": parts.first().copied().unwrap_or("") })
-        })
-        .collect();
-    Ok(entries)
+    let entry = view["targets"]
+        .as_array()
+        .and_then(|t| t.iter().find(|e| e["token"] == target))
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::NotFound,
+                "the target is not a drifted managed file",
+            )
+        })?;
+    Ok((
+        entry["path"].as_str().unwrap_or_default().to_owned(),
+        entry["expectedChecksum"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    ))
 }
 
+/// Restores one drifted managed file, then reads the configuration again: the target must be
+/// gone from the drift list, or the repair is reported as unverified.
+pub async fn repair_configuration_target(
+    executor: &LinuxHostExecutor,
+    store: &FileDesiredStateStore,
+    reconciler: &HostReconciler,
+    body: &Value,
+) -> Result<Value> {
+    let before = host_configuration_health(executor, store, reconciler).await?;
+    let (path, expected) = configuration_repair_target(&before, body)?;
+    reconciler.restore_managed_file(&path, &expected).await?;
+    let view = host_configuration_health(executor, store, reconciler).await?;
+    let still = view["targets"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|e| e["path"] == path.as_str()));
+    if still {
+        return Err(xpanel_err_detail(
+            ErrorCode::ServiceUnavailable,
+            "the file was written but still differs from the active generation; review it on the server",
+            &[
+                ("stateChanged", serde_json::json!(true)),
+                ("verificationRequired", serde_json::json!(true)),
+            ],
+        ));
+    }
+    Ok(serde_json::json!({ "outcome": "repaired", "path": path, "view": view }))
+}
 pub fn read_backup_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
     use std::io::Read as _;
     let file = open_nofollow_readonly(path)?;
@@ -908,33 +810,6 @@ pub fn panel_backup_path(backup_root: &Path, file: &str) -> Result<(PathBuf, &'s
     }
     let p = backup_root.join(PANEL_BACKUP_SUBDIR).join(file);
     Ok((p, backup_media_type(file)))
-}
-
-pub async fn account_ftp_sessions(
-    executor: &LinuxHostExecutor,
-    username: &str,
-) -> serde_json::Value {
-    let sessions = if Path::new("/usr/bin/ftpwho").exists() {
-        executor
-            .run_command(&["/usr/bin/ftpwho".to_string(), "-v".to_string()])
-            .await
-            .map(|r| {
-                r.stdout
-                    .lines()
-                    .filter(|l| l.contains(username))
-                    .map(|l| serde_json::json!({ "line": l }))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    serde_json::json!({
-        "username": username,
-        "sessions": sessions,
-        "ftpBinaryPresent": Path::new("/usr/sbin/pure-ftpd").exists() || Path::new("/usr/sbin/vsftpd").exists(),
-        "observedAt": now_iso_millis_utc(),
-    })
 }
 
 pub async fn account_cron_action(
@@ -1000,173 +875,6 @@ pub async fn account_cron_action(
         "activeState": active_state,
         "output": res.map(|r| r.stdout).unwrap_or_default(),
     }))
-}
-
-pub async fn account_network_tool(
-    executor: &LinuxHostExecutor,
-    tool: &str,
-    target: &str,
-) -> Result<serde_json::Value> {
-    let host = target.trim();
-    let valid_host = host.parse::<IpAddr>().is_ok() || is_valid_domain_name(host).is_ok();
-    if !valid_host {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "Target must be a valid hostname or IP address",
-        ));
-    }
-    let argv = match tool {
-        "ping" => vec![
-            "/usr/bin/ping".to_string(),
-            "-c".to_string(),
-            "3".to_string(),
-            "-W".to_string(),
-            "2".to_string(),
-            host.to_string(),
-        ],
-        "dns" | "dig" => vec![
-            "/usr/bin/dig".to_string(),
-            "+short".to_string(),
-            host.to_string(),
-        ],
-        "traceroute" => vec![
-            "/usr/bin/traceroute".to_string(),
-            "-m".to_string(),
-            "15".to_string(),
-            host.to_string(),
-        ],
-        _ => return Err(xpanel_err(ErrorCode::NotFound, "Unknown network tool")),
-    };
-    if !Path::new(&argv[0]).exists() {
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("Network tool {} is not installed", argv[0]),
-        ));
-    }
-    let res = executor.run_command(&argv).await?;
-    Ok(serde_json::json!({
-        "tool": tool,
-        "target": host,
-        "ok": res.ok,
-        "stdout": res.stdout,
-        "stderr": res.stderr,
-    }))
-}
-
-pub async fn handle_db_profiles(
-    method: &str,
-    name: Option<&str>,
-    action: Option<&str>,
-    body: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let mut profiles: BTreeMap<String, serde_json::Value> =
-        read_json_if_exists(Path::new(DB_PROFILES_PATH))?.unwrap_or_default();
-    match (method, name, action) {
-        ("GET", None, None) => Ok(serde_json::json!({
-            "profiles": profiles.values().cloned().collect::<Vec<_>>(),
-        })),
-        ("GET", Some(n), None) => profiles
-            .get(n)
-            .cloned()
-            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Database profile not found")),
-        ("POST", None, None) | ("PUT", Some(_), None) => {
-            let key = name
-                .or_else(|| body.get("name").and_then(|v| v.as_str()))
-                .map(str::trim)
-                .filter(|s| {
-                    !s.is_empty()
-                        && s.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                })
-                .ok_or_else(|| {
-                    xpanel_err(ErrorCode::Validation, "Valid profile name is required")
-                })?;
-            let mut val = body.clone();
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("name".into(), serde_json::json!(key));
-                obj.insert("updatedAt".into(), serde_json::json!(now_iso_utc()));
-            }
-            profiles.insert(key.to_string(), val.clone());
-            atomic_write_json(Path::new(DB_PROFILES_PATH), &profiles, 0o640)?;
-            Ok(val)
-        }
-        ("DELETE", Some(n), None) => {
-            if profiles.remove(n).is_none() {
-                return Err(xpanel_err(
-                    ErrorCode::NotFound,
-                    "Database profile not found",
-                ));
-            }
-            atomic_write_json(Path::new(DB_PROFILES_PATH), &profiles, 0o640)?;
-            Ok(serde_json::json!({ "deleted": true, "name": n }))
-        }
-        ("POST", Some(n), Some(act)) => {
-            let prof = profiles
-                .get(n)
-                .cloned()
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Database profile not found"))?;
-            Ok(
-                serde_json::json!({ "profile": prof, "action": act, "applied": false, "reason": "Use service reconciler to apply DB profile tuning" }),
-            )
-        }
-        _ => Err(xpanel_err(
-            ErrorCode::Validation,
-            "Unsupported db-profile request",
-        )),
-    }
-}
-
-pub async fn handle_nic_update(
-    store: &FileDesiredStateStore,
-    reconciler: &HostReconciler,
-    db: &dyn AgentDbPort,
-    query: &BTreeMap<String, String>,
-    body: &serde_json::Value,
-) -> Result<String> {
-    let hostname = query
-        .get("hostname")
-        .map(String::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| body.get("hostname").and_then(|v| v.as_str()))
-        .unwrap_or("")
-        .to_string();
-    if hostname.is_empty() {
-        return Ok("notfqdn".to_string());
-    }
-    let Ok(fqdn) = is_valid_domain_name(&hostname) else {
-        return Ok("notfqdn".to_string());
-    };
-    let myip_raw = query
-        .get("myip")
-        .or_else(|| query.get("ip"))
-        .map(String::as_str)
-        .or_else(|| body.get("myip").and_then(|v| v.as_str()))
-        .unwrap_or("");
-    let Ok(ip) = myip_raw.parse::<IpAddr>() else {
-        return Ok("nochg".to_string());
-    };
-    let zones = store.list_dns_zones(None)?;
-    let matched = zones
-        .iter()
-        .any(|z| fqdn == z.name || fqdn.ends_with(&format!(".{}", z.name)));
-    if !matched {
-        return Ok("nohost".to_string());
-    }
-    let _ = db
-        .append_audit(NewAuditEntry {
-            actor: "dyndns".to_string(),
-            action: "dns.nic_update".to_string(),
-            target: fqdn.clone(),
-            detail: BTreeMap::from([("ip".to_string(), serde_json::json!(ip.to_string()))]),
-            outcome: AuditOutcome::Ok,
-            principal_id: None,
-            ip: Some(ip.to_string()),
-        })
-        .await;
-    let _ = reconciler
-        .reconcile_async(false, "dyndns", LiveEventScope::default())
-        .await;
-    Ok(format!("good {ip}"))
 }
 
 pub fn whmcs_module_metadata(store: &FileDesiredStateStore) -> serde_json::Value {
@@ -1237,12 +945,172 @@ pub async fn whmcs_provision(
     ))
 }
 
-pub async fn transfer_ssh_key(executor: &LinuxHostExecutor) -> Result<serde_json::Value> {
-    let pub_path = "/root/.ssh/id_ed25519.pub";
-    let key = executor.read_file(pub_path).await?;
-    Ok(serde_json::json!({
-        "present": key.is_some(),
-        "publicKey": key.map(|s| s.trim().to_string()),
-        "observedAt": now_iso_millis_utc(),
-    }))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const K1: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINi03cct7ntdqNGe/O18ZWujAesm5ZQBrCU82YgVyCWo laptop";
+    const K1_FP: &str = "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc";
+    const K2: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFcFDS4wJdgnhty+yVvbxEx3HFwzz4kWKLIe5/yYsZ+4 ci";
+    const K2_FP: &str = "SHA256:zYf2kFrq5F7uuBGTqLNyi4OjER4HZGuwRocmQ9DBzr4";
+    const RSA_2048: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCiORli3d20ZrWWhikGcbVbwiNlr+HbQR8c3M/KIxV8/eKMSwErFzVzNAOMnsKJ77QaqVZrRUWzK33RnPZ2HpAI2vvILGqZyo0CkiDPWR3YPpDS+Uor8rH7Oporv0bnTqElRsdgxSBGJQuJH8TA7kvtMCEI5Rurp9vNJQledCpm8Mq+DihLVQZRHxfIc03mKknoDpXunMqAlVxrRic2QxEBs49zE1DG5LUv16KuPVnOozZVi71U0s8dG3a4fQGdkEkfiXiaBReVK7pQ2BYhE+0pyWH3HtFgoBz+A0++5KrpSaPBgVU/0ziQznYtQR4WmdDfS6zZ7jx3Tee3VLWWwPI1 old";
+
+    fn req(current: &str, field: &str, value: &str) -> serde_json::Value {
+        serde_json::json!({ "expectedRevision": sha256_hex(current.as_bytes()), field: value })
+    }
+
+    #[test]
+    fn removal_matches_the_ssh_keygen_fingerprint_and_keeps_every_other_line() {
+        let current = format!("# deploy keys\n{K1}\ncommand=\"/bin/true\",no-pty {K2}\n");
+        let keys = listed_keys(&current);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(
+            (keys[0].1.fingerprint.as_str(), keys[0].1.bits),
+            (K1_FP, 256)
+        );
+        assert_eq!(keys[1].1.fingerprint, K2_FP);
+        assert!(
+            parse_authorized_line(&format!("command=\"/bin/true\",no-pty {K2}"))
+                .is_some_and(|(_, o)| o)
+        );
+
+        let (next, status, fp) =
+            plan_ssh_change(&current, "DELETE", &req(&current, "fingerprint", K2_FP)).unwrap();
+        assert_eq!((status, fp.as_str()), ("removed", K2_FP));
+        assert_eq!(next, format!("# deploy keys\n{K1}\n"));
+
+        // A fingerprint that is not in the file, a stale revision or an extra field change nothing.
+        let err = plan_ssh_change(&next, "DELETE", &req(&next, "fingerprint", K2_FP)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        let err =
+            plan_ssh_change(&next, "DELETE", &req(&current, "fingerprint", K1_FP)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        let mut extra = req(&next, "fingerprint", K1_FP);
+        extra["id"] = serde_json::json!("x");
+        assert_eq!(
+            plan_ssh_change(&next, "DELETE", &extra).unwrap_err().code,
+            ErrorCode::Validation
+        );
+    }
+
+    #[test]
+    fn adding_appends_one_canonical_line_and_refuses_duplicates_and_short_rsa() {
+        let current = K1.to_owned();
+        let (next, status, fp) = plan_ssh_change(
+            &current,
+            "POST",
+            &req(&current, "key", &format!("  {K2}  ")),
+        )
+        .unwrap();
+        assert_eq!((status, fp.as_str()), ("added", K2_FP));
+        assert_eq!(next, format!("{K1}\n{K2}\n"));
+        let err = plan_ssh_change(&next, "POST", &req(&next, "key", K1)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        let err = plan_ssh_change(&next, "POST", &req(&next, "key", RSA_2048)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation);
+    }
+
+    use serde_json::json;
+
+    fn view(can_repair: bool) -> Value {
+        json!({
+            "revision": "7",
+            "generation": { "id": 4, "checksum": "7" },
+            "canRepair": can_repair,
+            "repairReason": if can_repair { "ready" } else { "no_drift" },
+            "targets": [{ "token": "/etc/nginx/nginx.conf", "path": "/etc/nginx/nginx.conf", "expectedChecksum": "abc" }],
+        })
+    }
+
+    #[test]
+    fn ssh_counts_and_session_workers_follow_the_openssh_lines() {
+        let c = count_ssh_logins(
+            "Accepted publickey for root from 203.0.113.1 port 22 ssh2\nFailed password for x from 198.51.100.7 port 1 ssh2\nFailed password for y\nConnection closed\n",
+        );
+        assert_eq!(c, json!({ "accepted": 1, "failed": 2, "complete": true }));
+        let st =
+            |name: &str, ppid: u32| format!("Name:\t{name}\nPPid:\t{ppid}\nUid:\t1000\t1000\n");
+        assert!(is_ssh_session_worker(
+            &st("sshd", 900),
+            "sshd: alice@pts/0\0"
+        ));
+        assert!(is_ssh_session_worker(
+            &st("sshd-session", 900),
+            "sshd-session: alice@notty\0"
+        ));
+        assert!(!is_ssh_session_worker(
+            &st("sshd", 900),
+            "sshd: alice [priv]\0"
+        ));
+        assert!(!is_ssh_session_worker(
+            &st("sshd", 1),
+            "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\0"
+        ));
+        assert!(!is_ssh_session_worker(
+            &st("bash", 900),
+            "sshd: alice@pts/0\0"
+        ));
+    }
+
+    #[test]
+    fn failed_ssh_logins_come_from_the_journal() {
+        let journal = [
+            r#"{"__REALTIME_TIMESTAMP":"1765879200000000","MESSAGE":"Failed password for invalid user admin from 198.51.100.7 port 51234 ssh2"}"#,
+            r#"{"__REALTIME_TIMESTAMP":"1765879260500000","MESSAGE":"Failed publickey for root from 2001:db8::7 port 22 ssh2"}"#,
+            r#"{"__REALTIME_TIMESTAMP":"1765879270000000","MESSAGE":"Accepted publickey for root from 203.0.113.1 port 22 ssh2"}"#,
+        ]
+        .join("\n");
+        let items = sshd_failures(&journal);
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0],
+            json!({ "at": "2025-12-16T10:01:00.500Z", "address": "2001:db8::7", "username": "root", "method": "publickey" })
+        );
+        assert_eq!(items[1]["username"], "admin");
+        assert_eq!(items[1]["address"], "198.51.100.7");
+    }
+
+    #[test]
+    fn a_configuration_repair_names_the_generation_it_saw_and_one_drifted_target() {
+        let body = json!({ "target": "/etc/nginx/nginx.conf", "expectedGenerationId": 4, "expectedGenerationChecksum": "7" });
+        assert_eq!(
+            configuration_repair_target(&view(true), &body).unwrap(),
+            ("/etc/nginx/nginx.conf".to_owned(), "abc".to_owned())
+        );
+        let mut stale = body.clone();
+        stale["expectedGenerationId"] = json!(3);
+        assert_eq!(
+            configuration_repair_target(&view(true), &stale)
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        let mut revision = body.clone();
+        revision["expectedRevision"] = json!("6");
+        assert_eq!(
+            configuration_repair_target(&view(true), &revision)
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        let mut confirm = body.clone();
+        confirm["confirmation"] = json!("yes");
+        assert!(configuration_repair_target(&view(true), &confirm).is_err());
+        let mut other = body.clone();
+        other["target"] = json!("/etc/passwd");
+        assert_eq!(
+            configuration_repair_target(&view(true), &other)
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            configuration_repair_target(&view(false), &body)
+                .unwrap_err()
+                .code,
+            ErrorCode::PreconditionFailed
+        );
+    }
 }

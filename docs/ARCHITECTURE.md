@@ -15,11 +15,11 @@ The architecture is a single Pure-Rust workspace (`Cargo.toml`, 12 crates under 
 | `xpanel-peer-identity` | Linux `SO_PEERCRED` kernel peer-credential verification over `AF_UNIX` sockets |
 | `xpanel-account-files` | Confined tenant account file operations binary (`rust/bin/xpanel-account-files`) |
 | `xpanel-terminal-pty` | Confined terminal PTY helper binary (`rust/bin/xpanel-terminal-pty`) |
-| `xpanel-host-programs` | Confined host execution binaries (`rust/bin/xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`) |
+| `xpanel-host-programs` | Confined host execution binaries (`rust/bin/xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) |
 | `xpanel-api` | Unprivileged HTTP/WS/CLI-socket daemon (`rust/bin/xpanel-api`): validation, authentication, authorization, orchestration, ingress gate, and WebSocket transport |
 | `xpanel-agent` | Privileged root daemon (`rust/bin/xpanel-agent`): reconciliation, executors, service adapters, and confined helper dispatch |
 | `xpanel-cli` | Local socket API client (`rust/bin/xpanel-cli`, installed as `xuapi` and `xwhmapi`) over `/run/xpanel-api/{xuapi,xwhmapi}.sock` |
-| `xpanel-lifecycle` | Socket-activated lifecycle coordinator (`rust/bin/xpanel-lifecycle` on `xpanel-lifecycle.socket`, `0 MB` idle RSS) and `xpanel-ctl` CLI (`rust/bin/xpanel-ctl`): release packaging/verification, unit rendering, management TLS, kernel quotas, upgrades, and `0.1.82 -> 0.1.83+` cutover |
+| `xpanel-lifecycle` | Socket-activated lifecycle coordinator (`rust/bin/xpanel-lifecycle` on `xpanel-lifecycle.socket`, `0 MB` idle RSS) and `xpanel-ctl` CLI (`rust/bin/xpanel-ctl`): release packaging/verification, unit rendering, management TLS, kernel quotas and upgrades |
 | `apps/ui/` | React + TypeScript + Tailwind CSS v4 frontend compiled at build time into static `apps/ui/dist/` and served directly by nginx |
 
 ```mermaid
@@ -85,7 +85,7 @@ Reduced-motion CSS disables transitions and animations instead of merely shorten
 
 ## Authority and storage
 
-- **Desired hosting configuration:** entity files under `/var/lib/xpanel/state/`, including accounts, domains, plans, resellers and server settings. `xpanel-state` supplies schemas, atomic file operations, `flock(2)` writer fencing, and generation storage.
+- **Desired hosting configuration:** entity files under `/var/lib/xpanel/state/` (tree in [STATE-LAYOUT.md](STATE-LAYOUT.md)), including accounts, domains, plans, resellers and server settings. `xpanel-state` supplies schemas, atomic file operations, `flock(2)` writer fencing, and generation storage.
 - **Identity and security authority:** SQLite at `/var/lib/xpanel/control.db` holds principals, password hashes, MFA/enrollment state, sessions, API-token hashes and revocations. These cannot be reconstructed by reindexing desired-state files.
 - **Operational records and derived indexes:** jobs, metrics, audit records and searchable views share the control database but have distinct retention and recovery needs.
 - **Generated service configuration:** the reconciler derives host configuration from desired state. Live files and service observations can drift independently and must be checked.
@@ -138,7 +138,7 @@ Backups must consistently bind desired state, control-database identity/security
 
 Transfers require durable leases, checkpoints, idempotent retries and a recoverable cutover. Startup recovery can alter state; replacing application files is not a complete rollback procedure.
 
-Installed releases live side by side under `/opt/xpanel/releases/<version>`, and `/opt/xpanel/current` names the active one. Releases ship compiled `rust/bin/*` executables, static `apps/ui/dist/` assets, and `deploy/systemd/` units—zero runtime dependencies are installed on target hosts. The installer and every later acquisition authenticate the archive inventory (HMAC-SHA256) and the publisher's Ed25519 signature before extraction. Native upgrade and recovery run inside the socket-activated root lifecycle coordinator (`xpanel-lifecycle.socket` / `xpanel-lifecycle.service`, `0 MB` idle RSS). The transition engine (`xpanel-lifecycle::transition` and `xpanel-lifecycle::cutover` for `0.1.82 -> 0.1.83+`) runs the preflight, drains writers under lifecycle admission, snapshots state, applies expand-only migrations, switches the link, reconciles, and passes a health gate. A failure after the switch rewinds the release link, state files, index and units from the receipt-verified snapshot and re-runs the health checks. See [operations](OPERATIONS.md).
+Installed releases live side by side under `/opt/xpanel/releases/<version>`, and `/opt/xpanel/current` names the active one. Releases ship compiled `rust/bin/*` executables, static `apps/ui/dist/` assets, and `deploy/systemd/` units—zero runtime dependencies are installed on target hosts. The installer and every later acquisition authenticate the archive inventory (HMAC-SHA256) and the publisher's Ed25519 signature before extraction. Native upgrade and recovery run inside the socket-activated root lifecycle coordinator (`xpanel-lifecycle.socket` / `xpanel-lifecycle.service`, `0 MB` idle RSS). The transition engine (`xpanel-lifecycle::transition`) runs the preflight, drains writers under lifecycle admission, snapshots state, applies expand-only migrations, switches the link, reconciles, and passes a health gate. A failure after the switch rewinds the release link, state files, index and units from the receipt-verified snapshot and re-runs the health checks. See [operations](OPERATIONS.md).
 
 ## Delivery and release boundaries
 

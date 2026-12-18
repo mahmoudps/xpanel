@@ -1,5 +1,5 @@
 import { KeyRound, ShieldAlert, Trash2, UserPlus } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -11,6 +11,7 @@ import { PageHeader } from '../../../components/PageHeader.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   formatApiError,
@@ -48,9 +49,10 @@ export function MailingListsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [view, setView] = useState<MailboxMailingListsView | null>(null)
+  const { data: view, loading, error, reload: loadLists } = useLiveResource((signal) =>
+    apiGet<MailboxMailingListsView>('/api/webmail/mailing-lists', { signal }),
+  )
+  const loadError = error ? formatApiError(error, locale) : null
   const [togglingId, setTogglingId] = useState<string | null>(null)
 
   // List Admin dialog (using list password)
@@ -62,32 +64,15 @@ export function MailingListsPage(props: WorkspacePageProps) {
   const [adminBusy, setAdminBusy] = useState(false)
   const [adminError, setAdminError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
-  const loadLists = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<MailboxMailingListsView>('/api/webmail/mailing-lists')
-      setView(res)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadLists()
-  }, [loadLists])
-
   const handleToggleSubscription = useCallback(async (row: MailboxMailingListRow, subscribed: boolean) => {
     if (togglingId) return
     setTogglingId(row.id)
     try {
-      const updated = await apiPut<MailboxMailingListsView>(
+      await apiPut<MailboxMailingListsView>(
         `/api/webmail/mailing-lists/${encodeURIComponent(row.id)}/subscription`,
         { subscribed, expectedRevision: row.revision },
       )
-      setView(updated)
+      await loadLists()
       pushToast({
         title: subscribed
           ? bi(locale, 'Subscribed to mailing list', 'تم الاشتراك في القائمة البريدية')
@@ -99,7 +84,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
     } finally {
       setTogglingId(null)
     }
-  }, [togglingId, locale, pushToast])
+  }, [togglingId, locale, pushToast, loadLists])
 
   const callListAdmin = async (op: 'read' | 'add' | 'remove', member: string | null) => {
     setAdminBusy(true)
@@ -374,11 +359,11 @@ export function MailingListsPage(props: WorkspacePageProps) {
               </div>
 
               {adminMembers.length === 0 ? (
-                <p className="m-0 text-[13px] leading-[20px] text-muted">
+                <p className="text-[13px] leading-[20px] text-muted">
                   {bi(locale, 'This list currently has no members.', 'لا يوجد أعضاء في هذه القائمة حاليًا.')}
                 </p>
               ) : (
-                <ul className="m-0 p-0 list-none divide-y divide-line max-h-56 overflow-y-auto">
+                <ul className="p-0 list-none divide-y divide-line max-h-56 overflow-y-auto">
                   {adminMembers.map(member => (
                     <li key={member} className="flex items-center justify-between gap-2 py-2">
                       <Bdi className="font-mono text-[13px] leading-[20px] text-text">{member}</Bdi>

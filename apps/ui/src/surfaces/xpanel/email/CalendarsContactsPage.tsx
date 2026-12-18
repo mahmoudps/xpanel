@@ -1,5 +1,5 @@
 import { CalendarPlus, Download, ExternalLink, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -8,6 +8,7 @@ import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -16,6 +17,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyButton,
   EmailPageShell,
@@ -109,17 +111,56 @@ const CALENDAR_COLORS = [
   { value: 'oklch(0.50 0.16 20)', labelEn: 'Crimson', labelAr: 'قرمزي' },
 ] as const
 
+interface CollectionFormValues {
+  readonly mailbox: string
+  readonly revision: string
+  readonly defaultCalendar: string
+  readonly addressBooks: CollectionItem[]
+  readonly taskLists: CollectionItem[]
+  readonly descriptions: Record<string, string>
+}
+
+/** The collections form for the chosen mailbox, or the first usable one. */
+function collectionFormValues(view: CollectionsView, targetMb: string): CollectionFormValues | null {
+  const valid = view.mailboxes.filter(m => !m.refused)
+  const chosen = valid.find(m => m.mailbox === targetMb) ?? valid[0]
+  if (!chosen) return null
+  const descriptions: Record<string, string> = {}
+  for (const cal of chosen.calendars) descriptions[cal.id] = cal.description
+  return {
+    mailbox: chosen.mailbox,
+    revision: chosen.revision,
+    defaultCalendar: chosen.defaultCalendar ?? '',
+    addressBooks: chosen.addressBooks.map(item => ({ ...item })),
+    taskLists: chosen.taskLists.map(item => ({ ...item })),
+    descriptions,
+  }
+}
+
 export function CalendarsContactsPage(props: WorkspacePageProps) {
   const { t } = useI18n()
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
   const [activeTab, setActiveTab] = useState('endpoints')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [davConfig, setDavConfig] = useState<DavConfigView | null>(null)
-  const [collab, setCollab] = useState<CollaborationView | null>(null)
-  const [collections, setCollections] = useState<CollectionsView | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [davRes, collabRes, colRes] = await Promise.all([
+      apiGet<DavConfigView>('/api/account/calendars-contacts/connection', { signal }).catch(() => null),
+      apiGet<CollaborationView>('/api/account/collaboration', { signal }).catch(() => null),
+      apiGet<CollectionsView>('/api/account/mailx/collections', { signal }).catch(() => null),
+    ])
+    if (!davRes && !collabRes && !colRes) {
+      throw new Error(t('states.errorDefaultBody'))
+    }
+    return { davConfig: davRes, collab: collabRes, collections: colRes }
+  }, { topics: ['state', 'job'] })
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+  const davConfig = data?.davConfig ?? null
+  const collab = data?.collab ?? null
+  const collections = data?.collections ?? null
 
   // Calendar Create/Edit drawer
   const [calDrawerOpen, setCalDrawerOpen] = useState(false)
@@ -130,65 +171,49 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
   const [calTimezone, setCalTimezone] = useState('UTC')
   const [calPending, setCalPending] = useState(false)
   const [calError, setCalError] = useState<string | null>(null)
+  // Mailbox revisions as they were when the drawer opened; a concurrent change then gets a 409.
+  const [calRevisions, setCalRevisions] = useState<Readonly<Record<string, string>>>({})
 
   // Delete calendar
   const [deleteCal, setDeleteCal] = useState<CalendarFlatRow | null>(null)
 
   // Collections tab state
-  const [colMailbox, setColMailbox] = useState('')
-  const [colDefaultCal, setColDefaultCal] = useState<string>('')
-  const [colAddressBooks, setColAddressBooks] = useState<CollectionItem[]>([])
-  const [colTaskLists, setColTaskLists] = useState<CollectionItem[]>([])
-  const [colDescriptions, setColDescriptions] = useState<Record<string, string>>({})
+  const [colMailboxChoice, setColMailboxChoice] = useState('')
+  const savedCollection = useMemo(
+    () => (collections ? collectionFormValues(collections, colMailboxChoice) : null),
+    [collections, colMailboxChoice],
+  )
+  const colForm = useLiveForm<CollectionFormValues>(savedCollection, {
+    mailbox: '',
+    revision: '',
+    defaultCalendar: '',
+    addressBooks: [],
+    taskLists: [],
+    descriptions: {},
+  })
+  const {
+    mailbox: colMailbox,
+    defaultCalendar: colDefaultCal,
+    addressBooks: colAddressBooks,
+    taskLists: colTaskLists,
+    descriptions: colDescriptions,
+  } = colForm.values
+  const setColDefaultCal = (value: string) => colForm.set('defaultCalendar', value)
+  const setColAddressBooks = (update: (prev: CollectionItem[]) => CollectionItem[]) =>
+    colForm.setValues(current => ({ ...current, addressBooks: update(current.addressBooks) }))
+  const setColTaskLists = (update: (prev: CollectionItem[]) => CollectionItem[]) =>
+    colForm.setValues(current => ({ ...current, taskLists: update(current.taskLists) }))
   const [newBookName, setNewBookName] = useState('')
   const [newTaskName, setNewTaskName] = useState('')
   const [colSaving, setColSaving] = useState(false)
 
-  const syncSelectedCollection = useCallback((view: CollectionsView, targetMb: string) => {
-    const valid = view.mailboxes.filter(m => !m.refused)
-    const chosen = valid.find(m => m.mailbox === targetMb) ?? valid[0]
-    if (!chosen) return
-    setColMailbox(chosen.mailbox)
-    setColDefaultCal(chosen.defaultCalendar ?? '')
-    setColAddressBooks(chosen.addressBooks.map(item => ({ ...item })))
-    setColTaskLists(chosen.taskLists.map(item => ({ ...item })))
-    const desc: Record<string, string> = {}
-    for (const cal of chosen.calendars) desc[cal.id] = cal.description
-    setColDescriptions(desc)
-  }, [])
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [davRes, collabRes, colRes] = await Promise.all([
-        apiGet<DavConfigView>('/api/account/calendars-contacts/connection').catch(() => null),
-        apiGet<CollaborationView>('/api/account/collaboration').catch(() => null),
-        apiGet<CollectionsView>('/api/account/mailx/collections').catch(() => null),
-      ])
-      if (!davRes && !collabRes && !colRes) {
-        throw new Error(t('states.errorDefaultBody'))
-      }
-      setDavConfig(davRes)
-      setCollab(collabRes)
-      setCollections(colRes)
-      if (collabRes) {
-        const firstMb = collabRes.mailboxes.find(m => !m.refused)?.mailbox ?? ''
-        if (!calMailbox && firstMb) setCalMailbox(firstMb)
-      }
-      if (colRes) {
-        syncSelectedCollection(colRes, colMailbox)
-      }
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [calMailbox, colMailbox, syncSelectedCollection, t])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
+  const selectColMailbox = (nextMb: string) => {
+    if (!collections) return
+    const next = collectionFormValues(collections, nextMb)
+    if (!next) return
+    setColMailboxChoice(next.mailbox)
+    colForm.setValues(next)
+  }
 
   const calendarRows = useMemo<CalendarFlatRow[]>(() => {
     if (!collab) return []
@@ -216,7 +241,12 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     [collab],
   )
 
+  const snapshotCalRevisions = () => {
+    setCalRevisions(Object.fromEntries((collab?.mailboxes ?? []).map(m => [m.mailbox, m.revision])))
+  }
+
   const openCreateCalendar = () => {
+    snapshotCalRevisions()
     setEditingCal(null)
     setCalMailbox(validMailboxes[0] ?? '')
     setCalName('')
@@ -227,6 +257,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
   }
 
   const openEditCalendar = (row: CalendarFlatRow) => {
+    snapshotCalRevisions()
     setEditingCal(row)
     setCalMailbox(row.mailbox)
     setCalName(row.name)
@@ -240,7 +271,8 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     e.preventDefault()
     if (!collab || calPending) return
     const mb = collab.mailboxes.find(m => m.mailbox === calMailbox)
-    if (!mb) {
+    const openedRevision = editingCal ? editingCal.mailboxRevision : calRevisions[calMailbox]
+    if (!mb || !openedRevision) {
       setCalError(tx('Select a valid mailbox.', 'اختر صندوق بريد صالحاً.'))
       return
     }
@@ -253,7 +285,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           name: calName.trim(),
           color: calColor.trim(),
           timezone: calTimezone.trim(),
-          expectedRevision: mb.revision,
+          expectedRevision: openedRevision,
         })
         pushToast({ title: tx('Calendar updated', 'تم تحديث التقويم'), description: calName.trim(), tone: 'ok' })
       } else {
@@ -262,7 +294,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           name: calName.trim(),
           color: calColor.trim(),
           timezone: calTimezone.trim(),
-          expectedRevision: mb.revision,
+          expectedRevision: openedRevision,
         })
         pushToast({ title: tx('Calendar created', 'تم إنشاء التقويم'), description: calName.trim(), tone: 'ok' })
       }
@@ -277,13 +309,11 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
 
   const handleSaveCollections = async () => {
     if (!collections || !colMailbox || colSaving) return
-    const current = collections.mailboxes.find(m => m.mailbox === colMailbox)
-    if (!current) return
     setColSaving(true)
     try {
       const updated = await apiPut<CollectionsView>('/api/account/mailx/collections', {
         mailbox: colMailbox,
-        expectedRevision: current.revision,
+        expectedRevision: colForm.values.revision,
         defaultCalendar: colDefaultCal || null,
         descriptions: colDescriptions,
         addressBooks: colAddressBooks.map(({ id, name, description, isDefault }) => ({
@@ -299,8 +329,10 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           isDefault,
         })),
       })
-      setCollections(updated)
-      syncSelectedCollection(updated, colMailbox)
+      colForm.markSaved()
+      const stored = collectionFormValues(updated, colMailbox)
+      if (stored) colForm.setValues(stored)
+      await loadAll()
       pushToast({ title: tx('Collection settings saved', 'تم حفظ إعدادات المجموعات'), tone: 'ok' })
     } catch (err) {
       pushToast({
@@ -477,7 +509,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: props.page.primaryAction ?? tx('Create calendar', 'إنشاء تقويم'),
+        label: tx('Create calendar', 'إنشاء تقويم'),
         icon: <CalendarPlus className="size-4" />,
         disabled: validMailboxes.length === 0,
         onClick: openCreateCalendar,
@@ -572,6 +604,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
               content: (
                 <div className="space-y-6">
                   <Card className="space-y-4">
+                    <LiveFormNotice form={colForm} />
                     <div className="flex flex-wrap items-end justify-between gap-4">
                       <div className="flex flex-wrap items-end gap-4">
                         <Field label={tx('Mailbox', 'صندوق البريد')} className="min-w-[220px]">
@@ -579,9 +612,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
                             <Select
                               id={id}
                               value={colMailbox}
-                              onValueChange={(nextMb) => {
-                                if (collections) syncSelectedCollection(collections, nextMb)
-                              }}
+                              onValueChange={selectColMailbox}
                               options={(collections?.mailboxes.filter(m => !m.refused) ?? []).map(m => ({
                                 value: m.mailbox,
                                 label: m.mailbox,
@@ -627,7 +658,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
 
                     {/* Address Books */}
                     <div className="space-y-3 pt-4 border-t border-line">
-                      <h3 className="m-0 text-[16px] font-semibold text-text">
+                      <h3 className="text-[16px] font-semibold text-text">
                         {tx('Address books (CardDAV)', 'دفاتر العناوين (CardDAV)')}
                       </h3>
                       <div className="space-y-2">
@@ -696,7 +727,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
 
                     {/* Task Lists */}
                     <div className="space-y-3 pt-4 border-t border-line">
-                      <h3 className="m-0 text-[16px] font-semibold text-text">
+                      <h3 className="text-[16px] font-semibold text-text">
                         {tx('Task lists', 'قوائم المهام')}
                       </h3>
                       <div className="space-y-2">

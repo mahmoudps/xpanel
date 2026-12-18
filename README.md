@@ -8,7 +8,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 | **xWHM** | The server administrator (root) and resellers | `2087` |
 | **xMail** | Mailbox users: webmail, calendars and contacts | `2096` |
 
-> **Project status: prelaunch.** Production readiness is not claimed. The `0.1.69` five-profile qualification baseline in `rust/crates/xpanel-core/src/catalog_manifest.json` covers `516/536` in-scope single-server tools (`20` multi-server and external-provider tools remain `researched`), Stage runs the measured `0.1.82` transition baseline, and the `0.1.83` pure-Rust Stage cutover remains pending independent deployment verification. See [Project status](#project-status).
+> **Project status: prelaunch.** Production readiness is not claimed. The `0.1.69` five-profile qualification baseline in `rust/crates/xpanel-core/src/catalog_manifest.json` covers `516/536` in-scope single-server tools (`20` multi-server and external-provider tools remain `researched`), and Stage runs the Pure-Rust release, upgraded with `xpanel-ctl upgrade`. See [Project status](#project-status).
 
 ## Contents
 
@@ -78,7 +78,7 @@ The workspace consists of 12 Rust crates under `rust/crates/` and the prebuilt S
 
 - **API daemon** (`xpanel-api`): unprivileged Rust process (`rust/bin/xpanel-api`) with three immutable HTTP/WS listeners on loopback ports `12083`, `12087`, and `12096` behind nginx, plus `SO_PEERCRED` CLI sockets under `/run/xpanel-api/{xuapi,xwhmapi}.sock`. It enforces authentication and authorization and never runs host commands.
 - **Privileged agent** (`xpanel-agent`): root Rust daemon (`rust/bin/xpanel-agent` on `/run/xpanel/agent.sock`). It revalidates every request, reconciles desired state into host configuration, runs allowlisted commands as argv arrays, and dispatches confined Rust host helpers.
-- **Lifecycle & control CLI** (`xpanel-lifecycle`, `xpanel-ctl`): socket-activated root lifecycle coordinator (`rust/bin/xpanel-lifecycle`, `LISTEN_FDS=2` on `/run/xpanel-lifecycle/{upgrade,operator}.sock`, `0 MB` idle RSS) and operator CLI (`rust/bin/xpanel-ctl`) for installation, release verification, management TLS, kernel quotas, DB migrations, retention pruning, upgrades, and `0.1.82 -> 0.1.83+` cutover/rollback.
+- **Lifecycle & control CLI** (`xpanel-lifecycle`, `xpanel-ctl`): socket-activated root lifecycle coordinator (`rust/bin/xpanel-lifecycle`, `LISTEN_FDS=2` on `/run/xpanel-lifecycle/{upgrade,operator}.sock`, `0 MB` idle RSS) and operator CLI (`rust/bin/xpanel-ctl`) for installation, release verification, management TLS, kernel quotas, DB migrations, retention pruning, upgrades and release rollback.
 - **Native CLI & confined helpers** (`xpanel-cli`, `xpanel-host-programs`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-peer-identity`): `xuapi`/`xwhmapi` socket clients, `xpanel-boxtrapper`/`xpanel-list-gate`/`xpanel-host-task`, confined tenant file and PTY helpers, and Linux `SO_PEERCRED` identity verification.
 - **Core, OS, state & SQLite** (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`): domain rules, catalog manifest, OS profiles and service config renderers, atomic desired-state files (`/var/lib/xpanel/state`) with `flock(2)` writer fencing and generation snapshots, and bundled SQLite (`/var/lib/xpanel/control.db`) for identity, sessions, MFA, API tokens, jobs, audit, and derived indexes.
 - **Static frontend** (`apps/ui/`): React + TypeScript + Tailwind CSS v4 SPA compiled at build time into `apps/ui/dist/` and served directly by nginx behind `auth_request /_xpanel_gate`.
@@ -120,7 +120,7 @@ With a release in hand, installation takes these steps:
 2. Inspect the plan: `bash scripts/install.sh --dry-run --new-install ...`.
 3. Install: `bash scripts/install.sh --new-install --artifact=... --artifact-sha256=... --release-trust-file=... --release-keys-file=... --management-hostname=... --management-address=... --acme-email=... --accept-acme-terms`, with optional `--with-mail`, `--with-dns`, `--with-ftp`, `--with-mariadb` and `--with-modsecurity`.
 4. Provision the root identity, start `xpanel-lifecycle.socket`, `xpanel-agent.service`, and `xpanel-api.service`, sign in to xWHM, change the password, and complete first-run setup.
-5. Finalize the installation with `xpanel-ctl install --apply --yes` (which `scripts/install.sh` also runs when artifact flags are supplied) and verify `xpanel-ctl doctor`. For upgrading an existing Stage `0.1.82` host to `0.1.83+`, use `xpanel-ctl cutover-from-0.1.82` (with automatic `cutover-rollback` on failure).
+5. Finalize the installation with `xpanel-ctl install --apply --yes` (which `scripts/install.sh` also runs when artifact flags are supplied) and verify `xpanel-ctl doctor`.
 
 [docs/INSTALL.md](docs/INSTALL.md) is the complete guide, including release verification, DNS, firewall ports and the management TLS step.
 
@@ -162,7 +162,7 @@ node tests/ui/playwright-spa-smoke.mjs --rust
 xPanel is **prelaunch**. Production readiness is not claimed.
 
 - **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` qualification baseline (**516** single-server tools across `ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, and `centos-stream-9`), while **20** multi-server and external-provider tools remain `researched` and gated controls stay disabled without matching host admission.
-- **Stage baseline vs. Pure-Rust cutover.** Stage currently reflects the measured `0.1.82` baseline; the `0.1.83` pure-Rust + static-SPA Stage cutover (`xpanel-ctl cutover-from-0.1.82`) has not yet been executed or qualified on Stage, and prelaunch host/production readiness remain gated on release-specific deployment, recovery, and pilot acceptance.
+- **Stage is not production.** Stage runs each release through `xpanel-ctl upgrade`; prelaunch host/production readiness remain gated on release-specific deployment, recovery, and pilot acceptance.
 - **What tests prove.** Unit, loopback HTTP, and Playwright browser smoke/acceptance suites use disposable fixtures where marked; they do not by themselves prove live hosting, mail delivery, recovery, or capacity on a target host.
 
 See [docs/STATUS.md](docs/STATUS.md), [docs/CAPABILITY-BOUNDARIES.md](docs/CAPABILITY-BOUNDARIES.md) and [docs/decisions/qualification.md](docs/decisions/qualification.md).

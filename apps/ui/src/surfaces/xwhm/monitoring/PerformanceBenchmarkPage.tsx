@@ -13,7 +13,8 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatDuration, formatRate } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useLiveEvents, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { jobStatusBadge, pick } from './i18n.ts'
 import type { BenchmarkResult, BenchmarkView, HostJobView, WorkspacePageProps } from './types.ts'
 
@@ -26,9 +27,9 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [activeJob, setActiveJob] = useState<HostJobView | null>(null)
 
-  const benchResource = useApiResource<BenchmarkView>(
+  const benchResource = useLiveResource<BenchmarkView>(
     (signal) => apiGet<BenchmarkView>('/api/server/monitoring/benchmark', { signal }),
-    [],
+    { topics: ['state', 'job'] },
   )
 
   useEffect(() => {
@@ -56,13 +57,6 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       window.clearInterval(timer)
     }
   }, [activeJobId, benchResource])
-
-  useLiveEvents(
-    (event) => event.type.startsWith('job.'),
-    () => {
-      if (activeJobId) benchResource.reload()
-    },
-  )
 
   const handleRunBenchmark = useCallback(async () => {
     const res = await apiPost<{ readonly job: { readonly id: string; readonly kind: string; readonly status: string } }>(

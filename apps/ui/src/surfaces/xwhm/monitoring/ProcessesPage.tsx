@@ -15,7 +15,8 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { ProcessObservation, ProcessView, WorkspacePageProps } from './types.ts'
 
@@ -28,9 +29,9 @@ export default function ProcessesPage(props: WorkspacePageProps) {
   const [signalRequest, setSignalRequest] = useState<{ readonly proc: ProcessView; readonly signal: 'TERM' | 'KILL' } | null>(null)
   const [killUserTarget, setKillUserTarget] = useState<string | null>(null)
 
-  const procResource = useApiResource<ProcessObservation>(
+  const procResource = useLiveResource<ProcessObservation>(
     (signal) => apiGet<ProcessObservation>('/api/server/monitoring/processes', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics', 'host:services'] },
   )
 
   const data = procResource.data
@@ -276,7 +277,6 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         </div>
       ) : (
         <>
-          <StatStrip items={stats} />
 
           <Tabs
             items={[
@@ -321,6 +321,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
               },
             ]}
           />
+          <StatStrip items={stats} />
         </>
       )}
 

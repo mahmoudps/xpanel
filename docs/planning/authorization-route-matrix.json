@@ -2069,7 +2069,7 @@
       "requiredScope": null,
       "resellerAcl": null,
       "featureEntitlement": [],
-      "ownershipSource": "db.principals + store.accounts(status===active); member@primary-domain on xPanel: team_credentials + accounts/team/<account>.json (active member); xMail admits only mailbox-address (user@domain) sign-in through the mail transport, never owner, reseller or root credentials",
+      "ownershipSource": "db.principals + store.accounts(status===active); member@primary-domain on xPanel: team_credentials + accounts/<username>/team.json (active member); xMail admits only mailbox-address (user@domain) sign-in through the mail transport, never owner, reseller or root credentials",
       "allowedPrincipals": [
         "anonymous"
       ],
@@ -2648,7 +2648,7 @@
       "requiredScope": null,
       "resellerAcl": null,
       "featureEntitlement": [],
-      "ownershipSource": "single-use password link (SHA-256 in team_credentials) + accounts/team/<account>.json member state",
+      "ownershipSource": "single-use password link (SHA-256 in team_credentials) + accounts/<username>/team.json member state",
       "allowedPrincipals": [
         "anonymous"
       ],
@@ -4707,7 +4707,7 @@
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleLiveSourceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_nodes_peer + rust/crates/xpanel-api/src/live_transfer.rs:peer + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
       "method": "POST",
@@ -4725,7 +4725,7 @@
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleLiveSourceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_nodes_peer + rust/crates/xpanel-api/src/live_transfer.rs:peer + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
       "method": "POST",
@@ -4743,7 +4743,7 @@
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleLiveSourceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_nodes_peer + rust/crates/xpanel-api/src/live_transfer.rs:peer + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
       "method": "GET",
@@ -5015,7 +5015,7 @@
     },
     {
       "method": "POST",
-      "path": "/api/setup/wizard",
+      "path": "/api/setup/wizard/complete",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:write",
@@ -8700,7 +8700,7 @@
       "featureEntitlement": [
         "domain-forwarders"
       ],
-      "ownershipSource": "extended/mail/domain-forwarders.json(accountId) -> scopedRecords",
+      "ownershipSource": "accounts/<username>/mail/<domain>/domain-forwarders.json(accountId) -> scopedRecords",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -8736,7 +8736,7 @@
       "featureEntitlement": [
         "domain-forwarders"
       ],
-      "ownershipSource": "extended/mail/domain-forwarders.json(accountId) -> assertRecordAccount",
+      "ownershipSource": "accounts/<username>/mail/<domain>/domain-forwarders.json(accountId) -> assertRecordAccount",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -8754,7 +8754,7 @@
       "featureEntitlement": [
         "forwarders"
       ],
-      "ownershipSource": "extended/mail/forwarders.json(accountId) -> scopedRecords",
+      "ownershipSource": "accounts/<username>/mail/<domain>/forwarders.json(accountId) -> scopedRecords",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -8790,7 +8790,7 @@
       "featureEntitlement": [
         "forwarders"
       ],
-      "ownershipSource": "extended/mail/forwarders.json(accountId) -> assertRecordAccount",
+      "ownershipSource": "accounts/<username>/mail/<domain>/forwarders.json(accountId) -> assertRecordAccount",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -8808,7 +8808,7 @@
       "featureEntitlement": [
         "mailing-lists"
       ],
-      "ownershipSource": "extended/mail/mailing-lists.json(accountId) -> scopedRecords",
+      "ownershipSource": "accounts/<username>/mail/<domain>/mailing-lists.json(accountId) -> scopedRecords",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -8844,7 +8844,7 @@
       "featureEntitlement": [
         "mailing-lists"
       ],
-      "ownershipSource": "extended/mail/mailing-lists.json(accountId) -> assertRecordAccount",
+      "ownershipSource": "accounts/<username>/mail/<domain>/mailing-lists.json(accountId) -> assertRecordAccount",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -8862,7 +8862,7 @@
       "featureEntitlement": [
         "email-filters"
       ],
-      "ownershipSource": "extended/mail/filters.json(accountId, mailbox) + requireMailbox",
+      "ownershipSource": "accounts/<username>/mail/<domain>/filters.json(accountId, mailbox) + requireMailbox",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -8900,7 +8900,7 @@
       "featureEntitlement": [
         "email-filters"
       ],
-      "ownershipSource": "extended/mail/filters.json(accountId, mailbox) -> assertRecordAccount + requireMailbox",
+      "ownershipSource": "accounts/<username>/mail/<domain>/filters.json(accountId, mailbox) -> assertRecordAccount + requireMailbox",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -8974,7 +8974,7 @@
         "email-accounts",
         "email-filters"
       ],
-      "ownershipSource": "extended/mail/filters.json(accountId, mailbox) + requireMailboxPrincipalAccess (mailbox scope only; the xMail listener admits this base)",
+      "ownershipSource": "accounts/<username>/mail/<domain>/filters.json(accountId, mailbox) + requireMailboxPrincipalAccess (mailbox scope only; the xMail listener admits this base)",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -9014,7 +9014,7 @@
         "email-accounts",
         "email-filters"
       ],
-      "ownershipSource": "extended/mail/filters.json(accountId, mailbox) -> assertRecordAccount + requireMailboxPrincipalAccess",
+      "ownershipSource": "accounts/<username>/mail/<domain>/filters.json(accountId, mailbox) -> assertRecordAccount + requireMailboxPrincipalAccess",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -10027,42 +10027,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/web-features/:account/extras",
-      "surface": "api",
-      "resource": "files",
-      "requiredScope": "files:read",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "file-manager"
-      ],
-      "ownershipSource": "store.accounts(:account)",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + assertAccountAuthorized"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/web-features/:account/extras",
-      "surface": "api",
-      "resource": "files",
-      "requiredScope": "files:write",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "file-manager"
-      ],
-      "ownershipSource": "store.accounts(:account)",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + assertAccountAuthorized"
-    },
-    {
-      "method": "GET",
       "path": "/api/cache/:account",
       "surface": "api",
       "resource": "cache",
@@ -10070,24 +10034,6 @@
       "resellerAcl": "edit-account",
       "featureEntitlement": [
         "account-cache-services"
-      ],
-      "ownershipSource": "store.accounts(:account)",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + assertAccountAuthorized"
-    },
-    {
-      "method": "GET",
-      "path": "/api/containers/:account",
-      "surface": "api",
-      "resource": "containers",
-      "requiredScope": "containers:read",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "account-containers"
       ],
       "ownershipSource": "store.accounts(:account)",
       "allowedPrincipals": [
@@ -10306,6 +10252,20 @@
     {
       "method": "POST",
       "path": "/api/generations/:id/rollback",
+      "surface": "api",
+      "resource": "generations",
+      "requiredScope": "generations:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + assertRoot"
+    },
+    {
+      "method": "POST",
+      "path": "/api/generations/:id/resolve-failed",
       "surface": "api",
       "resource": "generations",
       "requiredScope": "generations:write",
@@ -10594,6 +10554,20 @@
       "path": "/generations/:id/rollback",
       "surface": "agent",
       "resource": "agent.rollback",
+      "requiredScope": "x-xpanel-agent-token + x-xpanel-principal-id",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-agent/src/listener.rs:authenticateService + authenticateCaller + assertRootCaller"
+    },
+    {
+      "method": "POST",
+      "path": "/generations/:id/resolve-failed",
+      "surface": "agent",
+      "resource": "agent.resolve_failed",
       "requiredScope": "x-xpanel-agent-token + x-xpanel-principal-id",
       "resellerAcl": null,
       "featureEntitlement": [],
@@ -11264,7 +11238,7 @@
       "featureEntitlement": [
         "mailing-lists"
       ],
-      "ownershipSource": "extended/mail/mailing-lists.json accountId",
+      "ownershipSource": "accounts/<username>/mail/<domain>/mailing-lists.json accountId",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -11282,7 +11256,7 @@
       "featureEntitlement": [
         "mailing-lists"
       ],
-      "ownershipSource": "extended/mail/mailing-lists.json accountId",
+      "ownershipSource": "accounts/<username>/mail/<domain>/mailing-lists.json accountId",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -11300,7 +11274,7 @@
       "featureEntitlement": [
         "mailing-lists"
       ],
-      "ownershipSource": "extended/mail/mailing-lists.json accountId",
+      "ownershipSource": "accounts/<username>/mail/<domain>/mailing-lists.json accountId",
       "allowedPrincipals": [
         "root",
         "reseller",
@@ -11318,7 +11292,7 @@
       "featureEntitlement": [
         "mailing-lists"
       ],
-      "ownershipSource": "extended/mail/mailing-lists.json accountId",
+      "ownershipSource": "accounts/<username>/mail/<domain>/mailing-lists.json accountId",
       "allowedPrincipals": [
         "root",
         "reseller",

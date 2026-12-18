@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -25,6 +25,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApplicationBadge,
   CopyButton,
@@ -95,14 +96,36 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [mailboxes, setMailboxes] = useState<string[]>([])
   const [scopeKey, setScopeKey] = useState('global')
-  const [filters, setFilters] = useState<FilterRule[]>([])
-  const [revision, setRevision] = useState<string | null>(null)
-  const [compiledSieve, setCompiledSieve] = useState<string | null>(null)
-  const [compilationStatus, setCompilationStatus] = useState<string>('ready')
+  const { data, loading, error: loadError, reload: loadMailboxesAndFilters } = useLiveResource(async (signal) => {
+    const query =
+      scopeKey === 'global'
+        ? 'scope=global'
+        : `scope=mailbox&mailbox=${encodeURIComponent(scopeKey.slice('mailbox:'.length))}`
+    const [usersRes, filtersRes] = await Promise.all([
+      apiGet<{ serviceUsers?: ServiceUserItem[] }>('/api/service-users', { signal }),
+      apiGet<FilterScopeResponse>(`/api/mail/filters?${query}`, { signal }),
+    ])
+    return {
+      mailboxes: (usersRes.serviceUsers ?? [])
+        .filter(u => u.services.email)
+        .map(u => u.login.toLowerCase())
+        .sort(),
+      filters: Array.isArray(filtersRes.filters) ? [...filtersRes.filters] : [],
+      revision: typeof filtersRes.revision === 'string' ? filtersRes.revision : null,
+      compiledSieve: typeof filtersRes.compiledSieve === 'string' ? filtersRes.compiledSieve : null,
+      compilationStatus: filtersRes.compilation?.status ?? 'ready',
+    }
+  }, { topics: ['state', 'job'], deps: [scopeKey] })
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+  const mailboxes = useMemo(() => data?.mailboxes ?? [], [data])
+  const filters = useMemo<FilterRule[]>(() => data?.filters ?? [], [data])
+  const revision = data?.revision ?? null
+  const compiledSieve = data?.compiledSieve ?? null
+  const compilationStatus = data?.compilationStatus ?? 'ready'
 
   // Create/Edit drawer
   const [editorOpen, setEditorOpen] = useState(false)
@@ -140,39 +163,11 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
     return { scope: 'mailbox' as const, mailbox: scopeKey.slice('mailbox:'.length) }
   }, [scopeKey])
 
-  const loadMailboxesAndFilters = useCallback(async (targetScope = scopeKey) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const query =
-        targetScope === 'global'
-          ? 'scope=global'
-          : `scope=mailbox&mailbox=${encodeURIComponent(targetScope.slice('mailbox:'.length))}`
-      const [usersRes, filtersRes] = await Promise.all([
-        apiGet<{ serviceUsers?: ServiceUserItem[] }>('/api/service-users'),
-        apiGet<FilterScopeResponse>(`/api/mail/filters?${query}`),
-      ])
-      const mbs = (usersRes.serviceUsers ?? [])
-        .filter(u => u.services.email)
-        .map(u => u.login.toLowerCase())
-        .sort()
-      setMailboxes(mbs)
-      setFilters(Array.isArray(filtersRes.filters) ? [...filtersRes.filters] : [])
-      setRevision(typeof filtersRes.revision === 'string' ? filtersRes.revision : null)
-      setCompiledSieve(typeof filtersRes.compiledSieve === 'string' ? filtersRes.compiledSieve : null)
-      setCompilationStatus(filtersRes.compilation?.status ?? 'ready')
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [scopeKey, t])
-
-  useEffect(() => {
-    void loadMailboxesAndFilters(scopeKey)
-  }, [loadMailboxesAndFilters, scopeKey])
+  // The filters revision when the editor opened; a concurrent change then gets a 409.
+  const [editorRevision, setEditorRevision] = useState<string | null>(null)
 
   const openNewEditor = () => {
+    setEditorRevision(revision)
     setEditingRule(null)
     setRuleName('')
     setRuleEnabled(true)
@@ -184,6 +179,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
   }
 
   const openEditEditor = (rule: FilterRule) => {
+    setEditorRevision(revision)
     setEditingRule(rule)
     setRuleName(rule.name)
     setRuleEnabled(rule.enabled)
@@ -228,7 +224,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           matchAll: ruleMatchAll,
           conditions: normalizedConditions,
           actions: normalizedActions,
-          ...(revision ? { expectedRevision: revision } : {}),
+          ...(editorRevision ? { expectedRevision: editorRevision } : {}),
         })
         pushToast({ title: tx('Filter rule updated', 'تم تحديث قاعدة التصفية'), description: ruleName.trim(), tone: 'ok' })
       } else {
@@ -239,7 +235,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           matchAll: ruleMatchAll,
           conditions: normalizedConditions,
           actions: normalizedActions,
-          ...(revision ? { expectedRevision: revision } : {}),
+          ...(editorRevision ? { expectedRevision: editorRevision } : {}),
         })
         pushToast({ title: tx('Filter rule created', 'تم إنشاء قاعدة التصفية'), description: ruleName.trim(), tone: 'ok' })
       }
@@ -436,7 +432,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: props.page.primaryAction ?? tx('Create filter', 'إنشاء فلتر'),
+        label: tx('Create filter', 'إنشاء فلتر'),
         icon: <Plus className="size-4" />,
         onClick: openNewEditor,
       }}
@@ -559,7 +555,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
 
           <div className="space-y-3 pt-2 border-t border-line">
             <div className="flex items-center justify-between">
-              <h3 className="m-0 text-[14px] font-semibold text-text">{tx('Conditions', 'الشروط')}</h3>
+              <h3 className="text-[14px] font-semibold text-text">{tx('Conditions', 'الشروط')}</h3>
               <Button
                 variant="secondary"
                 size="sm"
@@ -686,7 +682,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
 
           <div className="space-y-3 pt-2 border-t border-line">
             <div className="flex items-center justify-between">
-              <h3 className="m-0 text-[14px] font-semibold text-text">{tx('Actions', 'الإجراءات')}</h3>
+              <h3 className="text-[14px] font-semibold text-text">{tx('Actions', 'الإجراءات')}</h3>
               <Button
                 variant="secondary"
                 size="sm"
@@ -862,7 +858,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         <pre
           tabIndex={0}
           dir="ltr"
-          className="m-0 rounded-control bg-code text-code-text p-4 text-[12px] leading-[18px] font-mono overflow-x-auto"
+          className="rounded-control bg-code text-code-text p-4 text-[12px] leading-[18px] font-mono overflow-x-auto"
         >
           <LtrCode>{compiledSieve || tx('# No active rules in this scope', '# لا توجد قواعد نشطة في هذا النطاق')}</LtrCode>
         </pre>

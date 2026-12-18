@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { RefreshCw, RotateCcw, Save } from 'lucide-react'
 import {
   Bdi,
@@ -10,11 +10,13 @@ import {
   ConfirmDialog,
   Field,
   Input,
+  LiveFormNotice,
   StatusBadge,
   Switch,
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -48,47 +50,42 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
   const { locale, text, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
-  const [data, setData] = useState<FloodResponse | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource((signal) =>
+    apiGet<FloodResponse>('/api/server/sec/flood', { signal }),
+  )
   const [resetOpen, setResetOpen] = useState(false)
 
-  const [enabled, setEnabled] = useState(false)
-  const [connPerAddr, setConnPerAddr] = useState('')
-  const [newConnRate, setNewConnRate] = useState('')
-  const [newConnBurst, setNewConnBurst] = useState('')
-  const [pingPerSec, setPingPerSec] = useState('')
-  const [webConnPerAddr, setWebConnPerAddr] = useState('')
-
-  const syncForm = useCallback((policy: SecFloodPolicy | null) => {
-    if (!policy) return
-    setEnabled(policy.enabled)
-    setConnPerAddr(policy.connectionsPerAddress === null ? '' : String(policy.connectionsPerAddress))
-    setNewConnRate(policy.newConnectionsPerSecond === null ? '' : String(policy.newConnectionsPerSecond))
-    setNewConnBurst(policy.newConnectionsBurst === null ? '' : String(policy.newConnectionsBurst))
-    setPingPerSec(policy.pingPerSecond === null ? '' : String(policy.pingPerSecond))
-    setWebConnPerAddr(policy.webConnectionsPerAddress === null ? '' : String(policy.webConnectionsPerAddress))
-  }, [])
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<FloodResponse>('/api/server/sec/flood')
-      setData(res)
-      syncForm(res.policy)
-    } catch (err) {
-      setError(err)
-      setData(null)
-    } finally {
-      setLoading(false)
+  const savedPolicy = useMemo(() => {
+    if (!data) return null
+    const policy = data.policy
+    const field = (value: number | null | undefined) => (value === null || value === undefined ? '' : String(value))
+    return {
+      enabled: policy?.enabled ?? false,
+      connPerAddr: field(policy?.connectionsPerAddress),
+      newConnRate: field(policy?.newConnectionsPerSecond),
+      newConnBurst: field(policy?.newConnectionsBurst),
+      pingPerSec: field(policy?.pingPerSecond),
+      webConnPerAddr: field(policy?.webConnectionsPerAddress),
+      revision: data.revision,
     }
-  }, [syncForm])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
+  }, [data])
+  const floodForm = useLiveForm(savedPolicy, {
+    enabled: false,
+    connPerAddr: '',
+    newConnRate: '',
+    newConnBurst: '',
+    pingPerSec: '',
+    webConnPerAddr: '',
+    revision: '',
+  })
+  const { enabled, connPerAddr, newConnRate, newConnBurst, pingPerSec, webConnPerAddr } = floodForm.values
+  const setEnabled = (value: boolean) => floodForm.set('enabled', value)
+  const setConnPerAddr = (value: string) => floodForm.set('connPerAddr', value)
+  const setNewConnRate = (value: string) => floodForm.set('newConnRate', value)
+  const setNewConnBurst = (value: string) => floodForm.set('newConnBurst', value)
+  const setPingPerSec = (value: string) => floodForm.set('pingPerSec', value)
+  const setWebConnPerAddr = (value: string) => floodForm.set('webConnPerAddr', value)
 
   const numOrNull = (val: string): number | null => {
     const trimmed = val.trim()
@@ -102,7 +99,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       const res = await apiPut<FloodResponse & { reconcile?: string }>('/api/server/sec/flood', {
-        expectedRevision: data.revision,
+        expectedRevision: floodForm.values.revision,
         policy: {
           enabled,
           connectionsPerAddress: numOrNull(connPerAddr),
@@ -112,8 +109,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
           webConnectionsPerAddress: numOrNull(webConnPerAddr),
         },
       })
-      setData((prev) => ({ ...res, observation: prev?.observation ?? null }))
-      syncForm(res.policy)
+      floodForm.markSaved()
       const rec = describeReconcile(res.reconcile ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
@@ -134,11 +130,11 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
 
   const handleReset = async () => {
     if (!data) return
-    const res = await apiPost<FloodResponse & { reconcile?: string }>('/api/server/sec/flood/reset', {
+    await apiPost<FloodResponse & { reconcile?: string }>('/api/server/sec/flood/reset', {
       expectedRevision: data.revision,
     })
-    setData(res)
-    syncForm(res.policy)
+    // The reset replaces any unsaved edits with the defaults the server now holds.
+    floodForm.discard()
     pushToast({
       tone: 'ok',
       title: text('Flood protection reset to defaults', 'تمت إعادة الحماية من الإغراق إلى الافتراضي'),
@@ -228,6 +224,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
           />
           <CardBody>
             <div className="ds-form">
+              <LiveFormNotice form={floodForm} />
               <Switch
                 checked={enabled}
                 onCheckedChange={setEnabled}
@@ -309,7 +306,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
               </div>
 
               {obs?.observedAt && (
-                <p className="m-0 text-[12px] text-muted" data-ds-ts="true">
+                <p className="text-[12px] text-muted" data-ds-ts="true">
                   {text('Observed:', 'آخر رصد:')} <Bdi>{formatTs(obs.observedAt)}</Bdi>
                 </p>
               )}

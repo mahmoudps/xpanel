@@ -1,17 +1,19 @@
 import { Plus, Save, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -60,52 +62,51 @@ export function SpamPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [view, setView] = useState<MailboxSpamView | null>(null)
+  const { data: view, loading, error, reload: loadSpam } = useLiveResource((signal) =>
+    apiGet<MailboxSpamView>('/api/webmail/spam-preferences', { signal }),
+  )
+  const loadError = error ? formatApiError(error, locale) : null
 
-  const [inherit, setInherit] = useState(true)
-  const [enabled, setEnabled] = useState(true)
-  const [addHeaderScore, setAddHeaderScore] = useState('5')
-  const [spamBoxEnabled, setSpamBoxEnabled] = useState(true)
-  const [autoDeleteScore, setAutoDeleteScore] = useState('')
-  const [allowlist, setAllowlist] = useState<string[]>([])
-  const [blocklist, setBlocklist] = useState<string[]>([])
+  const savedSpam = useMemo(() => {
+    if (!view) return null
+    const prefs = view.preferences
+    return {
+      inherit: prefs ? prefs.inherit : true,
+      enabled: prefs ? prefs.enabled : view.inherited.enabled,
+      addHeaderScore: String(prefs ? prefs.addHeaderScore : view.inherited.addHeaderScore),
+      spamBoxEnabled: prefs ? prefs.spamBoxEnabled : view.inherited.spamBoxEnabled,
+      autoDeleteScore: prefs && prefs.autoDeleteScore !== null ? String(prefs.autoDeleteScore) : '',
+      allowlist: prefs ? [...prefs.allowlist] : ([] as string[]),
+      blocklist: prefs ? [...prefs.blocklist] : ([] as string[]),
+      revision: view.revision,
+    }
+  }, [view])
+  const spamForm = useLiveForm(savedSpam, {
+    inherit: true,
+    enabled: true,
+    addHeaderScore: '5',
+    spamBoxEnabled: true,
+    autoDeleteScore: '',
+    allowlist: [] as string[],
+    blocklist: [] as string[],
+    revision: '',
+  })
+  const { inherit, enabled, addHeaderScore, spamBoxEnabled, autoDeleteScore, allowlist, blocklist } = spamForm.values
+  const setInherit = (value: boolean) => spamForm.set('inherit', value)
+  const setEnabled = (value: boolean) => spamForm.set('enabled', value)
+  const setAddHeaderScore = (value: string) => spamForm.set('addHeaderScore', value)
+  const setSpamBoxEnabled = (value: boolean) => spamForm.set('spamBoxEnabled', value)
+  const setAutoDeleteScore = (value: string) => spamForm.set('autoDeleteScore', value)
+  const setAllowlist = (update: (prev: string[]) => string[]) =>
+    spamForm.setValues(current => ({ ...current, allowlist: update(current.allowlist) }))
+  const setBlocklist = (update: (prev: string[]) => string[]) =>
+    spamForm.setValues(current => ({ ...current, blocklist: update(current.blocklist) }))
 
   const [allowInput, setAllowInput] = useState('')
   const [blockInput, setBlockInput] = useState('')
   const [listError, setListError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [saving, setSaving] = useState(false)
-
-  const applyView = useCallback((next: MailboxSpamView) => {
-    setView(next)
-    const prefs = next.preferences
-    setInherit(prefs ? prefs.inherit : true)
-    setEnabled(prefs ? prefs.enabled : next.inherited.enabled)
-    setAddHeaderScore(String(prefs ? prefs.addHeaderScore : next.inherited.addHeaderScore))
-    setSpamBoxEnabled(prefs ? prefs.spamBoxEnabled : next.inherited.spamBoxEnabled)
-    setAutoDeleteScore(prefs && prefs.autoDeleteScore !== null ? String(prefs.autoDeleteScore) : '')
-    setAllowlist(prefs ? [...prefs.allowlist] : [])
-    setBlocklist(prefs ? [...prefs.blocklist] : [])
-  }, [])
-
-  const loadSpam = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<MailboxSpamView>('/api/webmail/spam-preferences')
-      applyView(res)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [applyView, locale])
-
-  useEffect(() => {
-    void loadSpam()
-  }, [loadSpam])
 
   const addAddress = (kind: 'allow' | 'block') => {
     setListError(null)
@@ -177,7 +178,7 @@ export function SpamPage(props: WorkspacePageProps) {
 
     setSaving(true)
     try {
-      const updated = await apiPut<MailboxSpamView>('/api/webmail/spam-preferences', {
+      await apiPut<MailboxSpamView>('/api/webmail/spam-preferences', {
         inherit,
         enabled,
         addHeaderScore: parsedScore,
@@ -185,9 +186,10 @@ export function SpamPage(props: WorkspacePageProps) {
         autoDeleteScore: parsedAutoDelete,
         allowlist,
         blocklist,
-        expectedRevision: view.revision,
+        expectedRevision: spamForm.values.revision,
       })
-      applyView(updated)
+      spamForm.markSaved()
+      await loadSpam()
       pushToast({ title: bi(locale, 'Spam preferences saved', 'تم حفظ إعدادات البريد المزعج'), tone: 'ok' })
     } catch (err) {
       setSaveError(formatApiError(err, locale))
@@ -277,6 +279,7 @@ export function SpamPage(props: WorkspacePageProps) {
             />
           )}
 
+          <LiveFormNotice form={spamForm} />
           {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
           <Card>
@@ -402,11 +405,11 @@ export function SpamPage(props: WorkspacePageProps) {
                   </div>
 
                   {allowlist.length === 0 ? (
-                    <p className="m-0 text-[13px] leading-[20px] text-muted">
+                    <p className="text-[13px] leading-[20px] text-muted">
                       {bi(locale, 'No allowlisted senders configured.', 'لا توجد عناوين في قائمة السماح.')}
                     </p>
                   ) : (
-                    <ul className="m-0 p-0 list-none divide-y divide-line">
+                    <ul className="p-0 list-none divide-y divide-line">
                       {allowlist.map(addr => (
                         <li key={addr} className="flex items-center justify-between gap-2 py-2">
                           <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>
@@ -462,11 +465,11 @@ export function SpamPage(props: WorkspacePageProps) {
                   </div>
 
                   {blocklist.length === 0 ? (
-                    <p className="m-0 text-[13px] leading-[20px] text-muted">
+                    <p className="text-[13px] leading-[20px] text-muted">
                       {bi(locale, 'No blocklisted senders configured.', 'لا توجد عناوين في قائمة الحظر.')}
                     </p>
                   ) : (
-                    <ul className="m-0 p-0 list-none divide-y divide-line">
+                    <ul className="p-0 list-none divide-y divide-line">
                       {blocklist.map(addr => (
                         <li key={addr} className="flex items-center justify-between gap-2 py-2">
                           <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>

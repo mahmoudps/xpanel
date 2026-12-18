@@ -1,5 +1,5 @@
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
   Bdi,
@@ -24,6 +24,7 @@ import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -78,12 +79,28 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
   const canListAccounts = canAccessRoles(['root', 'reseller:list-accounts'])
   const canUnlimited = canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [plans, setPlans] = useState<readonly PlanRecord[]>([])
-  const [featureLists, setFeatureLists] = useState<readonly FeatureListRecord[]>([])
-  const [accounts, setAccounts] = useState<readonly AccountRecord[]>([])
-  const [resellers, setResellers] = useState<readonly ResellerRecord[]>([])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => {
+      const [planRes, flRes, accRes, resRes] = await Promise.all([
+        apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }),
+        apiGet<{ featureLists: readonly FeatureListRecord[] }>('/api/feature-lists', { signal }).catch(() => ({ featureLists: [] as FeatureListRecord[] })),
+        canListAccounts ? apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts', { signal }).catch(() => ({ accounts: [] as AccountRecord[] })) : Promise.resolve({ accounts: [] as AccountRecord[] }),
+        isRoot ? apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }).catch(() => ({ resellers: [] as ResellerRecord[] })) : Promise.resolve({ resellers: [] as ResellerRecord[] }),
+      ])
+      return {
+        plans: planRes.plans ?? [],
+        featureLists: flRes.featureLists ?? [],
+        accounts: accRes.accounts ?? [],
+        resellers: resRes.resellers ?? [],
+      }
+    },
+    { deps: [canListAccounts, isRoot] },
+  )
+  const plans: readonly PlanRecord[] = data?.plans ?? []
+  const featureLists: readonly FeatureListRecord[] = data?.featureLists ?? []
+  const accounts: readonly AccountRecord[] = data?.accounts ?? []
+  const resellers: readonly ResellerRecord[] = data?.resellers ?? []
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingPlan, setEditingPlan] = useState<PlanRecord | null>(null)
@@ -98,31 +115,6 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
   const [saving, setSaving] = useState(false)
 
   const [deleteTarget, setDeleteTarget] = useState<PlanRecord | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [planRes, flRes, accRes, resRes] = await Promise.all([
-        apiGet<{ plans: readonly PlanRecord[] }>('/api/plans'),
-        apiGet<{ featureLists: readonly FeatureListRecord[] }>('/api/feature-lists').catch(() => ({ featureLists: [] as FeatureListRecord[] })),
-        canListAccounts ? apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts').catch(() => ({ accounts: [] as AccountRecord[] })) : Promise.resolve({ accounts: [] as AccountRecord[] }),
-        isRoot ? apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers').catch(() => ({ resellers: [] as ResellerRecord[] })) : Promise.resolve({ resellers: [] as ResellerRecord[] }),
-      ])
-      setPlans(planRes.plans ?? [])
-      setFeatureLists(flRes.featureLists ?? [])
-      setAccounts(accRes.accounts ?? [])
-      setResellers(resRes.resellers ?? [])
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [canListAccounts, isRoot, locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const canModifyPlan = useCallback((plan: PlanRecord): boolean => {
     if (isRoot) return true

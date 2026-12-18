@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -11,6 +11,7 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { Wizard } from '../../../components/Wizard.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { DbServicePanel } from './db-service-panel.tsx'
 import {
@@ -57,31 +58,22 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [data, setData] = useState<DbUpgradePayload | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [ackRestart, setAckRestart] = useState(false)
   const [ackNoDowngrade, setAckNoDowngrade] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [jobReceipt, setJobReceipt] = useState<{ id: string; referenceCode?: string | null } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    (signal) => apiGet<DbUpgradePayload>('/api/server/databases/upgrade', { signal }),
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
     setError(null)
-    try {
-      const res = await apiGet<DbUpgradePayload>('/api/server/databases/upgrade')
-      setData(res)
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+    await reload()
+  }
 
   const submitUpgrade = async () => {
     if (!data?.revision) return
@@ -257,7 +249,7 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
               title: bi(locale, 'Backup policy', 'سياسة النسخ الاحتياطي'),
               content: (
                 <div className="space-y-4">
-                  <p className="m-0 text-[14px] leading-[22px] text-text-2">
+                  <p className="text-[14px] leading-[22px] text-text-2">
                     {bi(
                       locale,
                       'A complete logical backup is captured before package upgrades begin. If backup fails, the upgrade halts automatically.',
@@ -346,30 +338,17 @@ function EngineSummaryPage({
   readonly engine: 'redis' | 'mongodb'
 }) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [enginesData, setEnginesData] = useState<EnginesPayload | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<EnginesPayload>('/api/server/databases/engines')
-      setEnginesData(res)
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data: enginesData, loading, error: loadError, reload: load } = useLiveResource(
+    (signal) => apiGet<EnginesPayload>('/api/server/databases/engines', { signal }),
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const error = loadError ? parseApiFailure(loadError, locale) : null
 
   const product = enginesData?.products[engine]
   const cfg = engine === 'redis' ? enginesData?.redisConfig : enginesData?.mongodbConfig
   const svc = product?.service && product.service !== 'unavailable' ? product.service : null
+  const pending = loading && !enginesData
+  const valueSkeleton = <Skeleton heightClass="h-6" widthClass="w-32" />
 
   return (
     <div className="space-y-6">
@@ -397,44 +376,39 @@ function EngineSummaryPage({
 
       <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
 
-      {loading && !enginesData ? (
-        <Card>
-          <Skeleton heightClass="h-32" />
-        </Card>
-      ) : (
-        <Card>
-          <CardHeader title={bi(locale, 'Package & configuration summary', 'ملخص الحزمة والإعدادات')} />
-          <CardBody>
-            <FactGrid
-              columns={4}
-              items={[
-                {
-                  id: 'pkg',
-                  label: bi(locale, 'Package', 'الحزمة'),
-                  value: product?.package ? `${product.package.name} (${product.package.version})` : bi(locale, 'Not installed', 'غير مثبت'),
-                  technical: Boolean(product?.package),
-                },
-                {
-                  id: 'svc',
-                  label: bi(locale, 'Service', 'الخدمة'),
-                  value: <ServiceStateBadge state={svc?.active ?? (product?.installed ? 'unavailable' : 'not-installed')} locale={locale} />,
-                },
-                {
-                  id: 'cfg',
-                  label: bi(locale, 'Config file', 'ملف الإعدادات'),
-                  value: cfg?.path ?? '—',
-                  technical: Boolean(cfg?.path),
-                },
-                {
-                  id: 'observedAt',
-                  label: bi(locale, 'Observed at', 'وقت الرصد'),
-                  value: <TimestampCell value={enginesData?.observedAt} locale={locale} />,
-                },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
+      {/* The card keeps its shape while loading (a skeleton per value), so the panel below never moves. */}
+      <Card aria-busy={pending || undefined}>
+        <CardHeader title={bi(locale, 'Package & configuration summary', 'ملخص الحزمة والإعدادات')} />
+        <CardBody>
+          <FactGrid
+            columns={4}
+            items={[
+              {
+                id: 'pkg',
+                label: bi(locale, 'Package', 'الحزمة'),
+                value: pending ? valueSkeleton : product?.package ? `${product.package.name} (${product.package.version})` : bi(locale, 'Not installed', 'غير مثبت'),
+                technical: Boolean(product?.package),
+              },
+              {
+                id: 'svc',
+                label: bi(locale, 'Service', 'الخدمة'),
+                value: pending ? valueSkeleton : <ServiceStateBadge state={svc?.active ?? (product?.installed ? 'unavailable' : 'not-installed')} locale={locale} />,
+              },
+              {
+                id: 'cfg',
+                label: bi(locale, 'Config file', 'ملف الإعدادات'),
+                value: pending ? valueSkeleton : (cfg?.path ?? '—'),
+                technical: Boolean(cfg?.path),
+              },
+              {
+                id: 'observedAt',
+                label: bi(locale, 'Observed at', 'وقت الرصد'),
+                value: pending ? valueSkeleton : <TimestampCell value={enginesData?.observedAt} locale={locale} />,
+              },
+            ]}
+          />
+        </CardBody>
+      </Card>
 
       <DbServicePanel engine={engine} locale={locale} onChanged={() => void load()} />
     </div>

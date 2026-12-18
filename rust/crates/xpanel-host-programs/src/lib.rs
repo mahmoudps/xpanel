@@ -1,6 +1,7 @@
 //! Dedicated host-side programs for xPanel (`xpanel-boxtrapper`, `xpanel-list-gate`,
-//! and `xpanel-host-task`).
+//! `xpanel-host-task`, and `xpanel-bind-guard`).
 
+pub mod bind_guard;
 pub mod boxtrapper;
 pub mod host_task;
 pub mod list_gate;

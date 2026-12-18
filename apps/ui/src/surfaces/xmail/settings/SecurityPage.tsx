@@ -1,5 +1,5 @@
 import { KeyRound, ShieldCheck, ShieldOff } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -13,6 +13,7 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import {
   bi,
@@ -50,9 +51,10 @@ export function SecurityPage(props: WorkspacePageProps) {
   const navigate = useNavigate()
   const currentPasswordRef = useRef<HTMLInputElement>(null)
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [view, setView] = useState<MailboxSecurityView | null>(null)
+  const { data: view, loading, error, reload: loadSecurity } = useLiveResource((signal) =>
+    apiGet<MailboxSecurityView>('/api/webmail/security', { signal }),
+  )
+  const loadError = error ? formatApiError(error, locale) : null
 
   // Password change state
   const [currentPassword, setCurrentPassword] = useState('')
@@ -73,23 +75,6 @@ export function SecurityPage(props: WorkspacePageProps) {
   const [disablePassword, setDisablePassword] = useState('')
   const [disableCode, setDisableCode] = useState('')
   const [disableRecovery, setDisableRecovery] = useState('')
-
-  const loadSecurity = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<MailboxSecurityView>('/api/webmail/security')
-      setView(res)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadSecurity()
-  }, [loadSecurity])
 
   const isImpersonating = Boolean(me?.impersonation)
   const mfaDisabledByMode = view?.mfaMode === 'disabled'
@@ -375,7 +360,7 @@ export function SecurityPage(props: WorkspacePageProps) {
               />
               <CardBody>
                 <div className="space-y-4">
-                  <p className="m-0 text-[14px] leading-[22px] text-text-2">
+                  <p className="text-[14px] leading-[22px] text-text-2">
                     {mfaDisabledByMode
                       ? bi(
                           locale,

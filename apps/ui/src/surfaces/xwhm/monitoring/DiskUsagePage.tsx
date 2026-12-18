@@ -12,7 +12,8 @@ import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { DiskObservation, WorkspacePageProps } from './types.ts'
 
@@ -22,9 +23,9 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
   const { locale, t } = useI18n()
 
-  const diskResource = useApiResource<DiskObservation>(
+  const diskResource = useLiveResource<DiskObservation>(
     (signal) => apiGet<DiskObservation>('/api/server/monitoring/disk', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics'] },
   )
 
   const data = diskResource.data
@@ -90,7 +91,7 @@ export default function DiskUsagePage(props: WorkspacePageProps) {
       numeric: true,
       cell: (row) => (
         <div className="text-[13px] tabular-nums">
-          <div>{formatBytes(row.usedBytes, locale)} / {formatBytes(row.totalBytes, locale)}</div>
+          <div><Bdi>{`${formatBytes(row.usedBytes, locale)} / ${formatBytes(row.totalBytes, locale)}`}</Bdi></div>
           <div className="text-[12px] text-muted">{formatBytes(row.availableBytes, locale)} {pick(locale, 'free', 'متاح')}</div>
         </div>
       ),

@@ -1,5 +1,5 @@
 import { ArrowUpRight, CopyPlus, Eye, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
   Bdi,
@@ -19,6 +19,7 @@ import {
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -44,9 +45,13 @@ export function StagingPage(props: WorkspacePageProps) {
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
-  const [workspace, setWorkspace] = useState<StagingWorkspaceResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const {
+    data: workspace,
+    loading,
+    error: workspaceError,
+    reload: loadWorkspace,
+  } = useLiveResource((signal) => apiGet<StagingWorkspaceResponse>('/api/account/staging', { signal }))
+  const loadError = workspaceError ? parseApiError(workspaceError, t('states.errorDefaultBody')).message : null
   const [busyDomainId, setBusyDomainId] = useState<string | null>(null)
 
   // Review & Promote Drawer
@@ -54,28 +59,13 @@ export function StagingPage(props: WorkspacePageProps) {
   const [reviewData, setReviewData] = useState<StagingReviewResponse | null>(null)
   const [reviewLoading, setReviewLoading] = useState(false)
   const [reviewError, setReviewError] = useState<string | null>(null)
+  const [reviewRecordsRevision, setReviewRecordsRevision] = useState('')
   const [promoteAck, setPromoteAck] = useState(false)
   const [promoting, setPromoting] = useState(false)
 
-  // Discard ConfirmDialog
+  // Copy and discard ConfirmDialogs
+  const [copyTarget, setCopyTarget] = useState<StagingRow | null>(null)
   const [discardTarget, setDiscardTarget] = useState<StagingRow | null>(null)
-
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<StagingWorkspaceResponse>('/api/account/staging')
-      setWorkspace(data)
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadWorkspace()
-  }, [loadWorkspace])
 
   const rows = useMemo<StagingRow[]>(() => {
     if (!workspace) return []
@@ -112,6 +102,7 @@ export function StagingPage(props: WorkspacePageProps) {
     setReviewData(null)
     setReviewError(null)
     setPromoteAck(false)
+    setReviewRecordsRevision(workspace?.revision ?? '')
     setReviewLoading(true)
     try {
       const data = await apiPost<StagingReviewResponse>(`/api/account/staging/${row.domainId}/review`, {})
@@ -121,7 +112,7 @@ export function StagingPage(props: WorkspacePageProps) {
     } finally {
       setReviewLoading(false)
     }
-  }, [copy.common.saveFailed])
+  }, [copy.common.saveFailed, workspace?.revision])
 
   const handlePromote = async () => {
     if (!reviewTarget || !reviewData || !workspace || !promoteAck) return
@@ -129,7 +120,7 @@ export function StagingPage(props: WorkspacePageProps) {
     setReviewError(null)
     try {
       await apiPost(`/api/account/staging/${reviewTarget.domainId}/promote`, {
-        expectedRecordsRevision: workspace.revision,
+        expectedRecordsRevision: reviewRecordsRevision,
         expectedRevision: reviewData.revision,
       })
       await loadWorkspace()
@@ -234,9 +225,7 @@ export function StagingPage(props: WorkspacePageProps) {
                 leadingIcon={<CopyPlus className="size-3.5" />}
                 disabled={!agentConnected || isBusy}
                 loading={isBusy}
-                onClick={() => {
-                  void handleCopyStaging(row)
-                }}
+                onClick={() => setCopyTarget(row)}
               >
                 {copy.staging.createCopy}
               </Button>
@@ -267,7 +256,7 @@ export function StagingPage(props: WorkspacePageProps) {
         )
       },
     },
-  ], [copy, renderStateBadge, locale, busyDomainId, agentConnected, handleCopyStaging, openReviewDrawer])
+  ], [copy, renderStateBadge, locale, busyDomainId, agentConnected, openReviewDrawer])
 
   const diffColumns = useMemo<DataTableColumn<StagingReviewRow>[]>(() => [
     {
@@ -324,9 +313,7 @@ export function StagingPage(props: WorkspacePageProps) {
                 label: copy.staging.createCopy,
                 icon: <CopyPlus className="size-4" />,
                 disabled: !agentConnected || busyDomainId !== null,
-                onClick: () => {
-                  void handleCopyStaging(firstUnstaged)
-                },
+                onClick: () => setCopyTarget(firstUnstaged),
               }
             : undefined
         }
@@ -439,6 +426,20 @@ export function StagingPage(props: WorkspacePageProps) {
           ) : null}
         </div>
       </Drawer>
+
+      <ConfirmDialog
+        open={Boolean(copyTarget)}
+        onOpenChange={(open) => {
+          if (!open) setCopyTarget(null)
+        }}
+        title={copy.staging.copyTitle}
+        description={copy.staging.copyDesc}
+        targetLabel={copyTarget?.domain}
+        confirmLabel={copy.staging.createCopy}
+        onConfirm={async () => {
+          if (copyTarget) await handleCopyStaging(copyTarget)
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(discardTarget)}

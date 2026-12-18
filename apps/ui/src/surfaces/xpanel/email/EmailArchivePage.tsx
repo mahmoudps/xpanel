@@ -1,5 +1,5 @@
 import { Archive, Check, Clock, RefreshCw, Settings2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -14,6 +14,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApplicationBadge,
   EmailPageShell,
@@ -68,10 +69,15 @@ export function EmailArchivePage(props: WorkspacePageProps) {
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<ArchiveWorkspaceResponse | null>(null)
-  const [draftRules, setDraftRules] = useState<ArchiveDomainRule[]>([])
+  const { data, loading, error: loadError, reload: loadArchive } = useLiveResource(
+    signal => apiGet<ArchiveWorkspaceResponse>('/api/account/mailx/archive', { signal }),
+    { topics: ['state', 'job'] },
+  )
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+  const draftRules = useMemo<ArchiveDomainRule[]>(() => (data ? [...data.policy.domains] : []), [data])
   const [saving, setSaving] = useState(false)
   const [runningRetentionDomain, setRunningRetentionDomain] = useState<string | null>(null)
 
@@ -83,35 +89,18 @@ export function EmailArchivePage(props: WorkspacePageProps) {
   const [editOutgoing, setEditOutgoing] = useState(true)
   const [editRetentionDays, setEditRetentionDays] = useState('365')
   const [editError, setEditError] = useState<string | null>(null)
+  // The policy revision when the drawer opened; a concurrent change then gets a 409.
+  const [editRevision, setEditRevision] = useState('')
 
-  const loadArchive = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<ArchiveWorkspaceResponse>('/api/account/mailx/archive')
-      setData(res)
-      setDraftRules([...res.policy.domains])
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadArchive()
-  }, [loadArchive])
-
-  const commitPolicy = async (nextRules: ArchiveDomainRule[]) => {
+  const commitPolicy = async (nextRules: ArchiveDomainRule[], expectedRevision: string) => {
     if (!data || saving) return
     setSaving(true)
     try {
-      const res = await apiPut<ArchiveWorkspaceResponse>('/api/account/mailx/archive', {
-        expectedRevision: data.revision,
+      await apiPut<ArchiveWorkspaceResponse>('/api/account/mailx/archive', {
+        expectedRevision,
         policy: { domains: nextRules },
       })
-      setData(res)
-      setDraftRules([...res.policy.domains])
+      await loadArchive()
       pushToast({
         title: tx('Archive retention policy saved', 'تم حفظ سياسة الأرشفة والاحتفاظ'),
         tone: 'ok',
@@ -128,6 +117,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
   }
 
   const openConfigureDrawer = (row: ArchiveTableRow) => {
+    setEditRevision(data?.revision ?? '')
     setEditDomain(row.domain)
     setEditError(null)
     if (row.rule) {
@@ -167,7 +157,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
       }
       nextRules = [...draftRules.filter(r => r.domain !== editDomain), nextRule]
     }
-    const ok = await commitPolicy(nextRules)
+    const ok = await commitPolicy(nextRules, editRevision)
     if (ok) setEditDomain(null)
   }
 
@@ -301,11 +291,11 @@ export function EmailArchivePage(props: WorkspacePageProps) {
       {...props}
       statusPill={data ? <ApplicationBadge state={data.state} /> : undefined}
       primaryAction={{
-        label: props.page.primaryAction ?? tx('Review & apply', 'مراجعة وتطبيق'),
+        label: tx('Review & apply', 'مراجعة وتطبيق'),
         icon: <Check className="size-4" />,
         disabled: loading || saving || !data,
         onClick: () => {
-          void commitPolicy(draftRules)
+          if (data) void commitPolicy(draftRules, data.revision)
         },
       }}
       secondaryActions={[

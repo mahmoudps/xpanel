@@ -345,7 +345,6 @@ pub const XUAPI_FUNCTIONS: &[CliApiFunction] = &[
         "/api/account/collaboration/calendars/{calendarId}",
     ),
     f("collaboration", "get", GET, "/api/account/collaboration"),
-    f("containers", "get", GET, "/api/containers/{account}"),
     f("cron", "create", POST, "/api/account/cron"),
     f("cron", "delete", DELETE, "/api/account/cron/{id}"),
     f("cron", "list", GET, "/api/account/cron"),
@@ -953,18 +952,6 @@ pub const XUAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "web-features",
-        "extras_get",
-        GET,
-        "/api/web-features/{account}/extras",
-    ),
-    f(
-        "web-features",
-        "extras_update",
-        PUT,
-        "/api/web-features/{account}/extras",
-    ),
-    f(
-        "web-features",
         "hotlink_protection_get",
         GET,
         "/api/domains/{domainId}/web-directives/hotlink",
@@ -1535,7 +1522,6 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         GET,
         "/api/certificate-workspace",
     ),
-    f("containers", "get", GET, "/api/containers/{account}"),
     f("databases", "create", POST, "/api/databases"),
     f("databases", "delete", DELETE, "/api/databases/{id}"),
     f("databases", "list", GET, "/api/databases"),
@@ -1644,6 +1630,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "rollback",
         POST,
         "/api/generations/{id}/rollback",
+    ),
+    f(
+        "generations",
+        "resolve_failed",
+        POST,
+        "/api/generations/{id}/resolve-failed",
     ),
     f("ips", "create", POST, "/api/ips"),
     f("ips", "delete", DELETE, "/api/ips/{id}"),
@@ -4008,12 +4000,6 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "server",
-        "software_containers_log_stream",
-        GET,
-        "/api/server/software/containers/log-stream",
-    ),
-    f(
-        "server",
         "software_containers_catalog_update",
         POST,
         "/api/server/software/containers/catalog",
@@ -4078,7 +4064,6 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     f("service-users", "delete", DELETE, "/api/service-users/{id}"),
     f("service-users", "list", GET, "/api/service-users"),
     f("service-users", "update", PATCH, "/api/service-users/{id}"),
-    f("setup", "wizard_create", POST, "/api/setup/wizard"),
     f("setup", "wizard_list", GET, "/api/setup/wizard"),
     f(
         "transfers",
@@ -4201,18 +4186,6 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "directory_privacy_update",
         PUT,
         "/api/web-features/{account}/directory-privacy",
-    ),
-    f(
-        "web-features",
-        "extras_get",
-        GET,
-        "/api/web-features/{account}/extras",
-    ),
-    f(
-        "web-features",
-        "extras_update",
-        PUT,
-        "/api/web-features/{account}/extras",
     ),
     f(
         "web-features",

@@ -18,7 +18,7 @@ export interface StatStripProps {
 
 export function StatStrip({ items, className = '' }: StatStripProps) {
   return (
-    <section className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 ${className}`.trim()}>
+    <section data-ds-kpi-strip="true" className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 ${className}`.trim()}>
       {items.map(item => (
         <div key={item.id} className="ds-card flex flex-col justify-between gap-3">
           <div className="flex items-start justify-between gap-2">

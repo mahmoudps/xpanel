@@ -1,5 +1,5 @@
 import { Play, RefreshCw, RotateCw, ShieldCheck, Square } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -18,6 +19,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
@@ -59,12 +61,21 @@ interface AddonConfigItem {
   readonly serviceId: AddonServiceId
   readonly name: string
   readonly unit: string
-  readonly memoryLimitMb: number
-  readonly bindAddress: '127.0.0.1' | '::1' | '0.0.0.0'
+  /** null when the server's files do not set the value. */
+  readonly memoryLimitMb: number | null
+  readonly bindAddress: '127.0.0.1' | '::1' | '0.0.0.0' | null
   readonly maxConnections: number | null
   readonly updatedAt: string | null
   readonly dropInPath: string
   readonly previewText: string
+}
+
+type AddonBind = '127.0.0.1' | '::1' | '0.0.0.0' | ''
+
+interface AddonCfgFields {
+  readonly mem: string
+  readonly bind: AddonBind
+  readonly maxConn: string
 }
 
 interface AddonConfigPayload {
@@ -73,22 +84,15 @@ interface AddonConfigPayload {
 }
 
 export function AddonServicesPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
 
-  const [view, setView] = useState<AddonServicesView | null>(null)
-  const [configData, setConfigData] = useState<AddonConfigPayload | null>(null)
-
   const [cfgService, setCfgService] = useState<AddonServiceId>('memcached')
-  const [cfgMem, setCfgMem] = useState('256')
-  const [cfgBind, setCfgBind] = useState<'127.0.0.1' | '::1' | '0.0.0.0'>('127.0.0.1')
-  const [cfgMaxConn, setCfgMaxConn] = useState('1024')
-  const [cfgPreview, setCfgPreview] = useState('')
+  const [previewText, setCfgPreview] = useState<string | null>(null)
 
   const [confirmAction, setConfirmAction] = useState<{
     readonly title: string
@@ -98,38 +102,62 @@ export function AddonServicesPage(props: WorkspacePageProps) {
     readonly onConfirm: () => Promise<void>
   } | null>(null)
 
-  const syncConfigFields = useCallback((cfgPayload: AddonConfigPayload, id: AddonServiceId) => {
-    const item = cfgPayload.services.find(s => s.serviceId === id)
-    if (!item) return
-    setCfgMem(String(item.memoryLimitMb))
-    setCfgBind(item.bindAddress)
-    setCfgMaxConn(item.maxConnections === null ? '' : String(item.maxConnections))
-    setCfgPreview(item.previewText)
-  }, [])
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    async (signal) => {
       const [svcRes, cfgRes] = await Promise.all([
-        apiGet<AddonServicesView>('/api/server/software/addon-services'),
-        apiGet<AddonConfigPayload>('/api/server/software/addon-services/config').catch(() => null),
+        apiGet<AddonServicesView>('/api/server/software/addon-services', { signal }),
+        apiGet<AddonConfigPayload>('/api/server/software/addon-services/config', { signal }).catch(() => null),
       ])
-      setView(svcRes)
-      if (cfgRes) {
-        setConfigData(cfgRes)
-        syncConfigFields(cfgRes, cfgService)
-      }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [cfgService, locale, syncConfigFields])
+      return { view: svcRes, configData: cfgRes }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const view = data?.view ?? null
+  const configData = data?.configData ?? null
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
+    setError(null)
+    await reload()
+  }
 
-  useEffect(() => {
-    void load()
-  }, [load])
+  // One entry per service, so switching the selected service never mixes values.
+  const savedCfg = useMemo(
+    () =>
+      configData
+        ? {
+            fields: Object.fromEntries(
+              configData.services.map(item => [
+                item.serviceId,
+                {
+                  mem: item.memoryLimitMb === null ? '' : String(item.memoryLimitMb),
+                  bind: (item.bindAddress ?? '') as AddonBind,
+                  maxConn: item.maxConnections === null ? '' : String(item.maxConnections),
+                },
+              ]),
+            ) as Partial<Record<AddonServiceId, AddonCfgFields>>,
+            revision: configData.revision,
+          }
+        : null,
+    [configData],
+  )
+  const cfgForm = useLiveForm(savedCfg, { fields: {}, revision: '' })
+  const cfgItem = configData?.services.find(item => item.serviceId === cfgService) ?? null
+  const cfgFields = cfgForm.values.fields[cfgService] ?? { mem: '', bind: '' as AddonBind, maxConn: '' }
+  const { mem: cfgMem, bind: cfgBind, maxConn: cfgMaxConn } = cfgFields
+  const setCfgField = (patch: Partial<AddonCfgFields>) =>
+    cfgForm.setValues(current => ({
+      ...current,
+      fields: { ...current.fields, [cfgService]: { ...cfgFields, ...current.fields[cfgService], ...patch } },
+    }))
+  const setCfgMem = (value: string) => setCfgField({ mem: value })
+  const setCfgBind = (value: AddonBind) => setCfgField({ bind: value })
+  const setCfgMaxConn = (value: string) => setCfgField({ maxConn: value })
+  const cfgUnset = {
+    memory: cfgItem?.memoryLimitMb === null,
+    bind: cfgItem?.bindAddress === null,
+    maxConn: cfgItem?.maxConnections === null,
+  }
+  const cfgPreview = previewText ?? cfgItem?.previewText ?? ''
 
   const sendServiceAction = (row: AddonServiceRow, action: 'start' | 'stop' | 'restart') => {
     if (!row.revision) return
@@ -239,10 +267,12 @@ export function AddonServicesPage(props: WorkspacePageProps) {
         bindAddress: cfgBind,
         maxConnections: cfgService === 'memcached' && cfgMaxConn.trim() ? Number(cfgMaxConn) : null,
       }
-      if (mode === 'apply') body.expectedRevision = configData.revision
+      if (mode === 'apply') body.expectedRevision = cfgForm.values.revision
       const res = await apiPost<{ previewText?: string }>('/api/server/software/addon-services/config', body)
       if (typeof res.previewText === 'string') setCfgPreview(res.previewText)
       if (mode === 'apply') {
+        cfgForm.markSaved()
+        setCfgPreview(null)
         pushToast({ title: bi(locale, 'Add-on drop-in applied.', 'تم تطبيق إعدادات الخدمة الإضافية.'), tone: 'ok' })
         await load()
       }
@@ -307,15 +337,16 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                   <Card className="lg:col-span-6">
                     <CardHeader title={bi(locale, 'Systemd drop-in configuration', 'إعدادات systemd المخصصة')} />
                     <CardBody className="space-y-4">
+                      <LiveFormNotice form={cfgForm} />
                       <Field label={bi(locale, 'Service', 'الخدمة')}>
                         {({ id }) => (
                           <Select
                             id={id}
                             value={cfgService}
                             onValueChange={val => {
-                              const nextId = val as AddonServiceId
-                              setCfgService(nextId)
-                              if (configData) syncConfigFields(configData, nextId)
+                              cfgForm.discard()
+                              setCfgPreview(null)
+                              setCfgService(val as AddonServiceId)
                             }}
                             options={[
                               { value: 'memcached', label: 'Memcached' },
@@ -327,15 +358,16 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                         )}
                       </Field>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Field label={bi(locale, 'Memory limit (MiB)', 'حد الذاكرة (MiB)')}>
+                        <Field label={bi(locale, 'Memory limit (MiB)', 'حد الذاكرة (MiB)')} hint={cfgUnset.memory ? t('states.notSetOnServer') : undefined}>
                           {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMem} onChange={e => setCfgMem(e.target.value)} disabled={busy} />}
                         </Field>
-                        <Field label={bi(locale, 'Bind address', 'عنوان الاستماع')}>
+                        <Field label={bi(locale, 'Bind address', 'عنوان الاستماع')} hint={cfgUnset.bind ? t('states.notSetOnServer') : undefined}>
                           {({ id }) => (
                             <Select
                               id={id}
                               value={cfgBind}
-                              onValueChange={val => setCfgBind(val as '127.0.0.1' | '::1' | '0.0.0.0')}
+                              placeholder={t('states.notSetOnServer')}
+                              onValueChange={val => setCfgBind(val as '127.0.0.1' | '::1' | '0.0.0.0' | '')}
                               options={[
                                 { value: '127.0.0.1', label: '127.0.0.1' },
                                 { value: '::1', label: '::1' },
@@ -346,7 +378,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                         </Field>
                       </div>
                       {cfgService === 'memcached' && (
-                        <Field label={bi(locale, 'Max connections', 'أقصى عدد اتصالات')}>
+                        <Field label={bi(locale, 'Max connections', 'أقصى عدد اتصالات')} hint={cfgUnset.maxConn ? t('states.notSetOnServer') : undefined}>
                           {({ id }) => <Input id={id} type="number" technicalLtr value={cfgMaxConn} onChange={e => setCfgMaxConn(e.target.value)} disabled={busy} />}
                         </Field>
                       )}
@@ -364,7 +396,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                   <Card className="lg:col-span-6">
                     <CardHeader title={bi(locale, 'Drop-in preview', 'معاينة الملف')} />
                     <CardBody>
-                      <pre dir="ltr" className="m-0 rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
+                      <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
                         {cfgPreview || '—'}
                       </pre>
                     </CardBody>
@@ -438,10 +470,8 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [data, setData] = useState<UpdatePlanPayload | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [excludeKernel, setExcludeKernel] = useState(false)
   const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
   const [confirmApply, setConfirmApply] = useState<{
@@ -449,26 +479,18 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     readonly packages?: readonly string[]
   } | null>(null)
 
-  const load = useCallback(
-    async (nextExclude = excludeKernel) => {
-      setLoading(true)
-      setError(null)
-      try {
-        const suffix = nextExclude ? '?excludeKernel=true' : ''
-        const res = await apiGet<UpdatePlanPayload>(`/api/server/updates/plan${suffix}`)
-        setData(res)
-      } catch (err) {
-        setError(parseApiFailure(err, locale))
-      } finally {
-        setLoading(false)
-      }
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    (signal) => {
+      const suffix = excludeKernel ? '?excludeKernel=true' : ''
+      return apiGet<UpdatePlanPayload>(`/api/server/updates/plan${suffix}`, { signal })
     },
-    [excludeKernel, locale],
+    { deps: [excludeKernel] },
   )
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
+    setError(null)
+    await reload()
+  }
 
   const capState: CapabilityState = useMemo(() => {
     if (!data) return error ? 'unavailable' : 'verified'
@@ -665,7 +687,6 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
         <TableSkeleton rows={6} columns={5} />
       ) : (
         <div className="space-y-4">
-          <StatStrip items={stats} />
 
           <DataTable
             rows={data?.plan.packages ?? []}
@@ -683,14 +704,15 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
               <Switch
                 checked={excludeKernel}
                 onCheckedChange={checked => {
+                  setError(null)
                   setExcludeKernel(checked)
-                  void load(checked)
                 }}
                 disabled={busy}
                 label={bi(locale, 'Exclude kernel packages', 'استبعاد حزم النواة')}
               />
             }
           />
+          <StatStrip items={stats} />
         </div>
       )}
 

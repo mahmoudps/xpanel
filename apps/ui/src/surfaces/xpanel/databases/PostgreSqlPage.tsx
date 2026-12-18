@@ -1,5 +1,5 @@
 import { Database, KeyRound, Plus, RefreshCw, RotateCcw, Trash2, UserPlus } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -20,6 +20,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
   createPostgresDatabase,
@@ -38,7 +39,6 @@ import type {
   PostgresLiveDatabase,
   PostgresSavedDatabase,
   PostgresSavedUser,
-  PostgresWorkspaceResponse,
   WorkspacePageProps,
 } from './types.ts'
 
@@ -76,10 +76,22 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
   const sectionTitle = tSection(surface, section.id, section.name)
 
   const [activeTab, setActiveTab] = useState<'databases' | 'users'>('databases')
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [workspace, setWorkspace] = useState<PostgresWorkspaceResponse | null>(null)
+  const {
+    data: workspace,
+    loading,
+    error: workspaceError,
+    reload: loadWorkspace,
+  } = useLiveResource(() => fetchPostgresWorkspace())
+  const loadError = useMemo(
+    () =>
+      workspaceError
+        ? {
+            message: workspaceError instanceof ApiError ? workspaceError.message : t('states.errorDefaultBody'),
+            unknownOutcome: workspaceError instanceof ApiError ? workspaceError.unknownOutcome : false,
+          }
+        : null,
+    [workspaceError, t],
+  )
 
   // Create Database
   const [createDbOpen, setCreateDbOpen] = useState(false)
@@ -106,32 +118,6 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
   const [restoreTarget, setRestoreTarget] = useState<PostgresSavedDatabase | null>(null)
   const [purgeTarget, setPurgeTarget] = useState<PostgresSavedDatabase | null>(null)
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<PostgresSavedUser | null>(null)
-
-  const loadWorkspace = useCallback(async (isInitial = false) => {
-    if (isInitial) setLoading(true)
-    else setRefreshing(true)
-    setLoadError(null)
-    try {
-      const data = await fetchPostgresWorkspace()
-      setWorkspace(data)
-      const usersList = data.saved?.users ?? data.users ?? []
-      if (usersList[0] && !dbOwner) {
-        setDbOwner(usersList[0].name)
-      }
-    } catch (err) {
-      setLoadError({
-        message: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
-        unknownOutcome: err instanceof ApiError ? err.unknownOutcome : false,
-      })
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }, [dbOwner, t])
-
-  useEffect(() => {
-    void loadWorkspace(true)
-  }, [loadWorkspace])
 
   const canManage = workspace?.provisioning
     ? workspace.provisioning === 'available'
@@ -253,7 +239,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       pushToast({ title: td('pg.dbCreated', { name: fullName }), tone: 'ok' })
       setCreateDbOpen(false)
       setDbSuffix('')
-      await loadWorkspace(false)
+      await loadWorkspace()
     } catch (err) {
       setDbError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
     } finally {
@@ -285,7 +271,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       setCreateRoleOpen(false)
       setRoleSuffix('')
       setDbOwner(prev => prev || fullName)
-      await loadWorkspace(false)
+      await loadWorkspace()
     } catch (err) {
       setRoleError(err instanceof ApiError ? err.message : t('states.errorDefaultBody'))
     } finally {
@@ -640,7 +626,13 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
-        statusPill={<LiveReadState state={capabilityState} />}
+        statusPill={
+          <LiveReadState
+            state={capabilityState}
+            // The host-gated reason sits beside the status pill, not in a banner above the data.
+            detail={!loading && workspace && !canManage ? serverStateLabel : undefined}
+          />
+        }
         primaryAction={{
           label: td('pg.createDb'),
           icon: <Database className="size-4" />,
@@ -666,8 +658,8 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
             id: 'refresh',
             label: t('common.refresh'),
             icon: <RefreshCw className="size-4" />,
-            disabled: refreshing,
-            onSelect: () => { void loadWorkspace(false) },
+            disabled: loading,
+            onSelect: () => { void loadWorkspace() },
           },
         ]}
       />
@@ -676,16 +668,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={loadError.message}
           unknownOutcome={loadError.unknownOutcome}
-          onRetry={() => { void loadWorkspace(true) }}
-        />
-      )}
-
-      {!loading && workspace && !canManage && (
-        <ErrorState
-          unknownOutcome
-          title={serverStateLabel}
-          message={td('pg.hostUnavailableBanner', { state: serverStateLabel })}
-          onRetry={() => { void loadWorkspace(false) }}
+          onRetry={() => { void loadWorkspace() }}
         />
       )}
 
@@ -901,7 +884,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           if (!trashTarget) return
           await trashPostgresDatabase(trashTarget.id, trashTarget.trashedAt, trashTarget.name)
           pushToast({ title: td('pg.trashed', { name: trashTarget.name }), tone: 'ok' })
-          await loadWorkspace(false)
+          await loadWorkspace()
         }}
       />
 
@@ -917,7 +900,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           if (!restoreTarget?.trashedAt) return
           await restorePostgresDatabase(restoreTarget.id, restoreTarget.trashedAt, restoreTarget.name)
           pushToast({ title: td('pg.restored', { name: restoreTarget.name }), tone: 'ok' })
-          await loadWorkspace(false)
+          await loadWorkspace()
         }}
       />
 
@@ -935,7 +918,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           if (!purgeTarget) return
           await purgePostgresDatabase(purgeTarget.id, purgeTarget.name)
           pushToast({ title: td('pg.purged', { name: purgeTarget.name }), tone: 'ok' })
-          await loadWorkspace(false)
+          await loadWorkspace()
         }}
       />
 
@@ -953,7 +936,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
           if (!deleteRoleTarget) return
           await deletePostgresUser(deleteRoleTarget.id, deleteRoleTarget.name)
           pushToast({ title: td('pg.roleDeleted', { name: deleteRoleTarget.name }), tone: 'ok' })
-          await loadWorkspace(false)
+          await loadWorkspace()
         }}
       />
     </div>

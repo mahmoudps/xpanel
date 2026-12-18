@@ -204,3 +204,12 @@ pub fn json_no_store<T: Serialize>(status: StatusCode, body: &T) -> Response {
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
+
+/// A change this server's xPanel does not make: the reply says so, and why.
+pub fn host_gated(message: impl Into<String>) -> xpanel_core::XpanelError {
+    xpanel_err_detail(
+        ErrorCode::EngineUnavailable,
+        message,
+        &[("reason", serde_json::json!("host_gated"))],
+    )
+}

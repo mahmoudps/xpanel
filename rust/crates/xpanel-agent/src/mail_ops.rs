@@ -3,30 +3,23 @@
 //! Sieve, and per-mailbox control files.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::MetadataExt;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 use uuid::Uuid;
-use xpanel_core::authz::{MfaRuntimeMode, resolve_mfa_runtime_policy};
 use xpanel_core::{AccountStatus, ErrorCode, Result};
 
 use crate::crypto_util::{base64_encode, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
-use crate::ports::{
-    AccountRecord, is_valid_domain_name, is_valid_username, now_iso_millis_utc, now_iso_utc,
-};
+use crate::mail_messages::Dovecot;
+use crate::ports::{AccountRecord, is_valid_domain_name, now_iso_millis_utc, now_iso_utc};
 use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_exists};
 
 pub const MAIL_STATE_ROOT: &str = "/var/lib/xpanel/mail";
 
-fn mail_state_root(store: &FileDesiredStateStore) -> PathBuf {
+pub(crate) fn mail_state_root(store_root: &Path) -> PathBuf {
     if let Ok(dir) = std::env::var("XPANEL_MAIL_STATE_ROOT")
         && !dir.trim().is_empty()
     {
@@ -35,8 +28,32 @@ fn mail_state_root(store: &FileDesiredStateStore) -> PathBuf {
     if unsafe { libc::geteuid() } == 0 {
         PathBuf::from(MAIL_STATE_ROOT)
     } else {
-        store.root_dir().join("mail")
+        store_root.join("mail")
     }
+}
+
+/// The agent's own state of one mailbox: settings, identities and preferences.
+pub(crate) fn mailbox_state_dir(store_root: &Path, account_id: &str, mailbox: &str) -> PathBuf {
+    mail_state_root(store_root)
+        .join(account_id)
+        .join(&sha256_hex(mailbox.as_bytes())[..24])
+}
+
+/// The plus addressing mode a mailbox saved, `create` or `existing`; settings saved for an
+/// earlier mailbox of the same address stay out.
+pub(crate) fn plus_folders_of(
+    store_root: &Path,
+    account_id: &str,
+    service_user_id: &str,
+    mailbox: &str,
+) -> Option<&'static str> {
+    let path = mailbox_state_dir(store_root, account_id, mailbox).join("mailbox-settings.json");
+    let saved: serde_json::Value = read_json_if_exists(&path).ok().flatten()?;
+    let owner = &saved["ownerAuthority"];
+    if owner["accountId"] != account_id || owner["serviceUserId"] != service_user_id {
+        return None;
+    }
+    xpanel_os::mail_spam::plus_folders_mode(&saved["plusFolders"])
 }
 
 #[derive(Debug, Clone)]
@@ -146,10 +163,7 @@ pub fn resolve_mailbox_context(
         .unwrap_or_else(|| candidates[0].clone());
 
     let local_part_owned = local_part.to_string();
-    let mb_hash = &sha256_hex(mailbox_raw.as_bytes())[..24];
-    let state_dir = mail_state_root(store)
-        .join(&account.account.id)
-        .join(mb_hash);
+    let state_dir = mailbox_state_dir(store.root_dir(), &account.account.id, &mailbox_raw);
 
     Ok(ResolvedMailbox {
         account,
@@ -184,13 +198,6 @@ fn resolve_account_only(
     Ok(account)
 }
 
-fn collab_state_path(store: &FileDesiredStateStore, account_id: &str) -> PathBuf {
-    mail_state_root(store)
-        .join("accounts")
-        .join(account_id)
-        .join("collaboration.json")
-}
-
 pub async fn dispatch_mailbox_op(
     executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
@@ -203,7 +210,11 @@ pub async fn dispatch_mailbox_op(
         | "collaboration.calendars.update"
         | "collaboration.calendars.delete" => {
             let acc = resolve_account_only(store, payload, None)?;
-            return handle_collaboration_op(store, &acc, op, payload);
+            return crate::mail_calendar::handle_account(store, &acc, op, payload).await;
+        }
+        "collaboration.collections.get" | "collaboration.collections.put" => {
+            let acc = resolve_account_only(store, payload, None)?;
+            return crate::mail_collections::handle(store, &acc, op, payload).await;
         }
         "account.email.connect_devices" | "account.email.connect_devices.send" => {
             let acc = resolve_account_only(store, payload, None)?;
@@ -221,91 +232,82 @@ pub async fn dispatch_mailbox_op(
     })?;
 
     match op {
-        "webmail.context" => handle_context(store, &ctx),
+        "webmail.context" => handle_context(executor, store, &ctx).await,
         "webmail.mailbox_settings.read" | "webmail.mailbox_settings.update" => {
-            handle_mailbox_settings(&ctx, op, payload)
+            handle_mailbox_settings(store, &ctx, op, payload)
         }
         "webmail.preferences.read" | "webmail.preferences.update" => {
             handle_preferences(&ctx, op, payload)
         }
-        "webmail.spam_preferences.read" | "webmail.spam_preferences.update" => {
-            handle_spam_preferences(&ctx, op, payload)
-        }
-        "webmail.forwarders.read" => read_state_doc(
-            &ctx.state_dir.join("forwarders.json"),
-            serde_json::json!({ "forwarders": [] }),
-        ),
-        "webmail.forwarders.update" => update_state_doc(
-            &ctx.state_dir.join("forwarders.json"),
-            payload,
-            serde_json::json!({ "forwarders": [] }),
-        ),
-        "webmail.autoresponder.read" | "webmail.autoresponder.update" => {
-            handle_autoresponder(&ctx, op, payload)
-        }
-        "webmail.search_index.status" | "webmail.search_index.rebuild" => {
-            let status = if op == "webmail.search_index.rebuild" {
-                "completed"
-            } else {
-                "idle"
-            };
-            Ok(serde_json::json!({
-                "fts": "not_configured",
-                "jobsAvailable": false,
-                "job": if op == "webmail.search_index.rebuild" {
-                    serde_json::json!({ "status": status, "finishedAt": now_iso_utc() })
-                } else {
-                    serde_json::Value::Null
-                },
-            }))
-        }
-        "webmail.filters.list"
-        | "webmail.filters.create"
-        | "webmail.filters.update"
-        | "webmail.filters.delete"
-        | "webmail.filters.reorder"
-        | "webmail.filters.test" => handle_filters(&ctx, op, payload),
         "webmail.identities.list"
         | "webmail.identities.create"
         | "webmail.identities.update"
         | "webmail.identities.delete" => handle_identities(&ctx, op, payload),
-        "webmail.folders.list"
-        | "webmail.folders.create"
+        "webmail.folders.list" => {
+            crate::mail_messages::folders_view(&Dovecot::new(executor, &ctx), &ctx).await
+        }
+        "webmail.folders.create"
         | "webmail.folders.rename"
         | "webmail.folders.delete"
-        | "webmail.folders.subscription" => handle_folders(&ctx, op, payload),
-        "webmail.inbox.list" | "webmail.messages.list" => handle_inbox_list(&ctx, payload),
-        "webmail.inbox.read" => handle_inbox_read(&ctx, payload),
-        "webmail.inbox.delete" => handle_inbox_delete(&ctx, payload),
-        "webmail.inbox.move" => handle_inbox_move(&ctx, payload),
-        "webmail.inbox.flag" => handle_inbox_flag(&ctx, payload),
-        "webmail.inbox.report" => handle_inbox_report(&ctx, payload),
-        "webmail.search" | "webmail.search_message" => handle_search(&ctx, payload),
-        "webmail.drafts.save" | "webmail.compose_draft" => handle_drafts(&ctx, op, payload),
-        "webmail.send" | "webmail.messages.create" => handle_send(executor, &ctx, payload).await,
+        | "webmail.folders.subscription" => {
+            crate::mail_messages::folder_change(&Dovecot::new(executor, &ctx), &ctx, op, payload)
+                .await
+        }
+        "webmail.inbox.list" | "webmail.messages.list" => {
+            crate::mail_messages::list(&Dovecot::new(executor, &ctx), &ctx, payload).await
+        }
+        "webmail.inbox.read" => {
+            crate::mail_messages::read(&Dovecot::new(executor, &ctx), &ctx, payload).await
+        }
+        "webmail.inbox.delete" => {
+            crate::mail_messages::delete(&Dovecot::new(executor, &ctx), &ctx, payload).await
+        }
+        "webmail.inbox.move" => {
+            crate::mail_messages::move_one(&Dovecot::new(executor, &ctx), &ctx, payload).await
+        }
+        "webmail.inbox.flag" => {
+            crate::mail_messages::flag(&Dovecot::new(executor, &ctx), &ctx, payload).await
+        }
+        "webmail.inbox.report" => {
+            crate::mail_messages::report(&Dovecot::new(executor, &ctx), store, &ctx, payload).await
+        }
+        "webmail.search" => {
+            crate::mail_messages::search(&Dovecot::new(executor, &ctx), &ctx, payload).await
+        }
+        "webmail.search_message" => {
+            crate::mail_messages::search_message(&Dovecot::new(executor, &ctx), &ctx, payload).await
+        }
+        "webmail.compose_draft" => {
+            crate::mail_messages::compose_draft(&Dovecot::new(executor, &ctx), &ctx, payload).await
+        }
+        "webmail.drafts.save" => crate::mail_messages::save_draft(executor, &ctx, payload).await,
+        "webmail.send" | "webmail.messages.create" => {
+            crate::mail_messages::send(executor, &ctx, payload).await
+        }
         "webmail.contacts.list"
         | "webmail.contacts.create"
         | "webmail.contacts.import"
+        | "webmail.contacts.read"
+        | "webmail.contacts.update"
+        | "webmail.contacts.delete"
+        | "webmail.contacts.export"
+        | "webmail.contacts.share"
+        | "webmail.contacts.unshare"
         | "webmail.contact_groups"
         | "webmail.contacts.groups.update"
         | "webmail.contact_groups.rename"
-        | "webmail.contact_groups.delete" => handle_contacts(&ctx, op, payload),
-        "webmail.calendars.list"
-        | "webmail.calendars.create"
-        | "webmail.calendars.import"
-        | "webmail.calendars.events.list"
-        | "webmail.calendars.events.create" => handle_calendars(&ctx, op, payload),
+        | "webmail.contact_groups.delete" => handle_contacts(store, &ctx, op, payload).await,
+        op if op.starts_with("webmail.calendars.") => {
+            crate::mail_calendar::handle(store, &ctx, op, payload).await
+        }
         "webmail.connect_devices.read" | "webmail.connect_devices.send_instructions" => {
             handle_mailbox_connect_devices(executor, &ctx, op, payload).await
         }
-        "webmail.dav_config.read" => Ok(build_dav_config(&ctx)),
+        "webmail.dav_config.read" => build_dav_config(store, &ctx),
         "webmail.disk_usage.read"
         | "webmail.disk_usage.preview"
         | "webmail.disk_usage.cleanup"
-        | "webmail.disk_usage.purge" => handle_disk_usage(&ctx, op, payload),
-        "webmail.mailing_lists.list"
-        | "webmail.mailing_lists.subscription"
-        | "webmail.mailing_lists.admin" => handle_mailing_lists(&ctx, op, payload),
+        | "webmail.disk_usage.purge" => handle_disk_usage(executor, &ctx, op, payload).await,
         "webmail.mailing_lists.moderation" => {
             handle_mailing_lists_moderation(executor, store, &ctx, payload).await
         }
@@ -314,15 +316,12 @@ pub async fn dispatch_mailbox_op(
             handle_boxtrapper_update(executor, store, &ctx, payload).await
         }
         "webmail.boxtrapper.queue" => handle_boxtrapper_queue(executor, &ctx, payload).await,
-        "webmail.track_delivery" => handle_track_delivery(executor, &ctx, payload).await,
+        "webmail.track_delivery" => {
+            crate::mail_policy::mailbox_log(executor, &ctx.email, &payload["query"]).await
+        }
         "webmail.attachments.list" | "webmail.attachment_workspace" => {
             handle_attachments(&ctx, payload)
         }
-        "webmail.security.read"
-        | "webmail.security.password"
-        | "webmail.security.2fa.setup"
-        | "webmail.security.2fa.enable"
-        | "webmail.security.2fa.disable" => handle_security(&ctx, op, payload),
         _ => Err(xpanel_err(
             ErrorCode::NotFound,
             format!("Unsupported mailbox operation '{op}'"),
@@ -330,66 +329,60 @@ pub async fn dispatch_mailbox_op(
     }
 }
 
-fn default_spam_prefs() -> serde_json::Value {
-    serde_json::json!({
-        "spamBoxEnabled": true,
-        "autoDeleteScore": null,
-        "threshold": 5.0,
-    })
-}
-
-fn read_state_doc(path: &Path, default_val: serde_json::Value) -> Result<serde_json::Value> {
-    Ok(read_json_if_exists::<serde_json::Value>(path)?.unwrap_or(default_val))
-}
-
-fn update_state_doc(
-    path: &Path,
-    payload: &serde_json::Value,
-    default_val: serde_json::Value,
-) -> Result<serde_json::Value> {
-    let mut cur = read_json_if_exists::<serde_json::Value>(path)?.unwrap_or(default_val);
-    let body = payload.get("body").unwrap_or(payload);
-    if let (Some(dst), Some(src)) = (cur.as_object_mut(), body.as_object()) {
-        for (k, v) in src {
-            if !matches!(
-                k.as_str(),
-                "mailbox" | "accountId" | "serviceUserId" | "mailboxPassword"
-            ) {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-        dst.insert("updatedAt".into(), serde_json::json!(now_iso_utc()));
-    }
-    atomic_write_json(path, &cur, 0o640)?;
-    Ok(cur)
-}
-
-fn handle_context(
+/// `GET /api/webmail/context`: the mailbox's folder counts, storage use, quota, vacation state
+/// and display preferences. Values the host cannot read stay null.
+async fn handle_context(
+    executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
     ctx: &ResolvedMailbox,
 ) -> Result<serde_json::Value> {
     let snapshot = store.read_snapshot()?;
-    let usage = compute_maildir_usage(&ctx.maildir);
     let quota_mb = snapshot
         .service_users
         .iter()
         .find(|su| {
             su.account_id == ctx.account.account.id && su.login.eq_ignore_ascii_case(&ctx.email)
         })
-        .and_then(|su| su.mail_quota_mb);
+        .map(|su| su.mail_quota_mb);
+    let vacation = snapshot.mail_routing.as_ref().map(|r| {
+        r["vacations"].as_array().into_iter().flatten().any(|v| {
+            v["mailbox"]
+                .as_str()
+                .is_some_and(|m| m.eq_ignore_ascii_case(&ctx.email))
+                && v["accountId"] == ctx.account.account.id.as_str()
+                && v["enabled"] == true
+        })
+    });
+    let statuses = Dovecot::new(executor, ctx).statuses().await;
+    let used_bytes = statuses
+        .as_ref()
+        .ok()
+        .map(|s| s.iter().map(|(_, st)| st.vsize).sum::<u64>());
+    let folder_counts = statuses.as_ref().ok().map(|s| {
+        s.iter()
+            .map(|(f, st)| serde_json::json!({ "folder": f, "total": st.messages, "unread": st.unseen }))
+            .collect::<Vec<_>>()
+    });
+    let stored = read_json_if_exists::<serde_json::Value>(&ctx.state_dir.join("preferences.json"))?;
+    let preferences = build_preferences_view(ctx, stored)?["preferences"].clone();
     Ok(serde_json::json!({
         "mailbox": ctx.email,
-        "accountId": ctx.account.account.id,
-        "username": ctx.account.account.username,
-        "domain": ctx.domain,
-        "maildir": ctx.maildir.to_string_lossy(),
-        "maildirPresent": ctx.maildir.is_dir(),
-        "quotaMb": quota_mb,
-        "usedBytes": usage.total_bytes,
-        "messageCount": usage.total_messages,
-        "imap": { "host": format!("mail.{}", ctx.domain), "port": 993, "tls": true },
-        "smtp": { "host": format!("mail.{}", ctx.domain), "port": 465, "tls": true },
-        "observedAt": now_iso_millis_utc(),
+        "quotaUsedBytes": used_bytes,
+        "quotaUsedMb": used_bytes.map(|b| (b as f64 / 1_048_576.0 * 100.0).round() / 100.0),
+        "quotaLimitMb": match quota_mb {
+            Some(Some(xpanel_core::Limit::Bounded(mb))) if mb > 0 => serde_json::json!(mb),
+            Some(_) => serde_json::json!("unlimited"),
+            None => serde_json::Value::Null,
+        },
+        "folderCounts": folder_counts,
+        "mailListFailed": statuses.is_err(),
+        "vacationEnabled": vacation.unwrap_or(false),
+        "sieveRules": serde_json::Value::Null,
+        "identityDkim": serde_json::Value::Null,
+        "identitySpf": serde_json::Value::Null,
+        "identitySize": serde_json::Value::Null,
+        "identitySizeBytes": serde_json::Value::Null,
+        "preferences": preferences,
     }))
 }
 
@@ -534,6 +527,7 @@ fn handle_preferences(
 }
 
 fn handle_mailbox_settings(
+    store: &FileDesiredStateStore,
     ctx: &ResolvedMailbox,
     op: &str,
     payload: &serde_json::Value,
@@ -589,7 +583,31 @@ fn handle_mailbox_settings(
                 obj.insert("plusFolders".to_owned(), serde_json::json!(pf));
             }
         }
+        // the policy compile takes plus addressing only from the mailbox that saved it
+        let service_user_id = store
+            .read_snapshot()?
+            .service_users
+            .into_iter()
+            .find(|su| {
+                su.account_id == ctx.account.account.id
+                    && su.services.email
+                    && su.login.eq_ignore_ascii_case(&ctx.email)
+            })
+            .map(|su| su.id)
+            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "mailbox not found"))?;
+        if let Some(obj) = settings.as_object_mut() {
+            obj.insert(
+                "ownerAuthority".to_owned(),
+                serde_json::json!({
+                    "accountId": ctx.account.account.id,
+                    "serviceUserId": service_user_id,
+                }),
+            );
+        }
         atomic_write_json(&path, &settings, 0o640)?;
+    }
+    if let Some(obj) = settings.as_object_mut() {
+        obj.remove("ownerAuthority");
     }
     Ok(serde_json::json!({
         "context": { "mailbox": ctx.email },
@@ -598,829 +616,84 @@ fn handle_mailbox_settings(
     }))
 }
 
-fn handle_collaboration_op(
-    store: &FileDesiredStateStore,
-    account: &AccountRecord,
-    op: &str,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let path = collab_state_path(store, &account.account.id);
-    let mut state: serde_json::Value = read_json_if_exists(&path)?.unwrap_or_else(|| {
-        serde_json::json!({
-            "calendars": [],
-            "contacts": [],
-            "tasks": [],
-        })
-    });
-    let body = payload.get("body").unwrap_or(payload);
-    match op {
-        "collaboration.get" => {
-            let mailboxes: Vec<serde_json::Value> = store
-                .list_service_users(&account.account.id)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|u| u.services.email)
-                .map(|u| {
-                    serde_json::json!({
-                        "login": u.login,
-                        "calendars": state.get("calendars").cloned().unwrap_or_else(|| serde_json::json!([])),
-                        "contacts": state.get("contacts").cloned().unwrap_or_else(|| serde_json::json!([])),
-                    })
-                })
-                .collect();
-            Ok(serde_json::json!({
-                "accountId": account.account.id,
-                "username": account.account.username,
-                "mailboxes": mailboxes,
-                "calendars": state.get("calendars").cloned().unwrap_or_else(|| serde_json::json!([])),
-                "contacts": state.get("contacts").cloned().unwrap_or_else(|| serde_json::json!([])),
-                "davAvailable": Path::new("/usr/lib/systemd/systemd-socket-proxyd").exists(),
-            }))
-        }
-        "collaboration.calendars.create" => {
-            let name = body
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Calendar name is required"))?;
-            let id = Uuid::new_v4().to_string();
-            let entry = serde_json::json!({
-                "id": id,
-                "name": name,
-                "color": body.get("color").and_then(|v| v.as_str()).unwrap_or("#2563eb"),
-                "createdAt": now_iso_utc(),
-            });
-            if let Some(arr) = state.get_mut("calendars").and_then(|v| v.as_array_mut()) {
-                arr.push(entry.clone());
-            }
-            atomic_write_json(&path, &state, 0o640)?;
-            Ok(entry)
-        }
-        "collaboration.calendars.update" => {
-            let id = body
-                .get("id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Calendar id is required"))?;
-            let arr = state
-                .get_mut("calendars")
-                .and_then(|v| v.as_array_mut())
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Calendar not found"))?;
-            let item = arr
-                .iter_mut()
-                .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(id))
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Calendar not found"))?;
-            if let Some(obj) = item.as_object_mut() {
-                if let Some(name) = body.get("name").and_then(|v| v.as_str()) {
-                    obj.insert("name".into(), serde_json::json!(name.trim()));
-                }
-                if let Some(color) = body.get("color").and_then(|v| v.as_str()) {
-                    obj.insert("color".into(), serde_json::json!(color));
-                }
-                obj.insert("updatedAt".into(), serde_json::json!(now_iso_utc()));
-            }
-            let out = item.clone();
-            atomic_write_json(&path, &state, 0o640)?;
-            Ok(out)
-        }
-        "collaboration.calendars.delete" => {
-            let id = body
-                .get("id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Calendar id is required"))?;
-            let arr = state
-                .get_mut("calendars")
-                .and_then(|v| v.as_array_mut())
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Calendar not found"))?;
-            let before = arr.len();
-            arr.retain(|c| c.get("id").and_then(|v| v.as_str()) != Some(id));
-            if arr.len() == before {
-                return Err(xpanel_err(ErrorCode::NotFound, "Calendar not found"));
-            }
-            atomic_write_json(&path, &state, 0o640)?;
-            Ok(serde_json::json!({ "deleted": true, "id": id }))
-        }
-        _ => unreachable!(),
-    }
-}
+const IDENTITIES_PER_MAILBOX_MAX: usize = 50;
+const SIGNATURE_MAX_BYTES: usize = 20_000;
 
-fn validate_folder_name(raw: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 64
-        || trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.starts_with('.')
-    {
+fn identity_text(
+    v: &serde_json::Value,
+    field: &str,
+    max: usize,
+    single_line: bool,
+) -> Result<String> {
+    let s = v
+        .as_str()
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, format!("{field} must be text")))?;
+    let bad = |c: char| {
+        (c.is_control() && !(matches!(c, '\n' | '\r' | '\t') && !single_line))
+            || ('\u{2028}'..='\u{202e}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+            || c == '\u{feff}'
+    };
+    if s.len() > max || s.chars().any(bad) {
         return Err(xpanel_err(
             ErrorCode::Validation,
-            format!("Invalid mail folder name '{raw}'"),
+            format!("{field} must be text of at most {max} bytes without control characters"),
         ));
     }
-    Ok(trimmed.to_string())
+    Ok(s.to_owned())
 }
 
-fn folder_dir(maildir: &Path, folder: &str) -> PathBuf {
-    if folder.eq_ignore_ascii_case("INBOX") {
-        maildir.to_path_buf()
-    } else {
-        maildir.join(format!(".{folder}"))
+fn identity_address(v: &serde_json::Value, field: &str) -> Result<String> {
+    let s = identity_text(v, field, 254, true)?
+        .trim()
+        .to_ascii_lowercase();
+    if !crate::mail_messages::is_address(&s) {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            format!("{field} must be one email address"),
+        ));
     }
+    Ok(s)
 }
 
-fn list_maildir_folders(maildir: &Path) -> Vec<String> {
-    let mut folders = BTreeSet::new();
-    folders.insert("INBOX".to_string());
-    if let Ok(rd) = fs::read_dir(maildir) {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') && name.len() > 1 && entry.path().is_dir() {
-                folders.insert(name[1..].to_string());
-            }
-        }
-    }
-    folders.into_iter().collect()
+/// The HTML signature with scripts, event handlers and unsafe URLs removed.
+fn sanitize_signature_html(html: &str) -> String {
+    ammonia::clean(html)
 }
 
-fn handle_folders(
-    ctx: &ResolvedMailbox,
-    op: &str,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let body = payload.get("body").unwrap_or(payload);
-    let sub_path = ctx.state_dir.join("subscriptions.json");
-    match op {
-        "webmail.folders.list" => {
-            let dirs = list_maildir_folders(&ctx.maildir);
-            let subs: BTreeSet<String> = read_json_if_exists(&sub_path)?.unwrap_or_default();
-            let rows: Vec<serde_json::Value> = dirs
-                .iter()
-                .map(|name| {
-                    let dir = folder_dir(&ctx.maildir, name);
-                    let counts = count_folder_messages(&dir);
-                    serde_json::json!({
-                        "name": name,
-                        "subscribed": subs.is_empty() || subs.contains(name) || name == "INBOX",
-                        "messages": counts.0,
-                        "unread": counts.1,
-                    })
-                })
-                .collect();
-            Ok(serde_json::json!({ "folders": rows }))
-        }
-        "webmail.folders.create" => {
-            let name =
-                validate_folder_name(body.get("name").and_then(|v| v.as_str()).unwrap_or(""))?;
-            let dir = folder_dir(&ctx.maildir, &name);
-            for sub in ["cur", "new", "tmp"] {
-                fs::create_dir_all(dir.join(sub)).map_err(|e| {
-                    xpanel_err(
-                        ErrorCode::PreconditionFailed,
-                        format!("Failed creating Maildir folder: {e}"),
-                    )
-                })?;
-            }
-            Ok(serde_json::json!({ "created": true, "name": name }))
-        }
-        "webmail.folders.rename" => {
-            let from = validate_folder_name(
-                body.get("from")
-                    .or_else(|| body.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(""),
-            )?;
-            let to = validate_folder_name(
-                body.get("to")
-                    .or_else(|| body.get("newName"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(""),
-            )?;
-            if from.eq_ignore_ascii_case("INBOX") {
-                return Err(xpanel_err(ErrorCode::Validation, "Cannot rename INBOX"));
-            }
-            let src = folder_dir(&ctx.maildir, &from);
-            let dst = folder_dir(&ctx.maildir, &to);
-            if !src.is_dir() {
-                return Err(xpanel_err(ErrorCode::NotFound, "Source folder not found"));
-            }
-            fs::rename(&src, &dst).map_err(|e| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("Failed renaming Maildir folder: {e}"),
-                )
-            })?;
-            Ok(serde_json::json!({ "renamed": true, "from": from, "to": to }))
-        }
-        "webmail.folders.delete" => {
-            let name =
-                validate_folder_name(body.get("name").and_then(|v| v.as_str()).unwrap_or(""))?;
-            if name.eq_ignore_ascii_case("INBOX") {
-                return Err(xpanel_err(ErrorCode::Validation, "Cannot delete INBOX"));
-            }
-            let dir = folder_dir(&ctx.maildir, &name);
-            if !dir.is_dir() {
-                return Err(xpanel_err(ErrorCode::NotFound, "Folder not found"));
-            }
-            fs::remove_dir_all(&dir).map_err(|e| {
-                xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    format!("Failed deleting Maildir folder: {e}"),
-                )
-            })?;
-            Ok(serde_json::json!({ "deleted": true, "name": name }))
-        }
-        "webmail.folders.subscription" => {
-            let name =
-                validate_folder_name(body.get("name").and_then(|v| v.as_str()).unwrap_or(""))?;
-            let subscribed = body
-                .get("subscribed")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let mut subs: BTreeSet<String> = read_json_if_exists(&sub_path)?.unwrap_or_default();
-            if subscribed {
-                subs.insert(name.clone());
-            } else {
-                subs.remove(&name);
-            }
-            atomic_write_json(&sub_path, &subs, 0o640)?;
-            Ok(serde_json::json!({ "name": name, "subscribed": subscribed }))
-        }
-        _ => unreachable!(),
-    }
+/// The revision the compose page sends back with an identity: a digest of every saved field,
+/// in the field order the page computes it in.
+pub(crate) fn identity_revision(identity: &serde_json::Value) -> String {
+    let field = |k: &str| identity.get(k).cloned().unwrap_or(serde_json::Value::Null);
+    let lower = |k: &str| serde_json::json!(field(k).as_str().unwrap_or("").to_lowercase());
+    let canonical = format!(
+        "{{\"id\":{},\"mailbox\":{},\"email\":{},\"displayName\":{},\"replyTo\":{},\"textSignature\":{},\"htmlSignature\":{},\"isDefault\":{},\"createdAt\":{}}}",
+        lower("id"),
+        lower("mailbox"),
+        lower("email"),
+        field("displayName"),
+        field("replyTo"),
+        field("textSignature"),
+        field("htmlSignature"),
+        field("isDefault"),
+        field("createdAt"),
+    );
+    sha256_hex(canonical.as_bytes())
 }
 
-#[derive(Debug, Clone)]
-struct MaildirMsg {
-    uid: String,
-    path: PathBuf,
-    unread: bool,
-    flagged: bool,
-    size_bytes: u64,
-    mtime_secs: u64,
-    raw: String,
-}
-
-fn scan_folder_messages(dir: &Path) -> Vec<MaildirMsg> {
-    let mut out = Vec::new();
-    for (sub, in_new) in [("new", true), ("cur", false)] {
-        let p = dir.join(sub);
-        let Ok(rd) = fs::read_dir(&p) else { continue };
-        for entry in rd.flatten() {
-            let ep = entry.path();
-            if !ep.is_file() {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            let fname = entry.file_name().to_string_lossy().to_string();
-            let flags = fname.split(":2,").nth(1).unwrap_or("");
-            let unread = in_new || !flags.contains('S');
-            let flagged = flags.contains('F');
-            let mtime_secs = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let raw = fs::read(&ep)
-                .map(|b| String::from_utf8_lossy(&b[..b.len().min(32768)]).to_string())
-                .unwrap_or_default();
-            let uid_base = fname.split(':').next().unwrap_or(&fname).to_string();
-            out.push(MaildirMsg {
-                uid: uid_base,
-                path: ep,
-                unread,
-                flagged,
-                size_bytes: meta.len(),
-                mtime_secs,
-                raw,
-            });
-        }
-    }
-    out.sort_by_key(|m| std::cmp::Reverse(m.mtime_secs));
+fn project_identity(identity: &serde_json::Value) -> serde_json::Value {
+    let mut out = identity.clone();
+    out["revision"] = serde_json::json!(identity_revision(identity));
     out
 }
 
-fn count_folder_messages(dir: &Path) -> (usize, usize) {
-    let mut total = 0usize;
-    let mut unread = 0usize;
-    for (sub, in_new) in [("new", true), ("cur", false)] {
-        let Ok(rd) = fs::read_dir(dir.join(sub)) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            if entry.path().is_file() {
-                total += 1;
-                let fname = entry.file_name().to_string_lossy().to_string();
-                let flags = fname.split(":2,").nth(1).unwrap_or("");
-                if in_new || !flags.contains('S') {
-                    unread += 1;
-                }
-            }
-        }
-    }
-    (total, unread)
-}
-
-fn extract_header(raw: &str, header_name: &str) -> String {
-    let prefix = format!("{}:", header_name.to_ascii_lowercase());
-    for line in raw.lines() {
-        if line.is_empty() {
-            break;
-        }
-        if line.to_ascii_lowercase().starts_with(&prefix) {
-            return line[prefix.len()..].trim().to_string();
-        }
-    }
-    String::new()
-}
-
-fn extract_body(raw: &str) -> String {
-    if let Some((_, body)) = raw.split_once("\r\n\r\n") {
-        return body.to_string();
-    }
-    if let Some((_, body)) = raw.split_once("\n\n") {
-        return body.to_string();
-    }
-    String::new()
-}
-
-fn summarize_msg(m: &MaildirMsg) -> serde_json::Value {
-    let body = extract_body(&m.raw);
-    let preview: String = body
-        .lines()
-        .next()
-        .unwrap_or("")
-        .chars()
-        .take(160)
-        .collect();
-    serde_json::json!({
-        "uid": m.uid,
-        "from": extract_header(&m.raw, "From"),
-        "to": extract_header(&m.raw, "To"),
-        "cc": extract_header(&m.raw, "Cc"),
-        "subject": extract_header(&m.raw, "Subject"),
-        "receivedAt": extract_header(&m.raw, "Date"),
-        "preview": preview,
-        "unread": m.unread,
-        "flagged": m.flagged,
-        "sizeBytes": m.size_bytes,
-    })
-}
-
-fn handle_inbox_list(
-    ctx: &ResolvedMailbox,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let query = payload.get("query").unwrap_or(payload);
-    let folder = query
-        .get("folder")
-        .and_then(|v| v.as_str())
-        .unwrap_or("INBOX");
-    let validated_folder = if folder.eq_ignore_ascii_case("INBOX") {
-        "INBOX".to_string()
-    } else {
-        validate_folder_name(folder)?
-    };
-    let offset: usize = query
-        .get("offset")
-        .and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.parse().ok())
-                .or_else(|| v.as_u64().map(|n| n as usize))
-        })
-        .unwrap_or(0);
-    let limit: usize = query
-        .get("limit")
-        .and_then(|v| {
-            v.as_str()
-                .and_then(|s| s.parse().ok())
-                .or_else(|| v.as_u64().map(|n| n as usize))
-        })
-        .unwrap_or(50)
-        .clamp(1, 200);
-
-    let dir = folder_dir(&ctx.maildir, &validated_folder);
-    let msgs = scan_folder_messages(&dir);
-    let total = msgs.len();
-    let page: Vec<serde_json::Value> = msgs
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(summarize_msg)
-        .collect();
-
-    Ok(serde_json::json!({
-        "folder": validated_folder,
-        "maildirPresent": ctx.maildir.is_dir(),
-        "total": total,
-        "offset": offset,
-        "limit": limit,
-        "messages": page,
-    }))
-}
-
-fn find_msg_by_uid<'a>(msgs: &'a [MaildirMsg], uid: &str) -> Result<&'a MaildirMsg> {
-    msgs.iter()
-        .find(|m| m.uid == uid)
-        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, format!("Message '{uid}' not found")))
-}
-
-fn handle_inbox_read(
-    ctx: &ResolvedMailbox,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let uid = payload
-        .get("uid")
-        .and_then(|v| {
-            v.as_str()
-                .map(ToString::to_string)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        })
-        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Message uid is required"))?;
-    let folder = payload
-        .get("folder")
-        .and_then(|v| v.as_str())
-        .unwrap_or("INBOX");
-    let dir = folder_dir(&ctx.maildir, folder);
-    let msgs = scan_folder_messages(&dir);
-    let m = find_msg_by_uid(&msgs, &uid)?;
-    let full = fs::read_to_string(&m.path).unwrap_or_else(|_| m.raw.clone());
-    Ok(serde_json::json!({
-        "uid": m.uid,
-        "from": extract_header(&full, "From"),
-        "to": extract_header(&full, "To"),
-        "cc": extract_header(&full, "Cc"),
-        "subject": extract_header(&full, "Subject"),
-        "receivedAt": extract_header(&full, "Date"),
-        "messageId": extract_header(&full, "Message-ID"),
-        "body": extract_body(&full),
-        "unread": m.unread,
-        "flagged": m.flagged,
-        "sizeBytes": m.size_bytes,
-    }))
-}
-
-fn handle_inbox_delete(
-    ctx: &ResolvedMailbox,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let uid = payload
-        .get("uid")
-        .and_then(|v| {
-            v.as_str()
-                .map(ToString::to_string)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        })
-        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Message uid is required"))?;
-    let folder = payload
-        .get("folder")
-        .and_then(|v| v.as_str())
-        .unwrap_or("INBOX");
-    let dir = folder_dir(&ctx.maildir, folder);
-    let msgs = scan_folder_messages(&dir);
-    let m = find_msg_by_uid(&msgs, &uid)?;
-    fs::remove_file(&m.path).map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("Failed deleting message: {e}"),
-        )
-    })?;
-    Ok(serde_json::json!({ "deleted": true, "uid": uid }))
-}
-
-fn handle_inbox_move(
-    ctx: &ResolvedMailbox,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let body = payload.get("body").unwrap_or(payload);
-    let uid = payload
-        .get("uid")
-        .and_then(|v| {
-            v.as_str()
-                .map(ToString::to_string)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        })
-        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Message uid is required"))?;
-    let from = payload
-        .get("folder")
-        .and_then(|v| v.as_str())
-        .unwrap_or("INBOX");
-    let target = validate_folder_name(
-        body.get("targetFolder")
-            .or_else(|| body.get("destination"))
-            .and_then(|v| v.as_str())
-            .unwrap_or(""),
-    )?;
-    let src_dir = folder_dir(&ctx.maildir, from);
-    let msgs = scan_folder_messages(&src_dir);
-    let m = find_msg_by_uid(&msgs, &uid)?;
-    let dst_cur = folder_dir(&ctx.maildir, &target).join("cur");
-    fs::create_dir_all(&dst_cur).map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("Failed creating target folder: {e}"),
-        )
-    })?;
-    let fname = m
-        .path
-        .file_name()
-        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Invalid message file"))?;
-    fs::rename(&m.path, dst_cur.join(fname)).map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("Failed moving message: {e}"),
-        )
-    })?;
-    Ok(serde_json::json!({ "moved": true, "uid": uid, "folder": target }))
-}
-
-fn handle_inbox_flag(
-    ctx: &ResolvedMailbox,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let body = payload.get("body").unwrap_or(payload);
-    let uid = payload
-        .get("uid")
-        .and_then(|v| {
-            v.as_str()
-                .map(ToString::to_string)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        })
-        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Message uid is required"))?;
-    let folder = payload
-        .get("folder")
-        .and_then(|v| v.as_str())
-        .unwrap_or("INBOX");
-    let dir = folder_dir(&ctx.maildir, folder);
-    let msgs = scan_folder_messages(&dir);
-    let m = find_msg_by_uid(&msgs, &uid)?;
-
-    let mut flags = BTreeSet::new();
-    if let Some(existing) = m
-        .path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|s| s.split(":2,").nth(1))
-    {
-        for ch in existing.chars() {
-            flags.insert(ch);
-        }
-    }
-    if let Some(unread) = body.get("unread").and_then(|v| v.as_bool()) {
-        if unread {
-            flags.remove(&'S');
-        } else {
-            flags.insert('S');
-        }
-    }
-    if let Some(flagged) = body.get("flagged").and_then(|v| v.as_bool()) {
-        if flagged {
-            flags.insert('F');
-        } else {
-            flags.remove(&'F');
-        }
-    }
-    let cur_dir = dir.join("cur");
-    let _ = fs::create_dir_all(&cur_dir);
-    let flag_str: String = flags.into_iter().collect();
-    let new_path = cur_dir.join(format!("{}:2,{flag_str}", m.uid));
-    if new_path != m.path {
-        fs::rename(&m.path, &new_path).map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Failed updating Maildir flags: {e}"),
-            )
-        })?;
-    }
-    Ok(serde_json::json!({ "updated": true, "uid": uid }))
-}
-
-fn handle_inbox_report(
-    ctx: &ResolvedMailbox,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let uid = payload
-        .get("uid")
-        .and_then(|v| {
-            v.as_str()
-                .map(ToString::to_string)
-                .or_else(|| v.as_u64().map(|n| n.to_string()))
-        })
-        .unwrap_or_default();
-    let junk_cur = folder_dir(&ctx.maildir, "Junk").join("cur");
-    if !uid.is_empty() {
-        let msgs = scan_folder_messages(&ctx.maildir);
-        if let Ok(m) = find_msg_by_uid(&msgs, &uid)
-            && let Some(fname) = m.path.file_name()
-        {
-            let _ = fs::create_dir_all(&junk_cur);
-            let _ = fs::rename(&m.path, junk_cur.join(fname));
-        }
-    }
-    Ok(serde_json::json!({ "reported": true, "uid": uid }))
-}
-
-fn handle_search(ctx: &ResolvedMailbox, payload: &serde_json::Value) -> Result<serde_json::Value> {
-    let query_str = payload
-        .get("query")
-        .and_then(|q| {
-            q.get("q")
-                .and_then(|v| v.as_str())
-                .or_else(|| q.get("term").and_then(|v| v.as_str()))
-                .or_else(|| q.as_str())
-        })
-        .or_else(|| payload.get("q").and_then(|v| v.as_str()))
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if query_str.is_empty() {
-        return Ok(serde_json::json!({ "messages": [], "total": 0 }));
-    }
-    let mut matches = Vec::new();
-    for folder in list_maildir_folders(&ctx.maildir) {
-        for m in scan_folder_messages(&folder_dir(&ctx.maildir, &folder)) {
-            if m.raw.to_ascii_lowercase().contains(&query_str) {
-                let mut val = summarize_msg(&m);
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("folder".into(), serde_json::json!(folder));
-                }
-                matches.push(val);
-            }
-        }
-    }
-    Ok(serde_json::json!({ "total": matches.len(), "messages": matches }))
-}
-
-fn handle_drafts(
-    ctx: &ResolvedMailbox,
-    op: &str,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let path = ctx.state_dir.join("drafts.json");
-    let mut drafts: Vec<serde_json::Value> = read_json_if_exists(&path)?.unwrap_or_default();
-    let body = payload.get("body").unwrap_or(payload);
-    let id = body
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let record = serde_json::json!({
-        "id": id,
-        "op": op,
-        "to": body.get("to").cloned().unwrap_or_else(|| serde_json::json!([])),
-        "cc": body.get("cc").cloned().unwrap_or_else(|| serde_json::json!([])),
-        "subject": body.get("subject").and_then(|v| v.as_str()).unwrap_or(""),
-        "textBody": body.get("textBody").and_then(|v| v.as_str()).unwrap_or(""),
-        "updatedAt": now_iso_utc(),
-    });
-    drafts.retain(|d| d.get("id").and_then(|v| v.as_str()) != Some(&id));
-    drafts.push(record.clone());
-    atomic_write_json(&path, &drafts, 0o640)?;
-    Ok(record)
-}
-
-fn validate_mail_header_value(raw: &str, label: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.contains('\r') || trimmed.contains('\n') || trimmed.contains('\0') {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            format!("Illegal control characters in {label}"),
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-async fn handle_send(
-    _executor: &LinuxHostExecutor,
-    ctx: &ResolvedMailbox,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let body = payload.get("body").unwrap_or(payload);
-    let from = validate_mail_header_value(
-        body.get("from")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&ctx.email),
-        "From",
-    )?;
-    if !from.eq_ignore_ascii_case(&ctx.email) {
-        let identities: Vec<serde_json::Value> =
-            read_json_if_exists(&ctx.state_dir.join("identities.json"))?.unwrap_or_default();
-        let allowed = identities.iter().any(|i| {
-            i.get("email")
-                .and_then(|v| v.as_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case(&from))
-        });
-        if !allowed {
-            return Err(xpanel_err(
-                ErrorCode::Forbidden,
-                "Sender address is not an authorized identity for this mailbox",
-            ));
-        }
-    }
-    let to_vals: Vec<String> = match body.get("to") {
-        Some(serde_json::Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|v| v.as_str())
-            .map(|s| validate_mail_header_value(s, "To"))
-            .collect::<Result<Vec<_>>>()?,
-        Some(serde_json::Value::String(s)) => s
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| validate_mail_header_value(s, "To"))
-            .collect::<Result<Vec<_>>>()?,
-        _ => Vec::new(),
-    };
-    if to_vals.is_empty() {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "At least one recipient address is required",
-        ));
-    }
-    let subject = validate_mail_header_value(
-        body.get("subject").and_then(|v| v.as_str()).unwrap_or(""),
-        "Subject",
-    )?;
-    let text_body = body
-        .get("textBody")
-        .or_else(|| body.get("body"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    let sendmail = "/usr/sbin/sendmail";
-    if !Path::new(sendmail).exists() {
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            "MTA (/usr/sbin/sendmail) is not provisioned on this host",
-        ));
-    }
-
-    let message_id = format!("<{}.{}@{}>", Uuid::new_v4(), now_unix_secs(), ctx.domain);
-    let rfc822 = format!(
-        "From: {from}\r\nTo: {}\r\nSubject: {subject}\r\nMessage-ID: {message_id}\r\nDate: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text_body}\r\n",
-        to_vals.join(", "),
-        now_iso_utc()
-    );
-
-    let mut child = Command::new(sendmail)
-        .env_clear()
-        .arg("-oi")
-        .arg("-t")
-        .arg("-f")
-        .arg(&from)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Failed spawning sendmail: {e}"),
-            )
-        })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(rfc822.as_bytes()).await.map_err(|e| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Failed writing message to MTA: {e}"),
-            )
-        })?;
-    }
-    let output = child.wait_with_output().await.map_err(|e| {
-        xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("Sendmail failed: {e}"),
-        )
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            format!("MTA rejected message submission: {}", stderr.trim()),
-        ));
-    }
-
-    // Store copy in .Sent/cur if maildir exists or can be initialized
-    let sent_cur = folder_dir(&ctx.maildir, "Sent").join("cur");
-    if fs::create_dir_all(&sent_cur).is_ok() {
-        let sent_path = sent_cur.join(format!("{}.{}:2,S", now_unix_secs(), Uuid::new_v4()));
-        if let Ok(mut f) = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&sent_path)
-        {
-            let _ = f.write_all(rfc822.as_bytes());
-        }
-    }
-
-    Ok(serde_json::json!({
-        "submissionStatus": "accepted_by_mta",
-        "messageId": message_id,
-        "from": from,
-        "to": to_vals,
-        "sentAt": now_iso_utc(),
-    }))
+pub(crate) fn read_identities(ctx: &ResolvedMailbox) -> Result<Vec<serde_json::Value>> {
+    let list: Vec<serde_json::Value> =
+        read_json_if_exists(&ctx.state_dir.join("identities.json"))?.unwrap_or_default();
+    Ok(list
+        .into_iter()
+        .filter(|i| i["mailbox"].as_str() == Some(ctx.email.as_str()))
+        .collect())
 }
 
 fn handle_identities(
@@ -1429,242 +702,156 @@ fn handle_identities(
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
     let path = ctx.state_dir.join("identities.json");
-    let mut list: Vec<serde_json::Value> = read_json_if_exists(&path)?.unwrap_or_default();
-    let body = payload.get("body").unwrap_or(payload);
-    match op {
-        "webmail.identities.list" => Ok(serde_json::json!({ "identities": list })),
-        "webmail.identities.create" => {
-            let id = Uuid::new_v4().to_string();
-            let entry = serde_json::json!({
-                "id": id,
-                "name": body.get("name").and_then(|v| v.as_str()).unwrap_or(&ctx.local_part),
-                "email": body.get("email").and_then(|v| v.as_str()).unwrap_or(&ctx.email),
-                "signature": body.get("signature").and_then(|v| v.as_str()).unwrap_or(""),
-                "isDefault": body.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false),
-            });
-            list.push(entry.clone());
-            atomic_write_json(&path, &list, 0o640)?;
-            Ok(entry)
-        }
-        "webmail.identities.update" => {
-            let id = payload
-                .get("id")
-                .or_else(|| body.get("id"))
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Identity id is required"))?;
-            let item = list
-                .iter_mut()
-                .find(|x| x.get("id").and_then(|v| v.as_str()) == Some(id))
-                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Identity not found"))?;
-            if let (Some(dst), Some(src)) = (item.as_object_mut(), body.as_object()) {
-                for (k, v) in src {
-                    if k != "id" {
-                        dst.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-            let out = item.clone();
-            atomic_write_json(&path, &list, 0o640)?;
-            Ok(out)
-        }
-        "webmail.identities.delete" => {
-            let id = payload
-                .get("id")
-                .or_else(|| body.get("id"))
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "Identity id is required"))?;
-            list.retain(|x| x.get("id").and_then(|v| v.as_str()) != Some(id));
-            atomic_write_json(&path, &list, 0o640)?;
-            Ok(serde_json::json!({ "deleted": true, "id": id }))
-        }
-        _ => unreachable!(),
-    }
-}
-
-fn handle_spam_preferences(
-    ctx: &ResolvedMailbox,
-    op: &str,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let path = ctx.state_dir.join("spam.json");
-    let raw = if op == "webmail.spam_preferences.update" {
-        update_state_doc(&path, payload, default_spam_prefs())?
-    } else {
-        read_state_doc(&path, default_spam_prefs())?
-    };
-    let enabled = raw
-        .get("enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let score = raw
-        .get("addHeaderScore")
-        .or_else(|| raw.get("threshold"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(5.0);
-    let spam_box = raw
-        .get("spamBoxEnabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let has_prefs = raw.get("updatedAt").is_some();
-    let rev = sha256_hex(raw.to_string().as_bytes());
-    Ok(serde_json::json!({
-        "context": { "mailbox": ctx.email },
-        "revision": rev,
-        "inherited": {
-            "source": "default",
-            "enabled": false,
-            "addHeaderScore": 5.0,
-            "spamBoxEnabled": true,
-            "autoDeleteFloor": serde_json::Value::Null,
-        },
-        "preferences": if has_prefs { raw.clone() } else { serde_json::Value::Null },
-        "effective": {
-            "enabled": enabled,
-            "addHeaderScore": score,
-            "spamBoxEnabled": spam_box,
-            "source": if has_prefs { "mailbox" } else { "account" },
-        },
-        "review": serde_json::Value::Null,
-        "capabilities": { "canSave": true, "mta": "unverified", "sieve": "unverified" },
-        "application": { "status": "saved_only", "applied": false },
-    }))
-}
-
-fn handle_autoresponder(
-    ctx: &ResolvedMailbox,
-    op: &str,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let path = ctx.state_dir.join("autoresponder.json");
-    let default_val = serde_json::json!({
-        "mailbox": ctx.email,
-        "enabled": false,
-        "subject": "Out of Office",
-        "body": "",
-        "htmlBody": "",
-        "startDate": serde_json::Value::Null,
-        "endDate": serde_json::Value::Null,
-        "replyIntervalHours": 24,
-        "compiledSieve": "",
-        "updatedAt": now_iso_utc(),
-    });
-    let doc = if op == "webmail.autoresponder.update" {
-        update_state_doc(&path, payload, default_val)?
-    } else {
-        read_state_doc(&path, default_val)?
-    };
-    let rev = sha256_hex(doc.to_string().as_bytes());
-    let has_saved = path.exists();
-    Ok(serde_json::json!({
-        "context": { "mailbox": ctx.email },
-        "vacation": if has_saved { doc } else { serde_json::Value::Null },
-        "revision": rev,
-        "application": { "state": "saved_only", "reason": serde_json::Value::Null },
-    }))
-}
-
-fn handle_filters(
-    ctx: &ResolvedMailbox,
-    op: &str,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let path = ctx.state_dir.join("filters.json");
-    let body = payload.get("body").unwrap_or(payload);
-    if op == "webmail.filters.test" {
+    let mut list = read_identities(ctx)?;
+    let body = payload.get("body").unwrap_or(&serde_json::Value::Null);
+    if op == "webmail.identities.list" {
         return Ok(serde_json::json!({
-            "rules": [],
-            "notRun": 0,
-            "outcome": {
-                "folders": [],
-                "discarded": false,
-                "rejected": false,
-                "markedRead": false,
-                "stopped": false,
-                "redirects": [],
-            },
+            "identities": list.iter().map(project_identity).collect::<Vec<_>>(),
         }));
     }
-    let mut rules: Vec<serde_json::Value> = read_json_if_exists::<serde_json::Value>(&path)?
-        .and_then(|v| v.get("filters").and_then(|f| f.as_array()).cloned())
-        .unwrap_or_default();
-    let mut modified = false;
-    match op {
-        "webmail.filters.create" => {
-            let mut item = if body.is_object() {
-                body.clone()
-            } else {
-                serde_json::json!({})
-            };
-            if let Some(obj) = item.as_object_mut() {
-                obj.entry("id")
-                    .or_insert_with(|| serde_json::json!(Uuid::new_v4().to_string()));
-                obj.insert("updatedAt".into(), serde_json::json!(now_iso_utc()));
-            }
-            rules.push(item);
-            modified = true;
+    let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let position = list.iter().position(|i| i["id"].as_str() == Some(id));
+    let is_default = |v: &serde_json::Value| -> Result<Option<bool>> {
+        match v.get("isDefault") {
+            None => Ok(None),
+            Some(serde_json::Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(xpanel_err(
+                ErrorCode::Validation,
+                "isDefault must be a boolean",
+            )),
         }
-        "webmail.filters.update" => {
-            if let Some(id) = payload.get("id").and_then(|v| v.as_str())
-                && let Some(existing) = rules
-                    .iter_mut()
-                    .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id))
-                && let (Some(dst), Some(src)) = (existing.as_object_mut(), body.as_object())
-            {
-                for (k, v) in src {
-                    dst.insert(k.clone(), v.clone());
+    };
+    let display_name = |v: &serde_json::Value, fallback: &str| -> Result<String> {
+        let name = identity_text(v, "displayName", 200, true)?;
+        Ok(if name.trim().is_empty() {
+            fallback.to_owned()
+        } else {
+            name.trim().to_owned()
+        })
+    };
+    let reply_to = |v: &serde_json::Value| -> Result<String> {
+        if v.as_str().is_some_and(|s| s.trim().is_empty()) {
+            Ok(ctx.email.clone())
+        } else {
+            identity_address(v, "replyTo")
+        }
+    };
+    let saved = match op {
+        "webmail.identities.create" => {
+            if list.len() >= IDENTITIES_PER_MAILBOX_MAX {
+                return Err(xpanel_err(
+                    ErrorCode::LimitExceeded,
+                    "a mailbox holds at most 50 identities",
+                ));
+            }
+            if identity_address(&body["email"], "email")? != ctx.email {
+                return Err(xpanel_err(
+                    ErrorCode::Forbidden,
+                    "identity email must be the mailbox address",
+                ));
+            }
+            let default = is_default(body)?.unwrap_or(list.is_empty());
+            let identity = serde_json::json!({
+                "id": Uuid::new_v4().to_string(),
+                "mailbox": ctx.email,
+                "displayName": match body.get("displayName") {
+                    Some(v) => display_name(v, &ctx.email)?,
+                    None => ctx.email.clone(),
+                },
+                "email": ctx.email,
+                "replyTo": match body.get("replyTo") {
+                    Some(v) => reply_to(v)?,
+                    None => ctx.email.clone(),
+                },
+                "textSignature": match body.get("textSignature") {
+                    Some(v) => identity_text(v, "textSignature", SIGNATURE_MAX_BYTES, false)?,
+                    None => String::new(),
+                },
+                "htmlSignature": match body.get("htmlSignature") {
+                    Some(v) => sanitize_signature_html(&identity_text(v, "htmlSignature", SIGNATURE_MAX_BYTES, false)?),
+                    None => String::new(),
+                },
+                "isDefault": default,
+                "createdAt": now_iso_millis_utc(),
+            });
+            if default {
+                for other in &mut list {
+                    other["isDefault"] = serde_json::json!(false);
                 }
-                dst.insert("updatedAt".into(), serde_json::json!(now_iso_utc()));
-                modified = true;
             }
+            list.push(identity.clone());
+            identity
         }
-        "webmail.filters.delete" => {
-            if let Some(id) = payload.get("id").and_then(|v| v.as_str()) {
-                rules.retain(|r| r.get("id").and_then(|v| v.as_str()) != Some(id));
-                modified = true;
+        "webmail.identities.update" => {
+            let at =
+                position.ok_or_else(|| xpanel_err(ErrorCode::NotFound, "identity not found"))?;
+            let mut identity = list[at].clone();
+            if let Some(v) = body.get("displayName") {
+                let fallback = identity["displayName"]
+                    .as_str()
+                    .unwrap_or(&ctx.email)
+                    .to_owned();
+                identity["displayName"] = serde_json::json!(display_name(v, &fallback)?);
             }
-        }
-        "webmail.filters.reorder" => {
-            let order: Vec<String> = body
-                .get("order")
-                .or_else(|| body.get("ids"))
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !order.is_empty() {
-                let mut reordered = Vec::with_capacity(rules.len());
-                for id in &order {
-                    if let Some(pos) = rules
-                        .iter()
-                        .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
-                    {
-                        reordered.push(rules.remove(pos));
+            if let Some(v) = body.get("replyTo") {
+                identity["replyTo"] = serde_json::json!(reply_to(v)?);
+            }
+            if let Some(v) = body.get("textSignature") {
+                identity["textSignature"] = serde_json::json!(identity_text(
+                    v,
+                    "textSignature",
+                    SIGNATURE_MAX_BYTES,
+                    false
+                )?);
+            }
+            if let Some(v) = body.get("htmlSignature") {
+                identity["htmlSignature"] = serde_json::json!(sanitize_signature_html(
+                    &identity_text(v, "htmlSignature", SIGNATURE_MAX_BYTES, false)?
+                ));
+            }
+            match is_default(body)? {
+                Some(true) => {
+                    for other in &mut list {
+                        other["isDefault"] = serde_json::json!(false);
                     }
+                    identity["isDefault"] = serde_json::json!(true);
                 }
-                reordered.extend(rules);
-                rules = reordered;
-                modified = true;
+                Some(false) if identity["isDefault"] == true => {
+                    return Err(xpanel_err(
+                        ErrorCode::Validation,
+                        "make another identity the default first",
+                    ));
+                }
+                _ => {}
             }
+            list[at] = identity.clone();
+            identity
         }
-        _ => {}
+        "webmail.identities.delete" => {
+            let at =
+                position.ok_or_else(|| xpanel_err(ErrorCode::NotFound, "identity not found"))?;
+            let removed = list.remove(at);
+            if removed["isDefault"] == true
+                && let Some(first) = list.first_mut()
+            {
+                first["isDefault"] = serde_json::json!(true);
+            }
+            removed
+        }
+        _ => unreachable!(),
+    };
+    atomic_write_json(&path, &list, 0o640)?;
+    if read_identities(ctx)? != list {
+        return Err(xpanel_err_detail(
+            ErrorCode::ServiceUnavailable,
+            "the identity change could not be read back; review it before retrying",
+            &[("verificationRequired", serde_json::json!(true))],
+        ));
     }
-    if modified {
-        atomic_write_json(
-            &path,
-            &serde_json::json!({ "filters": &rules, "updatedAt": now_iso_utc() }),
-            0o640,
-        )?;
+    if op == "webmail.identities.delete" {
+        return Ok(serde_json::json!({ "ok": true, "id": saved["id"] }));
     }
-    let rev = sha256_hex(serde_json::json!(&rules).to_string().as_bytes());
-    Ok(serde_json::json!({
-        "filters": rules,
-        "revision": rev,
-        "compilation": { "status": "ready" },
-        "compiledSieve": serde_json::Value::Null,
-    }))
+    Ok(serde_json::json!({ "identity": project_identity(&saved) }))
 }
 
 const CONTACTS_PER_MAILBOX_MAX: usize = 10_000;
@@ -1974,73 +1161,352 @@ fn parse_unique_contact_ids(
     Ok(ids)
 }
 
-fn handle_contacts(
+/// A new contact record from a create or import body; the id is new and the groups are checked.
+fn contact_entry(mailbox: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+    let text = |k: &str, max: usize| -> Result<String> {
+        let v = body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim();
+        if v.chars().count() > max || v.chars().any(char::is_control) {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                format!("{k} must be one line of at most {max} characters"),
+            ));
+        }
+        Ok(v.to_owned())
+    };
+    let full_name = ["fullName", "displayName", "name"]
+        .iter()
+        .find(|k| body.get(**k).is_some_and(|v| v.is_string()))
+        .map_or(Ok(String::new()), |k| text(k, 256))?;
+    let group_single = body.get("group").and_then(|v| v.as_str());
+    let mut groups: Vec<String> = Vec::new();
+    if let Some(arr) = body.get("groups").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let g = normalize_contact_group_name(s)?;
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+        }
+    } else if let Some(g) = group_single.filter(|s| !s.trim().is_empty()) {
+        groups.push(normalize_contact_group_name(g)?);
+    }
+    if groups.len() > CONTACT_GROUPS_PER_CONTACT_MAX {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "a contact belongs to at most 32 groups",
+        ));
+    }
+    Ok(serde_json::json!({
+        "id": Uuid::new_v4().to_string(),
+        "owner": mailbox,
+        "fullName": full_name,
+        "displayName": full_name,
+        "email": text("email", 254)?,
+        "phone": text("phone", 64)?,
+        "organization": text("organization", 256)?,
+        "title": text("title", 256)?,
+        "groups": groups,
+        "createdAt": now_iso_utc(),
+    }))
+}
+
+const CONTACTS_IMPORT_MAX_BYTES: usize = 1024 * 1024;
+
+/// Each `BEGIN:VCARD` ... `END:VCARD` block of an import text.
+fn split_vcards(text: &str) -> Vec<String> {
+    let mut cards = Vec::new();
+    let mut current: Option<Vec<&str>> = None;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.eq_ignore_ascii_case("BEGIN:VCARD") {
+            current = Some(vec![line]);
+        } else if let Some(lines) = current.as_mut() {
+            lines.push(line);
+            if line.eq_ignore_ascii_case("END:VCARD") {
+                cards.push(lines.join("\r\n") + "\r\n");
+                current = None;
+            }
+        }
+    }
+    cards
+}
+
+fn find_contact<'a>(
+    contacts: &'a [serde_json::Value],
+    payload: &serde_json::Value,
+) -> Result<&'a serde_json::Value> {
+    let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    contacts
+        .iter()
+        .find(|c| c["id"] == id)
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "contact not found"))
+}
+
+/// The mailbox's address book and the contacts shared with it, as the DAV server holds them.
+async fn open_contacts(
+    store: &FileDesiredStateStore,
+    ctx: &ResolvedMailbox,
+    peers: &[crate::mail_calendar::Session],
+) -> Result<crate::mail_contacts::Book> {
+    crate::mail_contacts::Book::open(crate::mail_calendar::mailbox_session(store, ctx)?, peers)
+        .await
+}
+
+/// The address book as the DAV server holds it now, read again after a change.
+async fn reopened_contacts(
+    store: &FileDesiredStateStore,
+    ctx: &ResolvedMailbox,
+    peers: &[crate::mail_calendar::Session],
+) -> Result<Vec<serde_json::Value>> {
+    Ok(open_contacts(store, ctx, peers).await?.contacts())
+}
+
+fn contact_changed() -> xpanel_core::XpanelError {
+    xpanel_err_detail(
+        ErrorCode::Conflict,
+        "the contact changed since it was read; reload it",
+        &[("stateChanged", serde_json::json!(false))],
+    )
+}
+
+fn contact_unverified() -> xpanel_core::XpanelError {
+    xpanel_err_detail(
+        ErrorCode::ServiceUnavailable,
+        "the contact change could not be read back; review the address book before retrying",
+        &[
+            ("stateChanged", serde_json::json!(true)),
+            ("verificationRequired", serde_json::json!(true)),
+        ],
+    )
+}
+
+async fn handle_contacts(
+    store: &FileDesiredStateStore,
     ctx: &ResolvedMailbox,
     op: &str,
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let path = ctx.state_dir.join("contacts.json");
-    let gp = ctx.state_dir.join("contact-groups.json");
-    let mut contacts: Vec<serde_json::Value> = read_json_if_exists(&path)?.unwrap_or_default();
+    let peers = crate::mail_calendar::account_sessions(store, &ctx.account)?;
+    let mut book = open_contacts(store, ctx, &peers).await?;
+    let mut contacts = book.contacts();
+    let shared: Vec<serde_json::Value> = book.shared().iter().map(|c| c.record.clone()).collect();
     let body = payload.get("body").unwrap_or(payload);
     match op {
-        "webmail.contacts.list" => Ok(serde_json::json!({ "contacts": contacts })),
+        // Each row carries the revision update and delete check.
+        "webmail.contacts.list" => Ok(serde_json::json!({
+            "contacts": contacts
+                .iter()
+                .chain(&shared)
+                .map(|c| project_contact_record(&ctx.email, c))
+                .collect::<Vec<_>>(),
+        })),
         "webmail.contacts.create" => {
-            let full_name = body
-                .get("fullName")
-                .or_else(|| body.get("displayName"))
-                .or_else(|| body.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let group_single = body.get("group").and_then(|v| v.as_str());
-            let mut groups: Vec<String> = Vec::new();
-            if let Some(arr) = body.get("groups").and_then(|v| v.as_array()) {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        groups.push(normalize_contact_group_name(s)?);
-                    }
-                }
-            } else if let Some(g) = group_single.filter(|s| !s.trim().is_empty()) {
-                groups.push(normalize_contact_group_name(g)?);
+            if contacts.len() >= CONTACTS_PER_MAILBOX_MAX {
+                return Err(xpanel_err(
+                    ErrorCode::LimitExceeded,
+                    "the mailbox holds the most contacts it may",
+                ));
             }
-            let entry = serde_json::json!({
-                "id": Uuid::new_v4().to_string(),
-                "owner": ctx.email,
-                "fullName": full_name,
-                "displayName": full_name,
-                "email": body.get("email").and_then(|v| v.as_str()).unwrap_or(""),
-                "phone": body.get("phone").and_then(|v| v.as_str()).unwrap_or(""),
-                "organization": body.get("organization").and_then(|v| v.as_str()).unwrap_or(""),
-                "title": body.get("title").and_then(|v| v.as_str()).unwrap_or(""),
-                "group": group_single,
-                "groups": groups,
-                "createdAt": now_iso_utc(),
-            });
+            let entry = contact_entry(&ctx.email, body)?;
             contacts.push(entry.clone());
-            atomic_write_json(&path, &contacts, 0o640)?;
+            book.save(&contacts).await?;
             Ok(serde_json::json!({
                 "contact": project_contact_record(&ctx.email, &entry),
                 "id": entry["id"],
                 "displayName": entry["displayName"],
                 "email": entry["email"],
                 "phone": entry["phone"],
-                "group": entry["group"],
+                "group": entry["groups"].get(0).cloned().unwrap_or(serde_json::Value::Null),
                 "createdAt": entry["createdAt"],
             }))
         }
         "webmail.contacts.import" => {
-            let items = body
-                .get("contacts")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let count = items.len();
-            contacts.extend(items);
-            atomic_write_json(&path, &contacts, 0o640)?;
-            Ok(serde_json::json!({ "imported": count }))
+            let text = body
+                .get("vcard")
+                .and_then(|v| v.as_str())
+                .filter(|t| !t.trim().is_empty() && t.len() <= CONTACTS_IMPORT_MAX_BYTES)
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        "vcard must hold vCard text of at most 1 MB",
+                    )
+                })?;
+            let cards = split_vcards(text);
+            if cards.is_empty() {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    "the text holds no vCard (BEGIN:VCARD ... END:VCARD)",
+                ));
+            }
+            if contacts.len() + cards.len() > CONTACTS_PER_MAILBOX_MAX {
+                return Err(xpanel_err(
+                    ErrorCode::LimitExceeded,
+                    "the import would exceed the mailbox contact limit",
+                ));
+            }
+            let mut imported = Vec::new();
+            for card in &cards {
+                let parsed =
+                    crate::mail_contacts::parse_card(card, "import.vcf").ok_or_else(|| {
+                        xpanel_err(ErrorCode::Validation, "a card in the text is not a vCard")
+                    })?;
+                imported.push(contact_entry(&ctx.email, &parsed)?);
+            }
+            contacts.extend(imported.iter().cloned());
+            book.save(&contacts).await?;
+            let saved = reopened_contacts(store, ctx, &peers).await?;
+            let ids: BTreeSet<&str> = saved.iter().filter_map(|c| c["id"].as_str()).collect();
+            if imported
+                .iter()
+                .any(|c| !c["id"].as_str().is_some_and(|id| ids.contains(id)))
+            {
+                return Err(contact_unverified());
+            }
+            Ok(serde_json::json!({
+                "contacts": imported
+                    .iter()
+                    .map(|c| project_contact_record(&ctx.email, c))
+                    .collect::<Vec<_>>(),
+                "importedCount": imported.len(),
+            }))
+        }
+        "webmail.contacts.read" => {
+            let contact =
+                find_contact(&contacts, payload).or_else(|_| find_contact(&shared, payload))?;
+            Ok(serde_json::json!({ "contact": project_contact_record(&ctx.email, contact) }))
+        }
+        "webmail.contacts.export" => match payload.get("id").and_then(|v| v.as_str()) {
+            Some(_) => {
+                let contact =
+                    find_contact(&contacts, payload).or_else(|_| find_contact(&shared, payload))?;
+                Ok(serde_json::json!({
+                    "contactId": contact["id"],
+                    "vcard": crate::mail_contacts::render_card(contact, contact["vcard"].as_str()),
+                }))
+            }
+            None => Ok(serde_json::json!({
+                "vcard": contacts
+                    .iter()
+                    .map(|c| crate::mail_contacts::render_card(c, c["vcard"].as_str()))
+                    .collect::<String>(),
+                "count": contacts.len(),
+            })),
+        },
+        "webmail.contacts.share" | "webmail.contacts.unshare" => {
+            if find_contact(&contacts, payload).is_err() && find_contact(&shared, payload).is_ok() {
+                return Err(xpanel_err(
+                    ErrorCode::Forbidden,
+                    "only the contact owner may change its sharing",
+                ));
+            }
+            let mut current = find_contact(&contacts, payload)?.clone();
+            let expected = body.get("expectedRevision").and_then(|v| v.as_str());
+            if expected != Some(contact_revision_hex(&current).as_str()) {
+                return Err(contact_changed());
+            }
+            let id = current["id"].as_str().unwrap_or("").to_owned();
+            current["shares"] = serde_json::json!(
+                book.share(
+                    &id,
+                    body,
+                    op == "webmail.contacts.unshare",
+                    &peers,
+                    &ctx.account.account.id,
+                    &now_iso_utc(),
+                )
+                .await?
+            );
+            Ok(serde_json::json!({ "contact": project_contact_record(&ctx.email, &current) }))
+        }
+        "webmail.contacts.update" | "webmail.contacts.delete"
+            if find_contact(&contacts, payload).is_err() =>
+        {
+            // a contact another mailbox shared: its grant decides, and only the owner deletes it
+            let current = find_contact(&shared, payload)?.clone();
+            if op == "webmail.contacts.delete" {
+                return Err(xpanel_err(
+                    ErrorCode::Forbidden,
+                    "only the contact owner may delete a shared contact",
+                ));
+            }
+            let id = current["id"].as_str().unwrap_or("").to_owned();
+            if book
+                .shared()
+                .iter()
+                .any(|c| c.record["id"] == id.as_str() && c.permission != "read-write")
+            {
+                return Err(xpanel_err(
+                    ErrorCode::Forbidden,
+                    "contact share is read-only",
+                ));
+            }
+            let expected = body.get("expectedRevision").and_then(|v| v.as_str());
+            if expected != Some(contact_revision_hex(&current).as_str()) {
+                return Err(contact_changed());
+            }
+            let fields = contact_entry(&ctx.email, body)?;
+            let mut updated = current.clone();
+            for key in ["fullName", "email", "phone", "organization", "title"] {
+                if body.get(key).is_some() {
+                    updated[key] = fields[key].clone();
+                }
+            }
+            updated["displayName"] = updated["fullName"].clone();
+            book.save_shared(&updated).await?;
+            let revision = contact_revision_hex(&updated);
+            let saved = open_contacts(store, ctx, &peers).await?;
+            let stored = saved
+                .shared()
+                .iter()
+                .map(|c| &c.record)
+                .find(|c| c["id"] == id.as_str() && contact_revision_hex(c) == revision)
+                .ok_or_else(contact_unverified)?;
+            Ok(serde_json::json!({ "contact": project_contact_record(&ctx.email, stored) }))
+        }
+        "webmail.contacts.update" | "webmail.contacts.delete" => {
+            let current = find_contact(&contacts, payload)?.clone();
+            let expected = body.get("expectedRevision").and_then(|v| v.as_str());
+            if expected != Some(contact_revision_hex(&current).as_str()) {
+                return Err(contact_changed());
+            }
+            let id = current["id"].as_str().unwrap_or("").to_owned();
+            if op == "webmail.contacts.delete" {
+                contacts.retain(|c| c["id"] != id.as_str());
+                book.save(&contacts).await?;
+                if reopened_contacts(store, ctx, &peers)
+                    .await?
+                    .iter()
+                    .any(|c| c["id"] == id.as_str())
+                {
+                    return Err(contact_unverified());
+                }
+                return Ok(serde_json::json!({ "ok": true, "id": id }));
+            }
+            let fields = contact_entry(&ctx.email, body)?;
+            let mut updated = current.clone();
+            for key in ["fullName", "email", "phone", "organization", "title"] {
+                if body.get(key).is_some() {
+                    updated[key] = fields[key].clone();
+                }
+            }
+            updated["displayName"] = updated["fullName"].clone();
+            for c in &mut contacts {
+                if c["id"] == id.as_str() {
+                    *c = updated.clone();
+                }
+            }
+            book.save(&contacts).await?;
+            let revision = contact_revision_hex(&updated);
+            let saved = reopened_contacts(store, ctx, &peers).await?;
+            let stored = saved
+                .iter()
+                .find(|c| c["id"] == id.as_str() && contact_revision_hex(c) == revision)
+                .ok_or_else(contact_unverified)?;
+            Ok(serde_json::json!({ "contact": project_contact_record(&ctx.email, stored) }))
         }
         "webmail.contact_groups" => {
-            let mut groups: Vec<serde_json::Value> = read_json_if_exists(&gp)?.unwrap_or_default();
+            let mut groups: Vec<serde_json::Value> = book.groups();
             let method = payload
                 .get("method")
                 .and_then(|v| v.as_str())
@@ -2103,9 +1569,9 @@ fn handle_contacts(
                 });
                 groups.push(entry.clone());
                 if !selected.is_empty() {
-                    atomic_write_json(&path, &contacts, 0o640)?;
+                    book.save(&contacts).await?;
                 }
-                atomic_write_json(&gp, &groups, 0o640)?;
+                book.save_groups(&groups).await?;
                 let mut snap = project_contact_groups_snapshot(&ctx.email, &groups, &contacts);
                 if let Some(obj) = snap.as_object_mut() {
                     obj.insert("created".into(), entry);
@@ -2125,7 +1591,7 @@ fn handle_contacts(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| xpanel_err(ErrorCode::Validation, "contact id is required"))?;
-            let groups_doc: Vec<serde_json::Value> = read_json_if_exists(&gp)?.unwrap_or_default();
+            let groups_doc: Vec<serde_json::Value> = book.groups();
             let before = project_contact_groups_snapshot(&ctx.email, &groups_doc, &contacts);
             let known_groups: BTreeSet<String> = before["groups"]
                 .as_array()
@@ -2180,7 +1646,7 @@ fn handle_contacts(
                 next_groups.push(name);
             }
             set_contact_groups_field(&mut contacts[idx], &next_groups);
-            atomic_write_json(&path, &contacts, 0o640)?;
+            book.save(&contacts).await?;
             Ok(serde_json::json!({
                 "contact": project_contact_record(&ctx.email, &contacts[idx]),
             }))
@@ -2189,8 +1655,7 @@ fn handle_contacts(
             let current_name = normalize_contact_group_name(
                 payload.get("name").and_then(|v| v.as_str()).unwrap_or(""),
             )?;
-            let mut groups_doc: Vec<serde_json::Value> =
-                read_json_if_exists(&gp)?.unwrap_or_default();
+            let mut groups_doc: Vec<serde_json::Value> = book.groups();
             let before = project_contact_groups_snapshot(&ctx.email, &groups_doc, &contacts);
             let current_group = before["groups"]
                 .as_array()
@@ -2287,8 +1752,8 @@ fn handle_contacts(
                     "createdAt": now_iso_utc(),
                 }));
             }
-            atomic_write_json(&path, &contacts, 0o640)?;
-            atomic_write_json(&gp, &groups_doc, 0o640)?;
+            book.save(&contacts).await?;
+            book.save_groups(&groups_doc).await?;
             Ok(project_contact_groups_snapshot(
                 &ctx.email,
                 &groups_doc,
@@ -2299,8 +1764,7 @@ fn handle_contacts(
             let group_name = normalize_contact_group_name(
                 payload.get("name").and_then(|v| v.as_str()).unwrap_or(""),
             )?;
-            let mut groups_doc: Vec<serde_json::Value> =
-                read_json_if_exists(&gp)?.unwrap_or_default();
+            let mut groups_doc: Vec<serde_json::Value> = book.groups();
             let before = project_contact_groups_snapshot(&ctx.email, &groups_doc, &contacts);
             let current_group = before["groups"]
                 .as_array()
@@ -2336,9 +1800,9 @@ fn handle_contacts(
                 }
             }
             if contacts_changed {
-                atomic_write_json(&path, &contacts, 0o640)?;
+                book.save(&contacts).await?;
             }
-            atomic_write_json(&gp, &groups_doc, 0o640)?;
+            book.save_groups(&groups_doc).await?;
             Ok(serde_json::json!({
                 "deletedGroup": group_name,
                 "deleted": true,
@@ -2348,76 +1812,150 @@ fn handle_contacts(
     }
 }
 
-fn handle_calendars(
+const DAV_PORT: u16 = 2080;
+const INSTRUCTIONS_PER_HOUR: usize = 5;
+
+/// Where the mailbox's calendars and contacts are served: its own domain when that name serves
+/// DAV, else the account's first served name. Every field is null when no name serves DAV.
+fn build_dav_config(
+    store: &FileDesiredStateStore,
     ctx: &ResolvedMailbox,
-    op: &str,
-    payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let cal_path = ctx.state_dir.join("calendars.json");
-    let ev_path = ctx.state_dir.join("calendar-events.json");
-    let body = payload.get("body").unwrap_or(payload);
-    match op {
-        "webmail.calendars.list" => {
-            let mut cals: Vec<serde_json::Value> =
-                read_json_if_exists(&cal_path)?.unwrap_or_default();
-            if cals.is_empty() {
-                cals.push(
-                    serde_json::json!({ "id": "default", "name": "Personal", "color": "#2563eb" }),
-                );
-            }
-            Ok(serde_json::json!({ "calendars": cals }))
+    let snapshot = store.read_snapshot()?;
+    let principal_id = crate::mail_calendar::mailbox_session(store, ctx)?.principal;
+    let names = crate::compiler::account_dav_names(&snapshot, &ctx.account);
+    let server = names
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(&ctx.domain))
+        .or(names.first())
+        .cloned();
+    let principal = server
+        .as_ref()
+        .map(|s| format!("https://{s}:{DAV_PORT}/{principal_id}/"));
+    Ok(serde_json::json!({
+        "mailbox": ctx.email,
+        "port": DAV_PORT,
+        "kind": "mailbox",
+        "login": ctx.email,
+        "server": server,
+        "principal": principal,
+        "calendar": principal.as_ref().map(|p| format!("{p}calendar/")),
+        "addressBook": principal.as_ref().map(|p| format!("{p}addressbook/")),
+        "profile": server.as_ref().map(|_| "/api/webmail/dav-config/apple.mobileconfig"),
+        "authentication": "basic-over-tls",
+        "discovery": "srv-and-well-known",
+    }))
+}
+
+fn profile_uuid(seed: &str) -> String {
+    let h = sha256_hex(seed.as_bytes()).to_ascii_uppercase();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
+
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// An Apple configuration profile with the mailbox's CalDAV and CardDAV accounts.
+pub fn render_dav_mobileconfig(login: &str, host: &str, principal: &str) -> String {
+    let (login, host, principal) = (xml_text(login), xml_text(host), xml_text(principal));
+    let id = format!(
+        "xpanel.dav.{}",
+        &sha256_hex(format!("{login}\0{host}").as_bytes())[..32]
+    );
+    let payload = |kind: &str| {
+        let lower = kind.to_ascii_lowercase();
+        format!(
+            "    <dict>\n      <key>{kind}AccountDescription</key><string>{login}</string>\n      <key>{kind}HostName</key><string>{host}</string>\n      <key>{kind}Port</key><integer>{DAV_PORT}</integer>\n      <key>{kind}PrincipalURL</key><string>{principal}</string>\n      <key>{kind}UseSSL</key><true/>\n      <key>{kind}Username</key><string>{login}</string>\n      <key>PayloadDisplayName</key><string>{kind}: {login}</string>\n      <key>PayloadIdentifier</key><string>{id}.{lower}</string>\n      <key>PayloadType</key><string>com.apple.{lower}.account</string>\n      <key>PayloadUUID</key><string>{}</string>\n      <key>PayloadVersion</key><integer>1</integer>\n    </dict>\n",
+            profile_uuid(&format!("dav-{lower}\0{login}\0{host}"))
+        )
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>PayloadContent</key>\n  <array>\n{}{}  </array>\n  <key>PayloadDisplayName</key><string>Calendars and contacts: {login}</string>\n  <key>PayloadIdentifier</key><string>{id}</string>\n  <key>PayloadType</key><string>Configuration</string>\n  <key>PayloadUUID</key><string>{}</string>\n  <key>PayloadVersion</key><integer>1</integer>\n</dict>\n</plist>\n",
+        payload("CalDAV"),
+        payload("CardDAV"),
+        profile_uuid(&format!("dav-profile\0{login}\0{host}"))
+    )
+}
+
+/// The DAV profile of the mailbox, when a name serves its calendars and contacts.
+pub fn mailbox_dav_mobileconfig(
+    store: &FileDesiredStateStore,
+    ctx: &ResolvedMailbox,
+) -> Result<String> {
+    let config = build_dav_config(store, ctx)?;
+    match (config["server"].as_str(), config["principal"].as_str()) {
+        (Some(server), Some(principal)) => {
+            Ok(render_dav_mobileconfig(&ctx.email, server, principal))
         }
-        "webmail.calendars.create" => {
-            let mut cals: Vec<serde_json::Value> =
-                read_json_if_exists(&cal_path)?.unwrap_or_default();
-            let entry = serde_json::json!({
-                "id": Uuid::new_v4().to_string(),
-                "name": body.get("name").and_then(|v| v.as_str()).unwrap_or("Calendar"),
-                "color": body.get("color").and_then(|v| v.as_str()).unwrap_or("#2563eb"),
-            });
-            cals.push(entry.clone());
-            atomic_write_json(&cal_path, &cals, 0o640)?;
-            Ok(entry)
-        }
-        "webmail.calendars.import" => Ok(serde_json::json!({ "imported": true })),
-        "webmail.calendars.events.list" => {
-            let events: Vec<serde_json::Value> = read_json_if_exists(&ev_path)?.unwrap_or_default();
-            Ok(serde_json::json!({ "events": events }))
-        }
-        "webmail.calendars.events.create" => {
-            let mut events: Vec<serde_json::Value> =
-                read_json_if_exists(&ev_path)?.unwrap_or_default();
-            let entry = serde_json::json!({
-                "id": Uuid::new_v4().to_string(),
-                "calendarId": body.get("calendarId").and_then(|v| v.as_str()).unwrap_or("default"),
-                "title": body.get("title").or_else(|| body.get("summary")).and_then(|v| v.as_str()).unwrap_or(""),
-                "start": body.get("start").and_then(|v| v.as_str()).unwrap_or(""),
-                "end": body.get("end").and_then(|v| v.as_str()).unwrap_or(""),
-                "createdAt": now_iso_utc(),
-            });
-            events.push(entry.clone());
-            atomic_write_json(&ev_path, &events, 0o640)?;
-            Ok(entry)
-        }
-        _ => unreachable!(),
+        _ => Err(crate::error::host_gated(
+            "no domain of this account has a certificate that serves calendars and contacts",
+        )),
     }
 }
 
-fn build_dav_config(ctx: &ResolvedMailbox) -> serde_json::Value {
-    let base = format!("https://{}", ctx.domain);
-    serde_json::json!({
-        "mailbox": ctx.email,
-        "caldavUrl": format!("{base}/.well-known/caldav"),
-        "carddavUrl": format!("{base}/.well-known/carddav"),
-        "davServerActive": Path::new("/usr/lib/systemd/systemd-socket-proxyd").exists(),
-    })
+/// The fixed mail client settings for the mailbox; no password and no caller text.
+pub fn client_instructions(mailbox: &str, hostname: &str) -> (String, String) {
+    (
+        format!("Mail client settings for {mailbox}"),
+        [
+            "Use these settings in your mail client.".to_owned(),
+            String::new(),
+            format!("Username: {mailbox}"),
+            "Password: your mailbox password".to_owned(),
+            format!("Incoming mail (IMAP): {hostname}, port 993, SSL/TLS"),
+            format!("Outgoing mail (SMTP): {hostname}, port 465, SSL/TLS"),
+        ]
+        .join("\n"),
+    )
+}
+
+/// Sends the settings to one address through the local mail server, at most five times an hour.
+async fn send_client_instructions(
+    executor: &LinuxHostExecutor,
+    ctx: &ResolvedMailbox,
+    hostname: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    let body = payload.get("body").unwrap_or(&serde_json::Value::Null);
+    let to = body
+        .get("email")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| crate::mail_messages::is_address(s))
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "email must be one email address"))?;
+    let log = ctx.state_dir.join("instructions-sent.json");
+    let now = now_unix_secs();
+    let mut sent: Vec<u64> = read_json_if_exists(&log)?.unwrap_or_default();
+    sent.retain(|at| now.saturating_sub(*at) < 3600);
+    if sent.len() >= INSTRUCTIONS_PER_HOUR {
+        return Err(xpanel_err_detail(
+            ErrorCode::LimitExceeded,
+            "at most 5 instruction messages can be sent per hour",
+            &[("stateChanged", serde_json::json!(false))],
+        ));
+    }
+    let (subject, text) = client_instructions(&ctx.email, hostname);
+    let message_id = crate::mail_messages::send_plain(executor, ctx, &to, &subject, &text).await?;
+    sent.push(now);
+    atomic_write_json(&log, &sent, 0o640)?;
+    Ok(serde_json::json!({ "sent": true, "email": to, "messageId": message_id }))
 }
 
 async fn handle_mailbox_connect_devices(
-    _executor: &LinuxHostExecutor,
+    executor: &LinuxHostExecutor,
     ctx: &ResolvedMailbox,
     op: &str,
-    _payload: &serde_json::Value,
+    payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
     let host = format!("mail.{}", ctx.domain);
     let info = serde_json::json!({
@@ -2450,134 +1988,189 @@ async fn handle_mailbox_connect_devices(
         ],
     });
     if op == "webmail.connect_devices.send_instructions" {
-        return Ok(
-            serde_json::json!({ "sent": false, "settings": info, "reason": "Use SMTP submission endpoint" }),
-        );
+        return send_client_instructions(executor, ctx, &host, payload).await;
     }
     Ok(info)
 }
 
+const CONNECT_DEVICES_PATH: &str = "/api/account/email/connect-devices";
+const INSTRUCTIONS_SUBJECT: &str = "Mail client settings for ";
+
+/// The saved server hostname: the name the mail server's certificate is issued for.
+fn mail_client_hostname(store: &FileDesiredStateStore) -> Option<String> {
+    store
+        .get_server_settings()
+        .ok()
+        .flatten()
+        .map(|s| s.hostname.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|h| is_valid_domain_name(h).is_ok())
+}
+
+/// The account's email logins, lowercased and sorted.
+fn account_mailboxes(store: &FileDesiredStateStore, account_id: &str) -> Result<Vec<String>> {
+    let mut out: Vec<String> = store
+        .read_snapshot()?
+        .service_users
+        .into_iter()
+        .filter(|u| u.account_id == account_id && u.services.email)
+        .map(|u| u.login.trim().to_ascii_lowercase())
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Client settings for one mailbox, from saved configuration; no password is ever part of it.
+pub fn connect_devices_view(
+    username: &str,
+    mailboxes: &[String],
+    mailbox: Option<&str>,
+    hostname: Option<&str>,
+) -> serde_json::Value {
+    let downloads = match (mailbox, hostname) {
+        (Some(m), Some(_)) => {
+            let q = format!("?mailbox={}", urlencoding_component(m));
+            serde_json::json!([
+                { "kind": "autoconfig", "path": format!("{CONNECT_DEVICES_PATH}/autoconfig.xml{q}"),
+                  "filename": "config-v1.1.xml", "contentType": "application/xml; charset=utf-8" },
+                { "kind": "apple", "path": format!("{CONNECT_DEVICES_PATH}/apple.mobileconfig{q}"),
+                  "filename": "mail-account.mobileconfig", "contentType": "application/x-apple-aspen-config" },
+            ])
+        }
+        _ => serde_json::json!([]),
+    };
+    serde_json::json!({
+        "context": { "username": username, "mailboxes": mailboxes },
+        "mailbox": mailbox,
+        "username": mailbox,
+        "hostname": hostname,
+        "incoming": [
+            { "protocol": "imap", "port": 993, "security": "implicit-tls" },
+            { "protocol": "imap", "port": 143, "security": "starttls" },
+        ],
+        "outgoing": [
+            { "protocol": "smtp", "port": 465, "security": "implicit-tls" },
+            { "protocol": "smtp", "port": 587, "security": "starttls" },
+        ],
+        "pop3": "not-offered",
+        "authentication": "password",
+        "passwordIncluded": false,
+        "certificate": "not-verified-by-this-page",
+        "downloads": downloads,
+    })
+}
+
+fn urlencoding_component(v: &str) -> String {
+    v.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// The fixed instructions mail for one mailbox; `to` must be one of the account's own mailboxes
+/// or its contact address, so this route can never carry a caller's message to a stranger.
+pub fn connect_devices_instructions(
+    mailbox: &str,
+    hostname: &str,
+    to: &str,
+    allowed: &[String],
+) -> Result<(Vec<String>, String)> {
+    let to = to.trim().to_ascii_lowercase();
+    if !allowed.iter().any(|a| a.eq_ignore_ascii_case(&to)) {
+        return Err(xpanel_err_detail(
+            ErrorCode::Forbidden,
+            "instructions go only to one of this account's mailboxes or its contact address",
+            &[("stateChanged", serde_json::json!(false))],
+        ));
+    }
+    let text = format!(
+        "Use these settings in your mail client.\n\nUsername: {mailbox}\nPassword: your mailbox password\nIncoming mail (IMAP): {hostname}, port 993, SSL/TLS\nOutgoing mail (SMTP): {hostname}, port 465, SSL/TLS\n"
+    );
+    crate::schedulers::mail_message(
+        "xPanel",
+        &format!("xpanel@{hostname}"),
+        &to,
+        &format!("{INSTRUCTIONS_SUBJECT}{mailbox}"),
+        &text,
+    )
+}
+
 async fn handle_account_connect_devices(
-    _executor: &LinuxHostExecutor,
+    executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
     account: &AccountRecord,
     op: &str,
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let snapshot = store.read_snapshot()?;
-    let primary_domain = snapshot
-        .domains
-        .iter()
-        .find(|d| d.account_id == account.account.id)
-        .map(|d| d.name.clone())
-        .unwrap_or_else(|| "localhost".to_string());
-    let mailbox = payload
-        .get("mailbox")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    Ok(serde_json::json!({
-        "op": op,
-        "accountId": account.account.id,
-        "username": account.account.username,
-        "mailbox": mailbox,
-        "imap": { "host": format!("mail.{primary_domain}"), "port": 993, "security": "SSL/TLS" },
-        "smtp": { "host": format!("mail.{primary_domain}"), "port": 465, "security": "SSL/TLS" },
-    }))
-}
-
-#[derive(Default)]
-struct MaildirUsageSummary {
-    total_bytes: u64,
-    total_messages: usize,
-    folders: BTreeMap<String, (u64, usize)>,
-}
-
-fn compute_maildir_usage(maildir: &Path) -> MaildirUsageSummary {
-    let mut sum = MaildirUsageSummary::default();
-    for folder in list_maildir_folders(maildir) {
-        let dir = folder_dir(maildir, &folder);
-        let mut fbytes = 0u64;
-        let mut fcount = 0usize;
-        for sub in ["cur", "new"] {
-            let Ok(rd) = fs::read_dir(dir.join(sub)) else {
-                continue;
-            };
-            for entry in rd.flatten() {
-                if let Ok(meta) = entry.metadata()
-                    && meta.is_file()
-                {
-                    fbytes = fbytes.saturating_add(meta.len());
-                    fcount += 1;
-                }
-            }
-        }
-        sum.total_bytes = sum.total_bytes.saturating_add(fbytes);
-        sum.total_messages += fcount;
-        sum.folders.insert(folder, (fbytes, fcount));
-    }
-    sum
-}
-
-pub fn handle_account_email_disk_usage(
-    store: &FileDesiredStateStore,
-    username: &str,
-    cleanup_older_days: Option<u64>,
-) -> Result<serde_json::Value> {
-    if !is_valid_username(username) {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "Invalid account username",
+    let refuse = |code, msg: &str| {
+        xpanel_err_detail(code, msg, &[("stateChanged", serde_json::json!(false))])
+    };
+    let mailboxes = account_mailboxes(store, &account.account.id)?;
+    let hostname = mail_client_hostname(store);
+    let owned = |raw: &str| {
+        let m = raw.trim().to_ascii_lowercase();
+        mailboxes
+            .contains(&m)
+            .then_some(m)
+            .ok_or_else(|| refuse(ErrorCode::NotFound, "mailbox not found"))
+    };
+    if op == "account.email.connect_devices" {
+        let mailbox = match payload.get("mailbox").and_then(|v| v.as_str()) {
+            Some(raw) => Some(owned(raw)?),
+            None => mailboxes.first().cloned(),
+        };
+        return Ok(connect_devices_view(
+            &account.account.username,
+            &mailboxes,
+            mailbox.as_deref(),
+            hostname.as_deref(),
         ));
     }
-    let snapshot = store.read_snapshot()?;
-    let acc = snapshot
-        .accounts
-        .iter()
-        .find(|a| a.account.username == username)
-        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Account not found"))?;
-    let mut mailboxes = Vec::new();
-    let mut removed_messages = 0usize;
-    let mut reclaimed_bytes = 0u64;
-
-    for su in snapshot
-        .service_users
-        .iter()
-        .filter(|s| s.account_id == acc.account.id && s.services.email)
-    {
-        let (local, dom) = su.login.split_once('@').unwrap_or((&su.login, ""));
-        let md = PathBuf::from(&acc.account.home)
-            .join("mail")
-            .join(dom)
-            .join(local);
-        if let Some(days) = cleanup_older_days {
-            let cutoff = now_unix_secs().saturating_sub(days.saturating_mul(86400));
-            for folder in ["Trash", "Junk"] {
-                for m in scan_folder_messages(&folder_dir(&md, folder)) {
-                    if m.mtime_secs < cutoff && fs::remove_file(&m.path).is_ok() {
-                        removed_messages += 1;
-                        reclaimed_bytes = reclaimed_bytes.saturating_add(m.size_bytes);
-                    }
-                }
-            }
-        }
-        let u = compute_maildir_usage(&md);
-        mailboxes.push(serde_json::json!({
-            "mailbox": su.login,
-            "bytes": u.total_bytes,
-            "messages": u.total_messages,
-        }));
+    let body = &payload["body"];
+    let keys = body.as_object().map(|o| o.len()).unwrap_or(0);
+    let (Some(raw), Some(to)) = (body["mailbox"].as_str(), body["email"].as_str()) else {
+        return Err(refuse(
+            ErrorCode::Validation,
+            "a JSON body with mailbox and email is required",
+        ));
+    };
+    if keys != 2 {
+        return Err(refuse(
+            ErrorCode::Validation,
+            "a JSON body with mailbox and email is required",
+        ));
     }
-
+    let mailbox = owned(raw)?;
+    let Some(hostname) = hostname else {
+        return Err(xpanel_err_detail(
+            ErrorCode::PreconditionFailed,
+            "the server hostname has not been saved, so no instructions can be sent",
+            &[
+                ("stateChanged", serde_json::json!(false)),
+                ("reason", serde_json::json!("hostname_unavailable")),
+            ],
+        ));
+    };
+    let mut allowed = mailboxes.clone();
+    allowed.push(account.account.contact_email.trim().to_ascii_lowercase());
+    let message = connect_devices_instructions(&mailbox, &hostname, to, &allowed)?;
+    if !Path::new(crate::schedulers::SENDMAIL).exists() {
+        return Err(crate::error::host_gated(
+            "the local mail server is not installed, so instructions cannot be sent",
+        ));
+    }
+    crate::schedulers::deliver(executor, message).await?;
     Ok(serde_json::json!({
-        "username": username,
-        "mailboxes": mailboxes,
-        "removedMessages": removed_messages,
-        "reclaimedBytes": reclaimed_bytes,
+        "sent": true,
+        "mailbox": mailbox,
+        "to": to.trim().to_ascii_lowercase(),
+        "submissionStatus": "accepted_by_mta",
     }))
 }
-
-const MAILBOX_MEASURE_MAX: usize = 50_000;
-const MAILBOX_ACTION_MAX: usize = 5_000;
 
 #[derive(Debug, Clone, Default)]
 struct DiskCleanupCriteria {
@@ -2660,307 +2253,99 @@ fn parse_cleanup_criteria(
     })
 }
 
-fn folder_uid_validity(dir: &Path) -> u32 {
-    if let Ok(raw) = fs::read_to_string(dir.join("dovecot-uidlist"))
-        && let Some(first) = raw.lines().next()
-    {
-        for part in first.split_whitespace() {
-            if let Some(val) = part.strip_prefix('V')
-                && let Ok(v) = val.parse::<u32>()
-                && v > 0
-            {
-                return v;
-            }
-        }
-    }
-    if let Ok(meta) = fs::metadata(dir) {
-        let v = (meta.ino() as u32).max(1);
-        return v;
-    }
-    1
-}
-
-fn resolve_mailbox_folder_name(maildir: &Path, raw: &str) -> Result<String> {
-    let candidate = validate_folder_name(raw)?;
-    let folders = list_maildir_folders(maildir);
-    if candidate.eq_ignore_ascii_case("INBOX") {
-        return Ok("INBOX".to_string());
-    }
-    folders
-        .into_iter()
-        .find(|f| f == &candidate)
-        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "that mail folder is not available"))
-}
-
-fn message_matches_criteria(
-    msg: &MaildirMsg,
-    criteria: &DiskCleanupCriteria,
-    now_secs: u64,
-) -> bool {
-    if let Some(days) = criteria.older_than_days {
-        let cutoff = now_secs.saturating_sub(days.saturating_mul(86_400));
-        if msg.mtime_secs >= cutoff {
-            return false;
-        }
-    }
-    if let Some(mb) = criteria.larger_than_mb {
-        let min_bytes = mb.saturating_mul(1024 * 1024);
-        if msg.size_bytes <= min_bytes {
-            return false;
-        }
-    }
-    !(criteria.seen.unwrap_or(false) && msg.unread)
-}
-
-fn handle_disk_usage(
+/// `/api/webmail/disk-usage`: storage per folder, and cleanups of the messages the page selected.
+async fn handle_disk_usage(
+    executor: &LinuxHostExecutor,
     ctx: &ResolvedMailbox,
     op: &str,
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let folders_available = list_maildir_folders(&ctx.maildir);
-    let trash_folder = folders_available
+    use crate::mail_messages::{
+        ACTION_MAX, cleanup_apply, cleanup_preview, criteria_query, folder_name, usage,
+    };
+    let dovecot = Dovecot::new(executor, ctx);
+    if op == "webmail.disk_usage.read" {
+        return usage(&dovecot, ctx).await;
+    }
+    let src = ["query", "body"]
         .iter()
-        .find(|f| f.eq_ignore_ascii_case("Trash"))
-        .cloned()
-        .or_else(|| Some("Trash".to_string()));
-
+        .find_map(|k| payload.get(*k).filter(|v| v.is_object()))
+        .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a cleanup request is required"))?;
+    let folder = folder_name(src.get("folder").and_then(|v| v.as_str()).unwrap_or(""))?;
+    let criteria = parse_cleanup_criteria(src, true)?;
+    let query = criteria_query(
+        criteria.older_than_days,
+        criteria.larger_than_mb,
+        criteria.seen == Some(true),
+    );
     if op == "webmail.disk_usage.preview" {
-        let query = payload.get("query").filter(|v| v.is_object());
-        let body = payload.get("body").filter(|v| v.is_object());
-        let src = query.or(body).unwrap_or(payload);
-        let raw_folder = src
-            .get("folder")
-            .or_else(|| payload.get("folder"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let folder = resolve_mailbox_folder_name(&ctx.maildir, raw_folder)?;
-        let criteria = parse_cleanup_criteria(src, true)?;
-        let dir = folder_dir(&ctx.maildir, &folder);
-        let msgs = scan_folder_messages(&dir);
-        if msgs.len() > MAILBOX_MEASURE_MAX {
-            return Err(xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "this folder holds more than 50000 messages, so its cleanup cannot be measured",
-            ));
-        }
-        let now_secs = now_unix_secs();
-        let matched: Vec<&MaildirMsg> = msgs
-            .iter()
-            .filter(|m| message_matches_criteria(m, &criteria, now_secs))
-            .collect();
-        let matched_bytes: u64 = matched.iter().map(|m| m.size_bytes).sum();
-        let batch_len = matched.len().min(MAILBOX_ACTION_MAX);
-        let batch_msgs = &matched[..batch_len];
-        let batch_uids: Vec<u32> = (1..=batch_len as u32).collect();
-        let batch_bytes: u64 = batch_msgs.iter().map(|m| m.size_bytes).sum();
-        let uid_validity = folder_uid_validity(&dir);
-        let is_trash = trash_folder
-            .as_deref()
-            .is_some_and(|t| t.eq_ignore_ascii_case(&folder));
-        let mut criteria_json = serde_json::Map::new();
+        let mut shown = serde_json::Map::new();
         if let Some(d) = criteria.older_than_days {
-            criteria_json.insert("olderThanDays".into(), serde_json::json!(d));
+            shown.insert("olderThanDays".into(), serde_json::json!(d));
         }
         if let Some(m) = criteria.larger_than_mb {
-            criteria_json.insert("largerThanMb".into(), serde_json::json!(m));
+            shown.insert("largerThanMb".into(), serde_json::json!(m));
         }
         if criteria.seen == Some(true) {
-            criteria_json.insert("seen".into(), serde_json::json!(true));
+            shown.insert("seen".into(), serde_json::json!(true));
         }
-        return Ok(serde_json::json!({
-            "mailbox": ctx.email,
-            "observedAt": now_iso_millis_utc(),
-            "folder": folder,
-            "name": folder,
-            "uidValidity": uid_validity,
-            "criteria": serde_json::Value::Object(criteria_json),
-            "matched": matched.len(),
-            "matchedBytes": matched_bytes,
-            "batch": {
-                "uids": batch_uids,
-                "count": batch_len,
-                "bytes": batch_bytes,
+        return cleanup_preview(&dovecot, ctx, &folder, &query, shown.into()).await;
+    }
+    let purge = op == "webmail.disk_usage.purge";
+    if purge != (folder == "Trash") {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            if purge {
+                "permanent deletion is available only in Trash"
+            } else {
+                "messages in Trash are removed with permanent deletion"
             },
-            "actionLimit": MAILBOX_ACTION_MAX,
-            "trash": trash_folder,
-            "isTrash": is_trash,
-            "capabilities": { "move": true, "uidPlus": true },
-        }));
+        ));
     }
-
-    let body = payload.get("body").unwrap_or(payload);
-    if op == "webmail.disk_usage.cleanup" || op == "webmail.disk_usage.purge" {
-        let purge = op == "webmail.disk_usage.purge";
-        let now_secs = now_unix_secs();
-        if let Some(raw_folder) = body.get("folder").and_then(|v| v.as_str()) {
-            let folder = resolve_mailbox_folder_name(&ctx.maildir, raw_folder)?;
-            let is_trash = trash_folder
-                .as_deref()
-                .is_some_and(|t| t.eq_ignore_ascii_case(&folder));
-            if purge != is_trash {
-                return Err(xpanel_err(
-                    ErrorCode::Validation,
-                    if purge {
-                        "permanent deletion is available only in Trash"
-                    } else {
-                        "messages in Trash are removed with permanent deletion"
-                    },
-                ));
-            }
-            let criteria = parse_cleanup_criteria(body, true)?;
-            let dir = folder_dir(&ctx.maildir, &folder);
-            let msgs = scan_folder_messages(&dir);
-            let matched: Vec<MaildirMsg> = msgs
-                .into_iter()
-                .filter(|m| message_matches_criteria(m, &criteria, now_secs))
-                .collect();
-            let requested_limit = body
-                .get("uids")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len())
-                .unwrap_or(matched.len())
-                .min(MAILBOX_ACTION_MAX);
-            if purge && let Some(confirm) = body.get("confirm").and_then(|v| v.as_object()) {
-                let cf = confirm.get("folder").and_then(|v| v.as_str());
-                let cc = confirm.get("count").and_then(|v| v.as_u64());
-                if cf != Some(folder.as_str()) || cc != Some(requested_limit as u64) {
-                    return Err(xpanel_err(
-                        ErrorCode::Validation,
-                        "permanent deletion requires a confirmation naming the folder and the message count",
-                    ));
-                }
-            }
-            let mut completed = 0usize;
-            let mut reclaimed_bytes = 0u64;
-            let mut requested_bytes = 0u64;
-            let target_trash_cur = folder_dir(&ctx.maildir, "Trash").join("cur");
-            if !purge {
-                for sub in ["cur", "new", "tmp"] {
-                    let _ = fs::create_dir_all(folder_dir(&ctx.maildir, "Trash").join(sub));
-                }
-            }
-            for m in matched.into_iter().take(requested_limit) {
-                requested_bytes = requested_bytes.saturating_add(m.size_bytes);
-                let ok = if purge {
-                    fs::remove_file(&m.path).is_ok()
-                } else if let Some(fname) = m.path.file_name() {
-                    fs::rename(&m.path, target_trash_cur.join(fname)).is_ok()
-                } else {
-                    false
-                };
-                if ok {
-                    completed += 1;
-                    reclaimed_bytes = reclaimed_bytes.saturating_add(m.size_bytes);
-                }
-            }
-            return Ok(serde_json::json!({
-                "operation": if purge { "delete-permanently" } else { "move-to-trash" },
-                "folder": folder,
-                "trash": trash_folder,
-                "requested": requested_limit,
-                "requestedBytes": requested_bytes,
-                "completed": completed,
-                "remaining": Vec::<u32>::new(),
-                "outcome": "confirmed",
-                "stateChanged": completed > 0,
-                "cleaned": true,
-                "removedMessages": completed,
-                "reclaimedBytes": reclaimed_bytes,
-            }));
-        }
-        let days = body
-            .get("olderThanDays")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(30);
-        let cutoff = now_secs.saturating_sub(days.saturating_mul(86_400));
-        let mut removed = 0usize;
-        let mut reclaimed = 0u64;
-        for folder in ["Trash", "Junk"] {
-            for m in scan_folder_messages(&folder_dir(&ctx.maildir, folder)) {
-                if m.mtime_secs < cutoff && fs::remove_file(&m.path).is_ok() {
-                    removed += 1;
-                    reclaimed = reclaimed.saturating_add(m.size_bytes);
-                }
-            }
-        }
-        return Ok(serde_json::json!({
-            "operation": if purge { "delete-permanently" } else { "move-to-trash" },
-            "cleaned": true,
-            "outcome": "confirmed",
-            "requested": removed,
-            "completed": removed,
-            "removedMessages": removed,
-            "reclaimedBytes": reclaimed,
-        }));
-    }
-
-    let summary = compute_maildir_usage(&ctx.maildir);
-    let folders: Vec<serde_json::Value> = summary
-        .folders
-        .into_iter()
-        .map(|(name, (bytes, count))| {
-            let (_total, unseen) = count_folder_messages(&folder_dir(&ctx.maildir, &name));
-            let special = match name.as_str() {
-                "Sent" => Some("\\Sent"),
-                "Drafts" => Some("\\Drafts"),
-                "Trash" => Some("\\Trash"),
-                "Junk" | "Spam" => Some("\\Junk"),
-                _ => None,
-            };
-            serde_json::json!({
-                "folder": name,
-                "name": name,
-                "specialUse": special,
-                "bytes": bytes,
-                "messages": count,
-                "unseen": unseen,
-                "size": {
-                    "state": "measured",
-                    "bytes": bytes,
-                    "method": "message-sizes",
-                },
-            })
+    let validity = src
+        .get("uidValidity")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "uidValidity must be a positive integer",
+            )
+        })?;
+    let uids: Vec<u32> = src
+        .get("uids")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|u| {
+                    u.as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| *n > 0)
+                })
+                .collect::<Option<Vec<u32>>>()
         })
-        .collect();
-    Ok(serde_json::json!({
-        "mailbox": ctx.email,
-        "observedAt": now_iso_millis_utc(),
-        "capabilities": { "statusSize": false, "quota": false, "move": true, "uidPlus": true },
-        "quota": { "state": "not-advertised" },
-        "totalBytes": summary.total_bytes,
-        "totalMessages": summary.total_messages,
-        "folders": folders,
-        "omittedFolders": 0,
-        "trash": trash_folder,
-        "limits": {
-            "measureMessages": MAILBOX_MEASURE_MAX,
-            "actionMessages": MAILBOX_ACTION_MAX,
-        },
-    }))
-}
-
-fn handle_mailing_lists(
-    ctx: &ResolvedMailbox,
-    op: &str,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let path = ctx.state_dir.join("mailing-lists.json");
-    let mut state: serde_json::Value = read_json_if_exists(&path)?
-        .unwrap_or_else(|| serde_json::json!({ "lists": [], "subscriptions": [] }));
-    let body = payload.get("body").unwrap_or(payload);
-    match op {
-        "webmail.mailing_lists.list" => Ok(state),
-        "webmail.mailing_lists.subscription" | "webmail.mailing_lists.admin" => {
-            if let Some(obj) = state.as_object_mut() {
-                obj.insert("lastAction".into(), serde_json::json!(op));
-                obj.insert("lastPayload".into(), body.clone());
-                obj.insert("updatedAt".into(), serde_json::json!(now_iso_utc()));
-            }
-            atomic_write_json(&path, &state, 0o640)?;
-            Ok(state)
+        .unwrap_or(None)
+        .filter(|u| !u.is_empty() && u.len() <= ACTION_MAX)
+        .filter(|u| u.iter().collect::<BTreeSet<_>>().len() == u.len())
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "uids must list 1 to 5000 distinct messages from the preview",
+            )
+        })?;
+    if purge {
+        let confirm = src.get("confirm");
+        if confirm.and_then(|c| c["folder"].as_str()) != Some(folder.as_str())
+            || confirm.and_then(|c| c["count"].as_u64()) != Some(uids.len() as u64)
+        {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "permanent deletion requires a confirmation naming the folder and the message count",
+            ));
         }
-        _ => unreachable!(),
     }
+    cleanup_apply(&dovecot, &folder, validity, &uids, &query, purge).await
 }
 
 pub const BOXTRAPPER_PROGRAM: &str = "/usr/local/sbin/xpanel-sieve-execute/xpanel-boxtrapper";
@@ -2974,30 +2359,23 @@ const BOXTRAPPER_ACTIONS: &[&str] = &["deliver", "allow", "delete", "ignore", "d
 const LIST_GATE_ACTIONS: &[&str] = &["approve", "reject", "discard"];
 const MAX_GATE_IDS: usize = 100;
 const MAX_BOXTRAPPER_LISTS_BYTES: usize = 60 * 1024;
-const AUTOREPLY_DOMAIN_SUFFIX: &str = "autoreply.xpanel.invalid";
+
+/// Sieve `execute` during delivery: the extprograms plugin and the compiler that checks scripts.
+pub fn sieve_execute_host_ready() -> bool {
+    Path::new("/usr/bin/sievec").is_file()
+        && BOXTRAPPER_PLUGINS.iter().any(|p| Path::new(p).exists())
+}
 
 fn sieve_extprograms_ready(binary: &str) -> bool {
     BOXTRAPPER_PLUGINS.iter().any(|p| Path::new(p).exists()) && Path::new(binary).exists()
 }
 
-fn encode_mailbox_filename_stem(mailbox: &str) -> String {
-    let mut out = String::with_capacity(mailbox.len() + 8);
-    for b in mailbox.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
-fn boxtrapper_config_path(state_root: &Path, mailbox: &str) -> PathBuf {
-    state_root
-        .join("extended")
-        .join("webmail")
-        .join("boxtrapper")
-        .join(format!("{}.json", encode_mailbox_filename_stem(mailbox)))
+fn boxtrapper_config_path(state_root: &Path, ctx: &ResolvedMailbox) -> PathBuf {
+    state_root.join(xpanel_state::paths::account_mailbox_boxtrapper(
+        &ctx.account.account.username,
+        &ctx.domain,
+        &ctx.email,
+    ))
 }
 
 pub fn boxtrapper_store_path(home: &str, domain: &str, local_part: &str) -> String {
@@ -3008,17 +2386,7 @@ pub fn boxtrapper_script_path(domain: &str, local_part: &str) -> String {
     format!("{MAILX_SIEVE_DIR}/{domain}/{local_part}.boxtrapper.sieve")
 }
 
-pub fn list_gate_address(account_id: &str, address: &str) -> String {
-    let acct_digest = sha256_hex(account_id.as_bytes());
-    let list_key = format!("list:{}", address.trim().to_ascii_lowercase());
-    let list_digest = sha256_hex(list_key.as_bytes());
-    format!(
-        "r{}@a{}.{}",
-        &list_digest[..20],
-        &acct_digest[..16],
-        AUTOREPLY_DOMAIN_SUFFIX
-    )
-}
+pub use xpanel_os::mail_routing::list_gate_address;
 
 pub fn list_gate_store_path(home: &str, domain: &str, local_part: &str) -> String {
     format!("{home}/mail/{domain}/{local_part}/listgate")
@@ -3396,7 +2764,7 @@ async fn handle_boxtrapper_read(
     store: &FileDesiredStateStore,
     ctx: &ResolvedMailbox,
 ) -> Result<serde_json::Value> {
-    let record_path = boxtrapper_config_path(store.root_dir(), &ctx.email);
+    let record_path = boxtrapper_config_path(store.root_dir(), ctx);
     let stored: Option<serde_json::Value> = read_json_if_exists(&record_path)?;
     let (saved, config, updated_at) = match stored {
         Some(ref doc)
@@ -3465,7 +2833,7 @@ async fn handle_boxtrapper_update(
     let body = payload.get("body").unwrap_or(payload);
     let config_input = body.get("config").unwrap_or(body);
     let config = normalize_boxtrapper_config(config_input, &ctx.email)?;
-    let record_path = boxtrapper_config_path(store.root_dir(), &ctx.email);
+    let record_path = boxtrapper_config_path(store.root_dir(), ctx);
     let existing: Option<serde_json::Value> = read_json_if_exists(&record_path)?;
     let (before_cfg, before_updated_at) = match existing {
         Some(ref doc) => (
@@ -4077,63 +3445,20 @@ fn read_mailing_list_addresses_for_account(
     store: &FileDesiredStateStore,
     account_id: &str,
 ) -> Vec<String> {
-    let candidates = [
-        store
-            .root_dir()
-            .join("extended")
-            .join("mail")
-            .join("mailing-lists.json"),
-        store.root_dir().join("extended").join("mailing-lists.json"),
-    ];
-    for path in &candidates {
-        if let Ok(Some(val)) = read_json_if_exists::<serde_json::Value>(path)
-            && let Some(arr) = val.as_array()
-        {
-            return arr
-                .iter()
-                .filter(|item| item.get("accountId").and_then(|v| v.as_str()) == Some(account_id))
-                .filter_map(|item| {
-                    item.get("address")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string)
-                })
-                .collect();
-        }
-    }
-    Vec::new()
-}
-
-async fn handle_track_delivery(
-    executor: &LinuxHostExecutor,
-    ctx: &ResolvedMailbox,
-    _payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let res = executor
-        .run_command(&[
-            "/usr/bin/journalctl".to_string(),
-            "-u".to_string(),
-            "postfix".to_string(),
-            "-n".to_string(),
-            "200".to_string(),
-            "--no-pager".to_string(),
-            "--output=short-iso".to_string(),
-        ])
-        .await;
-    let mut events = Vec::new();
-    if let Ok(out) = res
-        && out.ok
-    {
-        for line in out.stdout.lines() {
-            if line.contains(&ctx.email) {
-                events.push(serde_json::json!({ "line": line }));
-            }
-        }
-    }
-    Ok(serde_json::json!({
-        "mailbox": ctx.email,
-        "events": events,
-        "observedAt": now_iso_millis_utc(),
-    }))
+    let Ok(Some(routing)) = xpanel_state::account_mail::read(store.root_dir()) else {
+        return Vec::new();
+    };
+    routing
+        .mailing_lists
+        .unwrap_or_default()
+        .iter()
+        .filter(|item| item.get("accountId").and_then(|v| v.as_str()) == Some(account_id))
+        .filter_map(|item| {
+            item.get("address")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .collect()
 }
 
 fn handle_attachments(
@@ -4155,83 +3480,6 @@ fn handle_attachments(
         }
     }
     Ok(serde_json::json!({ "attachments": items }))
-}
-
-fn handle_security(
-    ctx: &ResolvedMailbox,
-    op: &str,
-    payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let sec_path = ctx.state_dir.join("security.json");
-    let mut sec: serde_json::Value = read_json_if_exists(&sec_path)?
-        .unwrap_or_else(|| serde_json::json!({ "totpEnabled": false }));
-    let xpanel_env = std::env::var("XPANEL_ENV").ok();
-    let policy = resolve_mfa_policy_from_xpanel_env(xpanel_env.as_deref());
-    let mfa_mode = match policy.mode {
-        MfaRuntimeMode::Disabled => "disabled",
-        MfaRuntimeMode::Optional => "optional",
-    };
-    match op {
-        "webmail.security.read" => {
-            let enrolled = sec
-                .get("totpEnabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let totp_enabled = mfa_mode != "disabled" && enrolled;
-            Ok(serde_json::json!({
-                "mailbox": ctx.email,
-                "mfaMode": mfa_mode,
-                "totpEnabled": totp_enabled,
-                "enrolled": enrolled,
-                "secondFactor": {
-                    "protects": "xmail-sign-in",
-                    "mailProtocols": "password",
-                    "appPasswords": false,
-                },
-                "passwordChangedAt": sec
-                    .get("passwordChangedAt")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null),
-            }))
-        }
-        "webmail.security.password" => {
-            let body = payload.get("body").unwrap_or(payload);
-            let next = body
-                .get("newPassword")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if next.len() < 8 {
-                return Err(xpanel_err(
-                    ErrorCode::Validation,
-                    "New mailbox password must be at least 8 characters",
-                ));
-            }
-            if let Some(obj) = sec.as_object_mut() {
-                obj.insert("passwordChangedAt".into(), serde_json::json!(now_iso_utc()));
-            }
-            atomic_write_json(&sec_path, &sec, 0o640)?;
-            Ok(serde_json::json!({ "changed": true }))
-        }
-        "webmail.security.2fa.setup" => Ok(serde_json::json!({
-            "mailbox": ctx.email,
-            "totpEnabled": sec.get("totpEnabled").and_then(|v| v.as_bool()).unwrap_or(false),
-        })),
-        "webmail.security.2fa.enable" => {
-            if let Some(obj) = sec.as_object_mut() {
-                obj.insert("totpEnabled".into(), serde_json::json!(true));
-            }
-            atomic_write_json(&sec_path, &sec, 0o640)?;
-            Ok(serde_json::json!({ "totpEnabled": true }))
-        }
-        "webmail.security.2fa.disable" => {
-            if let Some(obj) = sec.as_object_mut() {
-                obj.insert("totpEnabled".into(), serde_json::json!(false));
-            }
-            atomic_write_json(&sec_path, &sec, 0o640)?;
-            Ok(serde_json::json!({ "totpEnabled": false }))
-        }
-        _ => unreachable!(),
-    }
 }
 
 pub fn render_autoconfig_xml(domain: &str) -> String {
@@ -4315,56 +3563,6 @@ pub fn render_mobileconfig_xml(domain: &str, email: &str) -> String {
     )
 }
 
-pub fn render_calendar_ics(ctx: &ResolvedMailbox, calendar_id: &str) -> Result<String> {
-    let events: Vec<serde_json::Value> =
-        read_json_if_exists(&ctx.state_dir.join("calendar-events.json"))?.unwrap_or_default();
-    let mut out = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//xPanel//DAV//EN\r\n");
-    for ev in events {
-        if ev
-            .get("calendarId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("default")
-            != calendar_id
-            && calendar_id != "all"
-        {
-            continue;
-        }
-        let uid = ev.get("id").and_then(|v| v.as_str()).unwrap_or("ev");
-        let summary = ev.get("title").and_then(|v| v.as_str()).unwrap_or("Event");
-        out.push_str(&format!(
-            "BEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{summary}\r\nEND:VEVENT\r\n"
-        ));
-    }
-    out.push_str("END:VCALENDAR\r\n");
-    Ok(out)
-}
-
-pub fn render_contacts_vcf(ctx: &ResolvedMailbox, contact_id: Option<&str>) -> Result<String> {
-    let contacts: Vec<serde_json::Value> =
-        read_json_if_exists(&ctx.state_dir.join("contacts.json"))?.unwrap_or_default();
-    let mut out = String::new();
-    for c in contacts {
-        if let Some(cid) = contact_id
-            && c.get("id").and_then(|v| v.as_str()) != Some(cid)
-        {
-            continue;
-        }
-        let fn_val = c.get("displayName").and_then(|v| v.as_str()).unwrap_or("");
-        let email = c.get("email").and_then(|v| v.as_str()).unwrap_or("");
-        let phone = c.get("phone").and_then(|v| v.as_str()).unwrap_or("");
-        out.push_str("BEGIN:VCARD\r\nVERSION:3.0\r\n");
-        out.push_str(&format!("FN:{fn_val}\r\n"));
-        if !email.is_empty() {
-            out.push_str(&format!("EMAIL:{email}\r\n"));
-        }
-        if !phone.is_empty() {
-            out.push_str(&format!("TEL:{phone}\r\n"));
-        }
-        out.push_str("END:VCARD\r\n");
-    }
-    Ok(out)
-}
-
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4372,43 +3570,13 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn resolve_mfa_policy_from_xpanel_env(
-    xpanel_env: Option<&str>,
-) -> xpanel_core::authz::MfaRuntimePolicy {
-    match xpanel_env.map(str::trim) {
-        Some("development") | Some("test") => resolve_mfa_runtime_policy(Some("development")),
-        _ => resolve_mfa_runtime_policy(Some("production")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{list_gate_address, resolve_mfa_policy_from_xpanel_env};
-    use xpanel_core::authz::MfaRuntimeMode;
-
-    #[test]
-    fn xpanel_env_defaults_to_production_optional_mfa() {
-        assert_eq!(
-            resolve_mfa_policy_from_xpanel_env(None).mode,
-            MfaRuntimeMode::Optional
-        );
-        assert_eq!(
-            resolve_mfa_policy_from_xpanel_env(Some("production")).mode,
-            MfaRuntimeMode::Optional
-        );
-        assert_eq!(
-            resolve_mfa_policy_from_xpanel_env(Some("staging")).mode,
-            MfaRuntimeMode::Optional
-        );
-        assert_eq!(
-            resolve_mfa_policy_from_xpanel_env(Some("development")).mode,
-            MfaRuntimeMode::Disabled
-        );
-        assert_eq!(
-            resolve_mfa_policy_from_xpanel_env(Some("test")).mode,
-            MfaRuntimeMode::Disabled
-        );
-    }
+    use super::{
+        client_instructions, connect_devices_instructions, connect_devices_view, identity_revision,
+        list_gate_address, render_dav_mobileconfig, sanitize_signature_html, split_vcards,
+    };
+    use xpanel_core::ErrorCode;
 
     #[test]
     fn list_gate_address_is_deterministic_invalid_domain() {
@@ -4419,5 +3587,106 @@ mod tests {
             addr,
             list_gate_address("11111111-1111-4111-8111-111111111111", "news@example.com")
         );
+    }
+
+    #[test]
+    fn connect_devices_view_names_the_mailbox_and_its_server() {
+        let boxes = vec!["info@a.test".to_owned(), "x+y@a.test".to_owned()];
+        let v = connect_devices_view("alice", &boxes, Some("x+y@a.test"), Some("host.a.test"));
+        assert_eq!(v["mailbox"], "x+y@a.test");
+        assert_eq!(v["username"], "x+y@a.test");
+        assert_eq!(v["hostname"], "host.a.test");
+        assert_eq!(v["context"]["mailboxes"], serde_json::json!(boxes));
+        assert_eq!(
+            v["incoming"][0],
+            serde_json::json!({ "protocol": "imap", "port": 993, "security": "implicit-tls" })
+        );
+        assert_eq!(v["outgoing"][0]["port"], 465);
+        assert_eq!(
+            v["downloads"][0]["path"],
+            "/api/account/email/connect-devices/autoconfig.xml?mailbox=x%2By%40a.test"
+        );
+        assert_eq!(v["downloads"][1]["kind"], "apple");
+        // Without a saved hostname no setup file can name the server.
+        let v = connect_devices_view("alice", &boxes, Some("info@a.test"), None);
+        assert_eq!(v["downloads"], serde_json::json!([]));
+        assert_eq!(v["hostname"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn instructions_go_only_to_the_accounts_own_addresses_in_a_fixed_text() {
+        let allowed = vec!["info@a.test".to_owned(), "owner@b.test".to_owned()];
+        let (argv, msg) =
+            connect_devices_instructions("info@a.test", "host.a.test", " Owner@B.test ", &allowed)
+                .unwrap();
+        assert_eq!(
+            argv,
+            [
+                "/usr/sbin/sendmail",
+                "-i",
+                "-f",
+                "xpanel@host.a.test",
+                "--",
+                "owner@b.test"
+            ]
+        );
+        assert!(
+            msg.contains("\nTo: <owner@b.test>\nSubject: Mail client settings for info@a.test\n")
+        );
+        assert!(msg.contains("Incoming mail (IMAP): host.a.test, port 993, SSL/TLS"));
+        assert!(!msg.to_ascii_lowercase().contains("password:  "));
+        let err =
+            connect_devices_instructions("info@a.test", "host.a.test", "stranger@c.test", &allowed)
+                .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn identity_revision_matches_the_compose_page_digest() {
+        let identity = serde_json::json!({
+            "id": "0B6F7D4E-1C2A-4B3D-8E9F-0A1B2C3D4E5F", "mailbox": "a@x.test", "email": "a@x.test",
+            "displayName": "Ann \"A\"", "replyTo": "a@x.test", "textSignature": "-- \nسلام",
+            "htmlSignature": "<b>A</b>", "isDefault": true, "createdAt": "2026-12-16T00:00:00.000Z",
+        });
+        assert_eq!(
+            identity_revision(&identity),
+            "e51f5acf7e042f6872aa011c8049c4448c532b7109448b846c28c86ad1062d65"
+        );
+        let clean = sanitize_signature_html("<b onclick=\"x()\">A</b><script>x()</script>");
+        assert_eq!(clean, "<b>A</b>");
+    }
+
+    #[test]
+    fn a_listed_contact_carries_the_revision_delete_checks() {
+        let stored = serde_json::json!({
+            "id": "c1", "fullName": "Ann", "email": "ann@x.test", "createdAt": "2026-12-16T00:00:00Z",
+        });
+        let row = super::project_contact_record("box@x.test", &stored);
+        assert_eq!(row["revision"], super::contact_revision_hex(&stored));
+        assert_eq!(row["owner"], "box@x.test");
+    }
+
+    #[test]
+    fn vcard_imports_split_into_cards() {
+        let text = "junk\nBEGIN:VCARD\r\nFN:Ann\r\nEND:VCARD\r\nBEGIN:VCARD\nFN:Bob\nEND:VCARD\n";
+        let cards = split_vcards(text);
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[1], "BEGIN:VCARD\r\nFN:Bob\r\nEND:VCARD\r\n");
+        let parsed = crate::mail_contacts::parse_card(&cards[0], "import.vcf").unwrap();
+        assert_eq!(parsed["fullName"], "Ann");
+    }
+
+    #[test]
+    fn dav_profile_and_instructions_carry_no_secret() {
+        let p = render_dav_mobileconfig("a@x.test", "x.test", "https://x.test:2080/p1/");
+        assert!(
+            p.contains("<key>CalDAVPrincipalURL</key><string>https://x.test:2080/p1/</string>")
+        );
+        assert!(p.contains("<key>CardDAVPort</key><integer>2080</integer>"));
+        assert!(p.contains("com.apple.carddav.account"));
+        let (subject, text) = client_instructions("a@x.test", "mail.x.test");
+        assert_eq!(subject, "Mail client settings for a@x.test");
+        assert!(text.contains("Password: your mailbox password"));
+        assert!(text.contains("mail.x.test, port 993"));
     }
 }

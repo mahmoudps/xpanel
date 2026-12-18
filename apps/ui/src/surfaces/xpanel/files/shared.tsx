@@ -83,12 +83,14 @@ export function useFilePageMeta({ surface, section, page }: WorkspacePageProps) 
 export function formatApiError(err: unknown, locale: LocaleCode): {
   readonly message: string
   readonly unknownOutcome: boolean
+  readonly hostGated: boolean
   readonly code: string
 } {
   if (err instanceof ApiError) {
     return {
       message: toAsciiDigits(err.message),
       unknownOutcome: err.unknownOutcome || err.verificationRequired,
+      hostGated: err.hostGated,
       code: err.code,
     }
   }
@@ -96,12 +98,14 @@ export function formatApiError(err: unknown, locale: LocaleCode): {
     return {
       message: toAsciiDigits(err.message),
       unknownOutcome: false,
+      hostGated: false,
       code: 'ERROR',
     }
   }
   return {
     message: bi(locale, 'The request could not be completed.', 'تعذر إكمال الطلب.'),
     unknownOutcome: false,
+    hostGated: false,
     code: 'ERROR',
   }
 }
@@ -151,6 +155,18 @@ export function parseOctalMode(raw: string, ceiling: number): number | null {
 
 export function utf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).length
+}
+
+/** The editor text as single-byte `charset` bytes, or null when a character falls outside it. */
+export function encodeSingleByteText(text: string, charset: 'ISO-8859-1' | 'US-ASCII'): Uint8Array | null {
+  const max = charset === 'US-ASCII' ? 0x7f : 0xff
+  const out = new Uint8Array(text.length)
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code > max) return null
+    out[i] = code
+  }
+  return out
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -304,10 +320,17 @@ export function FilesLoadError({
   error,
   onRetry,
 }: {
-  readonly error: { readonly message: string; readonly unknownOutcome: boolean }
+  readonly error: { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean }
   readonly onRetry: () => void
 }) {
-  return <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={onRetry} />
+  return (
+    <ErrorState
+      message={error.message}
+      unknownOutcome={error.unknownOutcome}
+      hostGated={error.hostGated}
+      onRetry={onRetry}
+    />
+  )
 }
 
 export function FactRow({

@@ -14,7 +14,8 @@ import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { SupportSummaryPayload, WorkspacePageProps } from './types.ts'
 
@@ -27,12 +28,12 @@ export default function SupportPage(props: WorkspacePageProps) {
 
   const [downloading, setDownloading] = useState(false)
 
-  const supportResource = useApiResource<SupportSummaryPayload | null>(
+  const supportResource = useLiveResource<SupportSummaryPayload | null>(
     async (signal) => {
       if (!isRoot) return null
       return apiGet<SupportSummaryPayload>('/api/server/support', { signal })
     },
-    [isRoot],
+    { deps: [isRoot], topics: ['state', 'job'] },
   )
 
   const data = supportResource.data
@@ -233,10 +234,10 @@ export default function SupportPage(props: WorkspacePageProps) {
                   />
                   <CardBody className="space-y-4">
                     <div>
-                      <h3 className="m-0 mb-2 text-[13px] leading-[20px] font-semibold text-text">
+                      <h3 className="mb-2 text-[13px] leading-[20px] font-semibold text-text">
                         {pick(locale, 'Included sections', 'الأقسام المضمّنة')}
                       </h3>
-                      <ul className="m-0 ps-4 space-y-1 text-[13px] leading-[20px] text-text-2">
+                      <ul className="ps-4 space-y-1 text-[13px] leading-[20px] text-text-2">
                         {(data?.manifest.sections ?? []).map((sec) => (
                           <li key={sec.id}>
                             <span className="font-mono font-semibold text-text"><Bdi>{sec.id}</Bdi></span>: {sec.text}
@@ -246,10 +247,10 @@ export default function SupportPage(props: WorkspacePageProps) {
                     </div>
 
                     <div>
-                      <h3 className="m-0 mb-2 text-[13px] leading-[20px] font-semibold text-text">
+                      <h3 className="mb-2 text-[13px] leading-[20px] font-semibold text-text">
                         {pick(locale, 'Excluded from export', 'مستبعد من التصدير')}
                       </h3>
-                      <ul className="m-0 ps-4 space-y-1 text-[13px] leading-[20px] text-muted">
+                      <ul className="ps-4 space-y-1 text-[13px] leading-[20px] text-muted">
                         {(data?.manifest.excluded ?? []).map((ex) => (
                           <li key={ex.id}>
                             <span className="font-mono"><Bdi>{ex.id}</Bdi></span>: {ex.text}

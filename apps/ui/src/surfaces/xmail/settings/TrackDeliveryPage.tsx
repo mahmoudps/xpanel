@@ -1,5 +1,5 @@
 import { Eye, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -9,6 +9,7 @@ import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -86,28 +87,15 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
 
   const [windowHours, setWindowHours] = useState<'24' | '72' | '168'>('24')
   const [statusFilter, setStatusFilter] = useState<'all' | DeliveryStatus>('all')
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<TrackDeliveryResponse | null>(null)
+  const { data, loading, error, reload } = useLiveResource(
+    (signal) => {
+      const qs = windowHours === '24' ? '' : `?${windowParams(Number(windowHours))}`
+      return apiGet<TrackDeliveryResponse>(`/api/webmail/track-delivery${qs}`, { signal })
+    },
+    { topics: ['state', 'job', 'mail.received'], deps: [windowHours] },
+  )
+  const loadError = error ? formatApiError(error, locale) : null
   const [selectedRow, setSelectedRow] = useState<MailboxDeliveryMessage | null>(null)
-
-  const loadDelivery = useCallback(async (hours: string) => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const qs = hours === '24' ? '' : `?${windowParams(Number(hours))}`
-      const res = await apiGet<TrackDeliveryResponse>(`/api/webmail/track-delivery${qs}`)
-      setData(res)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadDelivery(windowHours)
-  }, [loadDelivery, windowHours])
 
   const filteredMessages = useMemo(() => {
     const list = data?.messages ?? []
@@ -209,7 +197,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
           icon: <RefreshCw className="size-4" />,
           disabled: loading,
           onClick: () => {
-            void loadDelivery(windowHours)
+            void reload()
           },
         }}
       />
@@ -217,13 +205,13 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
       {loading ? (
         <SettingsTableLoading rows={5} columns={5} />
       ) : loadError ? (
-        <SettingsLoadError error={loadError} onRetry={() => { void loadDelivery(windowHours) }} />
+        <SettingsLoadError error={loadError} onRetry={() => { void reload() }} />
       ) : data && data.state === 'unavailable' ? (
         <ErrorState
           title={bi(locale, 'Delivery log unavailable', 'سجل التسليم غير متاح')}
           message={data.reason ?? bi(locale, 'The mail delivery journal is unavailable on this host.', 'سجل تسليم البريد غير متاح على هذا الخادم.')}
           onRetry={() => {
-            void loadDelivery(windowHours)
+            void reload()
           }}
         />
       ) : data ? (
@@ -304,7 +292,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
 
             {selectedRow.recipients.length > 0 && (
               <div className="space-y-2">
-                <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                   {bi(locale, 'Delivery details', 'تفاصيل التسليم')}
                 </h3>
                 {selectedRow.recipients.map((rec, idx) => (
@@ -330,10 +318,10 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
 
             {selectedRow.events.length > 0 && (
               <div className="space-y-2">
-                <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                   {bi(locale, 'Journal timeline', 'الجدول الزمني')}
                 </h3>
-                <ul className="m-0 p-0 list-none divide-y divide-line">
+                <ul className="p-0 list-none divide-y divide-line">
                   {selectedRow.events.map((ev, idx) => (
                     <li key={idx} className="py-2 flex items-center justify-between gap-2 text-[13px] leading-[20px]">
                       <span className="font-medium text-text">{ev.kind}{ev.status ? ` (${ev.status})` : ''}</span>

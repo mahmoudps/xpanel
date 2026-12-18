@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { RefreshCw, Save } from 'lucide-react'
 import {
   Bdi,
@@ -10,6 +10,7 @@ import {
   DataTable,
   Field,
   Input,
+  LiveFormNotice,
   Select,
   StatusBadge,
   Switch,
@@ -19,6 +20,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -63,63 +65,82 @@ export function FtpServerPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'policy' | 'host'>('policy')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
-  const [detail, setDetail] = useState<FtpServiceDetail | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(
+    async (signal) => {
+      const [settingsRes, detailRes] = await Promise.allSettled([
+        apiGet<FtpSettingsResponse>('/api/server/ftp/settings', { signal }),
+        apiGet<FtpServiceDetail>('/api/server/services/ftp', { signal }),
+      ])
+      if (settingsRes.status === 'rejected') throw settingsRes.reason
+      return {
+        settings: settingsRes.value.settings,
+        detail: detailRes.status === 'fulfilled' ? detailRes.value : null,
+      }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const detail = data?.detail ?? null
 
   // Form state
-  const [enabled, setEnabled] = useState(true)
-  const [tls, setTls] = useState<'required' | 'optional'>('required')
-  const [tlsCipherSuite, setTlsCipherSuite] = useState('HIGH:!aNULL:!MD5')
-  const [anonymous, setAnonymous] = useState(false)
-  const [anonymousUploads, setAnonymousUploads] = useState(false)
-  const [maxIdleMinutes, setMaxIdleMinutes] = useState('15')
-  const [maxConnections, setMaxConnections] = useState('50')
-  const [maxConnectionsPerIp, setMaxConnectionsPerIp] = useState('8')
-  const [passiveMin, setPassiveMin] = useState('30000')
-  const [passiveMax, setPassiveMax] = useState('31000')
-  const [brokenClients, setBrokenClients] = useState(false)
-  const [listingLimit, setListingLimit] = useState('2000')
-
-  const syncForm = useCallback((s: ServerFtpSettings) => {
-    setEnabled(s.enabled)
-    setTls(s.tls)
-    setTlsCipherSuite(s.tlsCipherSuite)
-    setAnonymous(s.anonymous)
-    setAnonymousUploads(s.anonymousUploads)
-    setMaxIdleMinutes(String(s.maxIdleMinutes))
-    setMaxConnections(String(s.maxConnections))
-    setMaxConnectionsPerIp(String(s.maxConnectionsPerIp))
-    setPassiveMin(String(s.passivePorts.min))
-    setPassiveMax(String(s.passivePorts.max))
-    setBrokenClients(s.brokenClients)
-    setListingLimit(String(s.listingLimit))
-  }, [])
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [settingsRes, detailRes] = await Promise.allSettled([
-      apiGet<FtpSettingsResponse>('/api/server/ftp/settings'),
-      apiGet<FtpServiceDetail>('/api/server/services/ftp'),
-    ])
-    if (settingsRes.status === 'fulfilled') {
-      syncForm(settingsRes.value.settings)
-    } else {
-      setError(settingsRes.reason)
+  const savedSettings = useMemo(() => {
+    const s = data?.settings
+    if (!s) return null
+    return {
+      enabled: s.enabled,
+      tls: s.tls,
+      tlsCipherSuite: s.tlsCipherSuite,
+      anonymous: s.anonymous,
+      anonymousUploads: s.anonymousUploads,
+      maxIdleMinutes: String(s.maxIdleMinutes),
+      maxConnections: String(s.maxConnections),
+      maxConnectionsPerIp: String(s.maxConnectionsPerIp),
+      passiveMin: String(s.passivePorts.min),
+      passiveMax: String(s.passivePorts.max),
+      brokenClients: s.brokenClients,
+      listingLimit: String(s.listingLimit),
     }
-    if (detailRes.status === 'fulfilled') {
-      setDetail(detailRes.value)
-    } else {
-      setDetail(null)
-    }
-    setLoading(false)
-  }, [syncForm])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
+  }, [data])
+  const ftpForm = useLiveForm(savedSettings, {
+    enabled: true,
+    tls: 'required' as 'required' | 'optional',
+    tlsCipherSuite: 'HIGH:!aNULL:!MD5',
+    anonymous: false,
+    anonymousUploads: false,
+    maxIdleMinutes: '15',
+    maxConnections: '50',
+    maxConnectionsPerIp: '8',
+    passiveMin: '30000',
+    passiveMax: '31000',
+    brokenClients: false,
+    listingLimit: '2000',
+  })
+  const {
+    enabled,
+    tls,
+    tlsCipherSuite,
+    anonymous,
+    anonymousUploads,
+    maxIdleMinutes,
+    maxConnections,
+    maxConnectionsPerIp,
+    passiveMin,
+    passiveMax,
+    brokenClients,
+    listingLimit,
+  } = ftpForm.values
+  const setEnabled = (value: boolean) => ftpForm.set('enabled', value)
+  const setTls = (value: 'required' | 'optional') => ftpForm.set('tls', value)
+  const setTlsCipherSuite = (value: string) => ftpForm.set('tlsCipherSuite', value)
+  const setAnonymous = (value: boolean) => ftpForm.set('anonymous', value)
+  const setAnonymousUploads = (value: boolean) => ftpForm.set('anonymousUploads', value)
+  const setMaxIdleMinutes = (value: string) => ftpForm.set('maxIdleMinutes', value)
+  const setMaxConnections = (value: string) => ftpForm.set('maxConnections', value)
+  const setMaxConnectionsPerIp = (value: string) => ftpForm.set('maxConnectionsPerIp', value)
+  const setPassiveMin = (value: string) => ftpForm.set('passiveMin', value)
+  const setPassiveMax = (value: string) => ftpForm.set('passiveMax', value)
+  const setBrokenClients = (value: boolean) => ftpForm.set('brokenClients', value)
+  const setListingLimit = (value: string) => ftpForm.set('listingLimit', value)
 
   const handleSave = async () => {
     setSaving(true)
@@ -141,7 +162,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
         '/api/server/ftp/settings',
         { settings: payload },
       )
-      syncForm(res.settings)
+      ftpForm.markSaved()
       const rec = describeReconcile(res.application?.status ?? 'applied', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
@@ -258,6 +279,7 @@ export function FtpServerPage(props: WorkspacePageProps) {
                   />
                   <CardBody>
                     <div className="ds-form">
+                      <LiveFormNotice form={ftpForm} />
                       <Switch
                         checked={enabled}
                         onCheckedChange={setEnabled}

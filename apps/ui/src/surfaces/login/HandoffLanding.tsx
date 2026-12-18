@@ -50,7 +50,7 @@ export function HandoffLanding() {
         {failed ? (
           <ErrorState message={t('auth.handoffFailed')} />
         ) : (
-          <p className="m-0 text-[14px] leading-[22px] text-text-2">{t('auth.handoffInProgress')}</p>
+          <p className="text-[14px] leading-[22px] text-text-2">{t('auth.handoffInProgress')}</p>
         )}
         <Link to="/login" className="ds-btn ds-btn--primary ds-btn--lg w-full">
           {t('auth.signInButton')}

@@ -1,5 +1,5 @@
 import { Cloud, Flame, RefreshCw, Search } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -20,6 +20,7 @@ import {
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -36,9 +37,17 @@ export function CloudflarePage(props: WorkspacePageProps) {
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
 
-  const [domains, setDomains] = useState<CloudflareDomainItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const {
+    data,
+    loading,
+    error: domainsError,
+    reload: loadDomains,
+  } = useLiveResource(async (signal) => {
+    const res = await apiGet<{ domains: CloudflareDomainItem[] }>('/api/account/sec/cloudflare', { signal })
+    return res.domains ?? []
+  })
+  const domains = useMemo(() => data ?? [], [data])
+  const loadError = domainsError ? parseApiError(domainsError, t('states.errorDefaultBody')).message : null
 
   const [zoneDetail, setZoneDetail] = useState<CloudflareZoneDetail | null>(null)
   const [zoneLoading, setZoneLoading] = useState(false)
@@ -60,23 +69,6 @@ export function CloudflarePage(props: WorkspacePageProps) {
       setZoneLoading(false)
     }
   }, [t])
-
-  const loadDomains = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<{ domains: CloudflareDomainItem[] }>('/api/account/sec/cloudflare')
-      setDomains(data.domains ?? [])
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadDomains()
-  }, [loadDomains])
 
   const handlePurge = async () => {
     if (!purgeTarget) return
@@ -287,10 +279,10 @@ export function CloudflarePage(props: WorkspacePageProps) {
               />
               <CardBody>
                 <div className="space-y-6">
-                  <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 m-0">
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 ">
                     <div>
                       <dt className="text-[12px] leading-[18px] text-muted">{copy.cloudflare.zoneStatus}</dt>
-                      <dd className="mt-1 m-0 font-medium text-text">
+                      <dd className="mt-1 font-medium text-text">
                         <StatusBadge
                           tone={zoneDetail.status === 'active' && !zoneDetail.paused ? 'ok' : 'warn'}
                           label={zoneDetail.paused ? copy.cloudflare.paused : zoneDetail.status}
@@ -299,19 +291,19 @@ export function CloudflarePage(props: WorkspacePageProps) {
                     </div>
                     <div>
                       <dt className="text-[12px] leading-[18px] text-muted">{copy.cloudflare.sslMode}</dt>
-                      <dd className="mt-1 m-0 font-mono text-[14px] text-text">
+                      <dd className="mt-1 font-mono text-[14px] text-text">
                         <Bdi>{zoneDetail.sslMode}</Bdi>
                       </dd>
                     </div>
                     <div className="sm:col-span-2">
                       <dt className="text-[12px] leading-[18px] text-muted">{copy.cloudflare.nameservers}</dt>
-                      <dd className="mt-1 m-0 font-mono text-[13px] text-text-2">
+                      <dd className="mt-1 font-mono text-[13px] text-text-2">
                         <Bdi>{zoneDetail.nameServers.join(', ') || '—'}</Bdi>
                       </dd>
                     </div>
                     <div>
                       <dt className="text-[12px] leading-[18px] text-muted">{copy.cloudflare.observedAt}</dt>
-                      <dd className="mt-1 m-0 text-[13px] text-text-2" data-ds-ts="true">
+                      <dd className="mt-1 text-[13px] text-text-2" data-ds-ts="true">
                         <Bdi>{formatDateTime(zoneDetail.observedAt, locale)}</Bdi>
                       </dd>
                     </div>

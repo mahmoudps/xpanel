@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { RefreshCw, Save, ShieldCheck } from 'lucide-react'
 import {
   Bdi,
@@ -8,6 +8,7 @@ import {
   CardFooter,
   CardHeader,
   DataTable,
+  LiveFormNotice,
   Select,
   StatusBadge,
   Switch,
@@ -17,6 +18,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -77,96 +79,122 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php'>('inspect')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
+  const [chosenAccount, setSelectedAccount] = useState<string>('')
 
-  const [selectedAccount, setSelectedAccount] = useState<string>('')
-  const [isolation, setIsolation] = useState<IsolationResponse | null>(null)
-  const [jailResp, setJailResp] = useState<ShellJailResponse | null>(null)
-  const [compilerResp, setCompilerResp] = useState<CompilerAccessResponse | null>(null)
-  const [forkBombResp, setForkBombResp] = useState<ForkBombResponse | null>(null)
-  const [phpFuncsResp, setPhpFuncsResp] = useState<PhpFunctionsResponse | null>(null)
+  const policies = useLiveResource(async (signal) => {
+    const [jailR, compR, fbR, phpR] = await Promise.allSettled([
+      apiGet<ShellJailResponse>('/api/server/security-tools/isolation/policy', { signal }),
+      apiGet<CompilerAccessResponse>('/api/server/sec/compiler-access', { signal }),
+      apiGet<ForkBombResponse>('/api/server/sec/fork-bomb', { signal }),
+      apiGet<PhpFunctionsResponse>('/api/server/sec/php-functions', { signal }),
+    ])
+    if (jailR.status === 'rejected' && compR.status === 'rejected') throw jailR.reason
+    return {
+      jail: jailR.status === 'fulfilled' ? jailR.value : null,
+      compiler: compR.status === 'fulfilled' ? compR.value : null,
+      forkBomb: fbR.status === 'fulfilled' ? fbR.value : null,
+      php: phpR.status === 'fulfilled' ? phpR.value : null,
+    }
+  })
+
+  // With no account chosen yet, the report shows the first account the host lists.
+  const accountReport = useLiveResource(
+    async (signal) => {
+      try {
+        const qs = chosenAccount ? `?account=${encodeURIComponent(chosenAccount)}` : ''
+        const res = await apiGet<IsolationResponse>(`/api/server/security-tools/isolation${qs}`, { signal })
+        if (!chosenAccount && res.accounts.length > 0) {
+          const first = res.accounts[0]!.username
+          const reportRes = await apiGet<IsolationResponse>(
+            `/api/server/security-tools/isolation?account=${encodeURIComponent(first)}`,
+            { signal },
+          )
+          return { isolation: reportRes, account: first }
+        }
+        return { isolation: res, account: chosenAccount }
+      } catch (err) {
+        if (signal.aborted) throw err
+        return { isolation: null, account: chosenAccount }
+      }
+    },
+    { deps: [chosenAccount] },
+  )
+
+  const jailResp = policies.data?.jail ?? null
+  const compilerResp = policies.data?.compiler ?? null
+  const forkBombResp = policies.data?.forkBomb ?? null
+  const phpFuncsResp = policies.data?.php ?? null
+  const isolation = accountReport.data?.isolation ?? null
+  const selectedAccount = chosenAccount || (accountReport.data?.account ?? '')
+  const loading = policies.loading || (accountReport.loading && accountReport.data === null)
+  const error = policies.error
+
+  const loadData = async () => {
+    await Promise.all([policies.reload(), accountReport.reload()])
+  }
 
   // Editable policy toggles
-  const [privateTmp, setPrivateTmp] = useState(true)
-  const [hiddenHomes, setHiddenHomes] = useState(true)
-  const [systemView, setSystemView] = useState(true)
-  const [compilerRestricted, setCompilerRestricted] = useState(true)
-  const [forkBombEnabled, setForkBombEnabled] = useState(true)
-  const [disabledPhpFuncs, setDisabledPhpFuncs] = useState<string[]>([])
+  const savedBoundaries = useMemo(
+    () =>
+      policies.data
+        ? {
+            privateTmp: jailResp?.policy.privateTmp ?? true,
+            hiddenHomes: jailResp?.policy.hiddenHomes ?? true,
+            systemView: jailResp?.policy.systemView ?? true,
+            compilerRestricted: compilerResp?.policy?.restricted ?? true,
+            forkBombEnabled: forkBombResp?.policy?.enabled ?? true,
+            jailRevision: jailResp?.revision ?? '',
+            compilerRevision: compilerResp?.revision ?? '',
+            forkBombRevision: forkBombResp?.revision ?? '',
+          }
+        : null,
+    [policies.data, jailResp, compilerResp, forkBombResp],
+  )
+  const boundariesForm = useLiveForm(savedBoundaries, {
+    privateTmp: true,
+    hiddenHomes: true,
+    systemView: true,
+    compilerRestricted: true,
+    forkBombEnabled: true,
+    jailRevision: '',
+    compilerRevision: '',
+    forkBombRevision: '',
+  })
+  const { privateTmp, hiddenHomes, systemView, compilerRestricted, forkBombEnabled } = boundariesForm.values
+  const setPrivateTmp = (value: boolean) => boundariesForm.set('privateTmp', value)
+  const setHiddenHomes = (value: boolean) => boundariesForm.set('hiddenHomes', value)
+  const setSystemView = (value: boolean) => boundariesForm.set('systemView', value)
+  const setCompilerRestricted = (value: boolean) => boundariesForm.set('compilerRestricted', value)
+  const setForkBombEnabled = (value: boolean) => boundariesForm.set('forkBombEnabled', value)
 
-  const loadAccountReport = useCallback(async (username: string) => {
-    try {
-      const qs = username ? `?account=${encodeURIComponent(username)}` : ''
-      const res = await apiGet<IsolationResponse>(`/api/server/security-tools/isolation${qs}`)
-      setIsolation(res)
-      if (!username && res.accounts.length > 0) {
-        const first = res.accounts[0]!.username
-        setSelectedAccount(first)
-        const reportRes = await apiGet<IsolationResponse>(
-          `/api/server/security-tools/isolation?account=${encodeURIComponent(first)}`,
-        )
-        setIsolation(reportRes)
-      }
-    } catch {
-      setIsolation(null)
-    }
-  }, [])
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [jailR, compR, fbR, phpR] = await Promise.allSettled([
-      apiGet<ShellJailResponse>('/api/server/security-tools/isolation/policy'),
-      apiGet<CompilerAccessResponse>('/api/server/sec/compiler-access'),
-      apiGet<ForkBombResponse>('/api/server/sec/fork-bomb'),
-      apiGet<PhpFunctionsResponse>('/api/server/sec/php-functions'),
-    ])
-    if (jailR.status === 'fulfilled') {
-      setJailResp(jailR.value)
-      setPrivateTmp(jailR.value.policy.privateTmp)
-      setHiddenHomes(jailR.value.policy.hiddenHomes)
-      setSystemView(jailR.value.policy.systemView)
-    } else if (compR.status === 'rejected') {
-      setError(jailR.reason)
-    }
-    if (compR.status === 'fulfilled') {
-      setCompilerResp(compR.value)
-      if (compR.value.policy) setCompilerRestricted(compR.value.policy.restricted)
-    }
-    if (fbR.status === 'fulfilled') {
-      setForkBombResp(fbR.value)
-      if (fbR.value.policy) setForkBombEnabled(fbR.value.policy.enabled)
-    }
-    if (phpR.status === 'fulfilled') {
-      setPhpFuncsResp(phpR.value)
-      if (phpR.value.disabled) setDisabledPhpFuncs([...phpR.value.disabled])
-    }
-    await loadAccountReport(selectedAccount)
-    setLoading(false)
-  }, [loadAccountReport, selectedAccount])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
+  const savedPhpFuncs = useMemo(
+    () =>
+      phpFuncsResp
+        ? { disabled: [...(phpFuncsResp.disabled ?? [])], revision: phpFuncsResp.revision }
+        : null,
+    [phpFuncsResp],
+  )
+  const phpForm = useLiveForm(savedPhpFuncs, { disabled: [] as string[], revision: '' })
+  const disabledPhpFuncs = phpForm.values.disabled
+  const setDisabledPhpFuncs = (update: (prev: string[]) => string[]) =>
+    phpForm.setValues((current) => ({ ...current, disabled: update(current.disabled) }))
 
   const handleSaveBoundaries = async () => {
     setSaving(true)
     try {
       if (jailResp) {
-        const nextJail = await apiPut<ShellJailResponse>('/api/server/security-tools/isolation/policy', {
+        await apiPut<ShellJailResponse>('/api/server/security-tools/isolation/policy', {
           privateTmp,
           hiddenHomes,
           systemView,
           exceptions: jailResp.policy.exceptions,
-          expectedRevision: jailResp.revision,
+          expectedRevision: boundariesForm.values.jailRevision,
         })
-        setJailResp(nextJail)
       }
       if (compilerResp?.policy) {
         await apiPut('/api/server/sec/compiler-access', {
-          expectedRevision: compilerResp.revision,
+          expectedRevision: boundariesForm.values.compilerRevision,
           policy: {
             restricted: compilerRestricted,
             accountIds: compilerResp.policy.accountIds,
@@ -175,10 +203,11 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       }
       if (forkBombResp?.policy) {
         await apiPut('/api/server/sec/fork-bomb', {
-          expectedRevision: forkBombResp.revision,
+          expectedRevision: boundariesForm.values.forkBombRevision,
           policy: { enabled: forkBombEnabled },
         })
       }
+      boundariesForm.markSaved()
       pushToast({
         tone: 'ok',
         title: text('Account isolation policies applied', 'تم تطبيق سياسات عزل الحسابات'),
@@ -200,16 +229,17 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       const res = await apiPut<PhpFunctionsResponse & { reconcile?: string }>('/api/server/sec/php-functions', {
-        expectedRevision: phpFuncsResp.revision,
+        expectedRevision: phpForm.values.revision,
         disabled: disabledPhpFuncs,
       })
-      setPhpFuncsResp(res)
+      phpForm.markSaved()
       const rec = describeReconcile(res.reconcile ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
         title: text('Disabled PHP functions updated', 'تم تحديث دوال PHP المعطلة'),
         description: rec.label,
       })
+      await policies.reload()
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -341,10 +371,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                   <div className="flex flex-wrap items-center gap-2">
                     <Select
                       value={selectedAccount}
-                      onValueChange={(nextAcc) => {
-                        setSelectedAccount(nextAcc)
-                        void loadAccountReport(nextAcc)
-                      }}
+                      onValueChange={setSelectedAccount}
                       ariaLabel={text('Inspect account', 'فحص حساب')}
                       placeholder={text('Select account', 'اختر حسابًا')}
                       options={isolation.accounts.map((a) => ({
@@ -394,6 +421,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                 />
                 <CardBody>
                   <div className="ds-form max-w-2xl">
+                    <LiveFormNotice form={boundariesForm} />
                     <Switch
                       checked={privateTmp}
                       onCheckedChange={setPrivateTmp}
@@ -444,6 +472,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                   )}
                 />
                 <CardBody>
+                  <LiveFormNotice form={phpForm} className="mb-4" />
                   <div className="flex flex-wrap gap-2">
                     {(phpFuncsResp?.available ?? []).map((fnName) => {
                       const active = disabledPhpFuncs.includes(fnName)

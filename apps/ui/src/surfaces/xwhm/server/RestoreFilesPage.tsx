@@ -19,6 +19,7 @@ import {
   type WizardStep,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -44,6 +45,8 @@ interface ArchiveEntry {
   readonly bytes: number
 }
 
+type RestoreDestination = 'new-folder' | 'in-place' | 'replace'
+
 interface PreviewRow {
   readonly path: string
   readonly destination: string
@@ -56,58 +59,56 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [accounts, setAccounts] = useState<readonly AccountRef[]>([])
-  const [selectedUser, setSelectedUser] = useState('')
-  const [archives, setArchives] = useState<readonly ArchiveRef[]>([])
-  const [selectedArchive, setSelectedArchive] = useState('')
+  const { data, loading, error: loadError, reload: loadAccounts } = useLiveResource((signal) =>
+    apiGet<{ accounts: readonly AccountRef[] }>('/api/backups/files', { signal }),
+  )
+  const accounts = useMemo(() => data?.accounts ?? [], [data])
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
+  const [userChoice, setUserChoice] = useState('')
+  const selectedUser = userChoice || accounts[0]?.username || ''
+
+  const archivesResource = useLiveResource(
+    async (signal) => {
+      if (!selectedUser) return null
+      const res = await apiGet<{ archives: readonly ArchiveRef[] }>(
+        `/api/backups/files/${encodeURIComponent(selectedUser)}`,
+        { signal },
+      )
+      return { user: selectedUser, archives: res.archives }
+    },
+    { deps: [selectedUser] },
+  )
+  // A new account's first read is still running while the previous account's list is held.
+  const archives = useMemo(
+    () => (archivesResource.data?.user === selectedUser ? archivesResource.data.archives : []),
+    [archivesResource.data, selectedUser],
+  )
+  const [archiveChoice, setSelectedArchive] = useState('')
+  const selectedArchive = archiveChoice || archives[0]?.file || ''
   const [entries, setEntries] = useState<readonly ArchiveEntry[]>([])
   const [selectedPaths, setSelectedPaths] = useState<readonly string[]>([])
-  const [destinationMode, setDestinationMode] = useState<'original' | 'restored-copy'>('restored-copy')
+  const [destinationMode, setDestinationMode] = useState<RestoreDestination>('new-folder')
   const [previewRevision, setPreviewRevision] = useState<string | null>(null)
   const [previewRows, setPreviewRows] = useState<readonly PreviewRow[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
 
-  const loadAccounts = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<{ accounts: readonly AccountRef[] }>('/api/backups/files')
-      setAccounts(res.accounts)
-      if (res.accounts[0] && !selectedUser) {
-        setSelectedUser(res.accounts[0].username)
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, selectedUser])
-
-  useEffect(() => {
-    void loadAccounts()
-  }, [loadAccounts])
-
-  useEffect(() => {
-    if (!selectedUser) return
-    setArchives([])
+  const setSelectedUser = (username: string) => {
+    setUserChoice(username)
     setSelectedArchive('')
     setEntries([])
     setSelectedPaths([])
     setPreviewRevision(null)
     setPreviewRows([])
-    void apiGet<{ archives: readonly ArchiveRef[] }>(`/api/backups/files/${encodeURIComponent(selectedUser)}`)
-      .then((res) => {
-        setArchives(res.archives)
-        if (res.archives[0]) setSelectedArchive(res.archives[0].file)
-      })
-      .catch((err) => {
-        const info = extractErrorInfo(err, locale)
-        pushToast({ title: selectedUser, description: info.message, tone: 'warn' })
-      })
-  }, [selectedUser, locale, pushToast])
+  }
+
+  const archivesError = archivesResource.error
+  useEffect(() => {
+    if (!archivesError || !selectedUser) return
+    const info = extractErrorInfo(archivesError, locale)
+    pushToast({ title: selectedUser, description: info.message, tone: 'warn' })
+    // Toast once per failed read, not on every render.
+  }, [archivesError])
 
   const browseArchive = async () => {
     if (!selectedUser || !selectedArchive) return
@@ -256,10 +257,11 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
               <Select
                 id={id}
                 value={destinationMode}
-                onValueChange={(val) => setDestinationMode(val as 'original' | 'restored-copy')}
+                onValueChange={(val) => setDestinationMode(val as RestoreDestination)}
                 options={[
-                  { value: 'restored-copy', label: bi(locale, 'Restored copy folder (safe)', 'مجلد نسخة مستعادة (آمن)') },
-                  { value: 'original', label: bi(locale, 'Original path (overwrite)', 'المسار الأصلي') },
+                  { value: 'new-folder', label: bi(locale, 'New xpanel-restored folder (safe)', 'مجلد xpanel-restored جديد (آمن)') },
+                  { value: 'in-place', label: bi(locale, 'Original path (keep existing files)', 'المسار الأصلي (الإبقاء على الملفات الموجودة)') },
+                  { value: 'replace', label: bi(locale, 'Original path (replace existing files)', 'المسار الأصلي (استبدال الملفات الموجودة)') },
                 ]}
               />
             )}

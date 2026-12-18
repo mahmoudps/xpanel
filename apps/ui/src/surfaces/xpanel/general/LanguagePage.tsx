@@ -1,10 +1,11 @@
 import { Check, Languages, Save } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -15,6 +16,7 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { isSupportedLocale, useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { bi, buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
 
@@ -46,11 +48,18 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
   const { principal, refreshSession } = useAuth()
   const { pushToast } = useToast()
 
-  const [prefs, setPrefs] = useState<PersonalPreferencesView | null>(null)
-  const [selectedLocale, setSelectedLocale] = useState<string>(locale)
-  const [loading, setLoading] = useState(true)
+  const { data: prefs, loading, error: loadError, reload: loadLanguagePrefs } = useLiveResource((signal) =>
+    apiGet<PersonalPreferencesView>('/api/auth/personal-preferences', { signal }),
+  )
+  const error = loadError ? extractErrorMessage(loadError, locale) : null
+  const savedLanguage = useMemo(
+    () => (prefs ? { selectedLocale: prefs.locale ?? AUTO_VALUE, revision: prefs.revision } : null),
+    [prefs],
+  )
+  const languageForm = useLiveForm(savedLanguage, { selectedLocale: locale as string, revision: '' })
+  const { selectedLocale } = languageForm.values
+  const setSelectedLocale = (value: string) => languageForm.set('selectedLocale', value)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -59,43 +68,21 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const loadLanguagePrefs = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<PersonalPreferencesView>('/api/auth/personal-preferences', { signal })
-      if (signal?.aborted) return
-      setPrefs(res)
-      setSelectedLocale(res.locale ?? AUTO_VALUE)
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      if (!signal?.aborted) setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadLanguagePrefs(controller.signal)
-    return () => controller.abort()
-  }, [loadLanguagePrefs])
-
   const applyAndSaveLocale = async (nextChoice: string) => {
     if (!prefs || saving) return
     const nextRemoteLocale = nextChoice === AUTO_VALUE ? null : nextChoice
     setSaving(true)
     try {
-      const updated = await apiPut<PersonalPreferencesView>('/api/auth/personal-preferences', {
+      await apiPut<PersonalPreferencesView>('/api/auth/personal-preferences', {
         locale: nextRemoteLocale,
         noticePosition: prefs.noticePosition,
         notifications: prefs.notifications,
         onboardingDismissed: prefs.onboardingDismissed,
         ...(prefs.timeZone !== null ? { timeZone: prefs.timeZone } : {}),
-        expectedRevision: prefs.revision,
+        expectedRevision: languageForm.values.revision,
       })
-      setPrefs(updated)
-      setSelectedLocale(updated.locale ?? AUTO_VALUE)
+      languageForm.markSaved()
+      await loadLanguagePrefs()
 
       if (isSupportedLocale(nextRemoteLocale)) {
         setLocale(nextRemoteLocale, true)
@@ -172,6 +159,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
               actions={<Languages className="size-5 text-accent" aria-hidden="true" />}
             />
             <CardBody className="space-y-5">
+              <LiveFormNotice form={languageForm} />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {offeredLocales.map((entry) => {
                   const isActive = selectedLocale === entry.tag || (selectedLocale === AUTO_VALUE && locale === entry.tag)
@@ -197,7 +185,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
                         </span>
                         {isSelected && <Check className="size-4 text-accent shrink-0" aria-hidden="true" />}
                       </div>
-                      <p className="m-0 mt-1 text-[13px] leading-[20px] text-muted">
+                      <p className="mt-1 text-[13px] leading-[20px] text-muted">
                         {entry.name} · <Bdi>{entry.dir.toUpperCase()}</Bdi>
                         {isActive && !isSelected ? ` · ${bi(locale, 'Active', 'نشط')}` : ''}
                       </p>
@@ -248,35 +236,35 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
               }
             />
             <CardBody className="space-y-4">
-              <p className="m-0 text-[14px] leading-[22px] text-text-2">
+              <p className="text-[14px] leading-[22px] text-text-2">
                 {bi(
                   locale,
                   'Numeric counters, dates, and quotas always render with ASCII 0-9 digits. Domains, usernames, and paths remain isolated in LTR reading order.',
                   'تُعرض الأرقام والتواريخ والحصص دائماً بأرقام إنجليزية (0-9). كما تبقى النطاقات وأسماء المستخدمين والمسارات معزولة باتجاه LTR للحفاظ على وضوحها.',
                 )}
               </p>
-              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 m-0 pt-2 border-t border-line">
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-line">
                 <div>
                   <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Active direction', 'الاتجاه النشط')}</dt>
-                  <dd className="m-0 mt-1 font-mono text-[14px] leading-[22px] text-text">
+                  <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                     <Bdi>{dir.toUpperCase()}</Bdi>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Digits format', 'صيغة الأرقام')}</dt>
-                  <dd className="m-0 mt-1 font-mono text-[14px] leading-[22px] text-text tabular-nums">
+                  <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text tabular-nums">
                     <Bdi>{formatNumber(1234567890, locale)}</Bdi>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Account username', 'اسم المستخدم')}</dt>
-                  <dd className="m-0 mt-1 font-mono text-[14px] leading-[22px] text-text">
+                  <dd className="mt-1 font-mono text-[14px] leading-[22px] text-text">
                     <Bdi>{principal?.username ?? '—'}</Bdi>
                   </dd>
                 </div>
                 <div>
                   <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Updated at', 'آخر تحديث')}</dt>
-                  <dd className="m-0 mt-1 text-[13px] leading-[20px] text-text-2 tabular-nums">
+                  <dd className="mt-1 text-[13px] leading-[20px] text-text-2 tabular-nums">
                     {prefs.updatedAt ? <Bdi>{formatDateTime(prefs.updatedAt, locale)}</Bdi> : '—'}
                   </dd>
                 </div>

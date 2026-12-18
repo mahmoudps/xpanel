@@ -16,7 +16,8 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type {
   ConfigurationHealthView,
@@ -41,14 +42,14 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
 
   const [configTarget, setConfigTarget] = useState<{ readonly token: string; readonly path: string } | null>(null)
 
-  const diagResource = useApiResource<RepairReport>(
+  const diagResource = useLiveResource<RepairReport>(
     (signal) => apiGet<RepairReport>('/api/server/repair/diagnostics', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:services'] },
   )
 
-  const configResource = useApiResource<ConfigurationHealthView>(
+  const configResource = useLiveResource<ConfigurationHealthView>(
     (signal) => apiGet<ConfigurationHealthView>('/api/server/configuration-health', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:services'] },
   )
 
   const scanAll = useCallback(() => {
@@ -394,7 +395,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
       >
         <div className="space-y-4">
           {previewLoading && (
-            <p className="m-0 text-[14px] text-muted">{t('common.loading')}</p>
+            <p className="text-[14px] text-muted">{t('common.loading')}</p>
           )}
           {previewError && <ErrorState message={previewError} />}
           {previewData && (
@@ -435,7 +436,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               )}
 
               {previewData.evidence && (
-                <pre className="m-0 rounded-control bg-code text-code-text p-3 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-56 whitespace-pre-wrap">
+                <pre className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-56 whitespace-pre-wrap">
                   <Bdi>{previewData.evidence}</Bdi>
                 </pre>
               )}

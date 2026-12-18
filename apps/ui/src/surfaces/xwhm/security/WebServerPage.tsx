@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CheckCircle2, Eye, RefreshCw, Save } from 'lucide-react'
 import {
   Bdi,
@@ -9,6 +9,7 @@ import {
   CardHeader,
   Field,
   Input,
+  LiveFormNotice,
   Select,
   StatusBadge,
   Switch,
@@ -16,6 +17,7 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -134,102 +136,135 @@ export function WebServerPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'engine' | 'directives' | 'stack'>('engine')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [settingsResp, setSettingsResp] = useState<ServerSettingsPayload | null>(null)
-  const [webStack, setWebStack] = useState<WebStackResponse | null>(null)
-  const [ols, setOls] = useState<OlsResponse | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(
+    async (signal) => {
+      const [settingsRes, stackRes, olsRes] = await Promise.allSettled([
+        apiGet<ServerSettingsPayload>('/api/server/settings', { signal }),
+        apiGet<WebStackResponse>('/api/server/web-stack', { signal }),
+        apiGet<OlsResponse>('/api/server/services/openlitespeed', { signal }),
+      ])
+      if (settingsRes.status === 'rejected') throw settingsRes.reason
+      return {
+        settingsResp: settingsRes.value,
+        webStack: stackRes.status === 'fulfilled' ? stackRes.value : null,
+        ols: olsRes.status === 'fulfilled' ? olsRes.value : null,
+      }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const settingsResp = data?.settingsResp ?? null
+  const webStack = data?.webStack ?? null
+  const ols = data?.ols ?? null
 
-  // Editable engine & worker state
-  const [engine, setEngine] = useState<'apache' | 'openlitespeed'>('apache')
-  const [apacheMpm, setApacheMpm] = useState<'itk' | 'prefork' | 'event' | 'worker'>('itk')
-  const [workerProcesses, setWorkerProcesses] = useState('auto')
-  const [workerConnections, setWorkerConnections] = useState('1024')
-  const [keepaliveTimeoutSec, setKeepaliveTimeoutSec] = useState('65')
-  const [multiAccept, setMultiAccept] = useState(true)
-  const [maxRequestWorkers, setMaxRequestWorkers] = useState('150')
-  const [serverLimit, setServerLimit] = useState('256')
+  // Editable engine & worker state, and HTTP/TLS directives: one saved settings form
+  const savedSettings = useMemo(() => {
+    const st = settingsResp?.settings
+    if (!st) return null
+    const w = st.web ?? DEFAULT_WEB
+    return {
+      engine: st.engine,
+      apacheMpm: st.apacheMpm,
+      workerProcesses: String(st.nginx.workerProcesses),
+      workerConnections: String(st.nginx.workerConnections),
+      keepaliveTimeoutSec: String(st.nginx.keepaliveTimeoutSec),
+      multiAccept: st.nginx.multiAccept,
+      maxRequestWorkers: String(st.apache.maxRequestWorkers),
+      serverLimit: String(st.apache.serverLimit),
+      timeoutSec: String(w.timeoutSec),
+      clientMaxBodyMb: String(w.clientMaxBodyMb),
+      tls12: w.tlsProtocols.includes('TLSv1.2'),
+      tls13: w.tlsProtocols.includes('TLSv1.3'),
+      tlsCiphers: w.tlsCiphers,
+      gzipEnabled: w.gzip.enabled,
+      gzipLevel: String(w.gzip.level),
+      rlimitMemMb: w.rlimitMemMb === null ? '' : String(w.rlimitMemMb),
+      rlimitCpuSec: w.rlimitCpuSec === null ? '' : String(w.rlimitCpuSec),
+    }
+  }, [settingsResp])
+  const settingsForm = useLiveForm(savedSettings, {
+    engine: 'apache' as 'apache' | 'openlitespeed',
+    apacheMpm: 'itk' as 'itk' | 'prefork' | 'event' | 'worker',
+    workerProcesses: 'auto',
+    workerConnections: '1024',
+    keepaliveTimeoutSec: '65',
+    multiAccept: true,
+    maxRequestWorkers: '150',
+    serverLimit: '256',
+    timeoutSec: '300',
+    clientMaxBodyMb: '128',
+    tls12: true,
+    tls13: true,
+    tlsCiphers: DEFAULT_WEB.tlsCiphers,
+    gzipEnabled: true,
+    gzipLevel: '5',
+    rlimitMemMb: '',
+    rlimitCpuSec: '',
+  })
+  const {
+    engine,
+    apacheMpm,
+    workerProcesses,
+    workerConnections,
+    keepaliveTimeoutSec,
+    multiAccept,
+    maxRequestWorkers,
+    serverLimit,
+    timeoutSec,
+    clientMaxBodyMb,
+    tls12,
+    tls13,
+    tlsCiphers,
+    gzipEnabled,
+    gzipLevel,
+    rlimitMemMb,
+    rlimitCpuSec,
+  } = settingsForm.values
+  const setEngine = (value: 'apache' | 'openlitespeed') => settingsForm.set('engine', value)
+  const setApacheMpm = (value: 'itk' | 'prefork' | 'event' | 'worker') => settingsForm.set('apacheMpm', value)
+  const setWorkerProcesses = (value: string) => settingsForm.set('workerProcesses', value)
+  const setWorkerConnections = (value: string) => settingsForm.set('workerConnections', value)
+  const setKeepaliveTimeoutSec = (value: string) => settingsForm.set('keepaliveTimeoutSec', value)
+  const setMultiAccept = (value: boolean) => settingsForm.set('multiAccept', value)
+  const setMaxRequestWorkers = (value: string) => settingsForm.set('maxRequestWorkers', value)
+  const setServerLimit = (value: string) => settingsForm.set('serverLimit', value)
+  const setTimeoutSec = (value: string) => settingsForm.set('timeoutSec', value)
+  const setClientMaxBodyMb = (value: string) => settingsForm.set('clientMaxBodyMb', value)
+  const setTls12 = (value: boolean) => settingsForm.set('tls12', value)
+  const setTls13 = (value: boolean) => settingsForm.set('tls13', value)
+  const setTlsCiphers = (value: string) => settingsForm.set('tlsCiphers', value)
+  const setGzipEnabled = (value: boolean) => settingsForm.set('gzipEnabled', value)
+  const setGzipLevel = (value: string) => settingsForm.set('gzipLevel', value)
+  const setRlimitMemMb = (value: string) => settingsForm.set('rlimitMemMb', value)
+  const setRlimitCpuSec = (value: string) => settingsForm.set('rlimitCpuSec', value)
 
-  // Editable HTTP/TLS directives
-  const [timeoutSec, setTimeoutSec] = useState('300')
-  const [clientMaxBodyMb, setClientMaxBodyMb] = useState('128')
-  const [tls12, setTls12] = useState(true)
-  const [tls13, setTls13] = useState(true)
-  const [tlsCiphers, setTlsCiphers] = useState(DEFAULT_WEB.tlsCiphers)
-  const [gzipEnabled, setGzipEnabled] = useState(true)
-  const [gzipLevel, setGzipLevel] = useState('5')
-  const [rlimitMemMb, setRlimitMemMb] = useState('')
-  const [rlimitCpuSec, setRlimitCpuSec] = useState('')
-
-  // Stack builder state
-  const [selectedProfileId, setSelectedProfileId] = useState('apache-itk-fpm')
-  const [selectedModules, setSelectedModules] = useState<string[]>([])
-  const [selectedPhp, setSelectedPhp] = useState<string[]>(['8.3'])
+  // Stack builder state: the current stack, or the first profile when none is installed
+  const savedStack = useMemo(() => {
+    if (!settingsResp) return null
+    if (webStack?.current) {
+      return {
+        profileId: webStack.current.profileId,
+        modules: [...webStack.current.modules],
+        php: [...webStack.current.phpVersions],
+      }
+    }
+    const first = webStack?.profiles?.[0]
+    if (first) return { profileId: first.id, modules: [...first.modules], php: [...first.phpVersions] }
+    return null
+  }, [settingsResp, webStack])
+  const stackForm = useLiveForm(savedStack, { profileId: 'apache-itk-fpm', modules: [] as string[], php: ['8.3'] })
+  const { profileId: selectedProfileId, modules: selectedModules, php: selectedPhp } = stackForm.values
+  const setSelectedProfileId = (value: string) => stackForm.set('profileId', value)
+  const setSelectedModules = (next: string[] | ((prev: string[]) => string[])) =>
+    stackForm.setValues((current) => ({
+      ...current,
+      modules: typeof next === 'function' ? next(current.modules) : next,
+    }))
+  const setSelectedPhp = (next: string[] | ((prev: string[]) => string[])) =>
+    stackForm.setValues((current) => ({ ...current, php: typeof next === 'function' ? next(current.php) : next }))
   const [previewResult, setPreviewResult] = useState<WebStackPreviewResponse | null>(null)
   const [previewPending, setPreviewPending] = useState(false)
-
-  const syncForm = useCallback((payload: ServerSettingsPayload, stack: WebStackResponse | null) => {
-    const s = payload.settings
-    if (s) {
-      setEngine(s.engine)
-      setApacheMpm(s.apacheMpm)
-      setWorkerProcesses(String(s.nginx.workerProcesses))
-      setWorkerConnections(String(s.nginx.workerConnections))
-      setKeepaliveTimeoutSec(String(s.nginx.keepaliveTimeoutSec))
-      setMultiAccept(s.nginx.multiAccept)
-      setMaxRequestWorkers(String(s.apache.maxRequestWorkers))
-      setServerLimit(String(s.apache.serverLimit))
-
-      const w = s.web ?? DEFAULT_WEB
-      setTimeoutSec(String(w.timeoutSec))
-      setClientMaxBodyMb(String(w.clientMaxBodyMb))
-      setTls12(w.tlsProtocols.includes('TLSv1.2'))
-      setTls13(w.tlsProtocols.includes('TLSv1.3'))
-      setTlsCiphers(w.tlsCiphers)
-      setGzipEnabled(w.gzip.enabled)
-      setGzipLevel(String(w.gzip.level))
-      setRlimitMemMb(w.rlimitMemMb === null ? '' : String(w.rlimitMemMb))
-      setRlimitCpuSec(w.rlimitCpuSec === null ? '' : String(w.rlimitCpuSec))
-    }
-    if (stack?.current) {
-      setSelectedProfileId(stack.current.profileId)
-      setSelectedModules([...stack.current.modules])
-      setSelectedPhp([...stack.current.phpVersions])
-    } else if (stack?.profiles && stack.profiles.length > 0) {
-      const first = stack.profiles[0]!
-      setSelectedProfileId(first.id)
-      setSelectedModules([...first.modules])
-      setSelectedPhp([...first.phpVersions])
-    }
-  }, [])
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [settingsRes, stackRes, olsRes] = await Promise.allSettled([
-      apiGet<ServerSettingsPayload>('/api/server/settings'),
-      apiGet<WebStackResponse>('/api/server/web-stack'),
-      apiGet<OlsResponse>('/api/server/services/openlitespeed'),
-    ])
-    if (settingsRes.status === 'fulfilled') {
-      setSettingsResp(settingsRes.value)
-      const stackVal = stackRes.status === 'fulfilled' ? stackRes.value : null
-      setWebStack(stackVal)
-      syncForm(settingsRes.value, stackVal)
-    } else {
-      setError(settingsRes.reason)
-    }
-    if (olsRes.status === 'fulfilled') {
-      setOls(olsRes.value)
-    }
-    setLoading(false)
-  }, [syncForm])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const handleSaveSettings = async () => {
     if (!settingsResp?.settings) return
@@ -283,6 +318,7 @@ export function WebServerPage(props: WorkspacePageProps) {
         markSetupComplete: false,
       }
       const res = await apiPut<{ reconcile?: { status?: string } | null }>('/api/server/settings', payload)
+      settingsForm.markSaved()
       const rec = describeReconcile(res?.reconcile?.status ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
@@ -333,9 +369,11 @@ export function WebServerPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       await apiPost('/api/server/web-stack/apply', buildSelectionBody())
+      stackForm.markSaved()
       pushToast({
         tone: 'ok',
-        title: text('Web stack applied', 'تم تطبيق حزمة الويب'),
+        // The agent queues a host job that installs and verifies the stack; nothing is applied yet.
+        title: text('Web stack build queued', 'أُضيف بناء حزمة الويب إلى قائمة المهام'),
       })
       setPreviewResult(null)
       await loadData()
@@ -372,6 +410,8 @@ export function WebServerPage(props: WorkspacePageProps) {
   }
 
   const s = settingsResp?.settings
+  // Switching to OpenLiteSpeed needs it installed; the server answers the same refusal.
+  const olsSwitchBlocked = s?.engine !== 'openlitespeed' && ols?.installed !== true
 
   return (
     <SecurityPageShell
@@ -459,7 +499,16 @@ export function WebServerPage(props: WorkspacePageProps) {
                       />
                       <CardBody>
                         <div className="ds-form">
-                          <Field label={text('Origin web engine', 'محرك الويب الخلفي')}>
+                          <LiveFormNotice form={settingsForm} />
+                          <Field
+                            label={text('Origin web engine', 'محرك الويب الخلفي')}
+                            hint={olsSwitchBlocked
+                              ? text(
+                                'OpenLiteSpeed is not installed on this server. Build the OpenLiteSpeed stack on the Web Stack tab first.',
+                                'OpenLiteSpeed غير مثبّت على هذا الخادم. ابنِ حزمة OpenLiteSpeed من تبويب حزمة الويب أولًا.',
+                              )
+                              : undefined}
+                          >
                             {({ id }) => (
                               <Select
                                 id={id}
@@ -467,7 +516,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                                 onValueChange={(v) => setEngine(v as 'apache' | 'openlitespeed')}
                                 options={[
                                   { value: 'apache', label: 'Apache HTTP Server' },
-                                  { value: 'openlitespeed', label: 'OpenLiteSpeed' },
+                                  { value: 'openlitespeed', label: 'OpenLiteSpeed', disabled: olsSwitchBlocked },
                                 ]}
                               />
                             )}
@@ -602,6 +651,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                   <CardBody>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="ds-form">
+                        <LiveFormNotice form={settingsForm} />
                         <Field label={text('Request timeout (seconds)', 'مهلة الطلب (بالثواني)')}>
                           {({ id }) => (
                             <Input
@@ -736,6 +786,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                   />
                   <CardBody>
                     <div className="ds-form">
+                      <LiveFormNotice form={stackForm} />
                       <Field label={text('Stack profile', 'ملف الحزمة')}>
                         {({ id }) => (
                           <Select
@@ -758,7 +809,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       </Field>
 
                       {activeProfile && (
-                        <p className="m-0 text-[13px] leading-[20px] text-text-2">{activeProfile.summary}</p>
+                        <p className="text-[13px] leading-[20px] text-text-2">{activeProfile.summary}</p>
                       )}
 
                       {webStack?.availablePhpVersions && (
@@ -826,10 +877,10 @@ export function WebServerPage(props: WorkspacePageProps) {
                             <span>{text('Stack plan preview', 'معاينة خطة الحزمة')}</span>
                           </div>
                           {previewResult.summary && (
-                            <p className="m-0 text-[13px] text-text-2">{previewResult.summary}</p>
+                            <p className="text-[13px] text-text-2">{previewResult.summary}</p>
                           )}
                           {previewResult.warnings && previewResult.warnings.length > 0 && (
-                            <ul className="m-0 ps-5 text-[13px] text-warn">
+                            <ul className="ps-5 text-[13px] text-warn">
                               {previewResult.warnings.map((w, i) => (
                                 <li key={i}>{w}</li>
                               ))}
@@ -839,7 +890,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                       )}
 
                       {ols?.observedAt && (
-                        <p className="m-0 text-[12px] text-muted" data-ds-ts="true">
+                        <p className="text-[12px] text-muted" data-ds-ts="true">
                           {text('Last observed:', 'آخر رصد:')} <Bdi>{formatTs(ols.observedAt)}</Bdi>
                         </p>
                       )}

@@ -12,7 +12,7 @@ import {
   Trash2,
   Webhook,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -30,6 +30,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   CopyValueButton,
@@ -142,14 +143,43 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { pushToast } = useToast()
 
-  const [gitView, setGitView] = useState<AccountGitView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  // The repository the user inspected; a ref so a reload right after choosing reads it.
+  const selectedPathRef = useRef('')
+  // The last inspect failure, read by inspectRepository after its reload.
+  const inspectErrorRef = useRef<unknown>(null)
+  const { data, loading, error: rawLoadError, reload: loadGitList } = useLiveResource(async (signal) => {
+    const [res, sshRes] = await Promise.all([
+      apiGet<AccountGitView>('/api/account/git', { signal }),
+      apiGet<AccountSshView>('/api/account/ssh/keys', { silentAuth: true, signal }).catch(() => null),
+    ])
+    const wanted = selectedPathRef.current
+    const path = wanted && res.repositories.includes(wanted)
+      ? wanted
+      : res.selected ? '' : (res.repositories[0] ?? '')
+    let view = res
+    inspectErrorRef.current = null
+    if (path && res.selected?.path !== path) {
+      try {
+        view = await apiPost<AccountGitView>('/api/account/git', { op: 'inspect', path })
+      } catch (err) {
+        inspectErrorRef.current = err
+      }
+    }
+    return { gitView: view, sshView: sshRes }
+  }, { topics: ['state', 'job'] })
+  const gitView = data?.gitView ?? null
+  const sshView = data?.sshView ?? null
+  const loadError = useMemo(
+    () => (rawLoadError ? formatApiError(rawLoadError, locale) : null),
+    [rawLoadError, locale],
+  )
   const [actionBusy, setActionBusy] = useState(false)
 
-  // Branch & Rollback selectors
-  const [branchChoice, setBranchChoice] = useState('')
-  const [rollbackCommit, setRollbackCommit] = useState('')
+  // Branch & Rollback selectors: the user's pick, else the inspected repository's current values
+  const [branchPick, setBranchChoice] = useState<string | null>(null)
+  const [rollbackPick, setRollbackCommit] = useState<string | null>(null)
+  const branchChoice = branchPick ?? gitView?.selected?.branch ?? ''
+  const rollbackCommit = rollbackPick ?? gitView?.releases?.[0]?.commit ?? ''
   const [rotatedWebhookUrl, setRotatedWebhookUrl] = useState<string | null>(null)
 
   // Create / Clone Dialog
@@ -160,6 +190,12 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   const [initialBranch, setInitialBranch] = useState('main')
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  // The repository list revision when the dialog opened; a concurrent change then gets a 409.
+  const [createRevision, setCreateRevision] = useState('')
+  const openCreateDialog = () => {
+    setCreateRevision(gitView?.revision ?? '')
+    setCreateOpen(true)
+  }
 
   // Confirm Dialogs
   const [confirmOp, setConfirmOp] = useState<
@@ -171,7 +207,6 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   >(null)
 
   // SSH Deploy Keys
-  const [sshView, setSshView] = useState<AccountSshView | null>(null)
   const [newSshKey, setNewSshKey] = useState('')
   const [sshBusy, setSshBusy] = useState(false)
   const [sshError, setSshError] = useState<string | null>(null)
@@ -185,38 +220,11 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   const [grepResult, setGrepResult] = useState<GitGrepResult | null>(null)
   const [viewerBusy, setViewerBusy] = useState(false)
 
-  const syncSelectedFromView = useCallback((next: AccountGitView) => {
-    setGitView(next)
-    if (next.selected) {
-      setBranchChoice(next.selected.branch)
-      setRollbackCommit(next.releases?.[0]?.commit ?? '')
-    }
-  }, [])
-
-  const loadGitList = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const [res, sshRes] = await Promise.all([
-        apiGet<AccountGitView>('/api/account/git'),
-        apiGet<AccountSshView>('/api/account/ssh/keys', { silentAuth: true }).catch(() => null),
-      ])
-      syncSelectedFromView(res)
-      if (sshRes) setSshView(sshRes)
-      if (res.repositories.length > 0 && !res.selected) {
-        const firstPath = res.repositories[0]!
-        const inspected = await apiPost<AccountGitView>('/api/account/git', { op: 'inspect', path: firstPath }).catch(() => null)
-        if (inspected) syncSelectedFromView(inspected)
-      }
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, syncSelectedFromView])
-
-  useEffect(() => {
-    void loadGitList()
+  const syncSelectedFromView = useCallback(async (next: AccountGitView) => {
+    if (next.selected) selectedPathRef.current = next.selected.path
+    setBranchChoice(null)
+    setRollbackCommit(null)
+    await loadGitList()
   }, [loadGitList])
 
   const inspectRepository = useCallback(async (path: string) => {
@@ -226,19 +234,25 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
     setTreeResult(null)
     setBlobResult(null)
     setGrepResult(null)
-    try {
-      const res = await apiPost<AccountGitView>('/api/account/git', { op: 'inspect', path })
-      syncSelectedFromView(res)
-    } catch (err) {
+    const previousPath = selectedPathRef.current
+    selectedPathRef.current = path
+    inspectErrorRef.current = null
+    setBranchChoice(null)
+    setRollbackCommit(null)
+    await loadGitList()
+    const failure = inspectErrorRef.current
+    if (failure) {
       pushToast({
         title: bi(locale, 'Could not inspect repository', 'تعذر فحص المستودع'),
-        description: formatApiError(err, locale).message,
+        description: formatApiError(failure, locale).message,
         tone: 'bad',
       })
-    } finally {
-      setActionBusy(false)
+      // Return to the repository that was shown before.
+      selectedPathRef.current = previousPath
+      await loadGitList()
     }
-  }, [actionBusy, syncSelectedFromView, pushToast, locale])
+    setActionBusy(false)
+  }, [actionBusy, loadGitList, pushToast, locale])
 
   const handleCreateOrClone = async () => {
     if (!gitView || createBusy) return
@@ -260,10 +274,10 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
     setCreateBusy(true)
     try {
       const body = createMode === 'clone'
-        ? { op: 'clone', path: cleanPath, url: repoUrl.trim(), expectedRevision: gitView.revision }
-        : { op: 'init', path: cleanPath, branch: initialBranch.trim(), expectedRevision: gitView.revision }
+        ? { op: 'clone', path: cleanPath, url: repoUrl.trim(), expectedRevision: createRevision }
+        : { op: 'init', path: cleanPath, branch: initialBranch.trim(), expectedRevision: createRevision }
       const res = await apiPost<AccountGitView>('/api/account/git', body)
-      syncSelectedFromView(res)
+      await syncSelectedFromView(res)
       setCreateOpen(false)
       setRepoPath('')
       setRepoUrl('')
@@ -300,7 +314,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
             expectedRevision: gitView.revision,
           }
       const res = await apiPost<AccountGitView>('/api/account/git', payload)
-      syncSelectedFromView(res)
+      await syncSelectedFromView(res)
       pushToast({
         title: op === 'checkout'
           ? bi(locale, 'Branch switched', 'تم تبديل الفرع')
@@ -333,7 +347,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
           expectedRevision: gitView.revision,
         }
     const res = await apiPost<AccountGitView>('/api/account/git', payload)
-    syncSelectedFromView(res)
+    await syncSelectedFromView(res)
     if (confirmOp.op === 'webhook-rotate' && res.webhook?.url) {
       const absUrl = new URL(res.webhook.url, window.location.origin).href
       setRotatedWebhookUrl(absUrl)
@@ -411,11 +425,11 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
     setSshBusy(true)
     setSshError(null)
     try {
-      const updated = await apiPost<AccountSshView>('/api/account/ssh/keys', {
+      await apiPost<AccountSshView>('/api/account/ssh/keys', {
         expectedRevision: sshView.file.revision,
         key: newSshKey.trim(),
       })
-      setSshView(updated)
+      await loadGitList()
       setNewSshKey('')
       pushToast({ title: bi(locale, 'SSH deploy key added', 'تمت إضافة مفتاح SSH'), tone: 'ok' })
     } catch (err) {
@@ -427,11 +441,11 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
 
   const handleRemoveSshKey = async () => {
     if (!sshView || !deleteKeyFp) return
-    const updated = await apiDelete<AccountSshView>('/api/account/ssh/keys', {
+    await apiDelete<AccountSshView>('/api/account/ssh/keys', {
       expectedRevision: sshView.file.revision,
       fingerprint: deleteKeyFp,
     })
-    setSshView(updated)
+    await loadGitList()
     pushToast({ title: bi(locale, 'SSH key removed', 'تمت إزالة مفتاح SSH'), tone: 'ok' })
   }
 
@@ -539,7 +553,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
           disabled: !gitView?.nativeAvailable,
           onClick: () => {
             setCreateError(null)
-            setCreateOpen(true)
+            openCreateDialog()
           },
         }}
         secondaryActions={[
@@ -582,7 +596,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                 disabled={!gitView?.nativeAvailable}
                 onClick={() => {
                   setCreateError(null)
-                  setCreateOpen(true)
+                  openCreateDialog()
                 }}
               >
                 {bi(locale, 'Create repository', 'إنشاء مستودع')}
@@ -900,7 +914,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                               <div className="text-[13px] font-mono font-semibold text-text">
                                 <Bdi>{blobResult.file}</Bdi>
                               </div>
-                              <pre dir="ltr" className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80">
+                              <pre dir="ltr" className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80">
                                 {blobResult.state === 'text'
                                   ? (blobResult.text ?? '')
                                   : blobResult.state === 'binary'
@@ -1021,7 +1035,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                                   ))}
                                 </div>
                               ) : (
-                                <p className="m-0 text-[13px] text-muted">
+                                <p className="text-[13px] text-muted">
                                   {bi(locale, 'No SSH keys authorized yet.', 'لا توجد مفاتيح SSH مضافة بعد.')}
                                 </p>
                               )}
@@ -1055,7 +1069,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                               </div>
                             </>
                           ) : (
-                            <p className="m-0 text-[13px] text-muted">
+                            <p className="text-[13px] text-muted">
                               {bi(locale, 'SSH key management is unavailable on this account plan.', 'إدارة مفاتيح SSH غير متاحة في باقة هذا الحساب.')}
                             </p>
                           )}

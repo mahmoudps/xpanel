@@ -1,3 +1,5 @@
+import { apiGet } from './api-client.ts'
+
 export type WsConnectionStatus = 'connected' | 'reconnecting' | 'offline'
 
 export interface LiveEventMessage {
@@ -14,6 +16,12 @@ type EventListener = (event: LiveEventMessage) => void
 type StatusListener = (status: WsConnectionStatus) => void
 
 export class LiveWsClient {
+  /**
+   * A browser never shows why a WebSocket upgrade failed, so a socket that closes before it
+   * opened asks the session itself: an expired session answers 401, the shared unauthorized
+   * handler signs the page out and disconnects, and the client stops retrying.
+   */
+  readonly #verifySession: () => Promise<unknown>
   #socket: WebSocket | null = null
   #status: WsConnectionStatus = 'offline'
   #disposed = false
@@ -22,6 +30,10 @@ export class LiveWsClient {
   #lastSeq: number | null = null
   readonly #eventListeners = new Set<EventListener>()
   readonly #statusListeners = new Set<StatusListener>()
+
+  constructor(verifySession: () => Promise<unknown> = () => apiGet('/api/auth/me')) {
+    this.#verifySession = verifySession
+  }
 
   get status(): WsConnectionStatus {
     return this.#status
@@ -86,12 +98,14 @@ export class LiveWsClient {
     try {
       const ws = new WebSocket(url)
       this.#socket = ws
+      let opened = false
 
       ws.addEventListener('open', () => {
         if (this.#disposed) {
           ws.close()
           return
         }
+        opened = true
         this.#attempt = 0
         this.#setStatus('connected')
       })
@@ -117,7 +131,8 @@ export class LiveWsClient {
           this.#setStatus('offline')
           return
         }
-        this.#scheduleReconnect()
+        if (opened) this.#scheduleReconnect()
+        else void this.#verifyThenReconnect()
       })
 
       ws.addEventListener('error', () => {
@@ -126,6 +141,15 @@ export class LiveWsClient {
     } catch {
       this.#scheduleReconnect()
     }
+  }
+
+  async #verifyThenReconnect(): Promise<void> {
+    try {
+      await this.#verifySession()
+    } catch {
+      // A 401 already disconnected this client; any other failure retries with backoff.
+    }
+    this.#scheduleReconnect()
   }
 
   #scheduleReconnect(): void {

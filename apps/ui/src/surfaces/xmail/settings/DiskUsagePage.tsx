@@ -1,5 +1,5 @@
 import { Eraser, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody } from '../../../components/Card.tsx'
@@ -15,6 +15,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -83,12 +84,15 @@ export function DiskUsagePage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [view, setView] = useState<MailboxUsageView | null>(null)
+  const { data: view, loading, error, reload: loadUsage } = useLiveResource(
+    (signal) => apiGet<MailboxUsageView>('/api/webmail/disk-usage', { signal }),
+    { topics: ['state', 'job', 'mail.received', 'mail.changed'] },
+  )
+  const loadError = error ? formatApiError(error, locale) : null
 
   const [cleanupOpen, setCleanupOpen] = useState(false)
-  const [selectedFolder, setSelectedFolder] = useState('')
+  const [chosenFolder, setSelectedFolder] = useState('')
+  const selectedFolder = chosenFolder || (view?.folders[0]?.folder ?? '')
   const [olderThanDays, setOlderThanDays] = useState('365')
   const [largerThanMb, setLargerThanMb] = useState('')
   const [seenOnly, setSeenOnly] = useState(true)
@@ -97,26 +101,6 @@ export function DiskUsagePage(props: WorkspacePageProps) {
   const [cleanupError, setCleanupError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [preview, setPreview] = useState<CleanupPreviewView | null>(null)
   const [purgeConfirmText, setPurgeConfirmText] = useState('')
-
-  const loadUsage = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const res = await apiGet<MailboxUsageView>('/api/webmail/disk-usage')
-      setView(res)
-      if (!selectedFolder && res.folders.length > 0) {
-        setSelectedFolder(res.folders[0]?.folder ?? '')
-      }
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, selectedFolder])
-
-  useEffect(() => {
-    void loadUsage()
-  }, [loadUsage])
 
   const openCleanupFor = (folderName: string) => {
     setSelectedFolder(folderName)
@@ -522,7 +506,7 @@ export function DiskUsagePage(props: WorkspacePageProps) {
                     />
                   </div>
                   {preview.matched > preview.batch.count && (
-                    <p className="m-0 text-[13px] leading-[20px] text-muted">
+                    <p className="text-[13px] leading-[20px] text-muted">
                       {bi(
                         locale,
                         `First batch includes ${formatNumber(preview.batch.count, locale)} messages (${formatBytes(preview.batch.bytes, locale)}).`,

@@ -1,12 +1,10 @@
-//! Atomic desired-state JSON store (`/var/lib/xpanel/state/`), writer locking,
+//! Atomic desired-state JSON store (`paths::STATE_ROOT`), writer locking,
 //! and generation snapshot/rollback contracts.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use xpanel_core::{Account, Result};
-
-pub const DEFAULT_STATE_ROOT: &str = "/var/lib/xpanel/state";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -70,7 +68,7 @@ pub struct StateStoreConfig {
 impl Default for StateStoreConfig {
     fn default() -> Self {
         Self {
-            root: PathBuf::from(DEFAULT_STATE_ROOT),
+            root: PathBuf::from(paths::STATE_ROOT),
             state_gid: None,
         }
     }
@@ -94,11 +92,24 @@ pub trait DesiredStateStore {
     fn rollback_generation(&self, generation_id: &str, opts: &MutationOptions) -> Result<()>;
 }
 
+pub mod account_mail;
+pub mod account_moves;
 pub mod atomic;
-pub mod extended;
+pub mod autossl;
+pub mod backup_cron;
+pub mod backup_target;
+pub mod domain_forwards;
+pub mod dynamic_dns;
 pub mod generation;
+pub mod integrations;
+pub mod layout_move;
 pub mod lifecycle_admission;
 pub mod lock;
+pub mod mail_marketing;
+pub mod mail_outbound;
+pub mod monitoring_alerts;
+pub mod paths;
+pub mod server_settings;
 pub mod store;
 pub mod types;
 pub mod validate;
@@ -110,7 +121,6 @@ pub use atomic::{
     now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists,
     read_text_if_exists, sha256_hex,
 };
-pub use extended::ExtendedFeaturesStore;
 pub use generation::{
     ROLLBACK_CONFIRMATION_PREFIX, assert_generation_rollback_preconditions,
     build_generation_rollback_admission, compute_generation_desired_state, detect_config_drift,
@@ -123,5 +133,6 @@ pub use generation::{
 pub use lock::{
     FileWriterLease, WriteIntentBackup, WriteIntentRecord, WriterLock, WriterLockOptions,
 };
+pub use server_settings::ServerSettingsStore;
 pub use store::StateStore;
 pub use types::*;

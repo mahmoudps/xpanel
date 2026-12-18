@@ -284,7 +284,7 @@ impl AccountFileRunner {
         let _ = cleanup_worker_unit(&worker_unit).await;
 
         match exec_res {
-            Ok((status_code, stdout_bytes)) => {
+            Ok((status_code, stdout_bytes, stderr_bytes)) => {
                 let _ = fs::remove_file(&receipt_path);
                 let stdout_str = String::from_utf8(stdout_bytes).map_err(|_| {
                     xpanel_err(
@@ -294,9 +294,20 @@ impl AccountFileRunner {
                 })?;
                 let envelope: HelperResponseEnvelope = serde_json::from_str(stdout_str.trim())
                     .map_err(|_| {
+                        // systemd-run reports a unit it could not start on stderr, not as helper JSON.
+                        let stderr = String::from_utf8_lossy(&stderr_bytes);
+                        let stderr = stderr.trim();
+                        tracing::warn!(unit = %worker_unit, status = ?status_code, stderr = %stderr, "confined file helper gave no JSON");
                         xpanel_err(
                             ErrorCode::ConfigTestFailed,
-                            "confined file helper returned malformed JSON",
+                            if stderr.is_empty() {
+                                "confined file helper returned malformed JSON".to_string()
+                            } else {
+                                format!(
+                                    "confined file helper returned malformed JSON: {}",
+                                    stderr.chars().take(300).collect::<String>()
+                                )
+                            },
                         )
                     })?;
                 if envelope.protocol_version != ACCOUNT_FILE_HELPER_PROTOCOL_VERSION {
@@ -372,7 +383,7 @@ async fn spawn_worker_process(
     args: &[String],
     stdin_bytes: &[u8],
     timeout_ms: u64,
-) -> Result<(Option<i32>, Vec<u8>)> {
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>)> {
     let mut cmd = Command::new(SYSTEMD_RUN_BIN);
     cmd.args(args)
         .env_clear()
@@ -437,7 +448,7 @@ async fn spawn_worker_process(
             }
             err
         };
-        let (out_res, _err, status) = tokio::join!(stdout_fut, stderr_fut, child.wait());
+        let (out_res, err, status) = tokio::join!(stdout_fut, stderr_fut, child.wait());
         let out = out_res?;
         let st = status.map_err(|e| {
             xpanel_err(
@@ -445,7 +456,7 @@ async fn spawn_worker_process(
                 format!("confined file helper wait failed: {e}"),
             )
         })?;
-        Ok((st.code(), out))
+        Ok((st.code(), out, err))
     };
 
     tokio::time::timeout(Duration::from_millis(timeout_ms), fut)
@@ -743,4 +754,32 @@ pub fn parse_file_request(body: RawFileBody) -> Result<(AccountFileRequest, Opti
     };
 
     Ok((req, audit_action))
+}
+
+/// The helper answers a listing as a bare array; the route wraps it as the pages read it:
+/// `{ entries }` for a folder and `{ items }` for the trash.
+pub fn list_envelope_key(req: &AccountFileRequest) -> Option<&'static str> {
+    match req {
+        AccountFileRequest::List { .. } => Some("entries"),
+        AccountFileRequest::ListTrash => Some("items"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(op: &str) -> AccountFileRequest {
+        let body: RawFileBody = serde_json::from_value(serde_json::json!({ "op": op })).unwrap();
+        parse_file_request(body).unwrap().0
+    }
+
+    #[test]
+    fn listings_are_wrapped_as_the_file_pages_read_them() {
+        assert_eq!(list_envelope_key(&request("list")), Some("entries"));
+        assert_eq!(list_envelope_key(&request("list-trash")), Some("items"));
+        assert_eq!(list_envelope_key(&request("read")), None);
+        assert_eq!(list_envelope_key(&request("empty-trash")), None);
+    }
 }

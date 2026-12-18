@@ -1,5 +1,5 @@
 import { Download, Eye, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -11,9 +11,10 @@ import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
-import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
+import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyButton,
   EmailPageShell,
@@ -52,14 +53,20 @@ export function EncryptionPage(props: WorkspacePageProps) {
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [view, setView] = useState<PgpView | null>(null)
+  const { data: view, loading, error: loadError, reload: loadKeys } = useLiveResource(
+    signal => apiGet<PgpView>('/api/account/pgp', { signal }),
+    { topics: ['state', 'job'] },
+  )
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
 
   // Generate key drawer
   const [genOpen, setGenOpen] = useState(false)
   const [genName, setGenName] = useState('')
-  const [genAddress, setGenAddress] = useState('')
+  const [genAddressChoice, setGenAddress] = useState('')
+  const genAddress = genAddressChoice || (view?.mailboxes[0] ?? '')
   const [genAlgo, setGenAlgo] = useState<'ed25519' | 'rsa3072'>('ed25519')
   const [genDays, setGenDays] = useState('365')
   const [genPassphrase, setGenPassphrase] = useState('')
@@ -81,25 +88,16 @@ export function EncryptionPage(props: WorkspacePageProps) {
   // Delete dialog
   const [deleteTarget, setDeleteTarget] = useState<PgpKey | null>(null)
 
-  const loadKeys = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await apiGet<PgpView>('/api/account/pgp')
-      setView(data)
-      if (!genAddress && data.mailboxes.length > 0) {
-        setGenAddress(data.mailboxes[0]!)
-      }
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [genAddress, t])
-
-  useEffect(() => {
-    void loadKeys()
-  }, [loadKeys])
+  // The key store revision when a drawer opened; a concurrent change then gets a 409.
+  const [drawerRevision, setDrawerRevision] = useState('')
+  const openGenerate = () => {
+    setDrawerRevision(view?.revision ?? '')
+    setGenOpen(true)
+  }
+  const openImport = () => {
+    setDrawerRevision(view?.revision ?? '')
+    setImportOpen(true)
+  }
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -111,16 +109,16 @@ export function EncryptionPage(props: WorkspacePageProps) {
     setGenPending(true)
     setGenError(null)
     try {
-      const next = await apiPost<PgpView>('/api/account/pgp', {
+      await apiPost<PgpView>('/api/account/pgp', {
         op: 'generate',
-        expectedRevision: view.revision,
+        expectedRevision: drawerRevision,
         name: genName.trim(),
         address: genAddress.trim().toLowerCase(),
         algorithm: genAlgo,
         days: Math.min(3650, Math.max(1, Math.round(Number(genDays) || 365))),
         passphrase: genPassphrase,
       })
-      setView(next)
+      await loadKeys()
       pushToast({
         title: tx('OpenPGP key pair generated', 'تم توليد زوج مفاتيح OpenPGP'),
         description: genAddress,
@@ -142,12 +140,12 @@ export function EncryptionPage(props: WorkspacePageProps) {
     setImportPending(true)
     setImportError(null)
     try {
-      const next = await apiPost<PgpView>('/api/account/pgp', {
+      await apiPost<PgpView>('/api/account/pgp', {
         op: 'import',
-        expectedRevision: view.revision,
+        expectedRevision: drawerRevision,
         armor: importArmor.trim(),
       })
-      setView(next)
+      await loadKeys()
       pushToast({ title: tx('OpenPGP key imported', 'تم استيراد مفتاح OpenPGP'), tone: 'ok' })
       setImportOpen(false)
       setImportArmor('')
@@ -266,12 +264,12 @@ export function EncryptionPage(props: WorkspacePageProps) {
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: props.page.primaryAction ?? tx('Generate key', 'توليد مفتاح'),
+        label: tx('Generate key', 'توليد مفتاح'),
         icon: <Plus className="size-4" />,
         disabled: !view?.capabilities.generate,
         onClick: () => {
           setGenError(null)
-          setGenOpen(true)
+          openGenerate()
         },
       }}
       secondaryActions={[
@@ -282,7 +280,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
           disabled: !view?.capabilities.import,
           onSelect: () => {
             setImportError(null)
-            setImportOpen(true)
+            openImport()
           },
         },
         {
@@ -301,6 +299,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
+          hostGated={loadError instanceof ApiError && loadError.hostGated}
           onRetry={() => {
             void loadKeys()
           }}
@@ -328,7 +327,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
                 size="sm"
                 leadingIcon={<KeyRound className="size-4" />}
                 disabled={!view?.capabilities.generate}
-                onClick={() => setGenOpen(true)}
+                onClick={() => openGenerate()}
               >
                 {tx('Generate key', 'توليد مفتاح')}
               </Button>
@@ -337,7 +336,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
                 size="sm"
                 leadingIcon={<Upload className="size-4" />}
                 disabled={!view?.capabilities.import}
-                onClick={() => setImportOpen(true)}
+                onClick={() => openImport()}
               >
                 {tx('Import key', 'استيراد مفتاح')}
               </Button>
@@ -530,7 +529,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
           <pre
             tabIndex={0}
             dir="ltr"
-            className="m-0 rounded-control bg-code text-code-text p-3 text-[12px] leading-[18px] font-mono overflow-x-auto"
+            className="rounded-control bg-code text-code-text p-3 text-[12px] leading-[18px] font-mono overflow-x-auto"
           >
             <LtrCode>{exportArmor}</LtrCode>
           </pre>
@@ -554,13 +553,13 @@ export function EncryptionPage(props: WorkspacePageProps) {
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteTarget || !view) return
-          const next = await apiDelete<PgpView>('/api/account/pgp', {
+          await apiDelete<PgpView>('/api/account/pgp', {
             op: 'delete',
             expectedRevision: view.revision,
             fingerprint: deleteTarget.fingerprint,
             confirmation: deleteTarget.fingerprint,
           })
-          setView(next)
+          await loadKeys()
           pushToast({
             title: tx('OpenPGP key deleted', 'تم حذف مفتاح OpenPGP'),
             description: deleteTarget.fingerprint,

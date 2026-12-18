@@ -1,5 +1,5 @@
 import { RefreshCw, Save, SlidersHorizontal } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Button,
   Card,
@@ -8,6 +8,7 @@ import {
   CardHeader,
   ErrorState,
   Field,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -15,7 +16,9 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { useAdoptUiTheme } from '../../../themes/UiThemeShell.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -38,56 +41,62 @@ interface AdminPreferencesResponse {
 
 interface UiPreferencesResponse {
   readonly uiTheme: string
+  readonly stylesheet: string | null
   readonly choices?: readonly { readonly id: string; readonly label?: string }[]
   readonly state: string
   readonly updatedAt: string | null
   readonly revision: string
 }
 
+/** A built-in theme has no package name; installed packages carry their own. */
+function builtInThemeLabel(id: string, locale: Parameters<typeof bi>[0]): string {
+  if (id === 'default') return bi(locale, 'Standard interface', 'الواجهة القياسية')
+  if (id === 'tools-grid') return bi(locale, 'Tools interface', 'واجهة الأدوات')
+  return id
+}
+
 export default function MyPreferencesPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
   const { setLanguage, setTheme, setDensity } = useAuth()
+  const adoptUiTheme = useAdoptUiTheme()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [prefsData, setPrefsData] = useState<AdminPreferencesResponse | null>(null)
-  const [uiPrefsData, setUiPrefsData] = useState<UiPreferencesResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [adminRes, uiRes] = await Promise.all([
+      apiGet<AdminPreferencesResponse>('/api/admin/preferences', { signal }),
+      apiGet<UiPreferencesResponse>('/api/auth/ui-preferences', { signal }).catch(() => null),
+    ])
+    return { prefsData: adminRes, uiPrefsData: uiRes }
+  })
+  const prefsData = data?.prefsData ?? null
+  const uiPrefsData = data?.uiPrefsData ?? null
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [language, setPrefLanguage] = useState<'en' | 'ar'>('en')
-  const [theme, setPrefTheme] = useState<'light' | 'dark'>('light')
-  const [density, setPrefDensity] = useState<'comfortable' | 'compact'>('comfortable')
-  const [uiTheme, setUiTheme] = useState('default')
+  const savedPrefs = useMemo(
+    () => (prefsData ? { ...prefsData.preferences, revision: prefsData.revision } : null),
+    [prefsData],
+  )
+  const prefsForm = useLiveForm(savedPrefs, {
+    language: 'en' as 'en' | 'ar',
+    theme: 'light' as 'light' | 'dark',
+    density: 'comfortable' as 'comfortable' | 'compact',
+    revision: '',
+  })
+  const { language, theme, density } = prefsForm.values
+  const setPrefLanguage = (value: 'en' | 'ar') => prefsForm.set('language', value)
+  const setPrefTheme = (value: 'light' | 'dark') => prefsForm.set('theme', value)
+  const setPrefDensity = (value: 'comfortable' | 'compact') => prefsForm.set('density', value)
+
+  const savedUiTheme = useMemo(
+    () => (uiPrefsData ? { uiTheme: uiPrefsData.uiTheme, revision: uiPrefsData.revision } : null),
+    [uiPrefsData],
+  )
+  const uiThemeForm = useLiveForm(savedUiTheme, { uiTheme: 'default', revision: '' })
+  const { uiTheme } = uiThemeForm.values
+  const setUiTheme = (value: string) => uiThemeForm.set('uiTheme', value)
 
   const [savingPrefs, setSavingPrefs] = useState(false)
   const [savingUiTheme, setSavingUiTheme] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [adminRes, uiRes] = await Promise.all([
-        apiGet<AdminPreferencesResponse>('/api/admin/preferences'),
-        apiGet<UiPreferencesResponse>('/api/auth/ui-preferences').catch(() => null),
-      ])
-      setPrefsData(adminRes)
-      setUiPrefsData(uiRes)
-      setPrefLanguage(adminRes.preferences.language)
-      setPrefTheme(adminRes.preferences.theme)
-      setPrefDensity(adminRes.preferences.density)
-      if (uiRes) {
-        setUiTheme(uiRes.uiTheme)
-      }
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleSavePreferences = async () => {
     if (!prefsData) return
@@ -97,12 +106,13 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
         language,
         theme,
         density,
-        expectedRevision: prefsData.revision,
+        expectedRevision: prefsForm.values.revision,
       })
-      setPrefsData(res)
+      prefsForm.markSaved()
       setLanguage(res.preferences.language)
       setTheme(res.preferences.theme)
       setDensity(res.preferences.density)
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Preferences saved', 'تم حفظ التفضيلات'),
@@ -123,11 +133,13 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
     if (!uiPrefsData) return
     setSavingUiTheme(true)
     try {
-      const res = await apiPut<UiPreferencesResponse>('/api/auth/ui-preferences', {
+      const saved = await apiPut<UiPreferencesResponse>('/api/auth/ui-preferences', {
         uiTheme,
-        expectedRevision: uiPrefsData.revision,
+        expectedRevision: uiThemeForm.values.revision,
       })
-      setUiPrefsData(res)
+      adoptUiTheme(saved)
+      uiThemeForm.markSaved()
+      await loadAll()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Workspace skin preference saved', 'تم حفظ تفضيل مظهر الواجهة'),
@@ -187,6 +199,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
               actions={<SlidersHorizontal className="size-4 text-text-2" />}
             />
             <CardBody className="ds-form">
+              <LiveFormNotice form={prefsForm} />
               <Field label={bi(locale, 'Interface language', 'لغة الواجهة')}>
                 {({ id }) => (
                   <Select
@@ -252,6 +265,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
                 )}
               />
               <CardBody className="ds-form">
+                <LiveFormNotice form={uiThemeForm} />
                 <Field label={bi(locale, 'Interface preset', 'النمط المختار')}>
                   {({ id }) => (
                     <Select
@@ -261,7 +275,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
                       options={(uiPrefsData.choices?.length
                         ? uiPrefsData.choices
                         : [{ id: uiTheme, label: uiTheme }]
-                      ).map((c) => ({ value: c.id, label: c.label ?? c.id }))}
+                      ).map((c) => ({ value: c.id, label: c.label ?? builtInThemeLabel(c.id, locale) }))}
                     />
                   )}
                 </Field>

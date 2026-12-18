@@ -8,7 +8,7 @@ import {
   RotateCw,
   Search,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   Bdi,
@@ -33,6 +33,7 @@ import {
 } from '../../../components/index.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   formatMailBytes,
   formatMailCount,
@@ -55,10 +56,7 @@ import type {
   AttachmentManifestItem,
   MailMessageDetail,
   MailMessageSummary,
-  MailSearchIndexView,
   MailUsageFolder,
-  MailUsageView,
-  WebmailContextPayload,
   WorkspacePageProps,
 } from './types.ts'
 
@@ -73,11 +71,27 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
   const timeZone = me?.personalPreferences?.timeZone ?? null
 
   const [activeTab, setActiveTab] = useState<string>('search')
-  const [contextData, setContextData] = useState<WebmailContextPayload | null>(null)
-  const [searchIndex, setSearchIndex] = useState<MailSearchIndexView | null>(null)
-  const [usageView, setUsageView] = useState<MailUsageView | null>(null)
-  const [metaLoading, setMetaLoading] = useState<boolean>(true)
-  const [metaError, setMetaError] = useState<string | null>(null)
+  const {
+    data: meta,
+    loading: metaLoading,
+    error: metaFailure,
+    reload: loadUtilities,
+  } = useLiveResource(
+    async () => {
+      const [ctx, idx, usage] = await Promise.all([
+        fetchWebmailContext(locale).catch(() => null),
+        fetchSearchIndexStatus().catch(() => null),
+        fetchMailboxUsage().catch(() => null),
+      ])
+      if (!ctx && !idx && !usage) throw new Error(t('states.errorDefaultBody'))
+      return { contextData: ctx, searchIndex: idx, usageView: usage }
+    },
+    { topics: ['state', 'job', 'mail.received', 'mail.flags', 'mail.changed'], deps: [locale] },
+  )
+  const contextData = meta?.contextData ?? null
+  const searchIndex = meta?.searchIndex ?? null
+  const usageView = meta?.usageView ?? null
+  const metaError = metaFailure ? metaFailure.message || t('states.errorDefaultBody') : null
   const [rebuilding, setRebuilding] = useState<boolean>(false)
 
   // Search state
@@ -102,32 +116,6 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
   const [attachments, setAttachments] = useState<readonly AttachmentManifestItem[] | null>(null)
 
   const activeMailbox = contextData?.mailbox || authMailbox || ''
-
-  const loadUtilities = useCallback(async () => {
-    setMetaLoading(true)
-    setMetaError(null)
-    try {
-      const [ctx, idx, usage] = await Promise.all([
-        fetchWebmailContext(locale).catch(() => null),
-        fetchSearchIndexStatus().catch(() => null),
-        fetchMailboxUsage().catch(() => null),
-      ])
-      if (ctx) setContextData(ctx)
-      if (idx) setSearchIndex(idx)
-      if (usage) setUsageView(usage)
-      if (!ctx && !idx && !usage) {
-        setMetaError(t('states.errorDefaultBody'))
-      }
-    } catch (err) {
-      setMetaError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
-    } finally {
-      setMetaLoading(false)
-    }
-  }, [locale, t])
-
-  useEffect(() => {
-    void loadUtilities()
-  }, [loadUtilities])
 
   const folderOptions = useMemo(() => {
     const names = new Set<string>(STANDARD_MAIL_FOLDERS)
@@ -212,8 +200,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     setRebuilding(true)
     try {
       await rebuildSearchIndex()
-      const idx = await fetchSearchIndexStatus().catch(() => null)
-      if (idx) setSearchIndex(idx)
+      await loadUtilities()
       pushToast({ title: mailText(locale, 'searchIndexQueued'), tone: 'ok' })
     } catch (err) {
       pushToast({
@@ -442,7 +429,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     <Card className="lg:col-span-5" flush>
                       <div className="p-4 border-b border-line flex items-center justify-between gap-2">
-                        <h2 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                        <h2 className="text-[16px] leading-[24px] font-semibold text-text">
                           {mailText(locale, 'searchMatchCount', {
                             shown: formatMailCount(searchResults.length, locale),
                             total: formatMailCount(searchContext.totalMatches, locale),
@@ -455,7 +442,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                           description={mailText(locale, 'searchNoMatches')}
                         />
                       ) : (
-                        <ul className="m-0 p-0 list-none divide-y divide-line max-h-[480px] overflow-y-auto">
+                        <ul className="p-0 list-none divide-y divide-line max-h-[480px] overflow-y-auto">
                           {searchResults.map(item => (
                             <li key={item.uid}>
                               <button
@@ -517,7 +504,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                       ) : (
                         <div className="space-y-4">
                           <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-line">
-                            <h2 dir="auto" className="m-0 text-[20px] leading-[26px] font-semibold text-text">
+                            <h2 dir="auto" className="text-[20px] leading-[26px] font-semibold text-text">
                               {messageDetail.subject || mailText(locale, 'noSubject')}
                             </h2>
                             <div className="flex flex-wrap gap-2">
@@ -548,16 +535,16 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                             </div>
                           </div>
 
-                          <dl className="m-0 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[13px] leading-[20px]">
+                          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[13px] leading-[20px]">
                             <div>
                               <dt className="text-muted">{mailText(locale, 'from')}</dt>
-                              <dd className="m-0 font-mono text-text-2 break-all">
+                              <dd className="font-mono text-text-2 break-all">
                                 <Bdi>{messageDetail.from}</Bdi>
                               </dd>
                             </div>
                             <div>
                               <dt className="text-muted">{mailText(locale, 'received')}</dt>
-                              <dd className="m-0 text-text-2 tabular-nums">
+                              <dd className="text-text-2 tabular-nums">
                                 <span data-ds-ts="true">
                                   <Bdi>{formatMailTimestamp(messageDetail.receivedAt, locale, timeZone)}</Bdi>
                                 </span>
@@ -566,7 +553,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                           </dl>
 
                           {bodyTruncated && (
-                            <p className="m-0 text-[12px] text-warn" role="note">
+                            <p className="text-[12px] text-warn" role="note">
                               {mailText(locale, 'searchBodyTruncated')}
                             </p>
                           )}
@@ -580,10 +567,10 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
 
                           {attachments && attachments.length > 0 && (
                             <div className="border-t border-line pt-4 space-y-2">
-                              <h3 className="m-0 text-[14px] font-semibold text-text">
+                              <h3 className="text-[14px] font-semibold text-text">
                                 {mailText(locale, 'attachmentsHeading')}
                               </h3>
-                              <ul className="m-0 p-0 list-none flex flex-wrap gap-2">
+                              <ul className="p-0 list-none flex flex-wrap gap-2">
                                 {attachments.map(att => (
                                   <li key={att.downloadPath}>
                                     <a
@@ -644,10 +631,10 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                     }
                   />
                   <CardBody>
-                    <dl className="m-0 grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] leading-[20px]">
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] leading-[20px]">
                       <div className="space-y-1">
                         <dt className="text-muted">{mailText(locale, 'searchIndexStatusLabel')}</dt>
-                        <dd className="m-0">
+                        <dd>
                           <StatusBadge
                             tone={searchIndex?.fts === 'configured' ? 'ok' : 'neutral'}
                             label={
@@ -662,7 +649,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                       </div>
                       <div className="space-y-1">
                         <dt className="text-muted">{mailText(locale, 'searchIndexJobLabel')}</dt>
-                        <dd className="m-0 text-text-2">
+                        <dd className="text-text-2">
                           {searchIndex?.job ? (
                             <span className="inline-flex items-center gap-2">
                               <span>{searchIndex.job.status}</span>
@@ -701,7 +688,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                     }
                   />
                   <CardBody>
-                    <p className="mt-0 mb-4 text-[14px] leading-[22px] text-text-2">
+                    <p className="mb-4 text-[14px] leading-[22px] text-text-2">
                       {mailText(locale, 'snoozeBody')}
                     </p>
                     <div className="flex flex-wrap gap-2">

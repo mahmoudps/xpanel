@@ -12,7 +12,8 @@ import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { BarMeter } from './BarMeter.tsx'
-import { useApiResource, useLiveEvents, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { IoWorkspaceView, MonitoringHistoryRingResponse, WorkspacePageProps } from './types.ts'
 
@@ -20,21 +21,14 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
   const { locale, t } = useI18n()
 
-  const ioResource = useApiResource<IoWorkspaceView>(
+  const ioResource = useLiveResource<IoWorkspaceView>(
     (signal) => apiGet<IoWorkspaceView>('/api/server/monitoring/io', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:metrics'] },
   )
 
-  const historyResource = useApiResource<MonitoringHistoryRingResponse>(
+  const historyResource = useLiveResource<MonitoringHistoryRingResponse>(
     (signal) => apiGet<MonitoringHistoryRingResponse>('/api/server/monitoring/history?kind=io', { signal }),
-    [],
-  )
-
-  useLiveEvents(
-    (event) => event.type === 'io.analytics',
-    () => {
-      ioResource.reload()
-    },
+    { topics: ['state', 'job', 'host:metrics'] },
   )
 
   const view = ioResource.data

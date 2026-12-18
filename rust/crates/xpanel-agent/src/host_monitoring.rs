@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 
 use crate::crypto_util::sha256_hex;
-use crate::error::xpanel_err;
+use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::host_info::{parse_repquota_usage, resolve_home_quota_filesystem};
-use crate::ports::{now_iso_millis_utc, now_iso_utc};
+use crate::ports::{DurableJobRecord, now_iso_millis_utc, now_iso_utc};
 use crate::routes::AgentAppState;
 use crate::state_store::{atomic_write_json, read_json_if_exists};
 
@@ -285,7 +285,7 @@ pub async fn host_monitoring_history(state: &AgentAppState, query: Option<&str>)
     let ring_path = state
         .store
         .root_dir()
-        .join("extended")
+        .join(xpanel_state::paths::SERVER_DIR)
         .join("monitoring")
         .join(format!("history-{kind}.json"));
     let mut samples: Vec<Value> =
@@ -505,7 +505,7 @@ pub async fn host_monitoring_benchmark_get(state: &AgentAppState) -> Result<Valu
     let path = state
         .store
         .root_dir()
-        .join("extended")
+        .join(xpanel_state::paths::SERVER_DIR)
         .join("monitoring")
         .join("benchmarks.json");
     let results: Vec<Value> = read_json_if_exists(&path)?.unwrap_or_default();
@@ -524,53 +524,94 @@ pub async fn host_monitoring_benchmark_get(state: &AgentAppState) -> Result<Valu
     }))
 }
 
-pub async fn host_monitoring_benchmark_job(state: &AgentAppState, body: &Value) -> Result<Value> {
+/// Queues one bounded benchmark as a durable job the jobs API reads; the run records its result
+/// in the history and settles the job.
+pub async fn host_monitoring_benchmark_job(
+    state: &AgentAppState,
+    actor: &str,
+    body: &Value,
+) -> Result<Value> {
     if body.get("confirm").and_then(Value::as_str) != Some("RUN") {
         return Err(xpanel_err(
             ErrorCode::Validation,
             "confirm=\"RUN\" is required to start benchmark",
         ));
     }
-    let bench_id = uuid::Uuid::new_v4().to_string();
-    let started_at = now_iso_millis_utc();
-
-    let (cpu_bps, write_bps, read_bps, cleanup_ok) =
-        tokio::task::spawn_blocking(move || run_bounded_benchmark(&bench_id))
-            .await
-            .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "benchmark task failed"))?;
-
-    let finished_at = now_iso_millis_utc();
-    let result = json!({
-        "startedAt": started_at,
-        "finishedAt": finished_at,
-        "state": "measured",
-        "cpuBytesPerSecond": cpu_bps,
-        "diskWriteBytesPerSecond": write_bps,
-        "diskReadBytesPerSecond": read_bps,
-        "cleanup": if cleanup_ok { "verified" } else { "unknown" },
-        "network": "not_measured",
-    });
-
+    let now = now_iso_utc();
+    let job = DurableJobRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: "monitoring.benchmark".to_owned(),
+        reference_code: None,
+        status: "running".to_owned(),
+        actor: actor.to_owned(),
+        account_id: None,
+        attempt: 1,
+        max_attempts: 1,
+        idempotency_key: None,
+        request_fingerprint: None,
+        summary: Some("Server benchmark".to_owned()),
+        detail: json!({}),
+        checkpoint: None,
+        fencing_token: None,
+        lease_owner: Some("xpanel-agent".to_owned()),
+        lease_expires_at: None,
+        needs_attention: false,
+        cancel_requested: false,
+        error: None,
+        failure_class: None,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    let (job, _) = state.db.enqueue_durable_job(job).await?;
+    let db = state.db.clone();
     let path = state
         .store
         .root_dir()
-        .join("extended")
+        .join(xpanel_state::paths::SERVER_DIR)
         .join("monitoring")
         .join("benchmarks.json");
-    let mut results: Vec<Value> = read_json_if_exists(&path)?.unwrap_or_default();
-    results.insert(0, result);
-    if results.len() > 25 {
-        results.truncate(25);
-    }
-    atomic_write_json(&path, &results, 0o600)?;
-
-    Ok(json!({
-        "job": {
-            "id": format!("bench-{}", now_iso_utc()),
-            "kind": "monitoring.benchmark",
-            "status": "succeeded",
+    let mut running = job.clone();
+    tokio::spawn(async move {
+        let started_at = now_iso_millis_utc();
+        let bench_id = running.id.clone();
+        let measured = tokio::task::spawn_blocking(move || run_bounded_benchmark(&bench_id)).await;
+        let recorded = measured.map_err(|_| "the benchmark task stopped").and_then(
+            |(cpu_bps, write_bps, read_bps, cleanup_ok)| {
+                let result = json!({
+                    "startedAt": started_at,
+                    "finishedAt": now_iso_millis_utc(),
+                    "state": "measured",
+                    "cpuBytesPerSecond": cpu_bps,
+                    "diskWriteBytesPerSecond": write_bps,
+                    "diskReadBytesPerSecond": read_bps,
+                    "cleanup": if cleanup_ok { "verified" } else { "unknown" },
+                    "network": "not_measured",
+                });
+                let mut results: Vec<Value> = read_json_if_exists(&path)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                results.insert(0, result.clone());
+                results.truncate(25);
+                atomic_write_json(&path, &results, 0o600)
+                    .map(|_| result)
+                    .map_err(|_| "the benchmark result could not be saved")
+            },
+        );
+        match recorded {
+            Ok(result) => {
+                running.status = "succeeded".to_owned();
+                running.checkpoint = Some(result);
+            }
+            Err(message) => {
+                running.status = "failed".to_owned();
+                running.error = Some(message.to_owned());
+            }
         }
-    }))
+        running.updated_at = now_iso_utc();
+        let _ = db.update_durable_job(running).await;
+    });
+    Ok(json!({ "job": { "id": job.id, "kind": job.kind, "status": job.status } }))
 }
 
 fn run_bounded_benchmark(id: &str) -> (u64, u64, u64, bool) {
@@ -645,6 +686,90 @@ fn classify_protection(pid: u32, ppid: u32, uid: u32, comm: &str) -> Option<&'st
     None
 }
 
+/// One `ps` row; `startedAt` is the observation time minus `etimes`, to the second.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PsRow {
+    pub pid: u32,
+    pub ppid: u32,
+    pub uid: u32,
+    pub user: String,
+    pub cpu_percent: f64,
+    pub memory_percent: f64,
+    pub rss_bytes: u64,
+    pub elapsed_seconds: u64,
+    pub started_at: String,
+    pub stat: String,
+    pub comm: String,
+}
+
+const PS_FORMAT: &str = "pid=,ppid=,uid=,user:32=,pcpu=,pmem=,rss=,etimes=,stat=,comm=";
+/// `etimes` is whole seconds and two reads straddle a tick, so starts within 2 s are the same.
+const IDENTITY_START_TOLERANCE_SECS: i64 = 2;
+
+fn iso_seconds(unix: i64) -> Option<String> {
+    let at = time::OffsetDateTime::from_unix_timestamp(unix).ok()?;
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z",
+        at.year(),
+        at.month() as u8,
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second()
+    ))
+}
+
+pub fn parse_ps_rows(stdout: &str, now_unix: i64) -> Vec<PsRow> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() < 10 {
+                return None;
+            }
+            let elapsed_seconds = cols[7].parse::<u64>().ok()?;
+            Some(PsRow {
+                pid: cols[0].parse().ok()?,
+                ppid: cols[1].parse().unwrap_or(0),
+                uid: cols[2].parse().ok()?,
+                user: cols[3].to_owned(),
+                cpu_percent: cols[4].parse().unwrap_or(0.0),
+                memory_percent: cols[5].parse().unwrap_or(0.0),
+                rss_bytes: cols[6].parse::<u64>().unwrap_or(0).saturating_mul(1024),
+                elapsed_seconds,
+                started_at: iso_seconds(now_unix - i64::try_from(elapsed_seconds).ok()?)?,
+                stat: cols[8].to_owned(),
+                comm: cols[9..].join(" "),
+            })
+        })
+        .collect()
+}
+
+pub fn same_process(row: &PsRow, uid: u32, comm: &str, started_at: &str) -> bool {
+    let at = |s: &str| xpanel_state::autossl::parse_iso_ms(s).map(|ms| ms / 1000);
+    row.uid == uid
+        && row.comm == comm
+        && matches!((at(&row.started_at), at(started_at)), (Some(a), Some(b)) if (a - b).abs() <= IDENTITY_START_TOLERANCE_SECS)
+}
+
+/// Every process now, or `None` when `ps` is missing or fails.
+async fn ps_rows(state: &AgentAppState) -> Result<Option<Vec<PsRow>>> {
+    let Some(ps_bin) = first_bin(&["/usr/bin/ps", "/bin/ps"]) else {
+        return Ok(None);
+    };
+    let res = state
+        .executor
+        .run_command(&[
+            ps_bin,
+            "-eo".to_owned(),
+            PS_FORMAT.to_owned(),
+            "--sort=-pcpu,-rss".to_owned(),
+        ])
+        .await?;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    Ok(res.ok.then(|| parse_ps_rows(&res.stdout, now)))
+}
+
 pub async fn host_monitoring_processes(state: &AgentAppState) -> Result<Value> {
     let observed_at = now_iso_millis_utc();
     let Some(ps_bin) = first_bin(&["/usr/bin/ps", "/bin/ps"]) else {
@@ -671,7 +796,7 @@ pub async fn host_monitoring_processes(state: &AgentAppState) -> Result<Value> {
         .run_command(&[
             ps_bin,
             "-eo".to_owned(),
-            "pid=,ppid=,uid=,user:32=,pcpu=,pmem=,rss=,etimes=,stat=,comm=".to_owned(),
+            PS_FORMAT.to_owned(),
             "--sort=-pcpu,-rss".to_owned(),
         ])
         .await?;
@@ -691,48 +816,32 @@ pub async fn host_monitoring_processes(state: &AgentAppState) -> Result<Value> {
     let mut items = Vec::new();
     let mut by_acc: BTreeMap<String, (usize, f64, u64)> = BTreeMap::new();
     let mut total = 0usize;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
-    for line in res.stdout.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 10 {
-            continue;
-        }
-        let Ok(pid) = cols[0].parse::<u32>() else {
-            continue;
-        };
-        let ppid = cols[1].parse::<u32>().unwrap_or(0);
-        let uid = cols[2].parse::<u32>().unwrap_or(0);
-        let user = cols[3];
-        let cpu_pct = cols[4].parse::<f64>().unwrap_or(0.0);
-        let mem_pct = cols[5].parse::<f64>().unwrap_or(0.0);
-        let rss_bytes = cols[6].parse::<u64>().unwrap_or(0).saturating_mul(1024);
-        let elapsed = cols[7].parse::<u64>().unwrap_or(0);
-        let stat = cols[8];
-        let comm = cols[9];
-
+    for row in parse_ps_rows(&res.stdout, now) {
         total += 1;
-        let hosted_acc = account_users.contains(user).then(|| user.to_owned());
+        let hosted_acc = account_users.contains(&row.user).then(|| row.user.clone());
         if let Some(ref acc_name) = hosted_acc {
             let entry = by_acc.entry(acc_name.clone()).or_insert((0, 0.0, 0));
             entry.0 += 1;
-            entry.1 += cpu_pct;
-            entry.2 = entry.2.saturating_add(rss_bytes);
+            entry.1 += row.cpu_percent;
+            entry.2 = entry.2.saturating_add(row.rss_bytes);
         }
 
         if items.len() < 300 {
-            let protection = classify_protection(pid, ppid, uid, comm);
+            let protection = classify_protection(row.pid, row.ppid, row.uid, &row.comm);
             items.push(json!({
-                "pid": pid,
-                "ppid": ppid,
-                "uid": uid,
-                "user": user,
-                "cpuPercent": cpu_pct,
-                "memoryPercent": mem_pct,
-                "rssBytes": rss_bytes,
-                "elapsedSeconds": elapsed,
-                "startedAt": observed_at,
-                "stat": stat,
-                "comm": comm,
+                "pid": row.pid,
+                "ppid": row.ppid,
+                "uid": row.uid,
+                "user": row.user,
+                "cpuPercent": row.cpu_percent,
+                "memoryPercent": row.memory_percent,
+                "rssBytes": row.rss_bytes,
+                "elapsedSeconds": row.elapsed_seconds,
+                "startedAt": row.started_at,
+                "stat": row.stat,
+                "comm": row.comm,
                 "account": hosted_acc,
                 "protection": protection,
             }));
@@ -761,51 +870,121 @@ pub async fn host_monitoring_processes(state: &AgentAppState) -> Result<Value> {
     }))
 }
 
+/// Identity-bound signal: the reviewed `pid`, `uid`, `comm` and `startedAt` must still name the
+/// same process, it must not be protected, and success means a later read no longer shows it.
 pub async fn host_monitoring_process_signal(state: &AgentAppState, body: &Value) -> Result<Value> {
     let pid = body
         .get("pid")
         .and_then(Value::as_u64)
-        .map(|p| p as u32)
+        .and_then(|p| u32::try_from(p).ok())
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "pid is required"))?;
+    if pid <= 1 {
+        return Err(xpanel_err(ErrorCode::Forbidden, "cannot signal init/PID 1"));
+    }
     let sig_name = body
         .get("signal")
         .and_then(Value::as_str)
         .unwrap_or("TERM")
         .to_ascii_uppercase();
     let sig = match sig_name.as_str() {
-        "TERM" | "SIGTERM" => libc::SIGTERM,
-        "KILL" | "SIGKILL" => libc::SIGKILL,
-        "HUP" | "SIGHUP" => libc::SIGHUP,
-        _ => return Err(xpanel_err(ErrorCode::Validation, "unsupported signal")),
+        "TERM" => libc::SIGTERM,
+        "KILL" => libc::SIGKILL,
+        _ => {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "signal must be TERM or KILL",
+            ));
+        }
     };
-    if pid <= 1 {
-        return Err(xpanel_err(ErrorCode::Forbidden, "cannot signal init/PID 1"));
-    }
-    let procs = host_monitoring_processes(state).await?;
-    if let Some(target) = procs
-        .get("items")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|r| r.get("pid").and_then(Value::as_u64) == Some(pid as u64))
-        })
-        && target.get("protection").and_then(Value::as_str).is_some()
-    {
+    if sig == libc::SIGKILL && body.get("killConfirmed").and_then(Value::as_bool) != Some(true) {
         return Err(xpanel_err(
+            ErrorCode::Validation,
+            "killConfirmed=true is required",
+        ));
+    }
+    let uid = body
+        .get("uid")
+        .and_then(Value::as_u64)
+        .and_then(|u| u32::try_from(u).ok())
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "the reviewed process uid is required",
+            )
+        })?;
+    let comm = body
+        .get("comm")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "the reviewed process name is required",
+            )
+        })?;
+    let started_at = body
+        .get("startedAt")
+        .and_then(Value::as_str)
+        .filter(|s| xpanel_state::autossl::parse_iso_ms(s).is_some())
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "the reviewed process start time is required",
+            )
+        })?;
+
+    let before = ps_rows(state).await?.ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the process list could not be read before signalling",
+        )
+    })?;
+    let row = before
+        .iter()
+        .find(|r| r.pid == pid && same_process(r, uid, comm, started_at))
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Conflict,
+                "the reviewed process changed or exited before signalling",
+            )
+        })?;
+    if let Some(protection) = classify_protection(row.pid, row.ppid, row.uid, &row.comm) {
+        return Err(xpanel_err_detail(
             ErrorCode::Forbidden,
-            "cannot signal protected root/panel/kernel process",
+            "this process is protected from panel signals",
+            &[("protection", json!(protection))],
         ));
     }
 
+    // SAFETY: kill(2) takes plain integers and has no memory effects.
     let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
-    if rc != 0 {
-        let err = std::io::Error::last_os_error();
-        return Err(xpanel_err(
-            ErrorCode::ServiceUnavailable,
-            format!("signal delivery failed: {err}"),
-        ));
+    let command_ok = rc == 0;
+    let mut outcome = "unknown";
+    for attempt in 0..4 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        match ps_rows(state).await.ok().flatten() {
+            None => outcome = "unknown",
+            Some(after)
+                if !after
+                    .iter()
+                    .any(|r| r.pid == pid && same_process(r, uid, comm, started_at)) =>
+            {
+                outcome = "confirmed";
+                break;
+            }
+            Some(_) => outcome = "attempted",
+        }
     }
-    Ok(json!({ "state": "confirmed", "pid": pid, "signal": sig_name }))
+    Ok(json!({
+        "state": outcome,
+        "signal": sig_name,
+        "pid": pid,
+        "commandOk": command_ok,
+        "observedAt": now_iso_millis_utc(),
+        "verificationRequired": outcome != "confirmed",
+    }))
 }
 
 pub async fn host_monitoring_kill_user(state: &AgentAppState, body: &Value) -> Result<Value> {
@@ -940,4 +1119,43 @@ pub async fn host_monitoring_traffic(state: &AgentAppState) -> Result<Value> {
             "truncated": false,
         },
     }))
+}
+
+#[cfg(test)]
+mod process_identity_tests {
+    use super::{parse_ps_rows, same_process};
+
+    #[test]
+    fn ps_rows_carry_a_start_time_that_binds_the_signal() {
+        // 2026-12-16T10:00:00Z
+        let now = 1_797_415_200;
+        let rows = parse_ps_rows(
+            "  4321     1  1001 alice      2.5  1.0  2048   600 S    php-fpm: pool www\n junk\n",
+            now,
+        );
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!((row.pid, row.uid, row.rss_bytes), (4321, 1001, 2048 * 1024));
+        assert_eq!(row.comm, "php-fpm: pool www");
+        assert_eq!(row.started_at, "2026-12-16T09:50:00.000Z");
+        assert!(same_process(
+            row,
+            1001,
+            "php-fpm: pool www",
+            "2026-12-16T09:50:01.000Z"
+        ));
+        assert!(!same_process(
+            row,
+            1001,
+            "php-fpm: pool www",
+            "2026-12-16T09:50:05.000Z"
+        ));
+        assert!(!same_process(
+            row,
+            1002,
+            "php-fpm: pool www",
+            "2026-12-16T09:50:00.000Z"
+        ));
+        assert!(!same_process(row, 1001, "bash", "2026-12-16T09:50:00.000Z"));
+    }
 }

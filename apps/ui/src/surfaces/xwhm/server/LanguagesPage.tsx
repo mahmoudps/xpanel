@@ -1,5 +1,5 @@
 import { Download, Globe, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -13,6 +13,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Select,
@@ -23,6 +24,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -63,12 +65,27 @@ export default function LanguagesPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<LanguagesResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadLanguages } = useLiveResource((signal) =>
+    apiGet<LanguagesResponse>('/api/server/panel/languages', { signal }),
+  )
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
-  const [offered, setOffered] = useState<string[]>([])
-  const [defaultLocale, setDefaultLocale] = useState('en')
+  const savedPolicy = useMemo(
+    () =>
+      data
+        ? {
+            offered: data.locales.filter((l) => l.offered).map((l) => l.tag),
+            defaultLocale: data.defaultLocale,
+            revision: data.revision,
+          }
+        : null,
+    [data],
+  )
+  const policyForm = useLiveForm(savedPolicy, { offered: [] as string[], defaultLocale: 'en', revision: '' })
+  const { offered, defaultLocale } = policyForm.values
+  const setOffered = (update: (prev: string[]) => string[]) =>
+    policyForm.setValues((current) => ({ ...current, offered: update(current.offered) }))
+  const setDefaultLocale = (value: string) => policyForm.set('defaultLocale', value)
   const [savingPolicy, setSavingPolicy] = useState(false)
 
   const [copyDrawerOpen, setCopyDrawerOpen] = useState(false)
@@ -79,29 +96,6 @@ export default function LanguagesPage(props: WorkspacePageProps) {
   const [uploadTag, setUploadTag] = useState<string | null>(null)
   const [deleteCopyTag, setDeleteCopyTag] = useState<string | null>(null)
   const catalogInputRef = useRef<HTMLInputElement | null>(null)
-
-  const applyData = useCallback((res: LanguagesResponse) => {
-    setData(res)
-    setOffered(res.locales.filter((l) => l.offered).map((l) => l.tag))
-    setDefaultLocale(res.defaultLocale)
-  }, [])
-
-  const loadLanguages = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<LanguagesResponse>('/api/server/panel/languages')
-      applyData(res)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [applyData, locale])
-
-  useEffect(() => {
-    void loadLanguages()
-  }, [loadLanguages])
 
   const handleSavePolicy = async () => {
     if (!data) return
@@ -114,12 +108,13 @@ export default function LanguagesPage(props: WorkspacePageProps) {
     }
     setSavingPolicy(true)
     try {
-      const res = await apiPut<LanguagesResponse>('/api/server/panel/languages', {
+      await apiPut<LanguagesResponse>('/api/server/panel/languages', {
         offered,
         defaultLocale,
-        expectedRevision: data.revision,
+        expectedRevision: policyForm.values.revision,
       })
-      applyData(res)
+      policyForm.markSaved()
+      await loadLanguages()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Language policy saved', 'تم حفظ سياسة اللغات'),
@@ -140,12 +135,12 @@ export default function LanguagesPage(props: WorkspacePageProps) {
     if (!file || !data) return
     try {
       const text = await file.text()
-      const res = await apiPut<LanguagesResponse>(
+      await apiPut<LanguagesResponse>(
         `/api/server/panel/languages/${encodeURIComponent(tag)}/catalog?expectedRevision=${encodeURIComponent(data.revision)}`,
         text,
         { headers: { 'Content-Type': 'text/x-gettext-translation' } },
       )
-      applyData(res)
+      await loadLanguages()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Locale catalog validated & saved', 'تم التحقق من ملف الترجمة وحفظه'),
@@ -165,11 +160,11 @@ export default function LanguagesPage(props: WorkspacePageProps) {
   const handleClearOverride = async (tag: string) => {
     if (!data) return
     try {
-      const res = await apiDelete<LanguagesResponse>(
+      await apiDelete<LanguagesResponse>(
         `/api/server/panel/languages/${encodeURIComponent(tag)}/catalog`,
         { expectedRevision: data.revision },
       )
-      applyData(res)
+      await loadLanguages()
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Locale catalog override removed', 'تمت إزالة تخصيص ملف الترجمة'),
@@ -188,12 +183,12 @@ export default function LanguagesPage(props: WorkspacePageProps) {
     if (!data || !newCopyTag.trim()) return
     setCreatingCopy(true)
     try {
-      const res = await apiPost<LanguagesResponse>('/api/server/panel/languages/copies', {
+      await apiPost<LanguagesResponse>('/api/server/panel/languages/copies', {
         tag: newCopyTag.trim(),
         source: copySourceTag,
         expectedRevision: data.revision,
       })
-      applyData(res)
+      await loadLanguages()
       setCopyDrawerOpen(false)
       setNewCopyTag('')
       pushToast({
@@ -214,11 +209,11 @@ export default function LanguagesPage(props: WorkspacePageProps) {
 
   const handleDeleteCopy = async () => {
     if (!data || !deleteCopyTag) return
-    const res = await apiDelete<LanguagesResponse>(
+    await apiDelete<LanguagesResponse>(
       `/api/server/panel/languages/copies/${encodeURIComponent(deleteCopyTag)}`,
       { expectedRevision: data.revision },
     )
-    applyData(res)
+    await loadLanguages()
     pushToast({
       tone: 'ok',
       title: bi(locale, 'Custom locale copy deleted', 'تم حذف نسخة اللغة المخصصة'),
@@ -397,6 +392,7 @@ export default function LanguagesPage(props: WorkspacePageProps) {
               actions={<Globe className="size-4 text-text-2" />}
             />
             <CardBody className="ds-form">
+              <LiveFormNotice form={policyForm} />
               <Field label={bi(locale, 'Default language for new sessions', 'اللغة الافتراضية للجلسات الجديدة')}>
                 {({ id }) => (
                   <Select

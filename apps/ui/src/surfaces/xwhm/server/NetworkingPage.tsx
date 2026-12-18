@@ -1,5 +1,5 @@
 import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -12,6 +12,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Skeleton,
@@ -22,6 +23,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -67,44 +69,31 @@ export default function NetworkingPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [network, setNetwork] = useState<NetworkObservationResponse | null>(null)
-  const [forwards, setForwards] = useState<{ revision: string; items: readonly DomainForwardRow[] }>({
-    revision: '',
-    items: [],
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [netRes, fwdRes, remoteRes] = await Promise.all([
+      apiGet<NetworkObservationResponse>('/api/server/server-observation/network', { signal }),
+      apiGet<{ revision: string; forwards: readonly DomainForwardRow[] }>('/api/server/domain-forwards', { signal }),
+      apiGet<{ lists: { smtp: readonly string[]; nameservers: readonly string[] } }>('/api/server/remote-service-ips', { signal }),
+    ])
+    return { network: netRes, forwards: { revision: fwdRes.revision, items: fwdRes.forwards }, remote: remoteRes.lists }
   })
-  const [remoteSmtp, setRemoteSmtp] = useState('')
-  const [remoteNs, setRemoteNs] = useState('')
+  const network = data?.network ?? null
+  const forwards = data?.forwards ?? { revision: '', items: [] }
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
+
+  const savedRemote = useMemo(
+    () => (data ? { remoteSmtp: data.remote.smtp.join('\n'), remoteNs: data.remote.nameservers.join('\n') } : null),
+    [data],
+  )
+  const remoteForm = useLiveForm(savedRemote, { remoteSmtp: '', remoteNs: '' })
+  const { remoteSmtp, remoteNs } = remoteForm.values
+  const setRemoteSmtp = (value: string) => remoteForm.set('remoteSmtp', value)
+  const setRemoteNs = (value: string) => remoteForm.set('remoteNs', value)
 
   const [forwardDrawer, setForwardDrawer] = useState(false)
   const [fwdDomain, setFwdDomain] = useState('')
   const [fwdUrl, setFwdUrl] = useState('')
   const [submitting, setSubmitting] = useState(false)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [netRes, fwdRes, remoteRes] = await Promise.all([
-        apiGet<NetworkObservationResponse>('/api/server/server-observation/network'),
-        apiGet<{ revision: string; forwards: readonly DomainForwardRow[] }>('/api/server/domain-forwards'),
-        apiGet<{ lists: { smtp: readonly string[]; nameservers: readonly string[] } }>('/api/server/remote-service-ips'),
-      ])
-      setNetwork(netRes)
-      setForwards({ revision: fwdRes.revision, items: fwdRes.forwards })
-      setRemoteSmtp(remoteRes.lists.smtp.join('\n'))
-      setRemoteNs(remoteRes.lists.nameservers.join('\n'))
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleSaveRemoteIps = async () => {
     setSubmitting(true)
@@ -113,6 +102,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         smtp: parseCommaOrLineList(remoteSmtp),
         nameservers: parseCommaOrLineList(remoteNs),
       })
+      remoteForm.markSaved()
       pushToast({ title: bi(locale, 'Remote service IPs saved', 'تم حفظ عناوين الخدمات البعيدة'), tone: 'ok' })
       await loadAll()
     } catch (err) {
@@ -261,39 +251,6 @@ export default function NetworkingPage(props: WorkspacePageProps) {
         </div>
       ) : (
         <>
-          <StatStrip
-            items={[
-              {
-                id: 'interfaces',
-                label: bi(locale, 'Network interfaces', 'واجهات الشبكة'),
-                value: formatCount(network?.interfaces.items.length ?? 0, locale),
-                badge: {
-                  tone: network?.interfaces.state === 'read' ? 'ok' : 'warn',
-                  label: network?.interfaces.state === 'read' ? t('states.verified') : t('states.hostGated'),
-                },
-              },
-              {
-                id: 'hostname',
-                label: bi(locale, 'Kernel hostname', 'اسم مضيف النواة'),
-                value: <Bdi>{network?.hostname.value ?? '—'}</Bdi>,
-                badge: {
-                  tone: network?.hostnameComparison === 'match' ? 'ok' : 'warn',
-                  label: network?.hostnameComparison ?? 'unverified',
-                },
-              },
-              {
-                id: 'routes',
-                label: bi(locale, 'Active routes', 'المسارات النشطة'),
-                value: formatCount((network?.routes4.items.length ?? 0) + (network?.routes6.items.length ?? 0), locale),
-              },
-              {
-                id: 'observedAt',
-                label: bi(locale, 'Observed', 'آخر قراءة'),
-                value: <span data-ds-ts="true" className="text-[16px]"><Bdi>{formatTimestamp(network?.observedAt, locale)}</Bdi></span>,
-              },
-            ]}
-          />
-
           <Tabs
             defaultValue="interfaces"
             items={[
@@ -330,6 +287,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                   <Card>
                     <CardHeader title={bi(locale, 'External SMTP & nameserver peers', 'خوادم البريد والأسماء الخارجية')} />
                     <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <LiveFormNotice form={remoteForm} className="sm:col-span-2" />
                       <Field label={bi(locale, 'Remote SMTP IPs (one per line)', 'عناوين SMTP البعيدة')}>
                         {({ id }) => (
                           <textarea id={id} rows={4} dir="ltr" value={remoteSmtp} onChange={(e) => setRemoteSmtp(e.target.value)} className="ds-input font-mono" />
@@ -348,6 +306,38 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                     </CardFooter>
                   </Card>
                 ),
+              },
+            ]}
+          />
+          <StatStrip
+            items={[
+              {
+                id: 'interfaces',
+                label: bi(locale, 'Network interfaces', 'واجهات الشبكة'),
+                value: formatCount(network?.interfaces.items.length ?? 0, locale),
+                badge: {
+                  tone: network?.interfaces.state === 'read' ? 'ok' : 'warn',
+                  label: network?.interfaces.state === 'read' ? t('states.verified') : t('states.hostGated'),
+                },
+              },
+              {
+                id: 'hostname',
+                label: bi(locale, 'Kernel hostname', 'اسم مضيف النواة'),
+                value: <Bdi>{network?.hostname.value ?? '—'}</Bdi>,
+                badge: {
+                  tone: network?.hostnameComparison === 'match' ? 'ok' : 'warn',
+                  label: network?.hostnameComparison ?? 'unverified',
+                },
+              },
+              {
+                id: 'routes',
+                label: bi(locale, 'Active routes', 'المسارات النشطة'),
+                value: formatCount((network?.routes4.items.length ?? 0) + (network?.routes6.items.length ?? 0), locale),
+              },
+              {
+                id: 'observedAt',
+                label: bi(locale, 'Observed', 'آخر قراءة'),
+                value: <span data-ds-ts="true" className="text-[16px]"><Bdi>{formatTimestamp(network?.observedAt, locale)}</Bdi></span>,
               },
             ]}
           />

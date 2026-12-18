@@ -3,7 +3,7 @@ import { useId, type ReactNode } from 'react'
 
 export interface FieldProps {
   readonly id?: string
-  readonly label: string
+  readonly label: ReactNode
   readonly required?: boolean
   readonly hint?: string
   readonly error?: string | null
@@ -45,12 +45,12 @@ export function Field({
       {children({ id, describedBy, invalid: hasError })}
 
       {hasError ? (
-        <p id={errorId} className="m-0 text-[13px] leading-[20px] text-bad flex items-center gap-1.5" role="alert">
+        <p id={errorId} className="text-[13px] leading-[20px] text-bad flex items-center gap-1.5" role="alert">
           <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </p>
       ) : hint ? (
-        <p id={hintId} className="m-0 text-[13px] leading-[20px] text-muted">
+        <p id={hintId} className="text-[13px] leading-[20px] text-muted">
           {hint}
         </p>
       ) : null}

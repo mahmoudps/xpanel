@@ -1,5 +1,5 @@
 import { Play, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -11,6 +11,7 @@ import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -24,6 +25,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -124,9 +126,11 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [workspace, setWorkspace] = useState<CertWorkspaceResponse | null>(null)
+  const workspaceResource = useLiveResource((signal) =>
+    apiGet<CertWorkspaceResponse>('/api/certificate-workspace', { signal }),
+  )
+  const { data: workspace, loading, reload: loadWorkspace } = workspaceResource
+  const error = workspaceResource.error ? extractErrorMessage(workspaceResource.error, locale) : null
   const [statusFilter, setStatusFilter] = useState<'all' | 'expired' | 'expiring' | 'valid'>('all')
   const [accountFilter, setAccountFilter] = useState('all')
 
@@ -134,81 +138,110 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
   const [deleteCert, setDeleteCert] = useState<CertWorkspaceCert | null>(null)
 
   // Issue ACME dialog
-  const [issueOpen, setIssueOpen] = useState(false)
-  const [issueAccount, setIssueAccount] = useState('')
+  const [issueOpen, setIssueOpenState] = useState(false)
+  // The issue dialog sends the workspace revision it opened on: a concurrent change is refused, not overwritten.
+  const [issueRevision, setIssueRevision] = useState<number | undefined>(undefined)
+  const setIssueOpen = (open: boolean) => {
+    if (open) setIssueRevision(workspace?.revision)
+    setIssueOpenState(open)
+  }
+  const [issueAccountChoice, setIssueAccount] = useState('')
+  const issueAccount = issueAccountChoice || workspace?.accounts[0]?.username || ''
   const [issueDomain, setIssueDomain] = useState('')
   const [issuing, setIssuing] = useState(false)
 
   // AutoSSL state (root)
-  const [autoSsl, setAutoSsl] = useState<AutoSslResponse | null>(null)
-  const [autoSslLoading, setAutoSslLoading] = useState(false)
-  const [autoEnabled, setAutoEnabled] = useState(true)
-  const [autoRenewDays, setAutoRenewDays] = useState('30')
-  const [autoReplaceInvalid, setAutoReplaceInvalid] = useState(false)
-  const [autoAdminNotify, setAutoAdminNotify] = useState('problems')
-  const [autoUserNotify, setAutoUserNotify] = useState('failures')
-  const [autoExcludedAccounts, setAutoExcludedAccounts] = useState('')
-  const [autoExcludedDomains, setAutoExcludedDomains] = useState('')
+  // AutoSSL: loaded on first visit to its tab, then kept live.
+  const [autoSslRequested, setAutoSslRequested] = useState(false)
+  const autoSslResource = useLiveResource(
+    async (signal) => {
+      if (!isRoot || !autoSslRequested) return null
+      try {
+        return await apiGet<AutoSslResponse>('/api/server/sec/autossl', { signal })
+      } catch (err) {
+        if (!signal.aborted) {
+          pushToast({ title: bi(locale, 'AutoSSL unavailable', 'تعذر تحميل AutoSSL'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
+        }
+        throw err
+      }
+    },
+    { deps: [isRoot, autoSslRequested] },
+  )
+  const autoSsl = autoSslResource.data ?? null
+  const autoSslLoading = autoSslRequested && autoSslResource.loading
+  const loadAutoSsl = async () => {
+    if (!isRoot) return
+    if (autoSslRequested) await autoSslResource.reload()
+    else setAutoSslRequested(true)
+  }
+  const savedAutoSsl = useMemo(
+    () =>
+      autoSsl
+        ? {
+            enabled: autoSsl.policy.enabled,
+            renewDays: String(autoSsl.policy.renewDays),
+            replaceInvalid: autoSsl.policy.replaceInvalid,
+            adminNotify: autoSsl.policy.adminNotify as string,
+            userNotify: autoSsl.policy.userNotify as string,
+            excludedAccounts: autoSsl.policy.excludedAccounts.join('\n'),
+            excludedDomains: autoSsl.policy.excludedDomains.join('\n'),
+            revision: autoSsl.revision,
+          }
+        : null,
+    [autoSsl],
+  )
+  const autoSslForm = useLiveForm(savedAutoSsl, {
+    enabled: true,
+    renewDays: '30',
+    replaceInvalid: false,
+    adminNotify: 'problems',
+    userNotify: 'failures',
+    excludedAccounts: '',
+    excludedDomains: '',
+    revision: '',
+  })
+  const {
+    enabled: autoEnabled,
+    renewDays: autoRenewDays,
+    replaceInvalid: autoReplaceInvalid,
+    adminNotify: autoAdminNotify,
+    userNotify: autoUserNotify,
+    excludedAccounts: autoExcludedAccounts,
+    excludedDomains: autoExcludedDomains,
+  } = autoSslForm.values
+  const setAutoEnabled = (value: boolean) => autoSslForm.set('enabled', value)
+  const setAutoRenewDays = (value: string) => autoSslForm.set('renewDays', value)
+  const setAutoReplaceInvalid = (value: boolean) => autoSslForm.set('replaceInvalid', value)
+  const setAutoAdminNotify = (value: string) => autoSslForm.set('adminNotify', value)
+  const setAutoUserNotify = (value: string) => autoSslForm.set('userNotify', value)
+  const setAutoExcludedAccounts = (value: string) => autoSslForm.set('excludedAccounts', value)
+  const setAutoExcludedDomains = (value: string) => autoSslForm.set('excludedDomains', value)
   const [savingAutoSsl, setSavingAutoSsl] = useState(false)
   const [runningAutoSsl, setRunningAutoSsl] = useState(false)
 
-  // Server SSL store (root)
-  const [sslStore, setSslStore] = useState<ServerSslStoreResponse | null>(null)
-  const [storeLoading, setStoreLoading] = useState(false)
-
-  const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await apiGet<CertWorkspaceResponse>('/api/certificate-workspace', { signal })
-      setWorkspace(data)
-      setIssueAccount(prev => prev || data.accounts[0]?.username || '')
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  const loadAutoSsl = useCallback(async () => {
+  // Server SSL store (root): loaded on first visit to its tab, then kept live.
+  const [sslStoreRequested, setSslStoreRequested] = useState(false)
+  const sslStoreResource = useLiveResource(
+    async (signal) => {
+      if (!isRoot || !sslStoreRequested) return null
+      try {
+        return await apiGet<ServerSslStoreResponse>('/api/server/ssl', { signal })
+      } catch (err) {
+        if (!signal.aborted) {
+          pushToast({ title: bi(locale, 'SSL storage unavailable', 'تعذر تحميل مخزن شهادات الخادم'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
+        }
+        throw err
+      }
+    },
+    { deps: [isRoot, sslStoreRequested] },
+  )
+  const sslStore = sslStoreResource.data ?? null
+  const storeLoading = sslStoreRequested && sslStoreResource.loading
+  const loadServerSslStore = async () => {
     if (!isRoot) return
-    setAutoSslLoading(true)
-    try {
-      const data = await apiGet<AutoSslResponse>('/api/server/sec/autossl')
-      setAutoSsl(data)
-      setAutoEnabled(data.policy.enabled)
-      setAutoRenewDays(String(data.policy.renewDays))
-      setAutoReplaceInvalid(data.policy.replaceInvalid)
-      setAutoAdminNotify(data.policy.adminNotify)
-      setAutoUserNotify(data.policy.userNotify)
-      setAutoExcludedAccounts(data.policy.excludedAccounts.join('\n'))
-      setAutoExcludedDomains(data.policy.excludedDomains.join('\n'))
-    } catch (err) {
-      pushToast({ title: bi(locale, 'AutoSSL unavailable', 'تعذر تحميل AutoSSL'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
-    } finally {
-      setAutoSslLoading(false)
-    }
-  }, [isRoot, locale, pushToast])
-
-  const loadServerSslStore = useCallback(async () => {
-    if (!isRoot) return
-    setStoreLoading(true)
-    try {
-      const data = await apiGet<ServerSslStoreResponse>('/api/server/ssl')
-      setSslStore(data)
-    } catch (err) {
-      pushToast({ title: bi(locale, 'SSL storage unavailable', 'تعذر تحميل مخزن شهادات الخادم'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
-    } finally {
-      setStoreLoading(false)
-    }
-  }, [isRoot, locale, pushToast])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadWorkspace(controller.signal)
-    return () => controller.abort()
-  }, [loadWorkspace])
+    if (sslStoreRequested) await sslStoreResource.reload()
+    else setSslStoreRequested(true)
+  }
 
   const issueDomains = useMemo(() => {
     if (!workspace || !issueAccount) return []
@@ -242,13 +275,18 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     }
   }
 
-  const handleIssueOrRenew = async (username: string, domain: string, certificateId?: string) => {
+  const handleIssueOrRenew = async (
+    username: string,
+    domain: string,
+    certificateId?: string,
+    expectedRevision?: number,
+  ) => {
     if (!workspace || issuing) return
     setIssuing(true)
     try {
       await apiPost(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
         domain,
-        expectedRevision: workspace.revision,
+        expectedRevision: expectedRevision ?? workspace.revision,
         ...(certificateId ? { certificateId } : {}),
       })
       pushToast({
@@ -290,7 +328,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     setSavingAutoSsl(true)
     try {
       await apiPut('/api/server/sec/autossl', {
-        expectedRevision: autoSsl.revision,
+        expectedRevision: autoSslForm.values.revision,
         policy: {
           enabled: autoEnabled,
           renewDays: Math.min(60, Math.max(1, Number.parseInt(autoRenewDays, 10) || 30)),
@@ -301,6 +339,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           excludedDomains: autoExcludedDomains.split(/[\r\n,]+/).map(s => s.trim().toLowerCase()).filter(Boolean),
         },
       })
+      autoSslForm.markSaved()
       pushToast({ title: bi(locale, 'AutoSSL settings saved', 'تم حفظ إعدادات AutoSSL'), tone: 'ok' })
       await loadAutoSsl()
     } catch (err) {
@@ -525,6 +564,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
             </Button>
           ) : (
             <div className="ds-form">
+              <LiveFormNotice form={autoSslForm} />
               <Switch
                 checked={autoEnabled}
                 onCheckedChange={setAutoEnabled}
@@ -730,7 +770,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               variant="primary"
               loading={issuing}
               disabled={!issueAccount || !issueDomain}
-              onClick={() => void handleIssueOrRenew(issueAccount, issueDomain)}
+              onClick={() => void handleIssueOrRenew(issueAccount, issueDomain, undefined, issueRevision)}
             >
               {bi(locale, 'Issue certificate', 'إصدار الشهادة')}
             </Button>
@@ -791,19 +831,19 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           <dl className="space-y-3 text-[13px]">
             <div>
               <dt className="text-muted">{bi(locale, 'Covered names (SANs)', 'الأسماء المغطاة')}</dt>
-              <dd className="m-0 font-mono text-text"><Bdi>{detailCert.names.join(', ')}</Bdi></dd>
+              <dd className="font-mono text-text"><Bdi>{detailCert.names.join(', ')}</Bdi></dd>
             </div>
             <div>
               <dt className="text-muted">{bi(locale, 'Assigned domains', 'النطاقات المرتبطة')}</dt>
-              <dd className="m-0 font-mono text-text"><Bdi>{detailCert.assignedDomains.join(', ') || '—'}</Bdi></dd>
+              <dd className="font-mono text-text"><Bdi>{detailCert.assignedDomains.join(', ') || '—'}</Bdi></dd>
             </div>
             <div>
               <dt className="text-muted">{bi(locale, 'Expires', 'تنتهي في')}</dt>
-              <dd className="m-0 font-mono text-text"><Bdi data-ds-ts="true">{formatTimestamp(detailCert.notAfter, locale)}</Bdi></dd>
+              <dd className="font-mono text-text"><Bdi data-ds-ts="true">{formatTimestamp(detailCert.notAfter, locale)}</Bdi></dd>
             </div>
             <div>
               <dt className="text-muted">SHA-256</dt>
-              <dd className="m-0 font-mono text-[12px] break-all text-text-2"><Bdi>{detailCert.fingerprintSha256 ?? '—'}</Bdi></dd>
+              <dd className="font-mono text-[12px] break-all text-text-2"><Bdi>{detailCert.fingerprintSha256 ?? '—'}</Bdi></dd>
             </div>
           </dl>
         )}

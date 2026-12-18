@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Plus, RefreshCw, Rocket, Save, Trash2 } from 'lucide-react'
 import {
   Bdi,
@@ -11,6 +11,7 @@ import {
   Drawer,
   Field,
   Input,
+  LiveFormNotice,
   Select,
   StatusBadge,
   Switch,
@@ -19,6 +20,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -90,70 +92,82 @@ export function WafPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'policy' | 'rules' | 'vendors'>('policy')
-  const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
-  const [wafResp, setWafResp] = useState<WafResponse | null>(null)
-  const [rulesResp, setRulesResp] = useState<WafRulesResponse | null>(null)
-  const [vendorsResp, setVendorsResp] = useState<WafVendorsResponse | null>(null)
+  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
+    const [wafR, rulesR, vendorsR] = await Promise.allSettled([
+      apiGet<WafResponse>('/api/server/sec/waf', { signal }),
+      apiGet<WafRulesResponse>('/api/server/sec/waf-rules', { signal }),
+      apiGet<WafVendorsResponse>('/api/server/sec/waf-vendors', { signal }),
+    ])
+    if (wafR.status === 'rejected') throw wafR.reason
+    return {
+      wafResp: wafR.value,
+      rulesResp: rulesR.status === 'fulfilled' ? rulesR.value : null,
+      vendorsResp: vendorsR.status === 'fulfilled' ? vendorsR.value : null,
+    }
+  })
+  const wafResp = data?.wafResp ?? null
+  const rulesResp = data?.rulesResp ?? null
+  const vendorsResp = data?.vendorsResp ?? null
 
   // WAF policy form
-  const [modsecurity, setModsecurity] = useState(true)
-  const [reqPerSec, setReqPerSec] = useState('')
-  const [burst, setBurst] = useState('')
-  const [maxBodyMb, setMaxBodyMb] = useState('128')
-  const [deniedResponse, setDeniedResponse] = useState<'403' | '444'>('403')
-  const [denyIpsText, setDenyIpsText] = useState('')
-  const [denyPathsText, setDenyPathsText] = useState('')
-  const [denyUaText, setDenyUaText] = useState('')
+  const savedWaf = useMemo(() => {
+    if (!wafResp) return null
+    const p = wafResp.policy
+    return {
+      modsecurity: p ? p.modsecurity : true,
+      reqPerSec: p && p.requestsPerSecond !== null ? String(p.requestsPerSecond) : '',
+      burst: p && p.burst !== null ? String(p.burst) : '',
+      maxBodyMb: p ? (p.maxBodyMb === null ? '' : String(p.maxBodyMb)) : '128',
+      deniedResponse: p ? (String(p.deniedResponse) as '403' | '444') : '403',
+      denyIpsText: p ? joinLineList(p.denyIps) : '',
+      denyPathsText: p ? joinLineList(p.denyPaths) : '',
+      denyUaText: p ? joinLineList(p.denyUserAgents) : '',
+      revision: wafResp.revision,
+    }
+  }, [wafResp])
+  const wafForm = useLiveForm(savedWaf, {
+    modsecurity: true,
+    reqPerSec: '',
+    burst: '',
+    maxBodyMb: '128',
+    deniedResponse: '403' as '403' | '444',
+    denyIpsText: '',
+    denyPathsText: '',
+    denyUaText: '',
+    revision: '',
+  })
+  const { modsecurity, reqPerSec, burst, maxBodyMb, deniedResponse, denyIpsText, denyPathsText, denyUaText } =
+    wafForm.values
+  const setModsecurity = (value: boolean) => wafForm.set('modsecurity', value)
+  const setReqPerSec = (value: string) => wafForm.set('reqPerSec', value)
+  const setBurst = (value: string) => wafForm.set('burst', value)
+  const setMaxBodyMb = (value: string) => wafForm.set('maxBodyMb', value)
+  const setDeniedResponse = (value: '403' | '444') => wafForm.set('deniedResponse', value)
+  const setDenyIpsText = (value: string) => wafForm.set('denyIpsText', value)
+  const setDenyPathsText = (value: string) => wafForm.set('denyPathsText', value)
+  const setDenyUaText = (value: string) => wafForm.set('denyUaText', value)
 
   // Custom rules form
-  const [ruleEngine, setRuleEngine] = useState<'inherit' | 'On' | 'DetectionOnly'>('inherit')
-  const [addRuleOpen, setAddRuleOpen] = useState(false)
+  const savedEngine = useMemo(
+    () => (rulesResp ? { engine: rulesResp.policy?.engine ?? ('inherit' as const) } : null),
+    [rulesResp],
+  )
+  const engineForm = useLiveForm(savedEngine, { engine: 'inherit' as 'inherit' | 'On' | 'DetectionOnly' })
+  const ruleEngine = engineForm.values.engine
+  const setRuleEngine = (value: 'inherit' | 'On' | 'DetectionOnly') => engineForm.set('engine', value)
+  const markEngineSaved = engineForm.markSaved
+  // The revision the add-rule drawer was opened on, so a concurrent change is refused (409)
+  const [addRuleOpen, setAddRuleOpenState] = useState(false)
+  const [addRuleRevision, setAddRuleRevision] = useState('')
+  const setAddRuleOpen = (open: boolean) => {
+    if (open) setAddRuleRevision(rulesResp?.revision ?? '')
+    setAddRuleOpenState(open)
+  }
   const [newRuleId, setNewRuleId] = useState('90001')
   const [newRuleText, setNewRuleText] = useState('SecRule ARGS "@contains <script" "id:90001,phase:2,deny,status:403"')
   const [newRuleNote, setNewRuleNote] = useState('')
-
-  const syncWaf = useCallback((p: SecWafPolicy | null) => {
-    if (!p) return
-    setModsecurity(p.modsecurity)
-    setReqPerSec(p.requestsPerSecond === null ? '' : String(p.requestsPerSecond))
-    setBurst(p.burst === null ? '' : String(p.burst))
-    setMaxBodyMb(p.maxBodyMb === null ? '' : String(p.maxBodyMb))
-    setDeniedResponse(String(p.deniedResponse) as '403' | '444')
-    setDenyIpsText(joinLineList(p.denyIps))
-    setDenyPathsText(joinLineList(p.denyPaths))
-    setDenyUaText(joinLineList(p.denyUserAgents))
-  }, [])
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [wafR, rulesR, vendorsR] = await Promise.allSettled([
-      apiGet<WafResponse>('/api/server/sec/waf'),
-      apiGet<WafRulesResponse>('/api/server/sec/waf-rules'),
-      apiGet<WafVendorsResponse>('/api/server/sec/waf-vendors'),
-    ])
-    if (wafR.status === 'fulfilled') {
-      setWafResp(wafR.value)
-      syncWaf(wafR.value.policy)
-    } else {
-      setError(wafR.reason)
-    }
-    if (rulesR.status === 'fulfilled') {
-      setRulesResp(rulesR.value)
-      if (rulesR.value.policy) setRuleEngine(rulesR.value.policy.engine)
-    }
-    if (vendorsR.status === 'fulfilled') {
-      setVendorsResp(vendorsR.value)
-    }
-    setLoading(false)
-  }, [syncWaf])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const handleSaveWaf = async () => {
     if (!wafResp) return
@@ -162,7 +176,7 @@ export function WafPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       const res = await apiPut<WafResponse & { reconcile?: string }>('/api/server/sec/waf', {
-        expectedRevision: wafResp.revision,
+        expectedRevision: wafForm.values.revision,
         policy: {
           requestsPerSecond: rps,
           burst: bst,
@@ -174,6 +188,7 @@ export function WafPage(props: WorkspacePageProps) {
           modsecurity,
         },
       })
+      wafForm.markSaved()
       const rec = describeReconcile(res.reconcile ?? 'requested', locale)
       pushToast({
         tone: rec.tone === 'bad' ? 'warn' : 'ok',
@@ -205,15 +220,16 @@ export function WafPage(props: WorkspacePageProps) {
           enabled: true,
         },
       ]
-      const res = await apiPut<WafRulesResponse>('/api/server/sec/waf-rules', {
-        expectedRevision: rulesResp.revision,
+      await apiPut<WafRulesResponse>('/api/server/sec/waf-rules', {
+        expectedRevision: addRuleRevision,
         policy: {
           ...rulesResp.policy,
           engine: ruleEngine,
           staged: nextStaged,
         },
       })
-      setRulesResp(res)
+      engineForm.markSaved()
+      await loadData()
       setAddRuleOpen(false)
       setNewRuleNote('')
       pushToast({
@@ -236,7 +252,7 @@ export function WafPage(props: WorkspacePageProps) {
       if (!rulesResp?.policy) return
       setSaving(true)
       try {
-        const res = await apiPut<WafRulesResponse>('/api/server/sec/waf-rules', {
+        await apiPut<WafRulesResponse>('/api/server/sec/waf-rules', {
           expectedRevision: rulesResp.revision,
           policy: {
             ...rulesResp.policy,
@@ -244,7 +260,8 @@ export function WafPage(props: WorkspacePageProps) {
             staged: rulesResp.policy.staged.filter((r) => r.id !== id),
           },
         })
-        setRulesResp(res)
+        markEngineSaved()
+        await loadData()
         pushToast({ tone: 'ok', title: text('Rule removed from staged set', 'تمت إزالة القاعدة من المسودة') })
       } catch (err) {
         pushToast({
@@ -256,7 +273,7 @@ export function WafPage(props: WorkspacePageProps) {
         setSaving(false)
       }
     },
-    [rulesResp, ruleEngine, locale, text, pushToast],
+    [rulesResp, ruleEngine, markEngineSaved, locale, text, pushToast, loadData],
   )
 
   const handleDeployRules = async () => {
@@ -266,7 +283,7 @@ export function WafPage(props: WorkspacePageProps) {
       const res = await apiPost<WafRulesResponse & { reconcile?: string }>('/api/server/sec/waf-rules/deploy', {
         expectedRevision: rulesResp.revision,
       })
-      setRulesResp(res)
+      await loadData()
       pushToast({
         tone: 'ok',
         title: text('WAF rules deployed', 'تم نشر قواعد جدار حماية الويب'),
@@ -288,7 +305,7 @@ export function WafPage(props: WorkspacePageProps) {
       if (!vendorsResp?.policy) return
       setSaving(true)
       try {
-        const res = await apiPut<WafVendorsResponse>('/api/server/sec/waf-vendors', {
+        await apiPut<WafVendorsResponse>('/api/server/sec/waf-vendors', {
           expectedRevision: vendorsResp.revision,
           policy: {
             ...vendorsResp.policy,
@@ -297,7 +314,7 @@ export function WafPage(props: WorkspacePageProps) {
             ),
           },
         })
-        setVendorsResp(res)
+        await loadData()
         pushToast({ tone: 'ok', title: text('Vendor rule set updated', 'تم تحديث حزمة القواعد') })
       } catch (err) {
         pushToast({
@@ -309,7 +326,7 @@ export function WafPage(props: WorkspacePageProps) {
         setSaving(false)
       }
     },
-    [vendorsResp, locale, text, pushToast],
+    [vendorsResp, locale, text, pushToast, loadData],
   )
 
   const ruleColumns = useMemo<DataTableColumn<WafRuleItem>[]>(
@@ -515,6 +532,7 @@ export function WafPage(props: WorkspacePageProps) {
                   <CardBody>
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                       <div className="ds-form">
+                        <LiveFormNotice form={wafForm} />
                         <Switch
                           checked={modsecurity}
                           onCheckedChange={setModsecurity}

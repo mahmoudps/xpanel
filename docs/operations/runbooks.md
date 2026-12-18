@@ -17,7 +17,7 @@ No credential values belong in commands, process arguments, examples, logs, or r
 | Control database | `/var/lib/xpanel/control.db` | Bundled SQLite (`xpanel-db` / `rusqlite`), identity/session/audit state; `xpanel:xpanel`, mode `0660` |
 | Desired state | `/var/lib/xpanel/state` | Managed by `xpanel-state` (`flock(2)` locks, fencing tokens); cannot substitute for identity database backup |
 | Generations | `/var/lib/xpanel/generations` | Retain together with corresponding desired state and database |
-| Logs | `/var/log/xpanel` and systemd journal | Sanitize diagnostic exports |
+| Logs | `/var/log/xpanel` and systemd journal; each account's logs in `/var/log/xpanel/accounts/<username>/` | Sanitize diagnostic exports |
 | Shared runtime environment | `/etc/xpanel/runtime.env` | Root-owned configuration, installed group `xpanel`, mode `0640` |
 | API environment | `/etc/xpanel/api.env` | Three exact public HTTPS origins, explicit loopback bind and reserved private ports; existing files require explicit migration |
 | Agent credential | `/etc/xpanel/agent.token` | Installer creates/preserves protected credential, not inline configuration |
@@ -29,7 +29,7 @@ No credential values belong in commands, process arguments, examples, logs, or r
 | Confined host programs | `/usr/local/sbin/xpanel-sieve-execute/{xpanel-boxtrapper,xpanel-list-gate}`, `/usr/local/sbin/xpanel-host-task` | Compiled Rust host programs (`rust/crates/xpanel-host-programs`) |
 | Account backup work/download roots | `/var/lib/xpanel/backups/work`, `/var/lib/xpanel/backups/downloads` | Bounded backup staging paths; a plan does not prove a connected production executor |
 
-`xpanel-ctl` (`rust/crates/xpanel-lifecycle/src/bin/xpanel_ctl.rs`) implements `version`, `status`, `doctor`, `install`, `adopt`, `update`, `upgrade`, `rollback-release`, `recover`, `uninstall`, `verify-install-source`, `verify-install-ready`, `releases prune`, `tls <plan|configure|prepare|verify|renew|reset-access>`, `release <package|verify|...>`, `kernel-package`, `quota-setup`, `db migrate`, `cutover-from-0.1.82`, and `cutover-rollback`. Changes default to `--plan`; native effects require `--apply --yes` and the actual privileged prerequisites. Account and server API automation from the shell uses `xuapi` and `xwhmapi` (`rust/crates/xpanel-cli`), and operator lifecycle transitions run via [operations](../OPERATIONS.md#upgrades-and-stage-cutover).
+`xpanel-ctl` (`rust/crates/xpanel-lifecycle/src/bin/xpanel_ctl.rs`) implements `version`, `status`, `doctor`, `install`, `adopt`, `update`, `upgrade`, `rollback-release`, `recover`, `uninstall`, `verify-install-source`, `verify-install-ready`, `releases prune`, `tls <plan|configure|prepare|verify|renew|reset-access>`, `release <package|verify|...>`, `kernel-package`, `quota-setup` and `db migrate`. Changes default to `--plan`; native effects require `--apply --yes` and the actual privileged prerequisites. Account and server API automation from the shell uses `xuapi` and `xwhmapi` (`rust/crates/xpanel-cli`), and operator lifecycle transitions run via [operations](../OPERATIONS.md#upgrades).
 
 Authenticated artifact inputs are supplied together as `--artifact FILE --sha256 HEX --signing-key FILE --key-id ID`; the signing key stays in a protected file. Source/readiness diagnostics additionally require `--artifact-dir DIR`. Optional dependency receipts are diagnostic input, not authority to apply. Source verification alone returns `SOURCE_PROOF_IS_NOT_RUNTIME_READINESS` with `installReady: false`. A plan, imported receipt or available CLI does not establish installed/native readiness. See the [database transaction contract](../DB-TRANSACTIONS.md) and [management TLS lifecycle](../../deploy/nginx/README.md#management-tls-lifecycle).
 
@@ -212,13 +212,13 @@ Targets: A26, A53, A59.
 ### Preconditions
 
 - Exact approved artifact, authenticated manifest, dependency/native inventory, schema compatibility, free space, quiescent jobs/transfers, and a verified recovery snapshot.
-- Review `rust/crates/xpanel-lifecycle/src/release.rs`, `transition.rs`, and `cutover.rs`. Production host/filesystem/reconciler/migrator/health/history ports must be explicitly connected and qualified. An API-created upgrade row alone is insufficient.
+- Review `rust/crates/xpanel-lifecycle/src/release.rs`, and `transition.rs`. Production host/filesystem/reconciler/migrator/health/history ports must be explicitly connected and qualified. An API-created upgrade row alone is insufficient.
 
 ### Execution Steps
 
 1. Verify release archive authentication before extraction and verify the extracted exact tree, including unexpected files. The archive inventory is authenticated with HMAC-SHA256 under a separately protected key, and the publisher signs the archive with Ed25519 in its sidecar manifest; both are verified before extraction. Do not use a development/default key as release authentication.
 2. Preserve the previous verified release and a consistent control DB/state/config/key snapshot. Review migration compatibility and source/artifact normalization separately from raw input identity.
-3. Run the upgrade via xWHM or `xpanel-ctl upgrade --apply --yes` (or `xpanel-ctl cutover-from-0.1.82 --apply --yes` when upgrading a Stage `0.1.82` host to `0.1.83+`; see [operations](../OPERATIONS.md#upgrades-and-stage-cutover)). Effects run only when the authenticated artifact, native authority, writer-drain, recovery and health prerequisites are satisfied. Unit/simulation tests are not substitutes for those native gates. Do not invent an alternate `current` symlink layout or use a diagnostic receipt to authorize activation.
+3. Run the upgrade via xWHM or `xpanel-ctl upgrade --apply --yes` (see [operations](../OPERATIONS.md#upgrades)). Effects run only when the authenticated artifact, native authority, writer-drain, recovery and health prerequisites are satisfied. Unit/simulation tests are not substitutes for those native gates. Do not invent an alternate `current` symlink layout or use a diagnostic receipt to authorize activation.
 4. Verify the actual API/agent version/hashes and independent host/tenant probes after activation. If required production ports or safety guards are absent, the automated upgrade remains blocked; a documented operator maintenance procedure needs its own reviewed recovery proof.
 
 ### Verification Oracle
@@ -242,7 +242,7 @@ Targets: A19-A21, A53.
 
 1. Inspect the candidate/current generation and live file/service difference. Preserve all required data/configuration before mutation.
 2. Configuration rollback uses the authenticated API/agent generation rollback (`POST /api/generations/{id}/rollback` / `xwhmapi`) with a positive existing generation ID, root authorization, and authenticated separate agent. It fails closed when the agent is unavailable.
-3. A failed upgrade rewinds to the previous release automatically (`xpanel-ctl cutover-rollback` restores a failed pre-prune `0.1.82 -> 0.1.83+` cutover snapshot). Rollback of a committed release uses `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes` when prerequisites hold, or the off-host recovery set). Never reactivate a known security-vulnerable release for public access.
+3. A failed upgrade rewinds to the previous release automatically. Rollback of a committed release uses `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes` when prerequisites hold, or the off-host recovery set). Never reactivate a known security-vulnerable release for public access.
 4. Run independent syntax/service/tenant probes and reconcile observed state with the recorded active generation. Preserve failed attempts and recovery diagnostics.
 
 ### Verification Oracle

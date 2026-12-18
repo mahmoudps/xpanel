@@ -8,6 +8,10 @@ xPanel has no cluster membership feature and serves no `/api/cluster/*` route. T
 
 Token creation refuses `cluster:read` and `cluster:write` like any other unknown scope (`VALIDATION`). A token stored earlier with such a grant keeps working for the grants it also holds and is listed with its scopes exactly as issued. The explicit-grant rule (`hasApiScope`) lets the `cluster` grant authorize nothing, because no route policy assigns that resource; a request to `/api/cluster/*` has no declared policy and is refused.
 
+## Where the Rust API checks a token's scope (2026-12-17)
+
+The Rust API checks every API token request once, when it authenticates: the route policy (`policy_for_request`) names the resource, and the token must hold `resource:read` for a read method or `resource:write` otherwise, unless the policy fixes the access (the transfer source package routes need `lifecycle:read`). A route with no declared policy is refused. Until then the Rust API checked scopes only on the transfer source package routes and the WebSocket (`events:read`, now the policy of `/api/ws`), so any root token reached every root route; a node link token (`nodes:read`, `nodes:write`) now reaches the node peer routes only.
+
 ## PHP-FPM is reported per installed PHP version
 
 Reference: cPanel lists one PHP-FPM service per installed PHP version (`ea-phpXY-php-fpm`) that runs every pool of that version, and restarting it restarts that version only.

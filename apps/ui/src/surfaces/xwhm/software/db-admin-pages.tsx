@@ -1,5 +1,5 @@
 import { CheckCircle2, ExternalLink, RefreshCw, RotateCcw, ShieldCheck, XCircle } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -17,6 +18,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { DbServicePanel } from './db-service-panel.tsx'
 import {
   ApiErrorBanner,
@@ -54,53 +56,64 @@ interface PmaAccessPayload {
     readonly phpVersions?: readonly string[]
     readonly allowedPorts?: readonly number[] | null
   }
+  /** Whether this server's xPanel publishes phpMyAdmin, so its access settings can be saved. */
+  readonly actions: { readonly save: boolean }
 }
 
 export function PhpMyAdminPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [webClient, setWebClient] = useState<WebClientPayload | null>(null)
-  const [access, setAccess] = useState<PmaAccessPayload | null>(null)
-
-  const [publicAccess, setPublicAccess] = useState(false)
-  const [httpPort, setHttpPort] = useState('')
-  const [httpsPort, setHttpsPort] = useState('')
-  const [phpVersion, setPhpVersion] = useState('')
-  const [basicAuthUser, setBasicAuthUser] = useState('')
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [basicAuthPassword, setBasicAuthPassword] = useState('')
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    async (signal) => {
       const [clientRes, accessRes] = await Promise.all([
-        apiGet<WebClientPayload>('/api/server/databases/web-clients'),
-        apiGet<PmaAccessPayload>('/api/server/databases/phpmyadmin-access').catch(() => null),
+        apiGet<WebClientPayload>('/api/server/databases/web-clients', { signal }),
+        apiGet<PmaAccessPayload>('/api/server/databases/phpmyadmin-access', { signal }).catch(() => null),
       ])
-      setWebClient(clientRes)
-      if (accessRes) {
-        setAccess(accessRes)
-        setPublicAccess(accessRes.publicAccess)
-        setHttpPort(accessRes.httpPort === null ? '' : String(accessRes.httpPort))
-        setHttpsPort(accessRes.httpsPort === null ? '' : String(accessRes.httpsPort))
-        setPhpVersion(accessRes.phpVersion ?? '')
-        setBasicAuthUser(accessRes.basicAuthUser ?? '')
-        setBasicAuthPassword('')
-      }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
+      return { webClient: clientRes, access: accessRes }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const webClient = data?.webClient ?? null
+  const access = data?.access ?? null
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
+    setError(null)
+    await reload()
+  }
 
-  useEffect(() => {
-    void load()
-  }, [load])
+  const savedAccess = useMemo(
+    () =>
+      access
+        ? {
+            publicAccess: access.publicAccess,
+            httpPort: access.httpPort === null ? '' : String(access.httpPort),
+            httpsPort: access.httpsPort === null ? '' : String(access.httpsPort),
+            phpVersion: access.phpVersion ?? '',
+            basicAuthUser: access.basicAuthUser ?? '',
+            revision: access.revision,
+          }
+        : null,
+    [access],
+  )
+  const accessForm = useLiveForm(savedAccess, {
+    publicAccess: false,
+    httpPort: '',
+    httpsPort: '',
+    phpVersion: '',
+    basicAuthUser: '',
+    revision: '',
+  })
+  const { publicAccess, httpPort, httpsPort, phpVersion, basicAuthUser } = accessForm.values
+  const setPublicAccess = (value: boolean) => accessForm.set('publicAccess', value)
+  const setHttpPort = (value: string) => accessForm.set('httpPort', value)
+  const setHttpsPort = (value: string) => accessForm.set('httpsPort', value)
+  const setPhpVersion = (value: string) => accessForm.set('phpVersion', value)
+  const setBasicAuthUser = (value: string) => accessForm.set('basicAuthUser', value)
 
   const openPhpMyAdmin = async () => {
     setBusy(true)
@@ -154,11 +167,12 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
           phpVersion: phpVersion || null,
           basicAuthUser: basicAuthUser.trim() || null,
           basicAuthPassword: basicAuthUser.trim() && basicAuthPassword ? basicAuthPassword : null,
-          expectedRevision: access.revision,
+          expectedRevision: accessForm.values.revision,
         },
       )
-      setAccess(updated)
+      accessForm.markSaved()
       setBasicAuthPassword('')
+      await reload()
       pushToast({
         title:
           updated.application?.status === 'failed'
@@ -179,6 +193,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
     const reason = webClient?.signon.reason ?? null
     const items = [
       { keys: ['packages-unread', 'package-missing'], label: bi(locale, 'phpMyAdmin package installed', 'حزمة phpMyAdmin مثبتة') },
+      { keys: ['local-only'], label: bi(locale, 'Public access enabled', 'الوصول العام مفعّل') },
       { keys: ['config-missing', 'config-invalid'], label: bi(locale, 'Sign-on configuration valid', 'إعدادات الدخول الموحد صالحة') },
       { keys: ['bridge-missing', 'bridge-modified'], label: bi(locale, 'Reviewed sign-on bridge installed', 'جسر الدخول الموحد مثبت') },
       { keys: ['phpmyadmin-config-missing', 'phpmyadmin-config-modified'], label: bi(locale, 'phpMyAdmin sign-on config installed', 'ملف ربط phpMyAdmin مثبت') },
@@ -273,10 +288,11 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                 )}
               />
               <CardBody className="space-y-4">
+                <LiveFormNotice form={accessForm} />
                 <Switch
                   checked={publicAccess}
                   onCheckedChange={setPublicAccess}
-                  disabled={busy || !access?.host?.installed}
+                  disabled={busy || !access?.host?.installed || !access?.actions.save}
                   label={bi(locale, 'Enable public phpMyAdmin listener', 'تفعيل منفذ الوصول العام لـ phpMyAdmin')}
                 />
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -288,7 +304,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                         technicalLtr
                         value={httpsPort}
                         onChange={e => setHttpsPort(e.target.value)}
-                        disabled={busy || !access?.host?.installed}
+                        disabled={busy || !access?.host?.installed || !access?.actions.save}
                       />
                     )}
                   </Field>
@@ -300,7 +316,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                         technicalLtr
                         value={httpPort}
                         onChange={e => setHttpPort(e.target.value)}
-                        disabled={busy || !access?.host?.installed}
+                        disabled={busy || !access?.host?.installed || !access?.actions.save}
                       />
                     )}
                   </Field>
@@ -310,7 +326,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                         id={id}
                         value={phpVersion}
                         onValueChange={setPhpVersion}
-                        disabled={busy || !access?.host?.installed}
+                        disabled={busy || !access?.host?.installed || !access?.actions.save}
                         options={[
                           { value: '', label: bi(locale, 'Newest available', 'الأحدث المتاح') },
                           ...(access?.host?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
@@ -327,7 +343,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                         technicalLtr
                         value={basicAuthUser}
                         onChange={e => setBasicAuthUser(e.target.value)}
-                        disabled={busy || !access?.host?.installed}
+                        disabled={busy || !access?.host?.installed || !access?.actions.save}
                       />
                     )}
                   </Field>
@@ -340,16 +356,25 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
                         technicalLtr
                         value={basicAuthPassword}
                         onChange={e => setBasicAuthPassword(e.target.value)}
-                        disabled={busy || !access?.host?.installed}
+                        disabled={busy || !access?.host?.installed || !access?.actions.save}
                         autoComplete="new-password"
                       />
                     )}
                   </Field>
                 </div>
+                {access && !access.actions.save && (
+                  <p role="note" className="text-sm text-muted">
+                    {bi(
+                      locale,
+                      'xPanel does not publish phpMyAdmin on this server, so these settings are shown only.',
+                      'لا ينشر xPanel أداة phpMyAdmin على هذا الخادم، لذا تُعرض هذه الإعدادات للاطلاع فقط.',
+                    )}
+                  </p>
+                )}
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy || !access || !access.host?.installed}
+                  disabled={busy || !access || !access.host?.installed || !access.actions.save}
                   onClick={() => void saveAccess()}
                 >
                   {bi(locale, 'Save access settings', 'حفظ إعدادات الوصول')}
@@ -362,7 +387,7 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
             <Card>
               <CardHeader title={bi(locale, 'Sign-on prerequisites', 'متطلبات الدخول الموحد')} />
               <CardBody>
-                <ol className="m-0 p-0 list-none space-y-3">
+                <ol className="p-0 list-none space-y-3">
                   {checks.map(item => (
                     <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
                       <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
@@ -428,15 +453,24 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [view, setView] = useState<TuningView | null>(null)
-  const [inputs, setInputs] = useState<Record<string, string>>({})
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [diffText, setDiffText] = useState<string | null>(null)
   const [confirmMode, setConfirmMode] = useState<'apply' | 'rollback' | null>(null)
 
-  const seedInputs = useCallback((nextView: TuningView) => {
+  const { data: view, loading, error: loadError, reload } = useLiveResource(
+    (signal) => apiGet<TuningView>('/api/server/databases/tuning', { signal }),
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
+    setError(null)
+    await reload()
+  }
+
+  const savedTuning = useMemo(() => {
+    if (!view) return null
+    const nextView = view
     const parsed: Record<string, string> = {}
     if (nextView.dropIn.content) {
       for (const line of nextView.dropIn.content.split(/\r?\n/)) {
@@ -455,26 +489,15 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
         merged[key] = ''
       }
     }
-    setInputs(merged)
-  }, [])
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<TuningView>('/api/server/databases/tuning')
-      setView(res)
-      seedInputs(res)
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale, seedInputs])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+    return { inputs: merged, revision: nextView.dropIn.revision }
+  }, [view])
+  const tuningForm = useLiveForm<{ inputs: Record<string, string>; revision: string | null }>(savedTuning, {
+    inputs: {},
+    revision: null,
+  })
+  const inputs = tuningForm.values.inputs
+  const setInputs = (update: (prev: Record<string, string>) => Record<string, string>) =>
+    tuningForm.setValues(current => ({ ...current, inputs: update(current.inputs) }))
 
   const collectSettings = (): Record<string, number> => {
     const out: Record<string, number> = {}
@@ -510,8 +533,9 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
     try {
       await apiPost('/api/server/databases/tuning/apply', {
         settings: collectSettings(),
-        expectedRevision: view.dropIn.revision,
+        expectedRevision: tuningForm.values.revision,
       })
+      tuningForm.markSaved()
       pushToast({ title: bi(locale, 'Tuning drop-in applied and verified.', 'تم تطبيق إعدادات الضبط والتحقق منها.'), tone: 'ok' })
       setDiffText(null)
       await load()
@@ -646,6 +670,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                       )}
                     />
                     <CardBody className="space-y-4">
+                      <LiveFormNotice form={tuningForm} />
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                         {TUNING_FIELDS.map(key => (
                           <Field key={key} label={key}>
@@ -702,7 +727,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                       </div>
 
                       {diffText !== null && (
-                        <pre dir="ltr" className="m-0 rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
+                        <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
                           {diffText}
                         </pre>
                       )}
@@ -731,7 +756,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                             </div>
                           ))}
                         </div>
-                        <p className="m-0 text-[13px] text-muted">{check.next}</p>
+                        <p className="text-[13px] text-muted">{check.next}</p>
                       </CardBody>
                     </Card>
                   ))}
@@ -841,15 +866,32 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
 
-  const [servers, setServers] = useState<DbServersPayload | null>(null)
-  const [profiles, setProfiles] = useState<DbProfilesPayload | null>(null)
-  const [dbSettings, setDbSettings] = useState<DbSettingsPayload | null>(null)
-  const [pgTools, setPgTools] = useState<PgToolsPayload | null>(null)
-  const [rootPwdState, setRootPwdState] = useState<RootPasswordState | null>(null)
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    async (signal) => {
+      const [srv, prof, cfg, pg, rootPwd] = await Promise.all([
+        apiGet<DbServersPayload>('/api/server/databases/servers', { signal }),
+        apiGet<DbProfilesPayload>('/api/server/db-profiles', { signal }).catch(() => null),
+        apiGet<DbSettingsPayload>('/api/server/databases/settings', { signal }).catch(() => null),
+        apiGet<PgToolsPayload>('/api/server/databases/postgresql', { signal }).catch(() => null),
+        apiGet<RootPasswordState>('/api/server/databases/root-password', { signal }).catch(() => null),
+      ])
+      return { servers: srv, profiles: prof, dbSettings: cfg, pgTools: pg, rootPwdState: rootPwd }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const servers = data?.servers ?? null
+  const profiles = data?.profiles ?? null
+  const dbSettings = data?.dbSettings ?? null
+  const pgTools = data?.pgTools ?? null
+  const rootPwdState = data?.rootPwdState ?? null
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
+    setError(null)
+    await reload()
+  }
 
   // Profile form state
   const [editingProfile, setEditingProfile] = useState<string | null>(null)
@@ -862,8 +904,21 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
   const [profCa, setProfCa] = useState('')
 
   // MariaDB settings
-  const [autotuneLimits, setAutotuneLimits] = useState(false)
-  const [innodbByRam, setInnodbByRam] = useState(false)
+  const savedDbSettings = useMemo(
+    () =>
+      dbSettings
+        ? {
+            autotuneLimits: dbSettings.autotuneLimits === true,
+            innodbByRam: dbSettings.innodbBufferPoolByRam === true,
+            revision: dbSettings.revision,
+          }
+        : null,
+    [dbSettings],
+  )
+  const dbSettingsForm = useLiveForm(savedDbSettings, { autotuneLimits: false, innodbByRam: false, revision: '' })
+  const { autotuneLimits, innodbByRam } = dbSettingsForm.values
+  const setAutotuneLimits = (value: boolean) => dbSettingsForm.set('autotuneLimits', value)
+  const setInnodbByRam = (value: boolean) => dbSettingsForm.set('innodbByRam', value)
 
   // Passwords
   const [rootNewPwd, setRootNewPwd] = useState('')
@@ -879,37 +934,6 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
     readonly onConfirm: () => Promise<void>
   } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [srv, prof, cfg, pg, rootPwd] = await Promise.all([
-        apiGet<DbServersPayload>('/api/server/databases/servers'),
-        apiGet<DbProfilesPayload>('/api/server/db-profiles').catch(() => null),
-        apiGet<DbSettingsPayload>('/api/server/databases/settings').catch(() => null),
-        apiGet<PgToolsPayload>('/api/server/databases/postgresql').catch(() => null),
-        apiGet<RootPasswordState>('/api/server/databases/root-password').catch(() => null),
-      ])
-      setServers(srv)
-      if (prof) setProfiles(prof)
-      if (cfg) {
-        setDbSettings(cfg)
-        setAutotuneLimits(cfg.autotuneLimits === true)
-        setInnodbByRam(cfg.innodbBufferPoolByRam === true)
-      }
-      if (pg) setPgTools(pg)
-      if (rootPwd) setRootPwdState(rootPwd)
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const saveProfile = async () => {
     setBusy(true)
     setError(null)
@@ -923,10 +947,12 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
         description: profDesc.trim(),
         ca: profCa.trim() || null,
       }
-      const next = editingProfile
-        ? await apiPut<DbProfilesPayload>(`/api/server/db-profiles/${encodeURIComponent(editingProfile)}`, body)
-        : await apiPost<DbProfilesPayload>('/api/server/db-profiles', body)
-      setProfiles(next)
+      if (editingProfile) {
+        await apiPut<DbProfilesPayload>(`/api/server/db-profiles/${encodeURIComponent(editingProfile)}`, body)
+      } else {
+        await apiPost<DbProfilesPayload>('/api/server/db-profiles', body)
+      }
+      await reload()
       setEditingProfile(null)
       setProfName('')
       setProfHost('')
@@ -1005,11 +1031,11 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   setBusy(true)
                   setError(null)
                   try {
-                    const next = await apiPost<DbProfilesPayload>(
+                    await apiPost<DbProfilesPayload>(
                       `/api/server/db-profiles/${encodeURIComponent(row.name)}/validate`,
                       {},
                     )
-                    setProfiles(next)
+                    await reload()
                     pushToast({ title: bi(locale, 'Profile validated.', 'تم التحقق من الملف.'), tone: 'ok' })
                   } catch (err) {
                     setError(parseApiFailure(err, locale))
@@ -1035,11 +1061,11 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   ),
                   targetLabel: row.name,
                   onConfirm: async () => {
-                    const next = await apiPost<DbProfilesPayload>(
+                    await apiPost<DbProfilesPayload>(
                       `/api/server/db-profiles/${encodeURIComponent(row.name)}/activate`,
                       {},
                     )
-                    setProfiles(next)
+                    await reload()
                     pushToast({ title: bi(locale, 'Active profile updated.', 'تم تحديث الملف النشط.'), tone: 'ok' })
                   },
                 })
@@ -1077,10 +1103,10 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                       targetLabel: row.name,
                       destructive: true,
                       onConfirm: async () => {
-                        const next = await apiDelete<DbProfilesPayload>(
+                        await apiDelete<DbProfilesPayload>(
                           `/api/server/db-profiles/${encodeURIComponent(row.name)}`,
                         )
-                        setProfiles(next)
+                        await reload()
                         pushToast({ title: bi(locale, 'Profile deleted.', 'تم حذف الملف.'), tone: 'ok' })
                       },
                     })
@@ -1094,7 +1120,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
         )
       },
     },
-  ], [busy, locale, profiles, pushToast])
+  ], [busy, locale, profiles, pushToast, reload])
 
   const allProfiles = useMemo<DbProfileRow[]>(() => {
     if (!profiles) return []
@@ -1143,6 +1169,14 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
               label: bi(locale, 'Server profiles', 'ملفات الخوادم'),
               content: (
                 <div className="space-y-6">
+                  <DataTable
+                    rows={allProfiles}
+                    columns={profileColumns}
+                    getRowId={r => r.name}
+                    getRowLabel={r => r.name}
+                    searchable={false}
+                  />
+
                   {engine && (
                     <Card>
                       <CardHeader title={bi(locale, 'Active MariaDB server', 'خادم MariaDB النشط')} />
@@ -1166,14 +1200,6 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                       </CardBody>
                     </Card>
                   )}
-
-                  <DataTable
-                    rows={allProfiles}
-                    columns={profileColumns}
-                    getRowId={r => r.name}
-                    getRowLabel={r => r.name}
-                    searchable={false}
-                  />
 
                   <Card>
                     <CardHeader
@@ -1240,6 +1266,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                   <Card>
                     <CardHeader title={bi(locale, 'MariaDB tweak settings', 'إعدادات تحسين MariaDB')} />
                     <CardBody className="space-y-4">
+                      <LiveFormNotice form={dbSettingsForm} />
                       <Switch
                         checked={autotuneLimits}
                         onCheckedChange={setAutotuneLimits}
@@ -1262,12 +1289,13 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                             description: bi(locale, 'MariaDB restarts if its configuration changed.', 'تُعاد تشغيل MariaDB عند تغير الإعدادات.'),
                             onConfirm: async () => {
                               if (!dbSettings) return
-                              const updated = await apiPut<DbSettingsPayload>('/api/server/databases/settings', {
+                              await apiPut<DbSettingsPayload>('/api/server/databases/settings', {
                                 autotuneLimits,
                                 innodbBufferPoolByRam: innodbByRam,
-                                expectedRevision: dbSettings.revision,
+                                expectedRevision: dbSettingsForm.values.revision,
                               })
-                              setDbSettings(updated)
+                              dbSettingsForm.markSaved()
+                              await reload()
                               pushToast({ title: bi(locale, 'Database settings saved.', 'تم حفظ إعدادات قاعدة البيانات.'), tone: 'ok' })
                             },
                           })

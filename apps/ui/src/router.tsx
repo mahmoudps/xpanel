@@ -1,14 +1,15 @@
 import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router'
-import { AppShell } from './components/AppShell.tsx'
 import { Card } from './components/Card.tsx'
 import { ErrorState } from './components/ErrorState.tsx'
 import { PageHeader } from './components/PageHeader.tsx'
+import { RenderErrorBoundary } from './components/RenderErrorBoundary.tsx'
 import { Skeleton, TableSkeleton } from './components/Skeleton.tsx'
 import { StatusBadge } from './components/StatusBadge.tsx'
 import { useAuth } from './lib/auth-context.tsx'
 import { useI18n } from './lib/i18n.tsx'
 import { getDefaultHomeRoute, getSurfaceManifest } from './surfaces/manifests.ts'
+import { UiThemeShell } from './themes/UiThemeShell.tsx'
 
 const WorkspaceView = lazy(() => import('./surfaces/WorkspaceView.tsx'))
 const LoginPage = lazy(() => import('./surfaces/login/LoginPage.tsx'))
@@ -55,7 +56,7 @@ function ForbiddenView({ title }: { readonly title: string }) {
 }
 
 export function AppRouter() {
-  const { search } = useLocation()
+  const { pathname, search } = useLocation()
   const { loading, offline, authenticated, me, surface, canAccessRoles } = useAuth()
   const { tPage } = useI18n()
 
@@ -100,59 +101,61 @@ export function AppRouter() {
   const homeRoute = getDefaultHomeRoute(surface)
 
   return (
-    <AppShell>
-      <Suspense fallback={<WorkspaceFallback />}>
-        <Routes>
-          <Route path="/" element={<Navigate to={`${homeRoute}${search}`} replace />} />
-          <Route path="/panel" element={<Navigate to={`${homeRoute}${search}`} replace />} />
-          <Route path="/mail" element={<Navigate to={`${homeRoute}${search}`} replace />} />
-          <Route path="/login" element={<Navigate to={`${homeRoute}${search}`} replace />} />
-          <Route path="/account/password" element={<PasswordChangeForm />} />
+    <UiThemeShell>
+      <RenderErrorBoundary key={pathname}>
+        <Suspense fallback={<WorkspaceFallback />}>
+          <Routes>
+            <Route path="/" element={<Navigate to={`${homeRoute}${search}`} replace />} />
+            <Route path="/panel" element={<Navigate to={`${homeRoute}${search}`} replace />} />
+            <Route path="/mail" element={<Navigate to={`${homeRoute}${search}`} replace />} />
+            <Route path="/login" element={<Navigate to={`${homeRoute}${search}`} replace />} />
+            <Route path="/account/password" element={<PasswordChangeForm />} />
 
-          {manifest.sections.flatMap(section =>
-            section.pages.map((page) => {
-              const allowed = canAccessRoles(page.roles)
-              const pageTitle = tPage(surface, page.id, page.name)
+            {manifest.sections.flatMap(section =>
+              section.pages.map((page) => {
+                const allowed = canAccessRoles(page.roles)
+                const pageTitle = tPage(surface, page.id, page.name)
+                return (
+                  <Route
+                    key={page.id}
+                    path={page.route}
+                    element={
+                      allowed ? (
+                        <WorkspaceView surface={surface} section={section} page={page} />
+                      ) : (
+                        <ForbiddenView title={pageTitle} />
+                      )
+                    }
+                  />
+                )
+              }),
+            )}
+
+            {manifest.aliases.map((alias) => {
+              const parentSection = manifest.sections.find(sec => sec.pages.some(p => p.route === alias.parentRoute))
+              const parentPage = parentSection?.pages.find(p => p.route === alias.parentRoute)
+              if (!parentSection || !parentPage) return null
+              const allowed = canAccessRoles(parentPage.roles)
+              const pageTitle = tPage(surface, parentPage.id, parentPage.name)
               return (
                 <Route
-                  key={page.id}
-                  path={page.route}
+                  key={alias.route}
+                  path={alias.route}
                   element={
                     allowed ? (
-                      <WorkspaceView surface={surface} section={section} page={page} />
+                      <WorkspaceView surface={surface} section={parentSection} page={parentPage} />
                     ) : (
                       <ForbiddenView title={pageTitle} />
                     )
                   }
                 />
               )
-            }),
-          )}
+            })}
 
-          {manifest.aliases.map((alias) => {
-            const parentSection = manifest.sections.find(sec => sec.pages.some(p => p.route === alias.parentRoute))
-            const parentPage = parentSection?.pages.find(p => p.route === alias.parentRoute)
-            if (!parentSection || !parentPage) return null
-            const allowed = canAccessRoles(parentPage.roles)
-            const pageTitle = tPage(surface, parentPage.id, parentPage.name)
-            return (
-              <Route
-                key={alias.route}
-                path={alias.route}
-                element={
-                  allowed ? (
-                    <WorkspaceView surface={surface} section={parentSection} page={parentPage} />
-                  ) : (
-                    <ForbiddenView title={pageTitle} />
-                  )
-                }
-              />
-            )
-          })}
-
-          <Route path="*" element={<NotFoundState />} />
-        </Routes>
-      </Suspense>
-    </AppShell>
+            <Route path="*" element={<NotFoundState />} />
+          </Routes>
+        </Suspense>
+      </RenderErrorBoundary>
+    </UiThemeShell>
   )
 }

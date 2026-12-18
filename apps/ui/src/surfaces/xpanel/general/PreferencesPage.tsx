@@ -1,11 +1,12 @@
 import { Save } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardFooter, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -17,6 +18,7 @@ import { ApiError, apiGet, apiPatch, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { DensityMode, LocaleCode, ThemeMode } from '../../../lib/types.ts'
 import { bi, buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
 
@@ -68,24 +70,68 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
   const { theme, density, setTheme, setDensity, refreshSession } = useAuth()
   const { pushToast } = useToast()
 
-  const [personal, setPersonal] = useState<PersonalPreferencesView | null>(null)
-  const [noticePosition, setNoticePosition] = useState('bottom-right')
-  const [timeZone, setTimeZone] = useState<string>('local')
-  const [notifyDisk, setNotifyDisk] = useState(true)
-  const [notifyBandwidth, setNotifyBandwidth] = useState(true)
-  const [notifyAnnouncements, setNotifyAnnouncements] = useState(true)
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false)
+  const { data, loading, error: personalError, reload: loadPreferences } = useLiveResource(async (signal) => {
+    const personalRes = await apiGet<PersonalPreferencesView>('/api/auth/personal-preferences', { signal })
+    try {
+      const contactRes = await apiGet<AccountContactPreferencesView>('/api/account/preferences', { signal })
+      return { personal: personalRes, contact: contactRes, contactFailure: null }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err
+      return { personal: personalRes, contact: null, contactFailure: err }
+    }
+  })
+  const personal = data?.personal ?? null
+  const contact = data?.contact ?? null
+  const contactFailure = data?.contactFailure ?? null
+  const contactForbidden = contactFailure instanceof ApiError && contactFailure.status === 403
+  const loadError = personalError ? extractErrorMessage(personalError, locale) : null
 
-  const [contact, setContact] = useState<AccountContactPreferencesView | null>(null)
-  const [contactForbidden, setContactForbidden] = useState(false)
-  const [contactEmail, setContactEmail] = useState('')
+  const savedPersonal = useMemo(
+    () =>
+      personal
+        ? {
+            noticePosition: personal.noticePosition,
+            timeZone: personal.timeZone ?? 'local',
+            notifyDisk: personal.notifications.disk,
+            notifyBandwidth: personal.notifications.bandwidth,
+            notifyAnnouncements: personal.notifications.announcements,
+            onboardingDismissed: personal.onboardingDismissed,
+            revision: personal.revision,
+          }
+        : null,
+    [personal],
+  )
+  const personalForm = useLiveForm(savedPersonal, {
+    noticePosition: 'bottom-right',
+    timeZone: 'local',
+    notifyDisk: true,
+    notifyBandwidth: true,
+    notifyAnnouncements: true,
+    onboardingDismissed: false,
+    revision: '',
+  })
+  const { noticePosition, timeZone, notifyDisk, notifyBandwidth, notifyAnnouncements, onboardingDismissed } = personalForm.values
+  const setNoticePosition = (value: string) => personalForm.set('noticePosition', value)
+  const setTimeZone = (value: string) => personalForm.set('timeZone', value)
+  const setNotifyDisk = (value: boolean) => personalForm.set('notifyDisk', value)
+  const setNotifyBandwidth = (value: boolean) => personalForm.set('notifyBandwidth', value)
+  const setNotifyAnnouncements = (value: boolean) => personalForm.set('notifyAnnouncements', value)
+  const setOnboardingDismissed = (value: boolean) => personalForm.set('onboardingDismissed', value)
+
+  const savedContact = useMemo(
+    () => (contact ? { contactEmail: contact.preferences.contactEmail, revision: contact.revision } : null),
+    [contact],
+  )
+  const contactForm = useLiveForm(savedContact, { contactEmail: '', revision: '' })
+  const { contactEmail } = contactForm.values
+  const setContactEmail = (value: string) => contactForm.set('contactEmail', value)
   const [currentPassword, setCurrentPassword] = useState('')
 
-  const [loading, setLoading] = useState(true)
   const [savingPersonal, setSavingPersonal] = useState(false)
   const [savingContact, setSavingContact] = useState(false)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
   const [contactError, setContactError] = useState<string | null>(null)
+  const shownContactError = contactError
+    ?? (contactFailure && !contactForbidden ? extractErrorMessage(contactFailure, locale).message : null)
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -94,54 +140,11 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const loadPreferences = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setLoadError(null)
-    setContactForbidden(false)
-    try {
-      const personalRes = await apiGet<PersonalPreferencesView>('/api/auth/personal-preferences', { signal })
-      if (signal?.aborted) return
-      setPersonal(personalRes)
-      setNoticePosition(personalRes.noticePosition)
-      setTimeZone(personalRes.timeZone ?? 'local')
-      setNotifyDisk(personalRes.notifications.disk)
-      setNotifyBandwidth(personalRes.notifications.bandwidth)
-      setNotifyAnnouncements(personalRes.notifications.announcements)
-      setOnboardingDismissed(personalRes.onboardingDismissed)
-
-      try {
-        const contactRes = await apiGet<AccountContactPreferencesView>('/api/account/preferences', { signal })
-        if (!signal?.aborted) {
-          setContact(contactRes)
-          setContactEmail(contactRes.preferences.contactEmail)
-        }
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return
-        if (err instanceof ApiError && err.status === 403) {
-          setContactForbidden(true)
-        } else {
-          setContactError(extractErrorMessage(err, locale).message)
-        }
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setLoadError(extractErrorMessage(err, locale))
-    } finally {
-      if (!signal?.aborted) setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadPreferences(controller.signal)
-    return () => controller.abort()
-  }, [loadPreferences])
-
   const handleSavePersonal = async () => {
     if (!personal || savingPersonal) return
     setSavingPersonal(true)
     try {
-      const updated = await apiPut<PersonalPreferencesView>('/api/auth/personal-preferences', {
+      await apiPut<PersonalPreferencesView>('/api/auth/personal-preferences', {
         locale: personal.locale,
         noticePosition,
         notifications: {
@@ -151,9 +154,10 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
         },
         onboardingDismissed,
         timeZone,
-        expectedRevision: personal.revision,
+        expectedRevision: personalForm.values.revision,
       })
-      setPersonal(updated)
+      personalForm.markSaved()
+      await loadPreferences()
       await refreshSession().catch(() => undefined)
       pushToast({
         title: bi(locale, 'Preferences saved', 'تم حفظ التفضيلات'),
@@ -190,12 +194,12 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
     try {
       const updated = await apiPatch<AccountContactPreferencesView>('/api/account/preferences', {
         contactEmail: nextEmail,
-        expectedRevision: contact.revision,
+        expectedRevision: contactForm.values.revision,
         ...(emailChanged ? { currentPassword } : {}),
       })
-      setContact(updated)
-      setContactEmail(updated.preferences.contactEmail)
+      contactForm.markSaved()
       setCurrentPassword('')
+      await loadPreferences()
       pushToast({
         title: bi(locale, 'Contact email updated', 'تم تحديث بريد التواصل'),
         description: updated.preferences.contactEmail,
@@ -290,6 +294,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                 }
               />
               <CardBody className="ds-form">
+                <LiveFormNotice form={personalForm} />
                 <Field label={bi(locale, 'Toast notification position', 'موضع الإشعارات')}>
                   {({ id }) => (
                     <Select
@@ -377,13 +382,14 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
             />
             {contactForbidden ? (
               <CardBody>
-                <p className="m-0 text-[14px] leading-[22px] text-text-2">
+                <p className="text-[14px] leading-[22px] text-text-2">
                   {bi(locale, 'Only the account owner can view or update the account contact email.', 'مالك الحساب فقط يمكنه عرض أو تعديل البريد الإلكتروني للتواصل.')}
                 </p>
               </CardBody>
             ) : (
               <form onSubmit={(e) => { void handleSaveContact(e) }} noValidate>
                 <CardBody className="ds-form">
+                  <LiveFormNotice form={contactForm} />
                   {contact && (
                     <div className="rounded-control border border-line bg-subtle px-3 py-2">
                       <span className="block text-[12px] leading-[18px] text-muted">
@@ -427,7 +433,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                     )}
                   </Field>
 
-                  {contactError && <ErrorState message={contactError} />}
+                  {shownContactError && <ErrorState message={shownContactError} />}
                 </CardBody>
                 <CardFooter>
                   <Button

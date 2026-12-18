@@ -100,11 +100,11 @@ export function FactGrid({
         : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
 
   return (
-    <dl className={`m-0 ${gridClass}`}>
+    <dl className={`${gridClass}`}>
       {items.map(item => (
         <div key={item.id} className="min-w-0 space-y-2">
           <dt className="text-[12px] leading-[18px] font-medium text-muted">{item.label}</dt>
-          <dd className="m-0 text-[14px] leading-[22px] font-medium text-text tabular-nums break-words">
+          <dd className="text-[14px] leading-[22px] font-medium text-text tabular-nums break-words">
             {item.technical && (typeof item.value === 'string' || typeof item.value === 'number') ? (
               <Bdi className="font-mono">{item.value}</Bdi>
             ) : (
@@ -200,10 +200,10 @@ export function JobReceiptBanner({
       className="rounded-card border border-info-line bg-info-soft p-4 flex flex-wrap items-center justify-between gap-4"
     >
       <div className="min-w-0 space-y-1">
-        <p className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+        <p className="text-[14px] leading-[22px] font-semibold text-text">
           {message ?? bi(locale, 'Host job submitted.', 'تم إرسال مهمة الخادم.')}
         </p>
-        <p className="m-0 text-[13px] leading-[20px] text-text-2">
+        <p className="text-[13px] leading-[20px] text-text-2">
           {bi(locale, 'Reference:', 'المرجع:')}{' '}
           <Bdi className="font-mono">{referenceCode || jobId}</Bdi>
         </p>

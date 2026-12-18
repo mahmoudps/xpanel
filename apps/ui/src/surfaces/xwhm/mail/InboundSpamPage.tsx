@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -9,6 +9,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   PageHeader,
   Skeleton,
   StatusBadge,
@@ -17,6 +18,7 @@ import {
   useToast,
 } from '../../../components/index.ts';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
   Textarea,
@@ -81,82 +83,117 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
   const { pushToast } = useToast();
 
   const [activeTab, setActiveTab] = useState('filtering');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [applying, setApplying] = useState(false);
 
-  const [spamRes, setSpamRes] = useState<MailxSectionResponse<SpamPolicy> | null>(null);
-  const [greylistRes, setGreylistRes] = useState<MailxSectionResponse<GreylistPolicy> | null>(null);
-  const [spamdRes, setSpamdRes] = useState<MailxSectionResponse<SpamdPolicy> | null>(null);
-  const [countryRes, setCountryRes] = useState<CountryResponse | null>(null);
+  const sections = useLiveResource(async (signal) => {
+    const [spam, greylist, spamd, country] = await Promise.all([
+      apiGet<MailxSectionResponse<SpamPolicy>>('/api/server/mailx/spam', { signal }),
+      apiGet<MailxSectionResponse<GreylistPolicy>>('/api/server/mailx/greylist', { signal }),
+      apiGet<MailxSectionResponse<SpamdPolicy>>('/api/server/mailx/spamd', { signal }),
+      apiGet<CountryResponse>('/api/server/mailx/country', { signal }),
+    ]);
+    return { spam, greylist, spamd, country };
+  });
+  const { loading, reload: loadAll } = sections;
+  const error = sections.error ? extractErrorMessage(sections.error, locale).message : null;
+  const spamRes = sections.data?.spam ?? null;
+  const greylistRes = sections.data?.greylist ?? null;
+  const spamdRes = sections.data?.spamd ?? null;
+  const countryRes = sections.data?.country ?? null;
 
-  const [enabled, setEnabled] = useState(true);
-  const [headerScore, setHeaderScore] = useState('');
-  const [greylistScore, setGreylistScore] = useState('');
-  const [rejectScore, setRejectScore] = useState('');
-  const [blockedDomainsText, setBlockedDomainsText] = useState('');
+  const savedSpam = useMemo(
+    () =>
+      spamRes
+        ? {
+            enabled: spamRes.policy.enabled,
+            headerScore: spamRes.policy.headerScore !== null ? String(spamRes.policy.headerScore) : '',
+            greylistScore: spamRes.policy.greylistScore !== null ? String(spamRes.policy.greylistScore) : '',
+            rejectScore: spamRes.policy.rejectScore !== null ? String(spamRes.policy.rejectScore) : '',
+            blockedDomainsText: spamRes.policy.blockedDomains.join('\n'),
+            revision: spamRes.revision,
+          }
+        : null,
+    [spamRes],
+  );
+  const spamForm = useLiveForm(savedSpam, {
+    enabled: true,
+    headerScore: '',
+    greylistScore: '',
+    rejectScore: '',
+    blockedDomainsText: '',
+    revision: '',
+  });
+  const { enabled, headerScore, greylistScore, rejectScore, blockedDomainsText } = spamForm.values;
+  const setEnabled = (value: boolean) => spamForm.set('enabled', value);
+  const setHeaderScore = (value: string) => spamForm.set('headerScore', value);
+  const setGreylistScore = (value: string) => spamForm.set('greylistScore', value);
+  const setRejectScore = (value: string) => spamForm.set('rejectScore', value);
+  const setBlockedDomainsText = (value: string) => spamForm.set('blockedDomainsText', value);
 
-  const [greylistDomainsText, setGreylistDomainsText] = useState('');
+  const savedGreylist = useMemo(
+    () =>
+      greylistRes
+        ? { domainsText: greylistRes.policy.domains.join('\n'), revision: greylistRes.revision }
+        : null,
+    [greylistRes],
+  );
+  const greylistForm = useLiveForm(savedGreylist, { domainsText: '', revision: '' });
+  const greylistDomainsText = greylistForm.values.domainsText;
+  const setGreylistDomainsText = (value: string) => greylistForm.set('domainsText', value);
 
-  const [allowedIpsText, setAllowedIpsText] = useState('');
-  const [childrenDraft, setChildrenDraft] = useState('');
-  const [maxConnDraft, setMaxConnDraft] = useState('');
-  const [timeoutTcpDraft, setTimeoutTcpDraft] = useState('');
-  const [timeoutChildDraft, setTimeoutChildDraft] = useState('');
+  const savedSpamd = useMemo(
+    () =>
+      spamdRes
+        ? {
+            allowedIpsText: spamdRes.policy.allowedIps.join('\n'),
+            children: spamdRes.policy.children !== null ? String(spamdRes.policy.children) : '',
+            maxConn: spamdRes.policy.maxConnPerChild !== null ? String(spamdRes.policy.maxConnPerChild) : '',
+            timeoutTcp: spamdRes.policy.timeoutTcp !== null ? String(spamdRes.policy.timeoutTcp) : '',
+            timeoutChild: spamdRes.policy.timeoutChild !== null ? String(spamdRes.policy.timeoutChild) : '',
+            revision: spamdRes.revision,
+          }
+        : null,
+    [spamdRes],
+  );
+  const spamdForm = useLiveForm(savedSpamd, {
+    allowedIpsText: '',
+    children: '',
+    maxConn: '',
+    timeoutTcp: '',
+    timeoutChild: '',
+    revision: '',
+  });
+  const {
+    allowedIpsText,
+    children: childrenDraft,
+    maxConn: maxConnDraft,
+    timeoutTcp: timeoutTcpDraft,
+    timeoutChild: timeoutChildDraft,
+  } = spamdForm.values;
+  const setAllowedIpsText = (value: string) => spamdForm.set('allowedIpsText', value);
+  const setChildrenDraft = (value: string) => spamdForm.set('children', value);
+  const setMaxConnDraft = (value: string) => spamdForm.set('maxConn', value);
+  const setTimeoutTcpDraft = (value: string) => spamdForm.set('timeoutTcp', value);
+  const setTimeoutChildDraft = (value: string) => spamdForm.set('timeoutChild', value);
 
-  const [blockedCountriesText, setBlockedCountriesText] = useState('');
-
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [spam, greylist, spamd, country] = await Promise.all([
-        apiGet<MailxSectionResponse<SpamPolicy>>('/api/server/mailx/spam'),
-        apiGet<MailxSectionResponse<GreylistPolicy>>('/api/server/mailx/greylist'),
-        apiGet<MailxSectionResponse<SpamdPolicy>>('/api/server/mailx/spamd'),
-        apiGet<CountryResponse>('/api/server/mailx/country'),
-      ]);
-      setSpamRes(spam);
-      setEnabled(spam.policy.enabled);
-      setHeaderScore(spam.policy.headerScore !== null ? String(spam.policy.headerScore) : '');
-      setGreylistScore(spam.policy.greylistScore !== null ? String(spam.policy.greylistScore) : '');
-      setRejectScore(spam.policy.rejectScore !== null ? String(spam.policy.rejectScore) : '');
-      setBlockedDomainsText(spam.policy.blockedDomains.join('\n'));
-
-      setGreylistRes(greylist);
-      setGreylistDomainsText(greylist.policy.domains.join('\n'));
-
-      setSpamdRes(spamd);
-      setAllowedIpsText(spamd.policy.allowedIps.join('\n'));
-      setChildrenDraft(spamd.policy.children !== null ? String(spamd.policy.children) : '');
-      setMaxConnDraft(
-        spamd.policy.maxConnPerChild !== null ? String(spamd.policy.maxConnPerChild) : '',
-      );
-      setTimeoutTcpDraft(spamd.policy.timeoutTcp !== null ? String(spamd.policy.timeoutTcp) : '');
-      setTimeoutChildDraft(
-        spamd.policy.timeoutChild !== null ? String(spamd.policy.timeoutChild) : '',
-      );
-
-      setCountryRes(country);
-      setBlockedCountriesText(country.policy.blocked.join(', '));
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale]);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+  const savedCountry = useMemo(
+    () =>
+      countryRes
+        ? { blockedText: countryRes.policy.blocked.join(', '), revision: countryRes.revision }
+        : null,
+    [countryRes],
+  );
+  const countryForm = useLiveForm(savedCountry, { blockedText: '', revision: '' });
+  const blockedCountriesText = countryForm.values.blockedText;
+  const setBlockedCountriesText = (value: string) => countryForm.set('blockedText', value);
 
   const handleSaveSpam = async () => {
     if (!spamRes) return;
     setSaving(true);
     try {
       const updated = await apiPut<MailxSectionResponse<SpamPolicy>>('/api/server/mailx/spam', {
-        expectedRevision: spamRes.revision,
+        expectedRevision: spamForm.values.revision,
         policy: {
           enabled,
           headerScore: parseNullableNumber(headerScore),
@@ -165,8 +202,9 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
           blockedDomains: parseLines(blockedDomainsText),
         },
       });
-      setSpamRes(updated);
+      spamForm.markSaved();
       pushToast(describeMailxApplication(updated.application, locale));
+      await loadAll();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -185,14 +223,15 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
       const updated = await apiPut<MailxSectionResponse<GreylistPolicy>>(
         '/api/server/mailx/greylist',
         {
-          expectedRevision: greylistRes.revision,
+          expectedRevision: greylistForm.values.revision,
           policy: {
             domains: parseLines(greylistDomainsText),
           },
         },
       );
-      setGreylistRes(updated);
+      greylistForm.markSaved();
       pushToast(describeMailxApplication(updated.application, locale));
+      await loadAll();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -209,7 +248,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
     setSaving(true);
     try {
       const updated = await apiPut<MailxSectionResponse<SpamdPolicy>>('/api/server/mailx/spamd', {
-        expectedRevision: spamdRes.revision,
+        expectedRevision: spamdForm.values.revision,
         policy: {
           allowedIps: parseLines(allowedIpsText),
           children: parseNullableNumber(childrenDraft),
@@ -218,8 +257,9 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
           timeoutChild: parseNullableNumber(timeoutChildDraft),
         },
       });
-      setSpamdRes(updated);
+      spamdForm.markSaved();
       pushToast(describeMailxApplication(updated.application, locale));
+      await loadAll();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -237,12 +277,12 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
     try {
       const codes = parseLines(blockedCountriesText).map((c) => c.toUpperCase());
       const updated = await apiPut<CountryResponse>('/api/server/mailx/country', {
-        expectedRevision: countryRes.revision,
+        expectedRevision: countryForm.values.revision,
         policy: { blocked: codes },
       });
-      setCountryRes(updated);
-      setBlockedCountriesText(updated.policy.blocked.join(', '));
+      countryForm.markSaved();
       pushToast(describeMailxApplication(updated.application, locale));
+      await loadAll();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -284,7 +324,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         subtitle={bi(
@@ -344,13 +384,14 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                     )}
                   />
                   <CardBody>
-                    <div className="ds-stack-md">
+                    <div className="space-y-4">
+                      <LiveFormNotice form={spamForm} className="mb-4" />
                       <Switch
                         checked={enabled}
                         onCheckedChange={setEnabled}
                         label={bi(locale, 'Enable inbound spam filtering', 'تفعيل تصفية البريد المزعج الوارد')}
                       />
-                      <div className="ds-form-grid">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <Field label={bi(locale, 'Add spam header score', 'درجة إضافة ترويسة مزعج')}>
                           {({ id, describedBy }) => (
                             <Input
@@ -430,6 +471,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                     )}
                   />
                   <CardBody>
+                    <LiveFormNotice form={greylistForm} className="mb-4" />
                     <Field label={bi(locale, 'Domains (one per line)', 'النطاقات (نطاق لكل سطر)')}>
                       {({ id, describedBy }) => (
                         <Textarea
@@ -459,8 +501,9 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                 <Card>
                   <CardHeader title={bi(locale, 'SpamAssassin spamd tuning', 'ضبط خدمة SpamAssassin')} />
                   <CardBody>
-                    <div className="ds-stack-md">
-                      <div className="ds-form-grid">
+                    <div className="space-y-4">
+                      <LiveFormNotice form={spamdForm} className="mb-4" />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <Field label={bi(locale, 'Max child workers', 'أقصى عدد للعمليات الفرعية')}>
                           {({ id, describedBy }) => (
                             <Input
@@ -562,6 +605,7 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
                     }
                   />
                   <CardBody>
+                    <LiveFormNotice form={countryForm} className="mb-4" />
                     <Field
                       label={bi(
                         locale,

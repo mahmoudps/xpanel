@@ -1,5 +1,5 @@
 import { KeyRound, Plus, RefreshCw, ShieldOff } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -19,6 +19,7 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   extractErrorInfo,
@@ -63,9 +64,10 @@ export default function ApiTokensPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [data, setData] = useState<ApiTokensResponse | null>(null)
+  const { data, loading, error: loadError, reload: loadTokens } = useLiveResource((signal) =>
+    apiGet<ApiTokensResponse>('/api/server/panel/api-tokens', { signal }),
+  )
+  const error = loadError ? extractErrorInfo(loadError, locale) : null
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [tokenName, setTokenName] = useState('')
@@ -77,23 +79,6 @@ export default function ApiTokensPage(props: WorkspacePageProps) {
 
   const [revealedSecret, setRevealedSecret] = useState<{ name: string; secret: string } | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<ApiTokenRow | null>(null)
-
-  const loadTokens = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<ApiTokensResponse>('/api/server/panel/api-tokens')
-      setData(res)
-    } catch (err) {
-      setError(extractErrorInfo(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadTokens()
-  }, [loadTokens])
 
   const scopeChoices = useMemo(() => {
     const base = data?.availableScopes?.length ? data.availableScopes : DEFAULT_SCOPE_OPTIONS
@@ -117,11 +102,11 @@ export default function ApiTokensPage(props: WorkspacePageProps) {
       return
     }
 
-    const daysNum = expiresInDays.trim() ? Number.parseInt(expiresInDays, 10) : null
-    if (daysNum !== null && (!Number.isSafeInteger(daysNum) || daysNum < 1 || daysNum > 3650)) {
+    const daysNum = Number.parseInt(expiresInDays.trim(), 10)
+    if (!Number.isSafeInteger(daysNum) || daysNum < 1 || daysNum > 365) {
       pushToast({
         tone: 'bad',
-        title: bi(locale, 'Expiration days must be between 1 and 3650', 'يجب أن تكون مدة الصلاحية بين 1 و 3650 يوماً'),
+        title: bi(locale, 'Expiration days must be between 1 and 365', 'يجب أن تكون مدة الصلاحية بين 1 و 365 يوماً'),
       })
       return
     }
@@ -324,8 +309,9 @@ export default function ApiTokensPage(props: WorkspacePageProps) {
           </Field>
 
           <Field
-            label={bi(locale, 'Expiration (days, optional)', 'الصلاحية بالأيام (اختياري)')}
-            hint={bi(locale, 'Leave empty for a non-expiring token.', 'اتركه فارغاً لرمز بدون انتهاء صلاحية.')}
+            label={bi(locale, 'Expiration (days)', 'الصلاحية بالأيام')}
+            hint={bi(locale, 'Every token expires, after 1 to 365 days.', 'تنتهي صلاحية كل رمز بعد 1 إلى 365 يوماً.')}
+            required
           >
             {({ id }) => (
               <Input
@@ -333,7 +319,7 @@ export default function ApiTokensPage(props: WorkspacePageProps) {
                 technicalLtr
                 type="number"
                 min={1}
-                max={3650}
+                max={365}
                 value={expiresInDays}
                 onChange={(e) => setExpiresInDays(e.target.value)}
               />

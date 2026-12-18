@@ -7,12 +7,14 @@ use xpanel_core::{
     AccountStatus, ApacheMpm, DomainKind, Engine, FpmMode, Limit, PhpHandler, PlanCaps,
     ResourceLimits, ShellAccess, SiteType,
 };
+use xpanel_state::paths::{self, AccountSetting, Preference, Scope, ServerRecord};
 use xpanel_state::{
     AcmeChallenge, ApacheWorkers, CertificateSource, DnsRecord, DnsRecordType, DnsZoneState,
     FpmSettings, GenerationStatus, IpOwnerKind, IpRole, Ipv6Range, MailIpConfig, MailOutboundMode,
     MailRoutingState, MutationOptions, NewAccount, NewCertificate, NewDatabaseUser, NewDomain,
-    NewDomainCustomConfig, NewFeatureList, NewPlan, NewServiceUser, NginxWorkers, PhpSettings,
-    ResellerAclList, ServerIpEntry, ServerSettings, ServiceUserServices, StateStore,
+    NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller, NewServiceUser, NginxWorkers,
+    PhpSettings, ResellerAclList, ResellerOversell, ServerIpEntry, ServerSettings,
+    ServiceUserServices, StateStore, TeamFile,
 };
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -122,6 +124,8 @@ fn sample_server_settings() -> ServerSettings {
         default_site: None,
         default_php_version: None,
         php_function_exceptions: None,
+        php_ini: None,
+        php_pool_defaults: None,
         web: None,
         ftp: None,
         ssh: None,
@@ -138,6 +142,62 @@ fn sample_scram() -> String {
     )
 }
 
+/// With no shared IPv4 in the pool an account without an address is refused, never given one.
+#[test]
+fn an_account_without_an_address_is_refused_while_the_pool_is_empty() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let opts = MutationOptions::default();
+    let fl = store
+        .create_feature_list(
+            &NewFeatureList {
+                name: "default".to_owned(),
+                owner_id: None,
+                disabled: Vec::new(),
+            },
+            &opts,
+        )
+        .expect("create feature list");
+    let plan = store
+        .create_plan(
+            &NewPlan {
+                name: "starter".to_owned(),
+                owner_id: None,
+                feature_list_id: fl.id.clone(),
+                resources: default_plan_resources(),
+                caps: default_plan_caps(),
+                dedicated_ip: false,
+                shell: ShellAccess::None,
+                default_mailbox_quota_mb: Limit::Bounded(1024),
+                enforce_bandwidth: None,
+                updated_at: None,
+                updated_by: None,
+            },
+            &opts,
+        )
+        .expect("create plan");
+    let refused = store
+        .create_account(
+            &NewAccount {
+                username: "noaddr".to_owned(),
+                primary_domain: "noaddr.example.com".to_owned(),
+                plan_id: plan.id.clone(),
+                owner_id: None,
+                contact_email: "noaddr@example.com".to_owned(),
+                ipv4: None,
+                ipv6: None,
+                extra_ips: None,
+                shell: ShellAccess::None,
+                home_base: None,
+                php: default_php(),
+            },
+            &opts,
+        )
+        .expect_err("no shared IPv4");
+    assert_eq!(refused.code, xpanel_core::ErrorCode::PreconditionFailed);
+    assert!(!tmp.path().join("accounts/noaddr").exists());
+}
+
 #[test]
 fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
     let tmp = TempStateDir::new();
@@ -147,7 +207,11 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
     store
         .save_server_settings(&sample_server_settings(), None, &opts)
         .expect("save server settings");
-    assert!(tmp.path().join("server.json").is_file());
+    assert!(
+        tmp.path()
+            .join(paths::server_record(ServerRecord::Settings))
+            .is_file()
+    );
 
     let ip_entry = ServerIpEntry {
         id: "11111111-1111-4111-8111-111111111111".to_owned(),
@@ -169,7 +233,8 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         .save_ip_pool(&[ip_entry], &opts)
         .expect("save ip pool");
     let raw_pool: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(tmp.path().join("ip-pool.json")).expect("read ip-pool.json"),
+        &fs::read_to_string(tmp.path().join(paths::server_record(ServerRecord::IpPool)))
+            .expect("read ip-pool.json"),
     )
     .expect("parse ip-pool.json");
     assert!(raw_pool.is_array(), "ip-pool.json must be a JSON array");
@@ -186,7 +251,11 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         .expect("save ip ranges");
     assert!(!tmp.path().join("ipv6-ranges.json").exists());
     let raw_ranges: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(tmp.path().join("ip-ranges.json")).expect("read ip-ranges.json"),
+        &fs::read_to_string(
+            tmp.path()
+                .join(paths::server_record(ServerRecord::Ipv6Ranges)),
+        )
+        .expect("read ip-ranges.json"),
     )
     .expect("parse ip-ranges.json");
     assert!(raw_ranges.is_array(), "ip-ranges.json must be a JSON array");
@@ -201,7 +270,11 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
     store
         .save_mail_ip_config(&mail_ip, &opts)
         .expect("save mail-ips.json");
-    assert!(tmp.path().join("mail-ips.json").is_file());
+    assert!(
+        tmp.path()
+            .join(paths::server_record(ServerRecord::MailIps))
+            .is_file()
+    );
     assert!(!tmp.path().join("mail-ip-config.json").exists());
 
     let acl = ResellerAclList {
@@ -211,7 +284,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
     store
         .upsert_reseller_acl_list(&acl, &opts)
         .expect("save acl list");
-    assert!(tmp.path().join("acl-lists/standard.json").is_file());
+    assert!(tmp.path().join(paths::acl_list("standard")).is_file());
     assert!(!tmp.path().join("reseller-acls").exists());
 
     let fl = store
@@ -251,7 +324,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
                 plan_id: plan.id.clone(),
                 owner_id: None,
                 contact_email: "alice@example.com".to_owned(),
-                ipv4: None,
+                ipv4: Some("192.0.2.10".to_owned()),
                 ipv6: None,
                 extra_ips: None,
                 shell: ShellAccess::None,
@@ -358,7 +431,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         .expect("create mariadb database");
     assert!(
         tmp.path()
-            .join("accounts/alice/databases/alice_app.json")
+            .join("accounts/alice/databases/mariadb/alice_app.json")
             .is_file()
     );
     assert!(!tmp.path().join("databases").exists());
@@ -380,7 +453,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         .expect("create db user");
     assert!(
         tmp.path()
-            .join("accounts/alice/db-users/alice_usr.json")
+            .join("accounts/alice/databases/mariadb/users/alice_usr.json")
             .is_file()
     );
     assert!(!tmp.path().join("database-users").exists());
@@ -390,7 +463,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         .expect("create pg user");
     assert!(
         tmp.path()
-            .join("accounts/alice/postgresql/users/alice_pg.json")
+            .join("accounts/alice/databases/postgresql/users/alice_pg.json")
             .is_file()
     );
     let pgdb = store
@@ -398,7 +471,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         .expect("create pg db");
     assert!(
         tmp.path()
-            .join("accounts/alice/postgresql/databases/alice_pgdb.json")
+            .join("accounts/alice/databases/postgresql/alice_pgdb.json")
             .is_file()
     );
     assert!(!tmp.path().join("postgresql").exists());
@@ -455,7 +528,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
 
     let routing = MailRoutingState {
         forwarders: vec![
-            serde_json::json!({ "source": "a@alice.example.com", "dest": "b@alice.example.com" }),
+            serde_json::json!({ "accountId": acc.id, "sourceAddress": "a@alice.example.com", "destinations": ["b@alice.example.com"] }),
         ],
         domain_forwarders: Vec::new(),
         default_addresses: Vec::new(),
@@ -464,16 +537,74 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
             serde_json::json!({ "mailbox": "info@alice.example.com", "enabled": true }),
         ],
         autoresponders: None,
+        mailing_lists: None,
+        spam_policies: None,
     };
     store
-        .save_mail_routing(&routing, &opts)
+        .update_mail_routing(&opts, |r| {
+            *r = routing.clone();
+            Ok(())
+        })
         .expect("save mail routing");
     assert!(
         tmp.path()
-            .join("extended/webmail/vacation/info%40alice.example.com.json")
+            .join("accounts/alice/mail/alice.example.com/vacations/info%40alice.example.com.json")
             .is_file()
     );
-    assert!(!tmp.path().join("extended/mail/vacations.json").exists());
+    assert!(
+        tmp.path()
+            .join("accounts/alice/mail/alice.example.com/forwarders.json")
+            .is_file()
+    );
+    assert_eq!(store.get_mail_routing().unwrap(), Some(routing.clone()));
+    // A new record must name an existing owner; a saved one whose domain is gone is dropped.
+    let err = store
+        .update_mail_routing(&opts, |r| {
+            r.forwarders.push(serde_json::json!({
+                "accountId": "99999999-9999-4999-8999-999999999999",
+                "sourceAddress": "x@gone.example.com",
+            }));
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(err.code, xpanel_core::ErrorCode::Validation);
+    let stale = tmp
+        .path()
+        .join("accounts/alice/mail/gone.example.com/vacations/old%40gone.example.com.json");
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    fs::write(&stale, r#"{"mailbox":"old@gone.example.com"}"#).unwrap();
+    store
+        .update_mail_routing(&opts, |r| {
+            let alice = r
+                .vacations
+                .iter_mut()
+                .find(|v| v["mailbox"] == "info@alice.example.com")
+                .expect("alice's vacation");
+            alice["enabled"] = serde_json::json!(false);
+            Ok(())
+        })
+        .expect("a change beside a stale record saves");
+    assert!(!stale.exists(), "the record of a removed domain is dropped");
+    // The archive policy and a mailbox's own settings are not mail routing: a routing change
+    // leaves them alone.
+    let kept = [
+        paths::account_setting("alice", AccountSetting::MailArchive),
+        paths::account_mailbox_boxtrapper("alice", "alice.example.com", "info@alice.example.com"),
+    ];
+    for rel in &kept {
+        let path = tmp.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{}").unwrap();
+    }
+    store
+        .update_mail_routing(&opts, |r| {
+            r.forwarders.clear();
+            Ok(())
+        })
+        .expect("a routing change saves");
+    for rel in &kept {
+        assert!(tmp.path().join(rel).is_file(), "{rel} stays");
+    }
 
     // Snapshot generation 1
     let gen1 = store.snapshot_generation_u64(1).expect("snapshot gen 1");
@@ -536,7 +667,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
                 plan_id: plan.id.clone(),
                 owner_id: None,
                 contact_email: "bob@example.com".to_owned(),
-                ipv4: None,
+                ipv4: Some("192.0.2.10".to_owned()),
                 ipv6: None,
                 extra_ips: None,
                 shell: ShellAccess::None,
@@ -547,6 +678,9 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
         )
         .expect("create bob");
     assert!(tmp.path().join("accounts/bob/account.json").is_file());
+    store
+        .save_account_team(&bob.id, &TeamFile::default())
+        .expect("save bob's team");
 
     // Delete alice and verify directory + owned cert/zone removed cleanly
     store.delete_account(&acc.id, &opts).expect("delete alice");
@@ -566,22 +700,22 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
     );
     assert!(
         tmp.path()
-            .join("accounts/alice/databases/alice_app.json")
+            .join("accounts/alice/databases/mariadb/alice_app.json")
             .is_file()
     );
     assert!(
         tmp.path()
-            .join("accounts/alice/db-users/alice_usr.json")
+            .join("accounts/alice/databases/mariadb/users/alice_usr.json")
             .is_file()
     );
     assert!(
         tmp.path()
-            .join("accounts/alice/postgresql/users/alice_pg.json")
+            .join("accounts/alice/databases/postgresql/users/alice_pg.json")
             .is_file()
     );
     assert!(
         tmp.path()
-            .join("accounts/alice/postgresql/databases/alice_pgdb.json")
+            .join("accounts/alice/databases/postgresql/alice_pgdb.json")
             .is_file()
     );
     assert!(tmp.path().join("accounts/alice/cron.json").is_file());
@@ -591,6 +725,18 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
     assert_eq!(snap_after.accounts.len(), 1);
     assert_eq!(snap_after.accounts[0].id, acc.id);
     assert!(store.get_account_by_id(&bob.id).unwrap().is_none());
+    // The rollback removed bob with his settings; it leaves those of an account it keeps alone.
+    store
+        .save_account_team(&acc.id, &TeamFile::default())
+        .expect("save alice's team");
+    let team = tmp
+        .path()
+        .join(paths::account_setting("alice", AccountSetting::Team));
+    assert!(team.is_file());
+    store
+        .rollback_generation_u64(1, &opts)
+        .expect("rollback to gen 1 again");
+    assert!(team.is_file(), "a kept account keeps its settings");
     let _ = (addon, db, dbu, pgdb);
 }
 
@@ -636,7 +782,7 @@ fn accounts_dir_ignores_non_dirs_and_enforces_username_match() {
                 plan_id: plan.id.clone(),
                 owner_id: None,
                 contact_email: "charlie@example.com".to_owned(),
-                ipv4: None,
+                ipv4: Some("192.0.2.10".to_owned()),
                 ipv6: None,
                 extra_ips: None,
                 shell: ShellAccess::None,
@@ -671,13 +817,13 @@ fn accounts_dir_ignores_non_dirs_and_enforces_username_match() {
 fn reads_stage_json_shapes_directly() {
     let tmp = TempStateDir::new();
     let root = tmp.path();
-    fs::create_dir_all(root.join("feature-lists")).unwrap();
-    fs::create_dir_all(root.join("plans")).unwrap();
-    fs::create_dir_all(root.join("certificates")).unwrap();
+    fs::create_dir_all(root.join(paths::feature_lists_dir(Scope::Server))).unwrap();
+    fs::create_dir_all(root.join(paths::plans_dir(Scope::Server))).unwrap();
+    fs::create_dir_all(root.join(paths::certificates_dir(Scope::Account("stageuser")))).unwrap();
     fs::create_dir_all(root.join("accounts/stageuser/domains")).unwrap();
 
     fs::write(
-        root.join("server.json"),
+        root.join(paths::server_record(ServerRecord::Settings)),
         serde_json::to_string_pretty(&serde_json::json!({
             "settings": sample_server_settings(),
             "setupCompletedAt": "2026-12-01T00:00:00.000Z",
@@ -687,22 +833,25 @@ fn reads_stage_json_shapes_directly() {
     )
     .unwrap();
     fs::write(
-        root.join("uid-allocator.json"),
+        root.join(paths::UID_ALLOCATOR_FILE),
         r#"{"nextUid":20001,"allocated":[{"uid":20000,"username":"stageuser","allocatedAt":"2026-12-01T00:00:00.000Z"}]}"#,
     )
     .unwrap();
     fs::write(
-        root.join("ip-pool.json"),
+        root.join(paths::server_record(ServerRecord::IpPool)),
         r#"[{"id":"11111111-1111-4111-8111-111111111111","address":"192.0.2.20","version":4,"prefixLength":24,"interfaceName":"eth0","role":"shared","ownerKind":"root","ownerId":null,"ptrHostname":null,"isPrimary":true,"notes":""}]"#,
     )
     .unwrap();
     fs::write(
-        root.join("feature-lists/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.json"),
+        root.join(paths::feature_list(Scope::Server, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")),
         r#"{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","name":"default","ownerId":null,"disabled":[]}"#,
     )
     .unwrap();
     fs::write(
-        root.join("plans/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.json"),
+        root.join(paths::plan(
+            Scope::Server,
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        )),
         serde_json::to_string_pretty(&serde_json::json!({
             "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
             "name": "starter",
@@ -746,7 +895,10 @@ fn reads_stage_json_shapes_directly() {
     .unwrap();
 
     fs::write(
-        root.join("certificates/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.json"),
+        root.join(paths::certificate(
+            Scope::Account("stageuser"),
+            "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        )),
         serde_json::to_string_pretty(&serde_json::json!({
             "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
             "accountId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -767,7 +919,10 @@ fn reads_stage_json_shapes_directly() {
     )
     .unwrap();
     fs::write(
-        root.join("certificates/ffffffff-ffff-4fff-8fff-ffffffffffff.json"),
+        root.join(paths::certificate(
+            Scope::Account("stageuser"),
+            "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        )),
         serde_json::to_string_pretty(&serde_json::json!({
             "id": "ffffffff-ffff-4fff-8fff-ffffffffffff",
             "accountId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -814,4 +969,201 @@ fn reads_stage_json_shapes_directly() {
     );
     assert_eq!(snap.ip_pool.as_ref().map(Vec::len), Some(1));
     assert_eq!(snap.uid_allocator.next_uid, 20_001);
+}
+
+/// The agent writes generation files in its own snapshot shape (plans without `dedicatedIp`,
+/// for one); the mail routing they carried must still be readable.
+#[test]
+fn generation_mail_routing_reads_an_agent_written_snapshot() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    fs::create_dir_all(tmp.path().join("generations")).unwrap();
+    fs::write(
+        tmp.path().join("generations/7.json"),
+        serde_json::json!({
+            "revision": 3,
+            "plans": [{ "id": "p1", "name": "Standard", "shell": "jailed" }],
+            "mailRouting": {
+                "forwarders": [], "domainForwarders": [], "defaultAddresses": [], "filters": [],
+                "vacations": [{ "mailbox": "box@a.test", "enabled": true }],
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let routing = store.read_generation_mail_routing(7).unwrap().unwrap();
+    assert_eq!(routing.vacations.len(), 1);
+    assert!(store.read_generation_mail_routing(8).unwrap().is_none());
+    fs::write(tmp.path().join("generations/9.json"), r#"{"plans":[]}"#).unwrap();
+    assert!(
+        store
+            .read_generation_mail_routing(9)
+            .unwrap()
+            .unwrap()
+            .vacations
+            .is_empty()
+    );
+}
+
+fn zone(id: &str, account_id: Option<&str>, name: &str) -> DnsZoneState {
+    DnsZoneState {
+        id: id.to_owned(),
+        account_id: account_id.map(str::to_owned),
+        name: name.to_owned(),
+        serial: 1,
+        records: Vec::new(),
+        replica: None,
+    }
+}
+
+#[test]
+fn records_live_in_the_scope_of_their_owner_and_go_with_it() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let opts = MutationOptions::default();
+    let root = tmp.path();
+
+    let reseller = store
+        .create_reseller(
+            &NewReseller {
+                id: None,
+                username: "res1".to_owned(),
+                acl: Vec::new(),
+                max_accounts: Limit::Unlimited,
+                total_disk_mb: Limit::Unlimited,
+                total_bandwidth_mb: Limit::Unlimited,
+                oversell: ResellerOversell {
+                    disk: false,
+                    bandwidth: false,
+                },
+                nameservers: Vec::new(),
+                delegated_ips: Vec::new(),
+                package_limits: None,
+                shared_ip: None,
+                contact_email: None,
+                suspended: None,
+            },
+            &opts,
+        )
+        .expect("create reseller");
+    assert!(root.join(paths::reseller_file("res1")).is_file());
+
+    let new_list = |owner: Option<&str>| NewFeatureList {
+        name: "standard".to_owned(),
+        owner_id: owner.map(str::to_owned),
+        disabled: Vec::new(),
+    };
+    let root_list = store.create_feature_list(&new_list(None), &opts).unwrap();
+    let res_list = store
+        .create_feature_list(&new_list(Some(&reseller.id)), &opts)
+        .unwrap();
+    let new_plan = |owner: Option<&str>, list: &str| NewPlan {
+        name: "starter".to_owned(),
+        owner_id: owner.map(str::to_owned),
+        feature_list_id: list.to_owned(),
+        resources: default_plan_resources(),
+        caps: default_plan_caps(),
+        dedicated_ip: false,
+        shell: ShellAccess::None,
+        default_mailbox_quota_mb: Limit::Bounded(1024),
+        enforce_bandwidth: None,
+        updated_at: None,
+        updated_by: None,
+    };
+    let root_plan = store
+        .create_plan(&new_plan(None, &root_list.id), &opts)
+        .unwrap();
+    let res_plan = store
+        .create_plan(&new_plan(Some(&reseller.id), &res_list.id), &opts)
+        .unwrap();
+    for rel in [
+        paths::feature_list(Scope::Server, &root_list.id),
+        paths::feature_list(Scope::Reseller("res1"), &res_list.id),
+        paths::plan(Scope::Server, &root_plan.id),
+        paths::plan(Scope::Reseller("res1"), &res_plan.id),
+    ] {
+        assert!(root.join(&rel).is_file(), "{rel}");
+    }
+    assert_eq!(store.list_plans(None).unwrap().len(), 2);
+    assert_eq!(
+        store.list_plans(Some(Some(&reseller.id))).unwrap()[0].id,
+        res_plan.id
+    );
+    assert_eq!(
+        store.list_feature_lists(Some(None)).unwrap()[0].id,
+        root_list.id
+    );
+
+    // A zone moves with its owner; the old file goes in the same write.
+    let (acc, _) = store
+        .create_account(
+            &NewAccount {
+                username: "alice".to_owned(),
+                primary_domain: "alice.example.com".to_owned(),
+                plan_id: root_plan.id.clone(),
+                owner_id: None,
+                contact_email: "alice@example.com".to_owned(),
+                ipv4: Some("192.0.2.10".to_owned()),
+                ipv6: None,
+                extra_ips: None,
+                shell: ShellAccess::None,
+                home_base: None,
+                php: default_php(),
+            },
+            &opts,
+        )
+        .expect("create account");
+    let zone_id = "55555555-5555-4555-8555-555555555555";
+    let owned = paths::zone(Scope::Account("alice"), "alice.example.com");
+    let unowned = paths::zone(Scope::Server, "alice.example.com");
+    store
+        .upsert_zone(&zone(zone_id, Some(&acc.id), "alice.example.com"), &opts)
+        .unwrap();
+    assert!(root.join(&owned).is_file() && !root.join(&unowned).exists());
+    store
+        .upsert_zone(&zone(zone_id, None, "alice.example.com"), &opts)
+        .unwrap();
+    assert!(root.join(&unowned).is_file() && !root.join(&owned).exists());
+    assert_eq!(
+        store
+            .get_zone("alice.example.com")
+            .unwrap()
+            .unwrap()
+            .account_id,
+        None
+    );
+
+    // Preferences sit with their owner and go with its folder.
+    let account_pref = paths::preference(Scope::Account("alice"), Preference::Ui, "u1");
+    let reseller_pref = paths::preference(Scope::Reseller("res1"), Preference::Admin, &reseller.id);
+    store
+        .write_setting_json(
+            &account_pref,
+            &serde_json::json!({ "uiTheme": "default" }),
+            0o600,
+        )
+        .unwrap();
+    store
+        .write_setting_json(
+            &reseller_pref,
+            &serde_json::json!({ "theme": "dark" }),
+            0o600,
+        )
+        .unwrap();
+    store
+        .delete_account(&acc.id, &opts)
+        .expect("delete account");
+    assert!(!root.join(paths::account_dir("alice")).exists());
+
+    // A reseller that still owns a plan stays; once it owns none, its folder goes whole.
+    assert!(store.delete_reseller(&reseller.id, &opts).is_err());
+    store.delete_plan(&res_plan.id, &opts).unwrap();
+    store
+        .delete_reseller(&reseller.id, &opts)
+        .expect("delete reseller");
+    assert!(!root.join(paths::reseller_dir("res1")).exists());
+    assert!(
+        root.join(paths::plan(Scope::Server, &root_plan.id))
+            .is_file()
+    );
 }

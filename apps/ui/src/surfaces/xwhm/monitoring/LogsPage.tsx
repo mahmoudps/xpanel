@@ -15,7 +15,8 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { DatabaseLogView, LogObservation, LogSecurityReport, WorkspacePageProps } from './types.ts'
 
@@ -54,34 +55,34 @@ export default function LogsPage(props: WorkspacePageProps) {
   const [dbLogKind, setDbLogKind] = useState<'error' | 'slow'>('error')
   const [selectedDomainId, setSelectedDomainId] = useState<string>('')
 
-  const journalResource = useApiResource<LogObservation>(
+  const journalResource = useLiveResource<LogObservation>(
     (signal) => {
       const params = new URLSearchParams({ unit, lines })
       if (priority !== 'all') params.set('priority', priority)
       return apiGet<LogObservation>(`/api/server/monitoring/logs?${params.toString()}`, { signal })
     },
-    [unit, lines, priority],
+    { deps: [unit, lines, priority], topics: ['state', 'job', 'host:services', 'host:ssh'] },
   )
 
-  const dbLogResource = useApiResource<DatabaseLogView>(
+  const dbLogResource = useLiveResource<DatabaseLogView>(
     (signal) => apiGet<DatabaseLogView>(`/api/server/logs/database?log=${dbLogKind}`, { signal }),
-    [dbLogKind],
+    { deps: [dbLogKind], topics: ['state', 'job', 'host:services', 'host:ssh'] },
   )
 
-  const domainsResource = useApiResource<DomainsListResponse>(
+  const domainsResource = useLiveResource<DomainsListResponse>(
     (signal) => apiGet<DomainsListResponse>('/api/domains', { signal }),
-    [],
+    { topics: ['state', 'job', 'host:services', 'host:ssh'] },
   )
 
   const domains = domainsResource.data?.domains ?? []
   const effectiveDomainId = selectedDomainId || (domains[0]?.id ?? '')
 
-  const securityAnalysisResource = useApiResource<LogSecurityReport | null>(
+  const securityAnalysisResource = useLiveResource<LogSecurityReport | null>(
     async (signal) => {
       if (!effectiveDomainId) return null
       return apiGet<LogSecurityReport>(`/api/server/logs/security-analysis?domainId=${encodeURIComponent(effectiveDomainId)}`, { signal })
     },
-    [effectiveDomainId],
+    { deps: [effectiveDomainId], topics: ['state', 'job', 'host:services', 'host:ssh'] },
   )
 
   useEffect(() => {
@@ -291,7 +292,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                           ariaLabel={pick(locale, 'Service unit', 'وحدة الخدمة')}
                           value={unit}
                           onValueChange={setUnit}
-                          options={JOURNAL_UNITS.map(u => ({ value: u, label: u }))}
+                          options={JOURNAL_UNITS.map(u => ({ value: u, label: u, technical: true }))}
                         />
                         <Select
                           ariaLabel={pick(locale, 'Lines', 'عدد الأسطر')}
@@ -442,7 +443,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                 <StatusBadge tone="warn" label={pick(locale, 'Truncated at 4 KiB', 'مقتطع عند 4 KiB')} />
               )}
             </div>
-            <pre className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap break-all">
+            <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap break-all">
               <Bdi>{selectedLogEntry.message ?? ''}</Bdi>
             </pre>
           </div>

@@ -1,5 +1,5 @@
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
   Bdi,
@@ -21,9 +21,10 @@ import {
   type DataTableColumn,
   type TabItem,
 } from '../../../components/index.ts'
-import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { ApiError, apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -45,11 +46,18 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [activeTab, setActiveTab] = useState('domain-mode')
-  const [domainWorkspace, setDomainWorkspace] = useState<DomainWorkspaceResponse | null>(null)
-  const [rulesView, setRulesView] = useState<ProxyRulesResponse | null>(null)
-  const [projectsView, setProjectsView] = useState<ProxyProjectsResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { data, loading, error: dataError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [domRes, ruleRes, projRes] = await Promise.all([
+      apiGet<DomainWorkspaceResponse>('/api/domains', { signal }),
+      apiGet<ProxyRulesResponse>('/api/account/domains/proxy-rules', { signal }),
+      apiGet<ProxyProjectsResponse>('/api/account/proxy-projects', { signal }),
+    ])
+    return { domainWorkspace: domRes, rulesView: ruleRes, projectsView: projRes }
+  })
+  const domainWorkspace = data?.domainWorkspace ?? null
+  const rulesView = data?.rulesView ?? null
+  const projectsView = data?.projectsView ?? null
+  const loadError = dataError ? parseApiError(dataError, t('states.errorDefaultBody')).message : null
 
   // Domain mode Drawer
   const [modeTarget, setModeTarget] = useState<DomainItem | null>(null)
@@ -60,6 +68,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
   const [modeHeaders, setModeHeaders] = useState<ProxyHeaderEntry[]>([])
   const [modeSaving, setModeSaving] = useState(false)
   const [modeError, setModeError] = useState<string | null>(null)
+  const [modeRevision, setModeRevision] = useState('')
 
   // Path rule Drawer
   const [ruleDrawerOpen, setRuleDrawerOpen] = useState(false)
@@ -71,6 +80,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
   const [ruleHostHeader, setRuleHostHeader] = useState<'client' | 'upstream'>('client')
   const [ruleSaving, setRuleSaving] = useState(false)
   const [ruleError, setRuleError] = useState<string | null>(null)
+  const [ruleRevision, setRuleRevision] = useState('')
   const [deleteRuleTarget, setDeleteRuleTarget] = useState<ProxyRuleItem | null>(null)
 
   // Project Drawer
@@ -88,30 +98,8 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
   const [projectNote, setProjectNote] = useState('')
   const [projectSaving, setProjectSaving] = useState(false)
   const [projectError, setProjectError] = useState<string | null>(null)
+  const [projectRevision, setProjectRevision] = useState('')
   const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProxyProjectItem | null>(null)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const [domRes, ruleRes, projRes] = await Promise.all([
-        apiGet<DomainWorkspaceResponse>('/api/domains'),
-        apiGet<ProxyRulesResponse>('/api/account/domains/proxy-rules'),
-        apiGet<ProxyProjectsResponse>('/api/account/proxy-projects'),
-      ])
-      setDomainWorkspace(domRes)
-      setRulesView(ruleRes)
-      setProjectsView(projRes)
-    } catch (err) {
-      setLoadError(parseApiError(err, t('states.errorDefaultBody')).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const domains = domainWorkspace?.domains ?? []
   const aliasParentIds = useMemo(
@@ -127,7 +115,8 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     setModeHostHeader(domain.proxy?.hostHeader ?? 'client')
     setModeHeaders([...(domain.proxy?.headers ?? [])])
     setModeError(null)
-  }, [])
+    setModeRevision(domainWorkspace?.revision ?? '')
+  }, [domainWorkspace?.revision])
 
   const handleSaveDomainMode = async () => {
     if (!modeTarget || !domainWorkspace) return
@@ -135,7 +124,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     setModeError(null)
     try {
       const payload: Record<string, unknown> = {
-        expectedRevision: domainWorkspace.revision,
+        expectedRevision: modeRevision,
         siteType: modeSiteType,
       }
       if (modeSiteType === 'proxy') {
@@ -146,12 +135,8 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           headers: modeHeaders.filter(h => h.name.trim() && h.value.trim()),
         }
       }
-      const res = await apiPut<DomainWorkspaceResponse>(`/api/domains/${modeTarget.id}/reverse-proxy`, payload)
-      if (res.domains && res.revision) {
-        setDomainWorkspace(res)
-      } else {
-        await loadAll()
-      }
+      await apiPut<DomainWorkspaceResponse>(`/api/domains/${modeTarget.id}/reverse-proxy`, payload)
+      await loadAll()
       setModeTarget(null)
       pushToast({ title: copy.common.saved, tone: 'ok' })
     } catch (err) {
@@ -176,8 +161,9 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     setRuleWebsocket(true)
     setRuleHostHeader('client')
     setRuleError(null)
+    setRuleRevision(rulesView?.revision ?? '')
     setRuleDrawerOpen(true)
-  }, [eligibleRuleDomains])
+  }, [eligibleRuleDomains, rulesView?.revision])
 
   const openEditRuleDrawer = useCallback((rule: ProxyRuleItem) => {
     setEditingRule(rule)
@@ -187,8 +173,9 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     setRuleWebsocket(rule.websocket)
     setRuleHostHeader(rule.hostHeader)
     setRuleError(null)
+    setRuleRevision(rulesView?.revision ?? '')
     setRuleDrawerOpen(true)
-  }, [])
+  }, [rulesView?.revision])
 
   const handleSaveRule = async () => {
     if (!rulesView) return
@@ -196,10 +183,10 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     setRuleError(null)
     try {
       if (editingRule) {
-        const updated = await apiPut<ProxyRulesResponse>(
+        await apiPut<ProxyRulesResponse>(
           `/api/account/domains/proxy-rules/${encodeURIComponent(editingRule.domain)}`,
           {
-            expectedRevision: rulesView.revision,
+            expectedRevision: ruleRevision,
             path: rulePath.trim(),
             target: ruleTarget.trim(),
             websocket: ruleWebsocket,
@@ -207,10 +194,10 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
             headers: editingRule.headers,
           },
         )
-        setRulesView(updated)
+        await loadAll()
       } else {
-        const updated = await apiPost<ProxyRulesResponse>('/api/account/domains/proxy-rules', {
-          expectedRevision: rulesView.revision,
+        await apiPost<ProxyRulesResponse>('/api/account/domains/proxy-rules', {
+          expectedRevision: ruleRevision,
           domainId: ruleDomainId,
           path: rulePath.trim(),
           target: ruleTarget.trim(),
@@ -218,7 +205,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           hostHeader: ruleHostHeader,
           headers: [],
         })
-        setRulesView(updated)
+        await loadAll()
       }
       setRuleDrawerOpen(false)
       pushToast({ title: copy.common.saved, tone: 'ok' })
@@ -233,14 +220,14 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
 
   const handleDeleteRule = async () => {
     if (!deleteRuleTarget || !rulesView) return
-    const updated = await apiDelete<ProxyRulesResponse>(
+    await apiDelete<ProxyRulesResponse>(
       `/api/account/domains/proxy-rules/${encodeURIComponent(deleteRuleTarget.domain)}`,
       {
         expectedRevision: rulesView.revision,
         path: deleteRuleTarget.path,
       },
     )
-    setRulesView(updated)
+    await loadAll()
     pushToast({ title: copy.common.deleted, description: `${deleteRuleTarget.domain}${deleteRuleTarget.path}`, tone: 'ok' })
   }
 
@@ -257,8 +244,9 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     setProjectSsl(false)
     setProjectNote('')
     setProjectError(null)
+    setProjectRevision(projectsView?.revision ?? '')
     setProjectDrawerOpen(true)
-  }, [])
+  }, [projectsView?.revision])
 
   const openEditProjectDrawer = useCallback((project: ProxyProjectItem) => {
     setEditingProject(project)
@@ -273,8 +261,9 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     setProjectSsl(project.ssl.enabled)
     setProjectNote(project.note)
     setProjectError(null)
+    setProjectRevision(projectsView?.revision ?? '')
     setProjectDrawerOpen(true)
-  }, [])
+  }, [projectsView?.revision])
 
   const handleSaveProject = async () => {
     if (!projectsView) return
@@ -283,8 +272,8 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
     try {
       const domainList = projectDomainsText.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
       if (editingProject) {
-        const updated = await apiPut<ProxyProjectsResponse>(`/api/account/proxy-projects/${editingProject.id}`, {
-          expectedRevision: projectsView.revision,
+        await apiPut<ProxyProjectsResponse>(`/api/account/proxy-projects/${editingProject.id}`, {
+          expectedRevision: projectRevision,
           name: projectName.trim(),
           domains: domainList,
           note: projectNote.trim(),
@@ -292,10 +281,10 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           gzip: projectGzip,
           ssl: projectSsl,
         })
-        setProjectsView(updated)
+        await loadAll()
       } else {
-        const updated = await apiPost<ProxyProjectsResponse>('/api/account/proxy-projects', {
-          expectedRevision: projectsView.revision,
+        await apiPost<ProxyProjectsResponse>('/api/account/proxy-projects', {
+          expectedRevision: projectRevision,
           name: projectName.trim(),
           domains: domainList,
           path: projectPath.trim() || '/',
@@ -307,7 +296,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
           ssl: projectSsl,
           note: projectNote.trim(),
         })
-        setProjectsView(updated)
+        await loadAll()
       }
       setProjectDrawerOpen(false)
       pushToast({ title: copy.common.saved, tone: 'ok' })
@@ -322,10 +311,10 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
 
   const handleDeleteProject = async () => {
     if (!deleteProjectTarget || !projectsView) return
-    const updated = await apiDelete<ProxyProjectsResponse>(`/api/account/proxy-projects/${deleteProjectTarget.id}`, {
+    await apiDelete<ProxyProjectsResponse>(`/api/account/proxy-projects/${deleteProjectTarget.id}`, {
       expectedRevision: projectsView.revision,
     })
-    setProjectsView(updated)
+    await loadAll()
     pushToast({ title: copy.common.deleted, description: deleteProjectTarget.name, tone: 'ok' })
   }
 
@@ -585,6 +574,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
+          hostGated={dataError instanceof ApiError && dataError.hostGated}
           onRetry={() => {
             void loadAll()
           }}

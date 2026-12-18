@@ -31,7 +31,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { NavLink, useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../lib/auth-context.tsx'
 import { useI18n } from '../lib/i18n.tsx'
 import type { RouteSectionDef } from '../lib/types.ts'
@@ -67,9 +67,11 @@ const SECTION_ICONS: Readonly<Record<string, ReactNode>> = {
 
 export interface AppShellProps {
   readonly children: ReactNode
+  // Offered by the theme seam: switches to the tools interface from the account menu.
+  readonly onUseToolsInterface?: () => void
 }
 
-export function AppShell({ children }: AppShellProps) {
+export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const { locale, t, tPage, tSection } = useI18n()
@@ -174,7 +176,7 @@ export function AppShell({ children }: AppShellProps) {
         aria-label={t('shell.primaryNav')}
       >
         <div className="h-[64px] shrink-0 flex items-center justify-between gap-2 px-4 border-b border-nav-line">
-          <NavLink
+          <Link
             to={homeRoute}
             className="flex items-center gap-2.5 min-w-0 text-[var(--nav-strong)] no-underline font-mono font-semibold text-[16px]"
           >
@@ -186,7 +188,7 @@ export function AppShell({ children }: AppShellProps) {
               </span>
             )}
             {!collapsed && <span className="truncate">{productTitle}</span>}
-          </NavLink>
+          </Link>
 
           <button
             type="button"
@@ -209,13 +211,15 @@ export function AppShell({ children }: AppShellProps) {
                     <span className="truncate">{sectionLabel}</span>
                   </div>
                 )}
-                <ul className="m-0 p-0 list-none space-y-0.5">
+                <ul className="p-0 list-none space-y-0.5">
                   {section.pages.map((page) => {
                     const pageLabel = tPage(surface, page.id, page.name)
+                    // The shell decides the current page (aliases resolve to their parent);
+                    // NavLink's own prefix match would mark /whm on every xWHM page and miss aliases.
                     const isCurrent = canonicalPath === page.route
                     return (
                       <li key={page.id}>
-                        <NavLink
+                        <Link
                           to={page.route}
                           aria-current={isCurrent ? 'page' : undefined}
                           title={collapsed ? pageLabel : undefined}
@@ -223,7 +227,7 @@ export function AppShell({ children }: AppShellProps) {
                         >
                           {collapsed ? SECTION_ICONS[section.icon] : null}
                           <span className={collapsed ? 'sr-only' : 'truncate'}>{pageLabel}</span>
-                        </NavLink>
+                        </Link>
                       </li>
                     )
                   })}
@@ -337,6 +341,9 @@ export function AppShell({ children }: AppShellProps) {
                     void navigate('/account/password')
                   },
                 },
+                ...(onUseToolsInterface
+                  ? [{ id: 'interface', label: t('shell.useToolsInterface'), onSelect: onUseToolsInterface }]
+                  : []),
                 {
                   id: 'logout',
                   label: t('shell.signOut'),

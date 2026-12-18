@@ -195,7 +195,7 @@ function RecipientField({
               onInputChange('')
             }
           }}
-          className="flex-1 min-w-[180px] bg-transparent text-[14px] leading-[22px] text-text outline-none font-mono"
+          className="flex-1 min-w-[180px] min-h-[44px] sm:min-h-0 bg-transparent text-[14px] leading-[22px] text-text outline-none font-mono"
         />
       </div>
     </div>
@@ -786,10 +786,10 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                 <div className="rounded-card border border-line bg-subtle p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="space-y-0.5">
-                      <h3 className="m-0 text-[14px] leading-[22px] font-semibold text-text">
+                      <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                         {mailText(locale, 'composeAttachments')}
                       </h3>
-                      <p className="m-0 text-[12px] leading-[18px] text-muted">
+                      <p className="text-[12px] leading-[18px] text-muted">
                         {mailText(locale, 'attachmentsLimitHelp', {
                           maxFiles: formatMailCount(MAIL_ATTACHMENT_LIMITS.maxFiles, locale),
                           maxBytes: formatMailBytes(MAIL_ATTACHMENT_LIMITS.maxDecodedBytes, locale),
@@ -810,7 +810,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       ref={fileInputRef}
                       type="file"
                       multiple
-                      className="sr-only"
+                      hidden
                       aria-label={mailText(locale, 'attachFiles')}
                       onChange={(e) => {
                         void handleFilesSelected(e.target.files)
@@ -822,7 +822,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                   {attachmentNotice && <ErrorState message={attachmentNotice} />}
 
                   {attachments.length > 0 && (
-                    <ul className="m-0 p-0 list-none space-y-2">
+                    <ul className="p-0 list-none space-y-2">
                       {attachments.map((file, idx) => (
                         <li
                           key={`${file.filename}-${idx}`}
@@ -915,34 +915,34 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
             <Card>
               <CardHeader title={mailText(locale, 'composeIdentityCard')} />
               <CardBody>
-                <dl className="m-0 space-y-3 text-[13px] leading-[20px]">
+                <dl className="space-y-3 text-[13px] leading-[20px]">
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'composeFrom')}</dt>
-                    <dd className="m-0 font-mono text-text break-all">
+                    <dd className="font-mono text-text break-all">
                       <Bdi>{activeMailbox || '—'}</Bdi>
                     </dd>
                   </div>
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'reply')}</dt>
-                    <dd className="m-0 font-mono text-text-2 break-all">
+                    <dd className="font-mono text-text-2 break-all">
                       <Bdi>{selectedIdentity?.replyTo || activeMailbox || '—'}</Bdi>
                     </dd>
                   </div>
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'dkimLabel')}</dt>
-                    <dd className="m-0 text-text-2 break-words">
+                    <dd className="text-text-2 break-words">
                       <Bdi>{contextData?.identityDkim ?? t('common.unavailable')}</Bdi>
                     </dd>
                   </div>
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'spfDmarcLabel')}</dt>
-                    <dd className="m-0 text-text-2 break-words">
+                    <dd className="text-text-2 break-words">
                       <Bdi>{contextData?.identitySpf ?? t('common.unavailable')}</Bdi>
                     </dd>
                   </div>
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'sizeLimitLabel')}</dt>
-                    <dd className="m-0 text-text-2 tabular-nums">
+                    <dd className="text-text-2 tabular-nums">
                       <Bdi>{contextData?.identitySize ?? formatMailBytes(effectiveRequestLimit, locale)}</Bdi>
                     </dd>
                   </div>
@@ -977,7 +977,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
               />
               <CardBody>
                 {contextData?.sieveRules && contextData.sieveRules.length > 0 ? (
-                  <ul className="m-0 p-0 list-none space-y-2 text-[13px] leading-[20px]">
+                  <ul className="p-0 list-none space-y-2 text-[13px] leading-[20px]">
                     {contextData.sieveRules.slice(0, 5).map(rule => (
                       <li key={rule.id} className="rounded-control border border-line bg-subtle p-2.5 space-y-1">
                         <div className="flex items-center justify-between gap-2">
@@ -987,12 +987,12 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                             label={rule.enabled ? t('common.enabled') : t('common.disabled')}
                           />
                         </div>
-                        <p className="m-0 text-[12px] text-muted truncate">{rule.condition}</p>
+                        <p className="text-[12px] text-muted truncate">{rule.condition}</p>
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <p className="m-0 text-[13px] leading-[20px] text-muted">
+                  <p className="text-[13px] leading-[20px] text-muted">
                     {contextData?.sieveRules === null
                       ? t('common.unavailable')
                       : t('states.emptyDefaultTitle')}

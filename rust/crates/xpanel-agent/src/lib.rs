@@ -3,29 +3,129 @@
 //! confined account file runner, and socket-activated `xpanel-lifecycle` upgrade coordinator.
 
 pub mod account_files;
+pub mod account_git;
+pub mod account_health;
+pub mod account_pgp;
+pub mod account_repair;
+pub mod account_runtime;
+pub mod account_software;
 pub mod account_views;
+pub mod addon_files;
+pub mod alerts;
+pub mod antivirus;
+pub mod autossl;
+pub mod backup_restore;
+pub mod backup_transport;
 pub mod backups;
+pub mod bandwidth;
+pub mod cloudflare;
 pub mod compiler;
+pub mod cpanel_fetch;
+pub mod cpanel_import;
 pub mod crypto_util;
+pub mod ctr_compose;
+pub mod ctr_policy;
+pub mod ctr_workspace;
 pub mod db_adapter;
+pub mod db_admin;
+pub mod db_mongodb;
+pub mod db_profiles;
+pub mod db_quota;
+pub mod db_redis;
+pub mod db_services;
+pub mod db_switch;
+pub mod db_tuning;
+pub mod ddns;
+pub mod default_site_requests;
+pub mod directory_privacy;
+pub mod dns_cluster;
+pub mod dns_host;
+pub mod dynamic_dns;
 pub mod error;
 pub mod executor;
 pub mod firewall_services;
+pub mod ftp_sessions;
+pub mod host_composer;
 pub mod host_databases;
 pub mod host_info;
+pub mod host_jobs;
 pub mod host_monitoring;
+pub mod host_observer;
 pub mod host_ops;
+pub mod host_packages;
 pub mod host_php_software;
 pub mod host_security_tools;
+pub mod host_watch;
+pub mod htaccess_blocks;
+pub mod htaccess_editor;
+pub mod htaccess_policy;
+pub mod integrations;
+pub mod leech_protection;
 pub mod lifecycle_client;
 pub mod listener;
+pub mod log_rotation;
+pub mod log_security;
+pub mod mail_calendar;
+pub mod mail_collections;
+pub mod mail_contacts;
+pub mod mail_holds;
+pub mod mail_log;
+pub mod mail_maintenance;
+pub mod mail_marketing;
+pub mod mail_messages;
 pub mod mail_ops;
+pub mod mail_policy;
+pub mod mail_quality;
+pub mod mail_quarantine;
+pub mod mail_queue;
+pub mod mail_server;
+pub mod mail_trace;
+pub mod mariadb_grants;
+pub mod mariadb_ops;
+pub mod mariadb_upgrade;
+pub mod mongo_wire;
+pub mod network_tools;
+pub mod opendkim;
+pub mod outbound_usage;
+pub mod panel_binding;
 pub mod peer_auth;
+pub mod phpmyadmin;
+pub mod phppgadmin;
 pub mod ports;
+pub mod postgres;
 pub mod reconciler;
+pub mod release_packages;
+pub mod repair_center;
+pub mod root_identity;
+pub mod root_ssh_keys;
 pub mod routes;
+pub mod schedulers;
+pub mod server_health;
+pub mod server_network;
+pub mod service_detail;
+pub mod site_applications;
+pub mod site_expiry;
+pub mod site_publisher;
+pub mod site_software;
+pub mod ssh_autoban;
+pub mod ssh_host;
+pub mod ssh_login_alarm;
+pub mod ssl_store;
+pub mod staging;
 pub mod state_store;
+pub mod system_updates;
 pub mod terminal;
+pub mod transfer_source;
+pub mod transfer_tasks;
+pub mod trusted_proxies;
+pub mod updater;
+pub mod waf;
+pub mod web_apps;
+pub mod web_directives;
+pub mod web_engine;
+pub mod web_stack;
+pub mod web_stats;
+pub mod website_backups;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -45,10 +145,11 @@ use crate::account_files::{
     AccountFileRunner, DEFAULT_FILE_HELPER_BINARY, DEFAULT_FILE_WORKER_INCIDENT_DIR,
 };
 use crate::backups::{BackupRunController, default_backup_root};
+use crate::bandwidth::BandwidthMeterService;
 use crate::db_adapter::SqliteAgentDb;
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
-use crate::host_info::{BandwidthMeterService, HostMetricsService};
+use crate::host_info::HostMetricsService;
 use crate::lifecycle_client::{
     DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_TRUSTED_RELEASES_DIR, LifecycleClient,
 };
@@ -84,7 +185,7 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             socket_path: PathBuf::from(DEFAULT_AGENT_SOCKET_PATH),
-            state_root: PathBuf::from(xpanel_state::DEFAULT_STATE_ROOT),
+            state_root: PathBuf::from(xpanel_state::paths::STATE_ROOT),
             db_path: PathBuf::from(DEFAULT_CONTROL_DB_PATH),
             allowed_peer_uids: Vec::new(),
         }
@@ -125,6 +226,20 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         })?;
     }
 
+    // The new release moves the desired state into the account tree before anything reads it:
+    // the lifecycle that installs a release is the previous one, which may not know the move.
+    let user_principals = xpanel_db::repos::principals::user_principal_accounts(&config.db_path)?;
+    if let Some(moved) =
+        xpanel_state::layout_move::move_state_layout(&config.state_root, &user_principals)?
+    {
+        tracing::info!(
+            backup = %moved.backup.display(),
+            written = moved.written.len(),
+            retired = moved.retired.len(),
+            dropped = moved.dropped,
+            "desired state moved into the scoped layout"
+        );
+    }
     let sqlite_db = SqliteAgentDb::open(&config.db_path, &config.state_root)?;
     let db: Arc<dyn AgentDbPort> = Arc::new(sqlite_db);
     let store = Arc::new(FileDesiredStateStore::new(&config.state_root));
@@ -185,6 +300,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         executor.clone(),
         backup_root.clone(),
     ));
+    crate::backups::spawn_scheduler(backups.clone());
 
     let upgrade_sock = env_path(
         "XPANEL_LIFECYCLE_UPGRADE_SOCK",
@@ -238,6 +354,40 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         None
     };
 
+    let jobs = {
+        let flag = fenced.clone();
+        let lifecycle = lifecycle.clone();
+        crate::host_jobs::HostJobRunner::start(
+            db.clone(),
+            Arc::new(crate::host_jobs::HostStepRunner),
+            Arc::new(move || flag.load(Ordering::SeqCst) || lifecycle.is_fenced()),
+        )
+    };
+    match jobs.recover().await {
+        Ok(0) => {}
+        Ok(n) => tracing::warn!(
+            jobs = n,
+            "host jobs interrupted by restart were marked failed"
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e.message, "host job recovery could not read the job table")
+        }
+    }
+    // A reconciliation a crash, kill or dropped request interrupted is settled before serving.
+    if !lifecycle.is_fenced() {
+        match reconciler.recover_interrupted().await {
+            Ok(None) => {}
+            Ok(Some(journal)) => tracing::warn!(
+                generation = journal.generation_id,
+                phase = %journal.phase,
+                "an interrupted reconciliation was recovered"
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e.message, "interrupted reconciliation recovery failed")
+            }
+        }
+    }
+
     let state = Arc::new(AgentAppState {
         service_token,
         allowed_peer_uids: allowed_peer_uids.clone(),
@@ -255,19 +405,23 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         lifecycle: lifecycle.clone(),
         admission: admission.clone(),
         fenced: fenced.clone(),
+        jobs,
         inflight_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
         route_timeout_ms,
     });
+
+    // A panel binding trial left running by a previous run still reverts unless confirmed.
+    panel_binding::arm_after_restart(state.clone()).await;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     // Background telemetry sampler & retention loop
     let bg_metrics = metrics;
     let bg_reconciler = reconciler;
-    let bg_bandwidth = bandwidth;
     let bg_admission = admission.clone();
     let bg_fenced = fenced.clone();
     let bg_lifecycle = lifecycle.clone();
+    let bg_autoban_state = state.clone();
     let mut metrics_shutdown = shutdown_rx.clone();
     let metrics_task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
@@ -292,8 +446,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                     if let Err(err) = bg_reconciler.collect_account_metrics().await {
                         tracing::debug!(error = %err, "account metrics sample skipped");
                     }
-                    if let Err(err) = bg_bandwidth.collect_once().await {
-                        tracing::debug!(error = %err, "bandwidth sample skipped");
+                    if let Err(err) = host_security_tools::enforce_ssh_autoban(&bg_autoban_state).await {
+                        tracing::warn!(error = %err, "SSH auto-ban pass failed");
                     }
                 }
                 _ = metrics_shutdown.changed() => {
@@ -304,6 +458,178 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             }
         }
     });
+
+    // Scheduled AutoSSL: issue missing certificates and renew those inside the renewal window.
+    let bg_ssl_state = state.clone();
+    let mut ssl_shutdown = shutdown_rx.clone();
+    let autossl_task = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(3600));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    let st = &bg_ssl_state;
+                    if st.fenced.load(Ordering::SeqCst) || st.lifecycle.is_fenced() {
+                        continue;
+                    }
+                    let now_ms = xpanel_state::autossl::parse_iso_ms(&xpanel_state::now_iso_utc()).unwrap_or_default();
+                    match autossl::scheduled_run_due(st, now_ms) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(err) => {
+                            tracing::warn!(error = %err, "autossl schedule check failed");
+                            continue;
+                        }
+                    }
+                    let _writer_guard = match try_enter_writer_async(&st.admission).await {
+                        Ok(guard) => guard,
+                        Err(_) => continue,
+                    };
+                    if !autossl::try_start_run() {
+                        continue;
+                    }
+                    if let Err(err) = autossl::run(st, None, false).await {
+                        tracing::warn!(error = %err, "scheduled autossl run failed");
+                    }
+                    autossl::finish_run();
+                }
+                _ = ssl_shutdown.changed() => {
+                    if *ssl_shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Bandwidth collection and plan enforcement, site expiry and database size limits.
+    let scheduler_tasks = [
+        spawn_scheduler(
+            "bandwidth",
+            bandwidth::BANDWIDTH_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move {
+                let counted = st
+                    .bandwidth
+                    .run(
+                        st.db.as_ref(),
+                        &st.reconciler,
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await?;
+                let paths = log_rotation::RotationPaths::host(st.store.root_dir());
+                let run = st
+                    .bandwidth
+                    .rotate_logs(
+                        &paths,
+                        st.executor.as_ref(),
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await?;
+                Ok(format!(
+                    "{counted}; logs: {} rotated, {} archived, {} held, {} failures",
+                    run.rotated, run.archived, run.held, run.failures
+                ))
+            },
+        ),
+        spawn_scheduler(
+            "web-stats",
+            web_stats::TICK_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            web_stats::tick,
+        ),
+        spawn_scheduler(
+            "site-expiry",
+            site_expiry::SITE_EXPIRY_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move {
+                let now_ms =
+                    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+                site_expiry::tick(&st, now_ms).await
+            },
+        ),
+        spawn_scheduler(
+            "db-quota",
+            db_quota::DB_QUOTA_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { db_quota::enforce(&st, "system:database-quota").await },
+        ),
+        spawn_scheduler(
+            "host-watch",
+            host_watch::HOST_WATCH_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move {
+                host_watch::tick(
+                    &st,
+                    Path::new(host_watch::HOST_WATCH_STATE),
+                    host_watch::now_ms(),
+                )
+                .await
+            },
+        ),
+        spawn_scheduler(
+            "alerts",
+            alerts::ALERTS_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { alerts::tick(&st, true).await },
+        ),
+        spawn_scheduler(
+            "ssh-login-alarm",
+            ssh_login_alarm::SSH_ALARM_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { ssh_login_alarm::tick(&st).await },
+        ),
+        spawn_scheduler(
+            "leech-protection",
+            leech_protection::LEECH_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { leech_protection::tick(&st).await },
+        ),
+        spawn_scheduler(
+            "ddns",
+            ddns::DDNS_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move {
+                Ok(match ddns::tick(&st, false).await? {
+                    None => "no-records".to_owned(),
+                    Some(status) => format!("checked {}", status.checked_at.unwrap_or_default()),
+                })
+            },
+        ),
+        spawn_scheduler(
+            "mail-log",
+            outbound_usage::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { outbound_usage::tick(&st).await },
+        ),
+        spawn_scheduler(
+            "mail-marketing",
+            mail_marketing::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { mail_marketing::tick(&st).await },
+        ),
+        spawn_scheduler(
+            "updater",
+            updater::UPDATER_INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move {
+                let at = schedulers::iso(time::OffsetDateTime::now_utc());
+                updater::tick(&st, Path::new(updater::UPDATER_LEDGER), &at)
+            },
+        ),
+    ];
 
     // Background terminal session authorization sweep
     let bg_terminal = terminal.clone();
@@ -338,6 +664,9 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             }
         }
     });
+
+    // Live host observation for the panel's open pages.
+    let observe_task = host_observer::spawn(state.clone(), shutdown_rx.clone());
 
     // Background heap trim loop to return transient allocations back to Linux
     let mut trim_shutdown = shutdown_rx.clone();
@@ -388,11 +717,66 @@ pub async fn run(config: AgentConfig) -> Result<()> {
 
     let _ = shutdown_tx.send(true);
     terminal.close_all().await;
+    // A certificate request can take minutes; stop it rather than hold shutdown.
+    autossl_task.abort();
+    for task in scheduler_tasks {
+        let _ = task.await;
+    }
     let _ = metrics_task.await;
+    let _ = observe_task.await;
     let _ = term_task.await;
     let _ = trim_task.await;
     drop(_participant_handle);
     serve_res
+}
+
+/// Runs `work` every `every_secs` while the lifecycle is not fenced and writer admission is
+/// granted, and records each run in the scheduler ledger.
+fn spawn_scheduler<F, Fut>(
+    id: &'static str,
+    every_secs: u64,
+    state: Arc<AgentAppState>,
+    mut shutdown: watch::Receiver<bool>,
+    work: F,
+) -> tokio::task::JoinHandle<()>
+where
+    F: Fn(Arc<AgentAppState>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<String>> + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(every_secs));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    if state.fenced.load(Ordering::SeqCst) || state.lifecycle.is_fenced() {
+                        continue;
+                    }
+                    let Ok(_writer_guard) = try_enter_writer_async(&state.admission).await else {
+                        continue;
+                    };
+                    let result = work(state.clone()).await;
+                    if let Err(err) = &result {
+                        tracing::warn!(scheduler = id, error = %err, "scheduled run failed");
+                    }
+                    if let Err(err) = schedulers::record_run(
+                        Path::new(schedulers::SCHEDULER_STATUS_PATH),
+                        id,
+                        every_secs,
+                        time::OffsetDateTime::now_utc(),
+                        &result,
+                    ) {
+                        tracing::warn!(scheduler = id, error = %err, "scheduler run could not be recorded");
+                    }
+                }
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
 }
 
 fn running_in_agent_systemd_unit() -> bool {

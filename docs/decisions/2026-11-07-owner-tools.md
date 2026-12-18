@@ -13,3 +13,16 @@ run: 50 MiB input, 40 Mpx, 256 MiB memory, 60 s, 200 images. These limits are se
 
 Website backups stay in the root-only backup store. The account writes and reads the tree through tar as the account,
 and root never walks the document root.
+
+Account tools (2026-12-16). Virus scans by the owner are the root ClamAV scan job (`clamscan`, no symlinks followed,
+3600 s) over the verified home, under the kind `security.antivirus.scan:<accountId>`: one queued or running scan per
+account, a 15-minute cooldown after every start, the last 10 scans with findings relative to the home. Root's antivirus
+page lists them and its quarantine acts on their findings. Encryption keys are one keyring in `~/.gnupg` (created 0700
+through the file helper); gpg runs as the account (`runuser -u`, `--homedir ~/.gnupg --batch`), passphrases and key
+blocks on stdin, and only `KEY_CREATED` and `IMPORT_OK` status lines are read. Every change names the keyring revision
+and is verified by listing the keyring again. FTP Connections read `pure-ftpwho -s -H`, match the account's exact
+logins, signal only pids from a fresh listing with `kill -s TERM`, and read the listing back until they are gone. Site
+Publisher writes one of three fixed templates, every value HTML-escaped, as `index.html` through the file helper; the
+existing `index.html`, `index.htm` and `index.php` move to the account trash first, and a rollback trashes the page and
+restores them from the root-owned journal under `extended/site-publisher/`. A missing gpg, `pure-ftpwho`, `clamscan` or
+file helper is a host-gated refusal.

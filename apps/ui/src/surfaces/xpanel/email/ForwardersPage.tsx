@@ -1,5 +1,5 @@
 import { ArrowRight, Plus, RefreshCw, Settings2, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -15,6 +15,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApplicationBadge,
   EmailPageShell,
@@ -59,12 +60,28 @@ export function ForwardersPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
 
   const [activeTab, setActiveTab] = useState('address')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [domains, setDomains] = useState<DomainItem[]>([])
-  const [forwarders, setForwarders] = useState<ForwarderRecord[]>([])
-  const [domainForwarders, setDomainForwarders] = useState<DomainForwarderRecord[]>([])
-  const [defaultAddresses, setDefaultAddresses] = useState<DefaultAddressRecord[]>([])
+  const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
+    const [fwdRes, domFwdRes, defRes, domainsRes] = await Promise.all([
+      apiGet<{ forwarders?: ForwarderRecord[] }>('/api/mail/forwarders', { signal }),
+      apiGet<{ domainForwarders?: DomainForwarderRecord[] }>('/api/mail/domain-forwarders', { signal }),
+      apiGet<{ defaultAddresses?: DefaultAddressRecord[] }>('/api/mail/default-addresses', { signal }),
+      apiGet<unknown>('/api/domains', { signal }),
+    ])
+    return {
+      forwarders: Array.isArray(fwdRes.forwarders) ? fwdRes.forwarders : [],
+      domainForwarders: Array.isArray(domFwdRes.domainForwarders) ? domFwdRes.domainForwarders : [],
+      defaultAddresses: Array.isArray(defRes.defaultAddresses) ? defRes.defaultAddresses : [],
+      domains: extractDomainList(domainsRes),
+    }
+  }, { topics: ['state', 'job'] })
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+  const domains = useMemo<DomainItem[]>(() => data?.domains ?? [], [data])
+  const forwarders = useMemo<ForwarderRecord[]>(() => data?.forwarders ?? [], [data])
+  const domainForwarders = useMemo<DomainForwarderRecord[]>(() => data?.domainForwarders ?? [], [data])
+  const defaultAddresses = useMemo<DefaultAddressRecord[]>(() => data?.defaultAddresses ?? [], [data])
 
   // Add address forwarder drawer
   const [addFwdOpen, setAddFwdOpen] = useState(false)
@@ -77,7 +94,8 @@ export function ForwardersPage(props: WorkspacePageProps) {
 
   // Add domain forwarder drawer
   const [addDomOpen, setAddDomOpen] = useState(false)
-  const [domSource, setDomSource] = useState('')
+  const [domSourceChoice, setDomSource] = useState('')
+  const domSource = domSourceChoice || (domains[0]?.name ?? '')
   const [domTarget, setDomTarget] = useState('')
   const [domPending, setDomPending] = useState(false)
   const [domError, setDomError] = useState<string | null>(null)
@@ -92,35 +110,6 @@ export function ForwardersPage(props: WorkspacePageProps) {
   // Delete dialogs
   const [deleteFwd, setDeleteFwd] = useState<ForwarderRecord | null>(null)
   const [deleteDomFwd, setDeleteDomFwd] = useState<DomainForwarderRecord | null>(null)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [fwdRes, domFwdRes, defRes, domainsRes] = await Promise.all([
-        apiGet<{ forwarders?: ForwarderRecord[] }>('/api/mail/forwarders'),
-        apiGet<{ domainForwarders?: DomainForwarderRecord[] }>('/api/mail/domain-forwarders'),
-        apiGet<{ defaultAddresses?: DefaultAddressRecord[] }>('/api/mail/default-addresses'),
-        apiGet<unknown>('/api/domains'),
-      ])
-      setForwarders(Array.isArray(fwdRes.forwarders) ? fwdRes.forwarders : [])
-      setDomainForwarders(Array.isArray(domFwdRes.domainForwarders) ? domFwdRes.domainForwarders : [])
-      setDefaultAddresses(Array.isArray(defRes.defaultAddresses) ? defRes.defaultAddresses : [])
-      const nextDomains = extractDomainList(domainsRes)
-      setDomains(nextDomains)
-      if (!domSource && nextDomains.length > 0) {
-        setDomSource(nextDomains[0]!.name)
-      }
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [domSource, t])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const handleCreateForwarder = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -410,7 +399,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         }
       : activeTab === 'address'
         ? {
-            label: props.page.primaryAction ?? tx('Add forwarder', 'إضافة موحِّل'),
+            label: tx('Add forwarder', 'إضافة موحِّل'),
             icon: <Plus className="size-4" />,
             disabled: domains.length === 0,
             onClick: () => {

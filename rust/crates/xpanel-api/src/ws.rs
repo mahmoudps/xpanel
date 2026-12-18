@@ -83,6 +83,104 @@ impl SequencedLiveEvent {
     }
 }
 
+/// Event kind published after every saved-state change.
+pub const STATE_CHANGED: &str = "state.changed";
+/// Event kind the agent publishes when a sampled host fact changed.
+pub const HOST_CHANGED: &str = "host.changed";
+/// Event kind published when a job's status or progress changed.
+pub const JOB_CHANGED: &str = "job.changed";
+/// Above this many accounts one change is announced once, without account scope.
+pub const STATE_CHANGE_MAX_ACCOUNT_EVENTS: usize = 32;
+
+/// Who saved a state change, which decides who may hear about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeActor<'a> {
+    Root,
+    Reseller {
+        id: &'a str,
+    },
+    User {
+        account_id: &'a str,
+        mailbox: Option<&'a str>,
+    },
+}
+
+/// The `state.changed` events of one saved mutation. The payload names only the operation and
+/// its resource family; a page refetches through its own authorized API.
+pub fn state_changed_events(
+    actor: ChangeActor<'_>,
+    op: &str,
+    account_ids: &[String],
+) -> Vec<LiveEvent> {
+    let resource = op.rsplit_once('.').map_or(op, |(family, _)| family);
+    let event = |scope: LiveEventScope| LiveEvent {
+        id: uuid::Uuid::new_v4().to_string(),
+        at: crate::session::now_iso_utc(),
+        kind: STATE_CHANGED.to_owned(),
+        scope,
+        data: serde_json::json!({ "op": op, "resource": resource }),
+    };
+    let reseller_id = match actor {
+        ChangeActor::Reseller { id } => Some(id.to_owned()),
+        _ => None,
+    };
+    if let ChangeActor::User {
+        account_id,
+        mailbox,
+    } = actor
+    {
+        let account = LiveEventScope {
+            account_id: Some(account_id.to_owned()),
+            ..LiveEventScope::default()
+        };
+        let mut out = vec![event(account.clone())];
+        if let Some(login) = mailbox {
+            out.push(event(LiveEventScope {
+                mailbox_login: Some(login.to_owned()),
+                ..account
+            }));
+        }
+        return out;
+    }
+    let mut ids: Vec<&String> = account_ids.iter().filter(|id| !id.is_empty()).collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() || ids.len() > STATE_CHANGE_MAX_ACCOUNT_EVENTS {
+        return vec![event(LiveEventScope {
+            reseller_id,
+            ..LiveEventScope::default()
+        })];
+    }
+    ids.into_iter()
+        .map(|id| {
+            event(LiveEventScope {
+                account_id: Some(id.clone()),
+                reseller_id: reseller_id.clone(),
+                mailbox_login: None,
+            })
+        })
+        .collect()
+}
+
+/// The `job.changed` event of one job row, scoped to the job's account (root only otherwise).
+pub fn job_changed_event(change: &xpanel_db::repos::jobs::JobChange) -> LiveEvent {
+    LiveEvent {
+        id: uuid::Uuid::new_v4().to_string(),
+        at: change.updated_at.clone(),
+        kind: JOB_CHANGED.to_owned(),
+        scope: LiveEventScope {
+            account_id: change.account_id.clone(),
+            ..LiveEventScope::default()
+        },
+        data: serde_json::json!({
+            "jobId": change.id,
+            "kind": change.kind,
+            "status": change.status,
+            "progress": change.progress,
+        }),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventSubscriber {
     Root {
@@ -349,7 +447,9 @@ impl LiveEventHub {
         let bytes = serde_json::to_string(&sequenced)
             .map(|s| s.len())
             .unwrap_or(WS_MAX_FRAME_BYTES + 1);
-        if bytes <= WS_MAX_FRAME_BYTES {
+        // Host observations are refetch hints sampled every few seconds; replaying them after a
+        // reconnect adds nothing (the page refetches) and would push real events out of history.
+        if bytes <= WS_MAX_FRAME_BYTES && sequenced.event.kind != HOST_CHANGED {
             guard.history.push_back(HistoryEntry {
                 seq,
                 event: sequenced.clone(),
@@ -689,9 +789,6 @@ async fn authenticate_ws_subscriber(
     if !caller.mfa_verified {
         return Ok(None);
     }
-    if caller.api_token_id.is_some() && !crate::session::caller_has_scope(&caller, "events:read") {
-        return Ok(None);
-    }
 
     let mailbox_identity = caller.is_mailbox
         || (caller.kind_str() == "user" && is_mailbox_principal_username(caller.username()));
@@ -879,4 +976,156 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(account: &str, mailbox: Option<&str>) -> EventSubscriber {
+        EventSubscriber::User {
+            id: "u".into(),
+            username: "u".into(),
+            account_id: account.into(),
+            mailbox_login: mailbox.map(str::to_owned),
+        }
+    }
+
+    fn reseller(id: &str, owned: &[&str]) -> EventSubscriber {
+        EventSubscriber::Reseller {
+            id: id.into(),
+            username: id.into(),
+            owned_account_ids: owned.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn root_changes_reach_only_the_changed_accounts() {
+        let ids = vec!["a1".to_owned(), "a2".to_owned(), "a1".to_owned()];
+        let events = state_changed_events(ChangeActor::Root, "account.domains.create", &ids);
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].data,
+            serde_json::json!({ "op": "account.domains.create", "resource": "account.domains" })
+        );
+        assert!(can_receive_live_event(&user("a1", None), &events[0]));
+        assert!(!can_receive_live_event(&user("a3", None), &events[0]));
+        assert!(!can_receive_live_event(&reseller("r1", &[]), &events[0]));
+        assert!(can_receive_live_event(&reseller("r1", &["a2"]), &events[1]));
+    }
+
+    #[test]
+    fn a_change_without_accounts_reaches_root_only() {
+        let events = state_changed_events(ChangeActor::Root, "server.ssh.put", &[]);
+        assert_eq!(events.len(), 1);
+        let root = EventSubscriber::Root {
+            id: "r".into(),
+            username: "root".into(),
+        };
+        assert!(can_receive_live_event(&root, &events[0]));
+        assert!(!can_receive_live_event(&user("a1", None), &events[0]));
+        assert!(!can_receive_live_event(
+            &reseller("r1", &["a1"]),
+            &events[0]
+        ));
+    }
+
+    #[test]
+    fn reseller_changes_carry_the_reseller_scope() {
+        let events = state_changed_events(
+            ChangeActor::Reseller { id: "r1" },
+            "accounts.create",
+            &["new".to_owned()],
+        );
+        // The reseller's own sessions hear it before their owned-account list catches up.
+        assert!(can_receive_live_event(&reseller("r1", &[]), &events[0]));
+        assert!(!can_receive_live_event(&reseller("r2", &[]), &events[0]));
+        let many: Vec<String> = (0..=STATE_CHANGE_MAX_ACCOUNT_EVENTS)
+            .map(|i| format!("a{i}"))
+            .collect();
+        let events = state_changed_events(
+            ChangeActor::Reseller { id: "r1" },
+            "resellers.suspend",
+            &many,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].scope.account_id, None);
+    }
+
+    #[test]
+    fn user_and_mailbox_changes_stay_in_their_account() {
+        let events = state_changed_events(
+            ChangeActor::User {
+                account_id: "a1",
+                mailbox: None,
+            },
+            "ui_preferences.put",
+            &["a2".to_owned()],
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].scope.account_id.as_deref(), Some("a1"));
+        let events = state_changed_events(
+            ChangeActor::User {
+                account_id: "a1",
+                mailbox: Some("info@a1.test"),
+            },
+            "mail.filters.put",
+            &[],
+        );
+        assert_eq!(events.len(), 2);
+        assert!(can_receive_live_event(&user("a1", None), &events[0]));
+        assert!(!can_receive_live_event(
+            &user("a1", Some("info@a1.test")),
+            &events[0]
+        ));
+        assert!(can_receive_live_event(
+            &user("a1", Some("INFO@a1.test")),
+            &events[1]
+        ));
+        assert!(!can_receive_live_event(
+            &user("a1", Some("other@a1.test")),
+            &events[1]
+        ));
+        assert!(!can_receive_live_event(&user("a1", None), &events[1]));
+    }
+
+    #[test]
+    fn job_events_follow_the_job_account() {
+        let change = xpanel_db::repos::jobs::JobChange {
+            id: "j1".into(),
+            kind: "backup.create".into(),
+            account_id: Some("a1".into()),
+            status: "running".into(),
+            progress: 40,
+            updated_at: "2026-12-16T00:00:00.000Z".into(),
+        };
+        let event = job_changed_event(&change);
+        assert_eq!(event.kind, JOB_CHANGED);
+        assert!(can_receive_live_event(&user("a1", None), &event));
+        assert!(!can_receive_live_event(&user("a2", None), &event));
+        let host_job = job_changed_event(&xpanel_db::repos::jobs::JobChange {
+            account_id: None,
+            ..change
+        });
+        assert!(!can_receive_live_event(&user("a1", None), &host_job));
+    }
+
+    #[test]
+    fn host_observations_are_delivered_but_not_kept_for_replay() {
+        let hub = LiveEventHub::default();
+        hub.broadcast(LiveEvent {
+            id: "h".into(),
+            at: "2026-12-16T00:00:00.000Z".into(),
+            kind: HOST_CHANGED.into(),
+            scope: LiveEventScope::default(),
+            data: serde_json::json!({ "facet": "ssh" }),
+        });
+        let root = EventSubscriber::Root {
+            id: "r".into(),
+            username: "root".into(),
+        };
+        let snap = hub.resync_for(&root, &EventResyncOptions::default());
+        assert!(snap.events.is_empty());
+        assert_eq!(snap.cursor, 1);
+    }
 }

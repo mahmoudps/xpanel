@@ -12,7 +12,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -28,10 +28,12 @@ import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { useToast } from '../../../components/Toast.tsx'
-import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyButton,
   EmailPageShell,
@@ -84,19 +86,33 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [users, setUsers] = useState<ServiceUserItem[]>([])
-  const [domains, setDomains] = useState<DomainItem[]>([])
+  const { data, loading, error: loadError, reload: loadData } = useLiveResource(async (signal) => {
+    const [usersRes, domainsRes] = await Promise.all([
+      apiGet<{ serviceUsers?: ServiceUserItem[] }>('/api/service-users', { signal }),
+      apiGet<unknown>('/api/domains', { signal }),
+    ])
+    return {
+      users: Array.isArray(usersRes.serviceUsers) ? usersRes.serviceUsers : [],
+      domains: extractDomainList(domainsRes),
+    }
+  }, { topics: ['state', 'job'] })
+  const error = useMemo(
+    () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
+    [loadError, t],
+  )
+  const users = useMemo(() => data?.users ?? [], [data])
+  const domains = useMemo<DomainItem[]>(() => data?.domains ?? [], [data])
   const [domainFilter, setDomainFilter] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<string>('email')
   const [usageByLogin, setUsageByLogin] = useState<Record<string, number>>({})
   const [handoffBusyLogin, setHandoffBusyLogin] = useState<string | null>(null)
+  const handedOff = Boolean(useAuth().me?.impersonation)
 
   // Create mailbox drawer
   const [createOpen, setCreateOpen] = useState(false)
   const [createLocalPart, setCreateLocalPart] = useState('')
-  const [createDomainId, setCreateDomainId] = useState('')
+  const [createDomainChoice, setCreateDomainId] = useState('')
+  const createDomainId = createDomainChoice || (domains[0]?.id ?? '')
   const [createPassword, setCreatePassword] = useState('')
   const [createUnlimited, setCreateUnlimited] = useState(false)
   const [createQuotaMb, setCreateQuotaMb] = useState('1024')
@@ -123,39 +139,13 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
   // Disk usage drawer
   const [diskLogin, setDiskLogin] = useState<string | null>(null)
   const [diskLoading, setDiskLoading] = useState(false)
-  const [diskError, setDiskError] = useState<string | null>(null)
+  const [diskError, setDiskError] = useState<{ message: string; hostGated: boolean } | null>(null)
   const [diskData, setDiskData] = useState<DiskUsageResponse | null>(null)
   const [cleanupPreset, setCleanupPreset] = useState('trash_30d')
   const [cleanupPending, setCleanupPending] = useState(false)
 
   // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<ServiceUserItem | null>(null)
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [usersRes, domainsRes] = await Promise.all([
-        apiGet<{ serviceUsers?: ServiceUserItem[] }>('/api/service-users'),
-        apiGet<unknown>('/api/domains'),
-      ])
-      const nextUsers = Array.isArray(usersRes.serviceUsers) ? usersRes.serviceUsers : []
-      const nextDomains = extractDomainList(domainsRes)
-      setUsers(nextUsers)
-      setDomains(nextDomains)
-      if (!createDomainId && nextDomains.length > 0) {
-        setCreateDomainId(nextDomains[0]!.id)
-      }
-    } catch (err) {
-      setError(getErrorDetail(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [createDomainId, t])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
 
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
@@ -371,7 +361,10 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         setUsageByLogin(prev => ({ ...prev, [login]: data.totalBytes! / (1024 * 1024) }))
       }
     } catch (err) {
-      setDiskError(getErrorDetail(err, tx('Disk usage requires an active host agent.', 'تتطلب قراءة استخدام القرص وكيل خادم متصل.')).message)
+      setDiskError({
+        message: getErrorDetail(err, tx('Disk usage requires an active host agent.', 'تتطلب قراءة استخدام القرص وكيل خادم متصل.')).message,
+        hostGated: err instanceof ApiError && err.hostGated,
+      })
     } finally {
       setDiskLoading(false)
     }
@@ -392,7 +385,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       })
       await openDiskUsage(diskLogin)
     } catch (err) {
-      setDiskError(getErrorDetail(err, t('states.errorDefaultBody')).message)
+      setDiskError({ message: getErrorDetail(err, t('states.errorDefaultBody')).message, hostGated: false })
     } finally {
       setCleanupPending(false)
     }
@@ -482,7 +475,8 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             variant="secondary"
             size="sm"
             leadingIcon={<ExternalLink className="size-3.5" />}
-            disabled={!row.services.email}
+            disabled={!row.services.email || handedOff}
+            title={handedOff ? tx('Webmail opens only when the account owner signs in. A session opened from xWHM cannot open it.', 'يفتح البريد فقط عند دخول صاحب الحساب بنفسه، ولا يمكن فتحه من جلسة مفتوحة من xWHM.') : undefined}
             loading={handoffBusyLogin === row.login}
             onClick={() => {
               void handleOpenWebmail(row.login)
@@ -544,7 +538,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [t, tx, usageByLogin, handoffBusyLogin])
+  ], [t, tx, usageByLogin, handoffBusyLogin, handedOff])
 
   const domainOptions = useMemo(
     () => [
@@ -558,7 +552,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
     <EmailPageShell
       {...props}
       primaryAction={{
-        label: props.page.primaryAction ?? tx('Create mailbox', 'إنشاء بريد'),
+        label: tx('Create mailbox', 'إنشاء بريد'),
         icon: <Plus className="size-4" />,
         disabled: domains.length === 0,
         onClick: () => {
@@ -865,7 +859,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             </Card>
 
             <div className="space-y-3">
-              <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+              <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                 {tx('Incoming (IMAP)', 'البريد الوارد (IMAP)')}
               </h3>
               <div className="space-y-2">
@@ -885,7 +879,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             </div>
 
             <div className="space-y-3">
-              <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+              <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                 {tx('Outgoing (SMTP)', 'البريد الصادر (SMTP)')}
               </h3>
               <div className="space-y-2">
@@ -906,7 +900,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
 
             {setupData.downloads.length > 0 && (
               <div className="space-y-2">
-                <h3 className="m-0 text-[16px] leading-[24px] font-semibold text-text">
+                <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                   {tx('Configuration profiles', 'ملفات الإعداد التلقائي')}
                 </h3>
                 <div className="flex flex-wrap gap-2">
@@ -964,7 +958,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         {diskLoading ? (
           <TableSkeleton rows={4} columns={3} />
         ) : diskError ? (
-          <ErrorState message={diskError} onRetry={() => { if (diskLogin) void openDiskUsage(diskLogin) }} />
+          <ErrorState message={diskError.message} hostGated={diskError.hostGated} onRetry={() => { if (diskLogin) void openDiskUsage(diskLogin) }} />
         ) : diskData ? (
           <div className="space-y-4">
             {typeof diskData.totalBytes === 'number' && (

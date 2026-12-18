@@ -13,7 +13,8 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
-import { useApiResource, useWhmPageMeta } from './hooks.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { PerformanceHistory, PerformanceMetric, PerformancePoint, PerformanceWindow, WorkspacePageProps } from './types.ts'
 
@@ -23,9 +24,9 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
 
   const [windowRange, setWindowRange] = useState<PerformanceWindow>('24h')
 
-  const perfResource = useApiResource<PerformanceHistory>(
+  const perfResource = useLiveResource<PerformanceHistory>(
     (signal) => apiGet<PerformanceHistory>(`/api/server/monitoring/performance?window=${windowRange}`, { signal }),
-    [windowRange],
+    { deps: [windowRange], topics: ['state', 'job', 'host:metrics'] },
   )
 
   const history = perfResource.data

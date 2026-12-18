@@ -1,5 +1,5 @@
 import { Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -11,6 +11,7 @@ import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -24,6 +25,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-c
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -108,16 +110,24 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     [surface, sectionTitle, pageTitle, page.route],
   )
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [domains, setDomains] = useState<readonly WhmDomain[]>([])
-  const [accounts, setAccounts] = useState<readonly WhmAccount[]>([])
+  const domainsResource = useLiveResource(async (signal) => {
+    const [domRes, accRes] = await Promise.all([
+      apiGet<{ domains: WhmDomain[] }>('/api/domains', { signal }),
+      apiGet<{ accounts: WhmAccount[] }>('/api/accounts', { signal }),
+    ])
+    return { domains: domRes.domains ?? [], accounts: accRes.accounts ?? [] }
+  })
+  const { loading, reload: loadData } = domainsResource
+  const error = domainsResource.error ? extractErrorMessage(domainsResource.error, locale) : null
+  const domains: readonly WhmDomain[] = domainsResource.data?.domains ?? []
+  const accounts: readonly WhmAccount[] = domainsResource.data?.accounts ?? []
   const [kindFilter, setKindFilter] = useState<string>('all')
   const [accountFilter, setAccountFilter] = useState<string>('all')
 
   // Create domain dialog state
   const [createOpen, setCreateOpen] = useState(false)
-  const [createAccountId, setCreateAccountId] = useState('')
+  const [createAccountChoice, setCreateAccountId] = useState('')
+  const createAccountId = createAccountChoice || accounts[0]?.id || ''
   const [createKind, setCreateKind] = useState<'addon' | 'alias' | 'subdomain'>('alias')
   const [createName, setCreateName] = useState('')
   const [createParentId, setCreateParentId] = useState('')
@@ -138,64 +148,63 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
   const [bulkDeleteRows, setBulkDeleteRows] = useState<readonly WhmDomain[] | null>(null)
 
   // Default site policy state (root only)
-  const [defaultSiteLoading, setDefaultSiteLoading] = useState(false)
-  const [defaultSiteConfig, setDefaultSiteConfig] = useState<DefaultSiteConfigResponse | null>(null)
-  const [defaultSiteRequests, setDefaultSiteRequests] = useState<DefaultSiteRequestsResponse['observation'] | null>(null)
-  const [dsResponse, setDsResponse] = useState<'reject' | 'redirect' | 'site'>('reject')
-  const [dsTarget, setDsTarget] = useState('')
-  const [dsRefuseHttps, setDsRefuseHttps] = useState(false)
+  // Loaded on first visit to the default-site tab, then kept live.
+  const [defaultSiteRequested, setDefaultSiteRequested] = useState(false)
+  const defaultSiteResource = useLiveResource(
+    async (signal) => {
+      if (!isRoot || !defaultSiteRequested) return null
+      try {
+        const [config, requests] = await Promise.all([
+          apiGet<DefaultSiteConfigResponse>('/api/server/default-site', { signal }),
+          apiGet<DefaultSiteRequestsResponse>('/api/server/default-site/requests', { signal }),
+        ])
+        return { config, requests: requests.observation }
+      } catch (err) {
+        if (!signal.aborted) {
+          const info = extractErrorMessage(err, locale)
+          pushToast({ title: bi(locale, 'Default site unavailable', 'تعذر تحميل الموقع الافتراضي'), description: info.message, tone: 'warn' })
+        }
+        throw err
+      }
+    },
+    { deps: [isRoot, defaultSiteRequested] },
+  )
+  const defaultSiteLoading = defaultSiteRequested && defaultSiteResource.loading
+  const defaultSiteConfig = defaultSiteResource.data?.config ?? null
+  const defaultSiteRequests = defaultSiteResource.data?.requests ?? null
+  const loadDefaultSite = async () => {
+    if (!isRoot) return
+    if (defaultSiteRequested) await defaultSiteResource.reload()
+    else setDefaultSiteRequested(true)
+  }
+  const savedDefaultSite = useMemo(
+    () =>
+      defaultSiteConfig
+        ? {
+            response: defaultSiteConfig.configuration.policy.response,
+            target: defaultSiteConfig.configuration.policy.redirectTo ?? defaultSiteConfig.configuration.policy.site ?? '',
+            refuseHttps: defaultSiteConfig.configuration.policy.refuseHttps,
+            revision: defaultSiteConfig.configuration.revision,
+          }
+        : null,
+    [defaultSiteConfig],
+  )
+  const defaultSiteForm = useLiveForm(savedDefaultSite, {
+    response: 'reject' as 'reject' | 'redirect' | 'site',
+    target: '',
+    refuseHttps: false,
+    revision: '',
+  })
+  const { response: dsResponse, target: dsTarget, refuseHttps: dsRefuseHttps } = defaultSiteForm.values
+  const setDsResponse = (value: 'reject' | 'redirect' | 'site') => defaultSiteForm.set('response', value)
+  const setDsTarget = (value: string) => defaultSiteForm.set('target', value)
+  const setDsRefuseHttps = (value: boolean) => defaultSiteForm.set('refuseHttps', value)
   const [dsSaving, setDsSaving] = useState(false)
 
   const accountMap = useMemo(
     () => new Map(accounts.map(acc => [acc.id, acc])),
     [accounts],
   )
-
-  const loadData = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [domRes, accRes] = await Promise.all([
-        apiGet<{ domains: WhmDomain[] }>('/api/domains', { signal }),
-        apiGet<{ accounts: WhmAccount[] }>('/api/accounts', { signal }),
-      ])
-      setDomains(domRes.domains ?? [])
-      setAccounts(accRes.accounts ?? [])
-      setCreateAccountId(prev => prev || accRes.accounts?.[0]?.id || '')
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  const loadDefaultSite = useCallback(async () => {
-    if (!isRoot) return
-    setDefaultSiteLoading(true)
-    try {
-      const [cfgRes, reqRes] = await Promise.all([
-        apiGet<DefaultSiteConfigResponse>('/api/server/default-site'),
-        apiGet<DefaultSiteRequestsResponse>('/api/server/default-site/requests'),
-      ])
-      setDefaultSiteConfig(cfgRes)
-      setDefaultSiteRequests(reqRes.observation)
-      setDsResponse(cfgRes.configuration.policy.response)
-      setDsTarget(cfgRes.configuration.policy.redirectTo ?? cfgRes.configuration.policy.site ?? '')
-      setDsRefuseHttps(cfgRes.configuration.policy.refuseHttps)
-    } catch (err) {
-      const info = extractErrorMessage(err, locale)
-      pushToast({ title: bi(locale, 'Default site unavailable', 'تعذر تحميل الموقع الافتراضي'), description: info.message, tone: 'warn' })
-    } finally {
-      setDefaultSiteLoading(false)
-    }
-  }, [isRoot, locale, pushToast])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void loadData(controller.signal)
-    return () => controller.abort()
-  }, [loadData])
 
   const openManageDrawer = async (domain: WhmDomain) => {
     setActiveDomain(domain)
@@ -358,8 +367,9 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
       }
       await apiPut('/api/server/default-site', {
         policy,
-        expectedRevision: defaultSiteConfig.configuration.revision,
+        expectedRevision: defaultSiteForm.values.revision,
       })
+      defaultSiteForm.markSaved()
       pushToast({
         title: bi(locale, 'Default site policy saved', 'تم حفظ سياسة الموقع الافتراضي'),
         tone: 'ok',
@@ -636,6 +646,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
             </Button>
           ) : (
             <div className="ds-form">
+              <LiveFormNotice form={defaultSiteForm} />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Field label={bi(locale, 'Response action', 'إجراء الاستجابة')}>
                   {({ id, describedBy, invalid }) => (
@@ -933,19 +944,19 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
             <dl className="grid grid-cols-2 gap-3 text-[13px] leading-[20px]">
               <div>
                 <dt className="text-muted">{bi(locale, 'Kind', 'النوع')}</dt>
-                <dd className="m-0 font-medium text-text">{activeDomain.kind}</dd>
+                <dd className="font-medium text-text">{activeDomain.kind}</dd>
               </div>
               <div>
                 <dt className="text-muted">{bi(locale, 'Site type', 'نوع الموقع')}</dt>
-                <dd className="m-0 font-medium text-text">{activeDomain.siteType}</dd>
+                <dd className="font-medium text-text">{activeDomain.siteType}</dd>
               </div>
               <div>
                 <dt className="text-muted">PHP</dt>
-                <dd className="m-0 font-mono text-text"><Bdi>{activeDomain.php.version} ({activeDomain.php.handler})</Bdi></dd>
+                <dd className="font-mono text-text"><Bdi>{activeDomain.php.version} ({activeDomain.php.handler})</Bdi></dd>
               </div>
               <div>
                 <dt className="text-muted">{bi(locale, 'Wildcard', 'نطاق شامل')}</dt>
-                <dd className="m-0 font-medium text-text">{activeDomain.wildcard ? t('common.yes') : t('common.no')}</dd>
+                <dd className="font-medium text-text">{activeDomain.wildcard ? t('common.yes') : t('common.no')}</dd>
               </div>
             </dl>
 

@@ -14,9 +14,9 @@ use tar::{Builder as TarBuilder, EntryType as TarEntryType, Header as TarHeader}
 use uuid::Uuid;
 
 use xpanel_lifecycle::release::{
-    DEFAULT_HMAC_KEY_ID, DEFAULT_PUBLISHER_KEY_ID, PackageReleaseOptions, PreparedFact,
-    REQUIRED_RUST_BINARIES, RetentionFacts, RetentionHost, StagingFact, TransitionFact,
-    extract_authenticated_release, package_release, plan_release_retention,
+    DEFAULT_HMAC_KEY_ID, DEFAULT_PUBLISHER_KEY_ID, INSTALLER_SCRIPTS, PackageReleaseOptions,
+    PreparedFact, REQUIRED_RUST_BINARIES, RetentionFacts, RetentionHost, StagingFact,
+    TransitionFact, extract_authenticated_release, package_release, plan_release_retention,
     prune_releases_with_host, verify_release_archive,
 };
 use xpanel_lifecycle::tls::{
@@ -442,9 +442,9 @@ fn nginx_http2_detection_and_management_rendering() {
     let state = ManagementTlsState {
         config: ManagementTlsConfig {
             schema_version: 1,
-            hostname: "panel.edgion.app".to_string(),
+            hostname: "panel.example.com".to_string(),
             addresses: vec!["198.51.100.10".to_string()],
-            acme_email: "ops@edgion.app".to_string(),
+            acme_email: "ops@example.com".to_string(),
             accept_acme_terms: true,
         },
         access: Some(ManagementAccess {
@@ -479,8 +479,20 @@ fn nginx_http2_detection_and_management_rendering() {
     assert!(conf.contains("location ^~ /fonts/ {"));
     assert!(conf.contains("location /api/ {"));
     assert!(conf.contains("location = /login/handoff {"));
-    assert!(conf.contains("location ~ ^/(?:share|login/temporary)/ {"));
-    assert!(conf.contains("location = /mail/unsubscribe {"));
+    assert!(conf.contains("location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {"));
+    // The public unsubscribe page skips the panel gate, reaches the API and leaves no token in
+    // the access log.
+    let unsubscribe = conf
+        .split("location = /mail/unsubscribe {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }").next())
+        .expect("the unsubscribe location");
+    assert!(unsubscribe.contains("auth_request off;"), "{unsubscribe}");
+    assert!(unsubscribe.contains("access_log off;"), "{unsubscribe}");
+    assert!(
+        unsubscribe.contains("proxy_pass http://127.0.0.1:12083;"),
+        "{unsubscribe}"
+    );
     assert!(conf.contains("location = /nic/update {"));
     assert!(conf.contains("location ^~ /hook/ {"));
     assert!(conf.contains("location ^~ /branding/ {"));
@@ -497,15 +509,15 @@ fn nginx_http2_detection_and_management_rendering() {
 
     let challenge = render_management_challenge(&state).expect("render challenge");
     assert!(challenge.contains(r#"location ~ "^/\.well-known/acme-challenge/"#));
-    assert!(challenge.contains("whm.panel.edgion.app:2087"));
-    assert!(challenge.contains("mail.panel.edgion.app:2096"));
+    assert!(challenge.contains("whm.panel.example.com:2087"));
+    assert!(challenge.contains("mail.panel.example.com:2096"));
 
     // Plan CLI subcommand validation
     let planned = run_tls_command(&[
         "plan".to_string(),
-        "--management-hostname=panel.edgion.app".to_string(),
+        "--management-hostname=panel.example.com".to_string(),
         "--management-address=198.51.100.10".to_string(),
-        "--acme-email=ops@edgion.app".to_string(),
+        "--acme-email=ops@example.com".to_string(),
         "--accept-acme-terms".to_string(),
         "--json".to_string(),
     ])
@@ -513,15 +525,15 @@ fn nginx_http2_detection_and_management_rendering() {
     assert_eq!(planned["ok"], Value::Bool(true));
     assert_eq!(
         planned["origins"]["XPANEL_WHM_PUBLIC_ORIGIN"],
-        Value::String("https://whm.panel.edgion.app:2087".to_string())
+        Value::String("https://whm.panel.example.com:2087".to_string())
     );
 
     assert!(
         run_tls_command(&[
             "plan".to_string(),
-            "--management-hostname=panel.edgion.app".to_string(),
+            "--management-hostname=panel.example.com".to_string(),
             "--management-address=127.0.0.1".to_string(),
-            "--acme-email=ops@edgion.app".to_string(),
+            "--acme-email=ops@example.com".to_string(),
             "--accept-acme-terms".to_string(),
         ])
         .is_err()
@@ -674,15 +686,24 @@ fn release_retention_keep_set_and_host_pruning() {
         &r.join(format!(
             "var/lib/xpanel-lifecycle/installation-transitions/{tx_id}.json"
         )),
-        serde_json::to_string(&json!({
-            "schemaVersion": 1,
-            "kind": "xpanel-installation-transition",
-            "operationId": tx_id,
-            "phase": "published",
-            "selected": "target",
-            "previousTarget": "/opt/xpanel/releases/0.1.82",
-            "target": { "version": "0.1.83", "releaseRoot": "/opt/xpanel/releases/0.1.83" }
-        }))
+        // The record as the upgrade writes it.
+        serde_json::to_string(&xpanel_lifecycle::transition::TransitionJournal {
+            schema_version: 2,
+            kind: "xpanel-installation-transition".to_owned(),
+            operation_id: tx_id.clone(),
+            phase: "published".to_owned(),
+            selected: Some("target".to_owned()),
+            previous_version: "0.1.82".to_owned(),
+            previous_target: "/opt/xpanel/releases/0.1.82".to_owned(),
+            target_version: "0.1.83".to_owned(),
+            target_root: "/opt/xpanel/releases/0.1.83".to_owned(),
+            target_archive_sha256: "a".repeat(64),
+            target_manifest_sha256: "b".repeat(64),
+            db_backup_path: "/var/lib/xpanel-lifecycle/backups/control.db".to_owned(),
+            db_backup_sha256: "c".repeat(64),
+            created_at: "2026-12-18T00:00:00.000Z".to_owned(),
+            updated_at: "2026-12-18T00:00:00.000Z".to_owned(),
+        })
         .unwrap()
         .as_bytes(),
         0o600,
@@ -704,7 +725,15 @@ fn release_retention_keep_set_and_host_pruning() {
     );
     assert!(r.join("opt/xpanel/releases/0.1.77").exists());
 
+    // A request in the API or agent holds the writer lock shared: the prune waits for it.
+    let lock_file = fs::File::create(r.join("var/lib/xpanel-lifecycle/writer.lock")).unwrap();
+    let reader = nix::fcntl::Flock::lock(lock_file, nix::fcntl::FlockArg::LockShared).unwrap();
+    let release_reader = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(reader);
+    });
     let applied = prune_releases_with_host(&host, false, "operator").expect("apply prune");
+    release_reader.join().unwrap();
     assert_eq!(
         applied["code"],
         Value::String("RELEASE_RETENTION_PRUNED".to_string())
@@ -769,5 +798,31 @@ fn systemd_unit_contract_validates_service_socket_timer_and_slice() {
             allow_dirty: true,
         });
         assert!(res.is_err(), "expected rejection for case: {label}");
+    }
+}
+
+#[test]
+fn the_release_carries_every_script_the_installer_sources_or_runs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    // Every scripts/<name>.sh named by a packaged script, whether sourced from $SCRIPT_DIR or run from the release.
+    for packaged in INSTALLER_SCRIPTS {
+        let text = fs::read_to_string(root.join(packaged)).expect("read a packaged script");
+        for (at, _) in text.match_indices(".sh") {
+            let start = text[..at]
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                .map_or(0, |i| i + 1);
+            let name = &text[start..at];
+            let before = &text[..start];
+            if name.is_empty()
+                || !(before.ends_with("scripts/") || before.ends_with("$SCRIPT_DIR/"))
+            {
+                continue;
+            }
+            let path = format!("scripts/{name}.sh");
+            assert!(
+                INSTALLER_SCRIPTS.contains(&path.as_str()),
+                "{packaged} names {path}, which the release does not carry"
+            );
+        }
     }
 }

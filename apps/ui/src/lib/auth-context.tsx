@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError, apiGet, apiPost, apiPut, onListenerMismatch, onUnauthorizedSession, setCsrfToken } from './api-client.ts'
-import { isSupportedLocale, LOCALE_STORAGE_KEY, useI18n } from './i18n.tsx'
+import { bootLocale, interfaceLocales, LOCALE_STORAGE_KEY, useI18n } from './i18n.tsx'
 import type {
   AuthContextResponse,
   AuthMeResponse,
@@ -196,28 +196,26 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
   const applyPreferencesFromBoot = useCallback((ctx: AuthContextResponse, userMe: AuthMeResponse | null) => {
     const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null
-    const hasQueryLang = isSupportedLocale(params?.get('lang')?.toLowerCase())
     const queryTheme = params?.get('theme')?.toLowerCase()
     const hasQueryTheme = queryTheme === 'light' || queryTheme === 'dark'
 
-    if (ctx.offeredLocales && ctx.offeredLocales.length > 0) {
-      setOfferedLocales(ctx.offeredLocales)
+    // Only the locales the server's language policy offers are shown or kept.
+    const offered = interfaceLocales(ctx.offeredLocales)
+    setOfferedLocales(offered)
+    let browserLang: string | null = null
+    try {
+      browserLang = window.localStorage.getItem(LOCALE_STORAGE_KEY)
+    } catch {
+      browserLang = null
     }
-
-    if (!hasQueryLang) {
-      const serverLang = userMe?.adminPreferences?.language ?? userMe?.personalPreferences?.locale
-      if (isSupportedLocale(serverLang)) {
-        setLocale(serverLang, true)
-      } else if (isSupportedLocale(ctx.defaultLocale)) {
-        let hasSavedLang = false
-        try {
-          hasSavedLang = isSupportedLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY))
-        } catch {
-          hasSavedLang = false
-        }
-        if (!hasSavedLang) setLocale(ctx.defaultLocale, false)
-      }
-    }
+    const chosen = bootLocale({
+      query: params?.get('lang'),
+      account: userMe?.adminPreferences?.language ?? userMe?.personalPreferences?.locale,
+      browser: browserLang,
+      defaultLocale: ctx.defaultLocale,
+      offered,
+    })
+    setLocale(chosen.locale, chosen.source === 'account')
 
     if (!hasQueryTheme) {
       const serverTheme = userMe?.adminPreferences?.theme

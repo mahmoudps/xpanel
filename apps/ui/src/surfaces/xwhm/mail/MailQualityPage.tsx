@@ -1,5 +1,5 @@
 import { ShieldCheck } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Button,
   Card,
@@ -10,6 +10,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   PageHeader,
   Select,
   StatusBadge,
@@ -20,6 +21,7 @@ import {
 } from '../../../components/index.ts';
 import { Bdi } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { formatNumber } from '../../../lib/formatters.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
 import {
@@ -97,53 +99,50 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
   const { pushToast } = useToast();
 
   const [activeTab, setActiveTab] = useState('checks');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [quality, setQuality] = useState<MailQualityResponse | null>(null);
+  const qualityResource = useLiveResource(async (signal) => {
+    const [quality, ips] = await Promise.all([
+      apiGet<MailQualityResponse>('/api/server/mail-quality', { signal }),
+      apiGet<MailIpPolicy>('/api/mail/ips', { signal }),
+    ]);
+    return { quality, ips };
+  });
+  const { loading, reload: loadData } = qualityResource;
+  const error = qualityResource.error ? extractErrorMessage(qualityResource.error, locale).message : null;
+  const quality = qualityResource.data?.quality ?? null;
   const [checkResults, setCheckResults] = useState<Record<string, QualityDomainResult>>({});
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [provisioningAuth, setProvisioningAuth] = useState(false);
 
-  const [ipPolicy, setIpPolicy] = useState<MailIpPolicy>({
-    mode: 'server-default',
-    domainOverrides: [],
+  const savedIps = qualityResource.data?.ips ?? null;
+  const savedIpForm = useMemo(
+    () =>
+      savedIps
+        ? {
+            ipPolicy: savedIps,
+            defaultIpv4: savedIps.defaultIpv4 ?? '',
+            defaultIpv6: savedIps.defaultIpv6 ?? '',
+            defaultHelo: savedIps.defaultHelo ?? '',
+            rawJson: JSON.stringify(savedIps, null, 2),
+          }
+        : null,
+    [savedIps],
+  );
+  const ipForm = useLiveForm(savedIpForm, {
+    ipPolicy: { mode: 'server-default', domainOverrides: [] } as MailIpPolicy,
+    defaultIpv4: '',
+    defaultIpv6: '',
+    defaultHelo: '',
+    rawJson: '',
   });
-  const [defaultIpv4, setDefaultIpv4] = useState('');
-  const [defaultIpv6, setDefaultIpv6] = useState('');
-  const [defaultHelo, setDefaultHelo] = useState('');
-  const [rawJsonDraft, setRawJsonDraft] = useState('');
+  const { ipPolicy, defaultIpv4, defaultIpv6, defaultHelo, rawJson: rawJsonDraft } = ipForm.values;
+  const setIpPolicy = (value: MailIpPolicy) => ipForm.set('ipPolicy', value);
+  const setDefaultIpv4 = (value: string) => ipForm.set('defaultIpv4', value);
+  const setDefaultIpv6 = (value: string) => ipForm.set('defaultIpv6', value);
+  const setDefaultHelo = (value: string) => ipForm.set('defaultHelo', value);
+  const setRawJsonDraft = (value: string) => ipForm.set('rawJson', value);
   const [useRawJson, setUseRawJson] = useState(false);
   const [savingIps, setSavingIps] = useState(false);
-
-  const syncIpFields = useCallback((policy: MailIpPolicy) => {
-    setIpPolicy(policy);
-    setDefaultIpv4(policy.defaultIpv4 ?? '');
-    setDefaultIpv6(policy.defaultIpv6 ?? '');
-    setDefaultHelo(policy.defaultHelo ?? '');
-    setRawJsonDraft(JSON.stringify(policy, null, 2));
-  }, []);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [qualRes, ipsRes] = await Promise.all([
-        apiGet<MailQualityResponse>('/api/server/mail-quality'),
-        apiGet<MailIpPolicy>('/api/mail/ips'),
-      ]);
-      setQuality(qualRes);
-      syncIpFields(ipsRes);
-    } catch (err) {
-      setError(extractErrorMessage(err, locale).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [locale, syncIpFields]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
 
   const handleRunChecks = async (domainsToCheck: string[]) => {
     if (domainsToCheck.length === 0) return;
@@ -228,12 +227,13 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
 
     setSavingIps(true);
     try {
-      const updated = await apiPut<MailIpPolicy>('/api/mail/ips', payload);
-      syncIpFields(updated);
+      await apiPut<MailIpPolicy>('/api/mail/ips', payload);
+      ipForm.markSaved();
       pushToast({
         tone: 'ok',
         title: bi(locale, 'Outbound mail IP policy saved', 'تم حفظ سياسة عناوين IP للبريد الصادر'),
       });
+      await loadData();
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -269,9 +269,9 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       header: bi(locale, 'Domain', 'النطاق'),
       sortValue: (r) => r.domain,
       cell: (r) => (
-        <div className="ds-stack-xs">
+        <div className="space-y-2">
           <Bdi>{r.domain}</Bdi>
-          <span className="ds-text-muted ds-text-xs">{r.account}</span>
+          <span className="text-muted text-[12px]">{r.account}</span>
         </div>
       ),
     },
@@ -310,7 +310,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       header: t('common.actions'),
       align: 'end',
       cell: (r) => (
-        <div className="ds-cluster-xs ds-justify-end">
+        <div className="flex flex-wrap items-center gap-2 justify-end">
           <Button
             size="sm"
             variant="secondary"
@@ -336,14 +336,9 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
   const sectionTitle = tSection(surface, section.id, section.name);
 
   return (
-    <div className="ds-stack-lg">
+    <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Verify MX, SPF, DKIM, DMARC, and reverse PTR alignment and manage outbound IP bindings.',
-          'التحقق من تطابق MX وSPF وDKIM وDMARC وPTR وإدارة ربط عناوين IP الصادرة.',
-        )}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           quality ? (
@@ -469,6 +464,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                     }
                   />
                   <CardBody>
+                    <LiveFormNotice form={ipForm} className="mb-4" />
                     {useRawJson ? (
                       <Field label={bi(locale, 'Mail IP policy JSON', 'بيانات JSON لسياسة IP البريد')}>
                         {({ id, describedBy }) => (
@@ -483,8 +479,8 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                         )}
                       </Field>
                     ) : (
-                      <div className="ds-stack-md">
-                        <div className="ds-form-grid">
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <Field label={bi(locale, 'IP selection mode', 'وضع اختيار IP')}>
                             {({ id, describedBy }) => (
                               <Select
@@ -552,8 +548,8 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                           </Field>
                         </div>
 
-                        <div className="ds-stack-xs">
-                          <span className="ds-text-muted ds-text-xs">
+                        <div className="space-y-2">
+                          <span className="text-muted text-[12px]">
                             {bi(
                               locale,
                               `Domain overrides (${formatNumber(ipPolicy.domainOverrides.length, locale)}) — edit full per-domain overrides in Raw JSON editor if needed.`,

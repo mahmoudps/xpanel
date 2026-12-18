@@ -12,7 +12,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use xpanel_core::{ErrorCode, Result};
 
@@ -59,6 +59,13 @@ pub enum HostAction {
         unit: String,
     },
     SystemdDaemonReload,
+    /// Restarts `unit`. A generation's activation runs it only when one of `inputs` changed or
+    /// the unit is not active, so one account's change never restarts another account's
+    /// services; anywhere else it is a plain restart.
+    RestartOnChange {
+        unit: String,
+        inputs: Vec<String>,
+    },
     EnsureGroup {
         name: String,
         gid: u32,
@@ -110,6 +117,9 @@ pub enum HostAction {
         engine: String,
         statements: Vec<String>,
     },
+    MariadbGrants {
+        users: Vec<crate::mariadb_grants::UserGrants>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +169,8 @@ impl LinuxHostExecutor {
             "/usr/local/sbin/",
             "/usr/local/lsws/bin/",
             "/opt/xpanel/bin/",
+            // the running release's own helpers (the bind guard), root-owned like the rest
+            "/opt/xpanel/current/rust/bin/",
         ];
         if !ALLOWED_PREFIXES.iter().any(|p| bin.starts_with(p)) {
             return Err(xpanel_err(
@@ -181,10 +193,179 @@ impl LinuxHostExecutor {
         self.run_command_as(argv, None).await
     }
 
+    /// Runs SQL as the MariaDB administrator and returns the raw output. Statements carry
+    /// password hashes, so they go over stdin and never into the process list.
+    pub async fn run_mariadb(&self, sql: &str) -> Result<String> {
+        let Some(bin) = ["/usr/bin/mariadb", "/usr/bin/mysql", "/bin/mysql"]
+            .into_iter()
+            .find(|p| Path::new(p).exists())
+        else {
+            return Err(xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the MariaDB client is not installed, so database changes cannot be applied",
+            ));
+        };
+        let mut argv = vec![bin.to_string()];
+        if Path::new("/etc/xpanel/mariadb-admin.cnf").exists() {
+            argv.push("--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf".to_string());
+        }
+        argv.extend(["--batch", "--raw", "--skip-column-names"].map(str::to_string));
+        let res = self
+            .run_command_input(&argv, None, Some(sql.as_bytes()))
+            .await?;
+        if !res.ok {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("mariadb sql failed: {}", res.stderr.trim()),
+            ));
+        }
+        Ok(res.stdout)
+    }
+
+    /// `argv` run as the account `user` through `runuser`, or as is without one. Only account
+    /// names are accepted, never system users.
+    pub fn user_argv(argv: &[String], user: Option<&str>) -> Result<Vec<String>> {
+        Self::validate_argv(argv)?;
+        match user {
+            Some(user) if is_valid_username(user) => Ok(["/usr/sbin/runuser", "-u", user, "--"]
+                .into_iter()
+                .map(str::to_string)
+                .chain(argv.iter().cloned())
+                .collect()),
+            Some(_) => Err(xpanel_err(
+                ErrorCode::Validation,
+                "invalid runAsUser username",
+            )),
+            None => Ok(argv.to_vec()),
+        }
+    }
+
+    /// Streams `reader`'s output into `writer` (`reader | writer`) without buffering it, so
+    /// database dumps of any size pass through. `reader_user` runs the reader as that account,
+    /// which limits it to files the account can read; `writer_user` runs the writer as that
+    /// account, so everything it writes is the account's own. Fails unless both succeed.
+    pub async fn run_pipeline(
+        &self,
+        reader: &[String],
+        reader_user: Option<&str>,
+        writer: &[String],
+        writer_user: Option<&str>,
+        timeout: Duration,
+    ) -> Result<()> {
+        self.run_pipeline_accepting(reader, reader_user, &[0], writer, writer_user, timeout)
+            .await
+    }
+
+    /// `run_pipeline` where the reader may also end with one of `reader_codes`, such as GNU tar's
+    /// 1 when a file changed while it was read (the archive is still complete).
+    pub async fn run_pipeline_accepting(
+        &self,
+        reader: &[String],
+        reader_user: Option<&str>,
+        reader_codes: &[i32],
+        writer: &[String],
+        writer_user: Option<&str>,
+        timeout: Duration,
+    ) -> Result<()> {
+        let reader_argv = Self::user_argv(reader, reader_user)?;
+        let writer = &Self::user_argv(writer, writer_user)?;
+        let command = |argv: &[String]| {
+            let mut cmd = Command::new(&argv[0]);
+            account_umask(&mut cmd, argv);
+            cmd.args(&argv[1..])
+                .env_clear()
+                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                .env("LC_ALL", "C")
+                .env("LANG", "C")
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            cmd
+        };
+        let spawn_err =
+            |e: std::io::Error| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string());
+        let mut first = command(&reader_argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(spawn_err)?;
+        let pipe: std::os::fd::OwnedFd = first
+            .stdout
+            .take()
+            .ok_or_else(|| xpanel_err(ErrorCode::ServiceUnavailable, "reader has no output"))?
+            .into_owned_fd()
+            .map_err(spawn_err)?;
+        let mut second = command(writer)
+            .stdin(Stdio::from(pipe))
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(spawn_err)?;
+        let max = self.max_output_bytes;
+        let stderr_of = |child: &mut tokio::process::Child| {
+            let pipe = child.stderr.take();
+            async move {
+                let mut out = Vec::new();
+                if let Some(p) = pipe {
+                    let _ = p.take(max as u64).read_to_end(&mut out).await;
+                }
+                String::from_utf8_lossy(&out).trim().to_owned()
+            }
+        };
+        let (err1, err2) = (stderr_of(&mut first), stderr_of(&mut second));
+        let run = async { tokio::join!(first.wait(), second.wait(), err1, err2) };
+        let (s1, s2, e1, e2) = tokio::time::timeout(timeout, run).await.map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!(
+                    "the operation did not finish within {} seconds",
+                    timeout.as_secs()
+                ),
+            )
+        })?;
+        let ok = |s: std::io::Result<std::process::ExitStatus>| s.is_ok_and(|s| s.success());
+        let reader_ok = s1.is_ok_and(|s| s.code().is_some_and(|c| reader_codes.contains(&c)));
+        if !reader_ok {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("reading failed: {e1}"),
+            ));
+        }
+        if !ok(s2) {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("loading failed: {e2}"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Drops each user at every host it exists at.
+    pub async fn drop_mariadb_users(&self, users: &[&str]) -> Result<()> {
+        let Some(query) = crate::mariadb_grants::user_hosts_query(users) else {
+            return Ok(());
+        };
+        let rows = self.run_mariadb(&query).await?;
+        let drops = crate::mariadb_grants::drop_rows(&rows, |_, _| false);
+        if !drops.is_empty() {
+            self.run_mariadb(&drops.join("\n")).await?;
+        }
+        Ok(())
+    }
+
     pub async fn run_command_as(
         &self,
         argv: &[String],
         run_as_user: Option<&str>,
+    ) -> Result<CommandResult> {
+        self.run_command_input(argv, run_as_user, None).await
+    }
+
+    /// Runs a command with `input` on its standard input: the way to hand it secrets, which
+    /// would otherwise show in the process list as arguments.
+    pub async fn run_command_input(
+        &self,
+        argv: &[String],
+        run_as_user: Option<&str>,
+        input: Option<&[u8]>,
     ) -> Result<CommandResult> {
         Self::validate_argv(argv)?;
         let actual_argv: Vec<String> = if let Some(user) = run_as_user {
@@ -207,6 +388,7 @@ impl LinuxHostExecutor {
         };
 
         let mut cmd = Command::new(&actual_argv[0]);
+        account_umask(&mut cmd, &actual_argv);
         if matches!(
             actual_argv[0].as_str(),
             "/usr/bin/systemctl" | "/bin/systemctl"
@@ -221,7 +403,11 @@ impl LinuxHostExecutor {
             .env("LANG", "C")
             .env("SYSTEMD_PAGER", "")
             .env("SYSTEMD_COLORS", "0")
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -238,8 +424,16 @@ impl LinuxHostExecutor {
             }
         };
 
+        let stdin_pipe = child.stdin.take();
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
+        let input_owned = input.map(<[u8]>::to_vec);
+        let write_input = async move {
+            if let (Some(mut pipe), Some(bytes)) = (stdin_pipe, input_owned) {
+                let _ = pipe.write_all(&bytes).await;
+                // Dropping the pipe closes it, so the command sees end of input.
+            }
+        };
         let max_bytes = self.max_output_bytes;
 
         let read_bounded = |pipe: Option<tokio::process::ChildStdout>| async move {
@@ -279,7 +473,8 @@ impl LinuxHostExecutor {
         };
 
         let fut = async {
-            let (out_bytes, err_bytes, status) = tokio::join!(
+            let ((), out_bytes, err_bytes, status) = tokio::join!(
+                write_input,
                 read_bounded(stdout_pipe),
                 read_err_bounded(stderr_pipe),
                 child.wait()
@@ -590,7 +785,15 @@ impl LinuxHostExecutor {
             HostAction::Systemd { verb, unit } => {
                 if !matches!(
                     verb.as_str(),
-                    "start" | "stop" | "restart" | "reload" | "enable" | "disable"
+                    "start"
+                        | "stop"
+                        | "restart"
+                        | "reload"
+                        | "enable"
+                        | "disable"
+                        | "try-restart"
+                        | "reload-or-restart"
+                        | "try-reload-or-restart"
                 ) {
                     return Err(xpanel_err(
                         ErrorCode::Validation,
@@ -612,6 +815,13 @@ impl LinuxHostExecutor {
                     ));
                 }
                 Ok(())
+            }
+            HostAction::RestartOnChange { unit, .. } => {
+                Box::pin(self.run_action(&HostAction::Systemd {
+                    verb: "restart".to_string(),
+                    unit: unit.clone(),
+                }))
+                .await
             }
             HostAction::SystemdDaemonReload => {
                 let res = self
@@ -815,29 +1025,40 @@ impl LinuxHostExecutor {
                 Ok(())
             }
             HostAction::Sql { engine, statements } => {
-                if statements.is_empty() || engine != "mariadb" {
+                if statements.is_empty() {
                     return Ok(());
                 }
-                let bin = ["/usr/bin/mariadb", "/usr/bin/mysql", "/bin/mysql"]
-                    .into_iter()
-                    .find(|p| Path::new(p).exists());
-                let Some(bin) = bin else {
-                    return Ok(());
-                };
-                let mut argv = vec![bin.to_string()];
-                if Path::new("/etc/xpanel/mariadb-admin.cnf").exists() {
-                    argv.push("--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf".to_string());
-                }
-                let sql_batch = statements.join("\n");
-                argv.extend(["--batch".to_string(), "-e".to_string(), sql_batch]);
-                let res = self.run_command(&argv).await?;
-                if !res.ok {
+                if engine != "mariadb" {
                     return Err(xpanel_err(
-                        ErrorCode::PreconditionFailed,
-                        format!("mariadb reconcile sql failed: {}", res.stderr.trim()),
+                        ErrorCode::Validation,
+                        format!("unsupported SQL engine: {engine}"),
                     ));
                 }
-                Ok(())
+                self.run_mariadb(&statements.join("\n")).await.map(|_| ())
+            }
+            HostAction::MariadbGrants { users } => {
+                if users.is_empty() {
+                    return Ok(());
+                }
+                // A host removed from remote access leaves its user row behind: drop it first.
+                let names: Vec<&str> = users.iter().map(|u| u.user.as_str()).collect();
+                if let Some(query) = crate::mariadb_grants::user_hosts_query(&names) {
+                    let rows = self.run_mariadb(&query).await?;
+                    let drops = crate::mariadb_grants::drop_rows(&rows, |user, host| {
+                        users.iter().any(|u| u.user == user && u.host == host)
+                    });
+                    if !drops.is_empty() {
+                        self.run_mariadb(&drops.join("\n")).await?;
+                    }
+                }
+                let held = self
+                    .run_mariadb(&crate::mariadb_grants::show_grants_query(users).join("\n"))
+                    .await?;
+                let changes = crate::mariadb_grants::grant_changes(users, &held);
+                if changes.is_empty() {
+                    return Ok(());
+                }
+                self.run_mariadb(&changes.join("\n")).await.map(|_| ())
             }
         }
     }
@@ -993,9 +1214,71 @@ fn chown_path(path: &Path, uid: u32, gid: u32) -> Result<()> {
     Ok(())
 }
 
+/// A command run as an account creates files with 0027, like the account's own file tools
+/// (`xpanel-account-files`), never with the agent's group-writable 0007.
+fn account_umask(cmd: &mut Command, argv: &[String]) {
+    if argv.first().map(String::as_str) == Some("/usr/sbin/runuser") {
+        // SAFETY: umask(2) is async-signal-safe and changes only the forked child.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::umask(0o027);
+                Ok(())
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::LinuxHostExecutor;
+
+    #[tokio::test]
+    async fn account_commands_create_files_without_group_write() {
+        let probe = |argv0: &str| {
+            let mut cmd = tokio::process::Command::new("/bin/sh");
+            super::account_umask(&mut cmd, &[argv0.to_owned()]);
+            cmd.args(["-c", "umask"]).output()
+        };
+        let account = probe("/usr/sbin/runuser").await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&account.stdout).trim(), "0027");
+        let root = probe("/usr/bin/tar").await.unwrap();
+        assert_ne!(String::from_utf8_lossy(&root.stdout).trim(), "0027");
+    }
+
+    #[tokio::test]
+    async fn a_pipeline_accepts_only_the_reader_codes_it_names() {
+        let exec = LinuxHostExecutor::default();
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let reader = v(&["/bin/sh", "-c", "echo data; exit 1"]);
+        let writer = v(&["/usr/bin/cat"]);
+        let t = std::time::Duration::from_secs(10);
+        assert!(
+            exec.run_pipeline(&reader, None, &writer, None, t)
+                .await
+                .is_err()
+        );
+        exec.run_pipeline_accepting(&reader, None, &[0, 1], &writer, None, t)
+            .await
+            .unwrap();
+        let worse = v(&["/bin/sh", "-c", "exit 2"]);
+        assert!(
+            exec.run_pipeline_accepting(&worse, None, &[0, 1], &writer, None, t)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn command_input_reaches_stdin_not_argv() {
+        let exec = LinuxHostExecutor::default();
+        let argv = vec!["/usr/bin/cat".to_string()];
+        let out = exec
+            .run_command_input(&argv, None, Some(b"SET PASSWORD secret"))
+            .await
+            .unwrap();
+        assert!(out.ok);
+        assert_eq!(out.stdout, "SET PASSWORD secret");
+    }
 
     #[test]
     fn validate_argv_allows_usr_local_sbin_host_programs() {
@@ -1024,5 +1307,15 @@ mod tests {
             LinuxHostExecutor::validate_argv(&["/usr/local/sbin/../bin/sh".to_string(),]).is_err()
         );
         assert!(LinuxHostExecutor::validate_argv(&["/tmp/untrusted-bin".to_string(),]).is_err());
+        assert!(
+            LinuxHostExecutor::validate_argv(&[
+                crate::compiler::BIND_GUARD.to_string(),
+                "--abi".to_string(),
+            ])
+            .is_ok()
+        );
+        assert!(
+            LinuxHostExecutor::validate_argv(&["/opt/xpanel/current/apps/x".to_string()]).is_err()
+        );
     }
 }

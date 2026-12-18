@@ -1,4 +1,5 @@
 import { BrowserRouter } from 'react-router'
+import { RenderErrorBoundary } from './components/RenderErrorBoundary.tsx'
 import { ToastProvider } from './components/Toast.tsx'
 import { AuthProvider } from './lib/auth-context.tsx'
 import { I18nProvider } from './lib/i18n.tsx'
@@ -10,7 +11,9 @@ export function App() {
       <AuthProvider>
         <ToastProvider>
           <BrowserRouter>
-            <AppRouter />
+            <RenderErrorBoundary>
+              <AppRouter />
+            </RenderErrorBoundary>
           </BrowserRouter>
         </ToastProvider>
       </AuthProvider>

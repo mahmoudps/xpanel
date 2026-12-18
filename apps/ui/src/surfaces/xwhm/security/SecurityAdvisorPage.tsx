@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowRight, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router'
 import {
@@ -10,6 +10,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiGet } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { SecurityCheckItem, WorkspacePageProps } from './types.ts'
@@ -71,44 +72,39 @@ interface SshAutobanResp {
 export function SecurityAdvisorPage(props: WorkspacePageProps) {
   const { text, formatNum } = useSecurityText()
 
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<unknown>(null)
   const [statusFilter, setStatusFilter] = useState<string>('all')
 
-  const [secWs, setSecWs] = useState<SecurityWorkspaceResp | null>(null)
-  const [overview, setOverview] = useState<OverviewResp | null>(null)
-  const [firewall, setFirewall] = useState<FirewallResp | null>(null)
-  const [waf, setWaf] = useState<WafResp | null>(null)
-  const [flood, setFlood] = useState<FloodResp | null>(null)
-  const [accessSummary, setAccessSummary] = useState<AccessSummaryResp | null>(null)
-  const [autoban, setAutoban] = useState<SshAutobanResp | null>(null)
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    const [wsRes, ovRes, fwRes, wafRes, flRes, accRes, abRes] = await Promise.allSettled([
-      apiGet<SecurityWorkspaceResp>('/api/security/workspace'),
-      apiGet<OverviewResp>('/api/server/overview'),
-      apiGet<FirewallResp>('/api/firewall'),
-      apiGet<WafResp>('/api/server/sec/waf'),
-      apiGet<FloodResp>('/api/server/sec/flood'),
-      apiGet<AccessSummaryResp>('/api/server/security/access-summary'),
-      apiGet<SshAutobanResp>('/api/server/sec/ssh-autoban'),
-    ])
-    if (wsRes.status === 'fulfilled') setSecWs(wsRes.value)
-    else if (ovRes.status === 'rejected') setError(wsRes.reason)
-    if (ovRes.status === 'fulfilled') setOverview(ovRes.value)
-    if (fwRes.status === 'fulfilled') setFirewall(fwRes.value)
-    if (wafRes.status === 'fulfilled') setWaf(wafRes.value)
-    if (flRes.status === 'fulfilled') setFlood(flRes.value)
-    if (accRes.status === 'fulfilled') setAccessSummary(accRes.value)
-    if (abRes.status === 'fulfilled') setAutoban(abRes.value)
-    setLoading(false)
-  }, [])
-
-  useEffect(() => {
-    void loadData()
-  }, [loadData])
+  const { data, loading, error, reload: loadData } = useLiveResource(
+    async (signal) => {
+      const [wsRes, ovRes, fwRes, wafRes, flRes, accRes, abRes] = await Promise.allSettled([
+        apiGet<SecurityWorkspaceResp>('/api/security/workspace', { signal }),
+        apiGet<OverviewResp>('/api/server/overview', { signal }),
+        apiGet<FirewallResp>('/api/firewall', { signal }),
+        apiGet<WafResp>('/api/server/sec/waf', { signal }),
+        apiGet<FloodResp>('/api/server/sec/flood', { signal }),
+        apiGet<AccessSummaryResp>('/api/server/security/access-summary', { signal }),
+        apiGet<SshAutobanResp>('/api/server/sec/ssh-autoban', { signal }),
+      ])
+      if (wsRes.status === 'rejected' && ovRes.status === 'rejected') throw wsRes.reason
+      const value = <T,>(res: PromiseSettledResult<T>): T | null => (res.status === 'fulfilled' ? res.value : null)
+      return {
+        secWs: value(wsRes),
+        overview: value(ovRes),
+        firewall: value(fwRes),
+        waf: value(wafRes),
+        flood: value(flRes),
+        accessSummary: value(accRes),
+        autoban: value(abRes),
+      }
+    },
+  )
+  const secWs = data?.secWs ?? null
+  const overview = data?.overview ?? null
+  const firewall = data?.firewall ?? null
+  const waf = data?.waf ?? null
+  const flood = data?.flood ?? null
+  const accessSummary = data?.accessSummary ?? null
+  const autoban = data?.autoban ?? null
 
   const checks = useMemo<SecurityCheckItem[]>(() => {
     const list: SecurityCheckItem[] = []

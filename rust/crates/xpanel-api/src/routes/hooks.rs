@@ -29,7 +29,7 @@ pub fn router() -> Router<AppState> {
             "/mail/unsubscribe",
             get(mail_unsubscribe_get).post(mail_unsubscribe_post),
         )
-        .route("/nic/update", get(nic_update_get).post(nic_update_post))
+        .route("/nic/update", get(nic_update_get))
         .route("/hook/{id}", get(inbound_hook_get).post(inbound_hook_post))
         .route("/api/account/git/webhook/{webhook_id}", post(git_webhook))
         .route("/share/{*token}", get(share_download))
@@ -228,25 +228,6 @@ async fn nic_update_get(
             &headers,
             q.as_deref().unwrap_or(""),
             Bytes::new(),
-            None,
-        )
-        .await
-}
-
-async fn nic_update_post(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    require_public_host_and_https(&state, &headers)?;
-    state
-        .handle_hook_op(
-            "nic-update-post",
-            &headers,
-            q.as_deref().unwrap_or(""),
-            body,
             None,
         )
         .await

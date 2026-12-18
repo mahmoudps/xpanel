@@ -22,43 +22,40 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
-use uuid::Uuid;
-use xpanel_core::{ErrorCode, Limit, XpanelError};
+use xpanel_core::{AccountStatus, ErrorCode, Limit, XpanelError};
 use xpanel_os::SupportedOs;
+use xpanel_os::web::XP_SSL_DIR;
 use xpanel_peer_identity::KernelPeerCredentials;
 use xpanel_state::lifecycle_admission::{
     LifecycleAdmissionController, LifecycleAdmissionError, WriterAdmissionGuard,
 };
 
-use crate::account_files::{AccountFileRunner, RawFileBody, parse_file_request};
+use crate::account_files::{AccountFileRunner, RawFileBody, list_envelope_key, parse_file_request};
 use crate::backups::{
     BackupRunController, backup_media_type, create_account_backup, create_panel_backup,
-    handle_panel_backup_upload, list_account_backups, list_panel_backups, restore_account_backup,
-    restore_panel_snapshot,
+    handle_panel_backup_upload, list_account_backups, list_panel_backups, restore_panel_snapshot,
 };
-use crate::error::{AgentProblem, json_no_store, json_response, xpanel_err};
-use crate::executor::LinuxHostExecutor;
+use crate::bandwidth::BandwidthMeterService;
+use crate::dns_host;
+use crate::error::{AgentProblem, json_no_store, json_response, xpanel_err, xpanel_err_detail};
+use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::firewall_services::{
     execute_service_manager_action, read_bans, read_service_manager, unban_addresses,
 };
 use crate::host_info::{
-    BandwidthMeterService, HostMetricsService, build_host_info, evaluate_server_health,
-    observe_user_quota, probe_dkim_outcome, probe_host_capabilities_measured,
-    read_account_live_resources, read_account_usage, read_host_addresses, read_host_services,
-    read_monitoring_metrics, read_opendkim_public_material, read_quota_usage, read_server_limits,
+    HostMetricsService, build_host_info, observe_user_quota, probe_dkim_outcome,
+    probe_host_capabilities_measured, read_account_live_resources, read_account_usage,
+    read_host_services, read_monitoring_metrics, read_quota_usage, read_server_limits,
     resolve_home_quota_filesystem, restart_host_service,
 };
 use crate::host_ops::{
-    account_backup_preview, account_cron_action, account_ftp_sessions, account_network_tool,
-    account_ssh_keys, delete_panel_backup, handle_db_profiles, handle_nic_update,
-    host_configuration_health, host_mail_log_or_report, host_mail_queue, host_mail_queue_action,
-    host_security_ssh, host_ssl_route, panel_backup_path, read_backup_bytes, transfer_ssh_key,
-    whmcs_module_metadata, whmcs_provision,
+    account_cron_action, account_ssh_keys, delete_panel_backup, host_configuration_health,
+    host_security_ssh, panel_backup_path, read_backup_bytes, whmcs_module_metadata,
+    whmcs_provision,
 };
 use crate::lifecycle_client::LifecycleClient;
 use crate::mail_ops::{
-    dispatch_mailbox_op, handle_account_email_disk_usage, render_autoconfig_xml,
-    render_calendar_ics, render_contacts_vcf, render_mobileconfig_xml, resolve_mailbox_context,
+    dispatch_mailbox_op, render_autoconfig_xml, render_mobileconfig_xml, resolve_mailbox_context,
 };
 use crate::peer_auth::{
     AgentCallerIdentity, CallerRole, VerifiedRequestPeer, assert_account_caller,
@@ -66,10 +63,10 @@ use crate::peer_auth::{
     authenticate_service_token,
 };
 use crate::ports::{
-    AccountRecord, AgentDbPort, LiveEventScope, is_valid_domain_name, is_valid_username,
-    now_iso_millis_utc, now_iso_utc,
+    AccountRecord, AgentDbPort, LiveEventScope, is_valid_username, now_iso_millis_utc, now_iso_utc,
 };
 use crate::reconciler::HostReconciler;
+use crate::ssl_store;
 use crate::state_store::FileDesiredStateStore;
 use crate::terminal::{TerminalSessionManager, TerminalTarget};
 
@@ -97,6 +94,7 @@ pub struct AgentAppState {
     pub lifecycle: Arc<LifecycleClient>,
     pub admission: Arc<LifecycleAdmissionController>,
     pub fenced: Arc<AtomicBool>,
+    pub jobs: Arc<crate::host_jobs::HostJobRunner>,
     pub inflight_semaphore: Arc<Semaphore>,
     pub route_timeout_ms: u64,
 }
@@ -113,6 +111,26 @@ impl RouteError {
             instance: uri.path().to_string(),
         }
     }
+}
+
+/// The error of a reconcile whose generation was rolled back, with what the caller must know.
+pub(crate) fn apply_failure(outcome: &crate::reconciler::ReconcileOutcome) -> XpanelError {
+    let mut err = xpanel_err(
+        ErrorCode::ConfigTestFailed,
+        outcome
+            .error
+            .clone()
+            .unwrap_or_else(|| "the configuration change was rolled back".to_owned()),
+    );
+    err.detail.insert(
+        "rolledBack".to_owned(),
+        serde_json::json!(outcome.rolled_back),
+    );
+    if outcome.verification_required == Some(true) {
+        err.detail
+            .insert("verificationRequired".to_owned(), serde_json::json!(true));
+    }
+    err
 }
 
 impl IntoResponse for RouteError {
@@ -135,27 +153,66 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(generations_rollback_admission_handler),
         )
         .route(
-            "/generations/resolve-failed",
-            post(generation_resolve_failed_handler),
-        )
-        .route(
             "/generations/{gen_id}/rollback",
             post(generation_rollback_handler),
         )
         .route(
             "/generations/{gen_id}/resolve-failed",
-            post(generation_resolve_failed_path_handler),
+            post(generation_resolve_failed_handler),
         )
         // Host info, telemetry, health & limits
         .route("/host/drift", get(host_drift_handler))
         .route("/host/info", get(host_info_handler))
         .route("/host/server-health", get(host_server_health_handler))
+        .route(
+            "/host/monitoring-alerts/evaluate",
+            post(host_alerts_evaluate_handler),
+        )
+        .route(
+            "/host/notifications/signing-key",
+            get(host_signing_key_get_handler).post(host_signing_key_post_handler),
+        )
+        .route(
+            "/host/notifications/test",
+            post(host_notifications_test_handler),
+        )
+        .route(
+            "/host/notifications/admin-mail",
+            post(host_notifications_admin_mail_handler),
+        )
+        .route(
+            "/host/ddns",
+            get(host_ddns_records_handler).post(host_ddns_records_handler),
+        )
+        .route("/host/ddns/check", post(host_ddns_check_handler))
+        .route(
+            "/host/ddns/{id}",
+            put(host_ddns_record_handler).delete(host_ddns_record_handler),
+        )
+        .route(
+            "/host/ddns-settings",
+            get(host_ddns_settings_handler).put(host_ddns_settings_handler),
+        )
+        .route(
+            "/host/integrations/test",
+            post(host_integrations_test_handler),
+        )
+        .route(
+            "/host/error-reporting/test",
+            post(host_error_reporting_test_handler),
+        )
+        .route("/host/resellers/email", post(host_reseller_email_handler))
+        .route(
+            "/host/announcements/email",
+            post(host_announcements_email_handler),
+        )
         .route("/host/server-limits", get(host_server_limits_handler))
         .route(
             "/host/server-observation/{kind}",
             get(host_server_observation_handler),
         )
         .route("/host/addresses", get(host_addresses_handler))
+        .route("/host/trusted-proxies", get(host_trusted_proxies_handler))
         .route("/host/services", get(host_services_handler))
         .route(
             "/host/services/{*rest}",
@@ -177,6 +234,20 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(host_monitoring_bandwidth_limits_handler),
         )
         .route("/host/monitoring/io", get(host_monitoring_io_handler))
+        .route("/host/file-sharing", get(host_file_sharing_handler))
+        .route("/host/schedulers", get(host_schedulers_handler))
+        .route(
+            "/host/watchdog",
+            get(host_watchdog_get_handler).put(host_watchdog_put_handler),
+        )
+        .route(
+            "/host/watchdog/{service}",
+            put(host_watchdog_service_put_handler),
+        )
+        .route(
+            "/host/php-guardian",
+            get(host_guardian_get_handler).put(host_guardian_put_handler),
+        )
         .route("/host/monitoring/disk", get(host_monitoring_disk_handler))
         .route(
             "/host/monitoring/history",
@@ -227,7 +298,15 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route("/host/dkim-probe", get(host_dkim_probe_handler))
         .route("/host/dkim-public", get(host_dkim_public_handler))
-        .route("/host/dkim-sign", post(host_dkim_sign_handler))
+        .route("/host/mailx/state", get(host_mailx_state_handler))
+        .route(
+            "/host/mail-quality/check",
+            post(host_mail_quality_check_handler),
+        )
+        .route(
+            "/host/mail-quality/no-mail",
+            post(host_mail_quality_no_mail_handler),
+        )
         // Host security, SSH, firewall, configuration & repair
         .route("/host/firewall/bans", get(firewall_bans_handler))
         .route("/host/firewall/bans/unban", post(firewall_unban_handler))
@@ -236,16 +315,29 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/service-manager/action",
             post(service_manager_action_body_handler),
         )
-        .route(
-            "/host/service-manager/{id}/action",
-            post(service_manager_action_handler),
-        )
         .route("/host/security/ssh", get(host_security_ssh_handler))
         .route(
-            "/host/security/ssh/keys",
-            get(host_security_ssh_keys_handler),
+            "/host/security/ssh/counters",
+            get(host_security_ssh_counters_handler),
         )
-        .route("/host/ssh/service", post(host_ssh_service_handler))
+        .route(
+            "/host/security/ssh/keys",
+            get(host_security_ssh_keys_handler)
+                .post(host_security_ssh_keys_handler)
+                .delete(host_security_ssh_keys_handler),
+        )
+        .route(
+            "/host/identity/root-password",
+            post(host_root_password_handler),
+        )
+        .route(
+            "/host/domain-forwards/certificate",
+            post(host_domain_forward_certificate_handler),
+        )
+        .route(
+            "/host/security/ssh/{action}",
+            post(host_security_ssh_action_handler),
+        )
         .route(
             "/host/security-tools/{*rest}",
             get(host_security_tools_handler)
@@ -286,6 +378,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/repair/{action}",
             get(host_repair_handler).post(host_repair_handler),
         )
+        .route("/host/accounts/health", post(host_accounts_health_handler))
         .route(
             "/host/accounts/repair/preview",
             post(host_accounts_repair_preview_handler),
@@ -307,6 +400,27 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(host_default_site_requests_handler),
         )
         // Host SSL
+        .route("/host/site-software", get(host_site_software_handler))
+        .route(
+            "/host/site-software/import",
+            post(host_site_software_import_handler),
+        )
+        .route(
+            "/host/site-software/artifacts",
+            post(host_site_software_artifacts_handler),
+        )
+        .route(
+            "/host/site-software/instances",
+            get(host_site_software_instances_handler),
+        )
+        .route(
+            "/host/site-software/target",
+            get(host_site_software_target_handler),
+        )
+        .route(
+            "/host/site-software/jobs",
+            post(host_site_software_jobs_handler),
+        )
         .route("/host/ssl", get(host_ssl_root_get_handler))
         .route("/host/ssl/autossl/run", post(host_ssl_autossl_handler))
         .route(
@@ -329,19 +443,18 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/mail/queue/action",
             post(host_mail_queue_action_handler),
         )
+        .route("/host/mail/queue/held", post(host_mail_queue_held_handler))
+        .route(
+            "/host/mail/queue/drain",
+            post(host_mail_queue_drain_handler),
+        )
         .route("/host/mail/log", get(host_mail_log_handler))
-        .route(
-            "/host/mail/reports/relayers",
-            get(host_mail_relayers_handler),
-        )
-        .route(
-            "/host/mail/reports/sent-summary",
-            get(host_mail_sent_summary_handler),
-        )
+        .route("/host/mail/server/{page}", get(host_mail_server_handler))
+        .route("/host/mail/log/report", get(host_mail_log_report_handler))
         .route("/host/mail/maintenance", get(host_mail_maintenance_handler))
         .route(
             "/host/mail/maintenance/jobs",
-            get(host_mail_maintenance_jobs_handler),
+            get(host_mail_maintenance_jobs_handler).post(host_mail_maintenance_job_start_handler),
         )
         .route(
             "/host/mail/maintenance/repair",
@@ -353,8 +466,28 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route("/host/mail/trace", post(host_mail_trace_handler))
         .route(
-            "/host/mailx-config/{*rest}",
-            get(host_mailx_config_handler).post(host_mailx_config_handler),
+            "/host/mail/quarantine/{action}",
+            post(host_mail_quarantine_handler),
+        )
+        .route(
+            "/host/mailx/accounts/{username}/state",
+            get(host_mailx_account_state_handler),
+        )
+        .route(
+            "/host/mailx/accounts/{username}/retention",
+            post(host_mailx_account_retention_handler),
+        )
+        .route(
+            "/host/mailx/accounts/{username}/learn",
+            post(host_mailx_account_learn_handler),
+        )
+        .route(
+            "/host/mailx/accounts/{username}/quality-check",
+            post(host_mailx_account_quality_check_handler),
+        )
+        .route(
+            "/host/mail/log/account/{username}",
+            get(host_mail_log_account_handler),
         )
         .route(
             "/host/mailx/accounts/{username}/boxtrapper",
@@ -384,9 +517,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route(
             "/host/db-profiles/{name}",
-            get(host_db_profile_get_handler)
-                .put(host_db_profile_put_handler)
-                .delete(host_db_profile_delete_handler),
+            put(host_db_profile_put_handler).delete(host_db_profile_delete_handler),
         )
         .route(
             "/host/db-profiles/{name}/{action}",
@@ -400,20 +531,53 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/application-projects/log",
             get(host_application_projects_log_handler),
         )
+        .route(
+            "/host/backups/credentials",
+            get(host_backup_credentials_handler).post(host_backup_credentials_handler),
+        )
+        .route(
+            "/host/backups/destinations/{id}/test",
+            post(host_backup_destination_test_handler),
+        )
+        .route(
+            "/host/backups/destinations/{id}/retention",
+            get(host_backup_destination_retention_handler)
+                .post(host_backup_destination_retention_handler),
+        )
+        .route(
+            "/host/backups/destinations/{id}/space",
+            get(host_backup_destination_space_handler),
+        )
         .route("/host/composer", get(host_composer_handler))
         .route(
             "/host/composer/jobs/{action}",
             post(host_composer_job_handler),
         )
+        .route("/host/dns-tools/{tool}", get(host_dns_tools_handler))
+        .route("/host/dns/dnssec/{zone}", post(host_dnssec_handler))
+        .route("/host/dns-ops/lookup", get(host_dns_lookup_handler))
         .route(
-            "/host/dns-tools/{*rest}",
-            get(host_dns_tools_handler).post(host_dns_tools_handler),
+            "/host/dns-ops/cleanup",
+            get(host_dns_cleanup_handler).post(host_dns_cleanup_handler),
+        )
+        .route(
+            "/host/server/resolvers/apply",
+            post(host_resolvers_apply_handler),
         )
         .route("/host/ftp/log", get(host_ftp_log_handler))
         .route("/host/ftp/log/raw", get(host_ftp_log_raw_handler))
         .route("/host/logs/{*rest}", get(host_logs_handler))
-        .route("/host/nginx-proxy/cache", post(host_nginx_cache_handler))
+        .route("/host/panel-access", get(host_panel_access_handler))
+        .route(
+            "/host/panel-access/{action}",
+            post(host_panel_access_action_handler),
+        )
         .route("/host/software-center", get(host_software_center_handler))
+        .route("/host/web-stack", get(host_web_stack_handler))
+        .route(
+            "/host/web-stack/{action}",
+            post(host_web_stack_action_handler),
+        )
         .route(
             "/host/software-center/{*rest}",
             get(host_software_center_sub_handler).post(host_software_center_sub_handler),
@@ -427,6 +591,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/web-stats/process",
             post(host_web_stats_process_handler),
         )
+        .route("/host/web-stats/status", get(host_web_stats_status_handler))
         .route(
             "/host/panel-backups",
             get(panel_backups_list_handler).post(panel_backups_create_handler),
@@ -462,6 +627,18 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/databases/{id}/dump", get(database_dump_handler))
         // Account-scoped routes
         .route("/accounts/{username}/files", post(account_files_handler))
+        .route(
+            "/accounts/{username}/directory-privacy",
+            post(account_directory_privacy_handler),
+        )
+        .route(
+            "/accounts/{username}/htaccess/{domain_id}",
+            post(account_htaccess_handler),
+        )
+        .route(
+            "/accounts/{username}/leech-protection",
+            post(account_leech_protection_handler),
+        )
         .route("/accounts/{username}/purge", post(account_purge_handler))
         .route("/accounts/{username}/usage", get(account_usage_handler))
         .route(
@@ -483,6 +660,34 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
                 .delete(account_ssh_keys_handler),
         )
         .route("/accounts/{username}/ssl", get(account_ssl_root_handler))
+        .route(
+            "/accounts/{username}/databases/drop",
+            post(account_databases_drop_handler),
+        )
+        .route(
+            "/accounts/{username}/database-engines/phpmyadmin",
+            get(account_phpmyadmin_handler),
+        )
+        .route(
+            "/accounts/{username}/database-engines/phpmyadmin/sign-on",
+            post(account_phpmyadmin_handler),
+        )
+        .route(
+            "/accounts/{username}/database-engines/phppgadmin",
+            get(account_phppgadmin_handler),
+        )
+        .route(
+            "/accounts/{username}/database-engines/phppgadmin/sign-on",
+            post(account_phppgadmin_handler),
+        )
+        .route(
+            "/accounts/{username}/certificates/issue",
+            post(account_certificate_issue_handler),
+        )
+        .route(
+            "/accounts/{username}/certificates/install",
+            post(account_certificate_install_handler),
+        )
         .route(
             "/accounts/{username}/ssl/{*rest}",
             any(account_ssl_rest_handler),
@@ -532,12 +737,36 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(account_website_backups_handler).post(account_website_backups_handler),
         )
         .route(
+            "/accounts/{username}/website-backups/{domain_id}/{id}/download",
+            get(account_website_backup_download_handler),
+        )
+        .route(
             "/accounts/{username}/cron/{id}/status",
             get(account_cron_status_handler),
         )
         .route(
             "/accounts/{username}/cron/{id}/run",
             post(account_cron_run_handler),
+        )
+        .route(
+            "/accounts/{username}/ftp/anonymous-welcome",
+            get(account_ftp_welcome_get_handler).put(account_ftp_welcome_put_handler),
+        )
+        .route(
+            "/accounts/{username}/cloudflare",
+            get(account_cloudflare_handler),
+        )
+        .route(
+            "/accounts/{username}/cloudflare/zone",
+            get(account_cloudflare_zone_handler),
+        )
+        .route(
+            "/accounts/{username}/cloudflare/purge",
+            post(account_cloudflare_purge_handler),
+        )
+        .route(
+            "/accounts/{username}/cloudflare/site-record",
+            post(account_cloudflare_site_record_handler),
         )
         .route(
             "/accounts/{username}/ftp/sessions",
@@ -584,6 +813,30 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(account_databases_maintenance_handler),
         )
         .route(
+            "/accounts/{username}/databases/charset",
+            post(account_databases_maintenance_handler),
+        )
+        .route(
+            "/accounts/{username}/postgresql",
+            get(account_postgresql_handler),
+        )
+        .route(
+            "/accounts/{username}/postgresql/apply",
+            post(account_postgresql_handler),
+        )
+        .route(
+            "/accounts/{username}/postgresql/drop",
+            post(account_postgresql_handler),
+        )
+        .route(
+            "/accounts/{username}/databases/copy",
+            post(account_databases_maintenance_handler),
+        )
+        .route(
+            "/accounts/{username}/databases/import",
+            post(account_databases_maintenance_handler),
+        )
+        .route(
             "/accounts/{username}/email/disk-usage",
             get(account_email_disk_usage_handler),
         )
@@ -617,7 +870,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route(
             "/accounts/{username}/git",
-            get(account_git_handler).post(account_git_handler),
+            get(account_git_handler).post(account_git_operate_handler),
         )
         .route(
             "/accounts/{username}/git/view",
@@ -671,11 +924,15 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route(
             "/accounts/{username}/site-publisher/{domain_id}",
-            get(account_site_publisher_handler).post(account_site_publisher_handler),
+            get(account_site_publisher_handler),
         )
         .route(
             "/accounts/{username}/site-publisher/{domain_id}/{action}",
             post(account_site_publisher_action_handler),
+        )
+        .route(
+            "/accounts/{username}/staging/{domain_id}/{action}",
+            post(account_staging_handler),
         )
         .route(
             "/accounts/{username}/virus-scan",
@@ -684,6 +941,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route(
             "/accounts/{username}/web-stats/webalizer/{scheme}/{domain}/{file}",
             get(account_web_stats_file_handler),
+        )
+        .route(
+            "/accounts/{username}/web-stats",
+            get(account_web_stats_handler),
         )
         // Terminal sessions
         .route("/terminal", get(terminal_capability_handler))
@@ -712,32 +973,57 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/integrations/whmcs/provision",
             post(whmcs_provision_handler),
         )
+        .route("/nic/update", post(nic_update_handler))
         .route(
-            "/nic/update",
-            get(nic_update_handler).post(nic_update_handler),
+            "/mail/unsubscribe",
+            get(mail_unsubscribe_handler).post(mail_unsubscribe_handler),
         )
-        .route("/git/webhook/{wid}", post(git_webhook_handler))
+        .route(
+            "/host/mail/marketing/prepare",
+            post(host_mail_marketing_prepare_handler),
+        )
         .route(
             "/server/plugins/{name}/package",
             get(server_plugin_package_handler),
         )
-        .route(
-            "/server/themes/{id}/package",
-            get(server_theme_package_handler),
-        )
         .route("/transfers/ssh-key", get(transfers_ssh_key_handler))
         .route(
-            "/transfers/source/accounts/{username}/package",
-            post(transfers_source_package_create_handler),
+            "/transfers/convert-addon/{op}",
+            post(transfers_convert_addon_files_handler),
         )
         .route(
-            "/transfers/source/accounts/{username}/package/{id}",
-            get(transfers_source_package_status_handler)
-                .delete(transfers_source_package_delete_handler),
+            "/transfers/cpanel-imports/{id}/inspect",
+            post(transfers_cpanel_inspect_handler),
         )
         .route(
-            "/transfers/source/accounts/{username}/package/{id}/{artifact}",
-            get(transfers_source_package_artifact_handler),
+            "/transfers/cpanel-imports/{id}/fetch",
+            post(transfers_cpanel_fetch_handler),
+        )
+        .route(
+            "/transfers/ssh-host-keys",
+            post(transfers_ssh_host_keys_handler),
+        )
+        .route(
+            "/transfers/source-call",
+            post(transfers_source_call_handler),
+        )
+        .route("/host/nodes/call", post(nodes_call_handler))
+        .route("/host/nodes/observe", post(nodes_observe_handler))
+        .route("/host/nodes/certificate", get(nodes_certificate_handler))
+        .route("/host/dns-cluster", get(dns_cluster_view_handler))
+        .route("/host/dns-cluster/{op}", post(dns_cluster_op_handler))
+        .route(
+            "/transfers/cpanel-imports/{id}/restore",
+            post(transfers_cpanel_restore_handler),
+        )
+        .route("/transfers/tasks", post(transfers_task_start_handler))
+        .route(
+            "/transfers/tasks/{id}",
+            get(transfers_task_get_handler).delete(transfers_task_discard_handler),
+        )
+        .route(
+            "/transfers/packages/{id}/{artifact}",
+            get(transfers_package_artifact_handler),
         );
     let buffered_inner = buffered_routes
         .fallback(fallback_not_found)
@@ -759,10 +1045,6 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route(
             "/terminal/sessions/{id}/output",
             get(terminal_stream_handler),
-        )
-        .route(
-            "/host/software/containers/log-stream",
-            get(host_container_log_stream_handler),
         );
 
     streaming_routes
@@ -800,16 +1082,34 @@ async fn acquire_inflight(
         })
 }
 
+/// Waits up to `timeout_ms` for a route. The work runs in its own task, so a timeout ends only
+/// the wait: a host change it started (a reconcile mid-activate) still runs to its end.
 async fn with_route_timeout<F>(timeout_ms: u64, instance: String, fut: F) -> RouteResult<Response>
 where
-    F: std::future::Future<Output = RouteResult<Response>>,
+    F: std::future::Future<Output = RouteResult<Response>> + Send + 'static,
 {
-    timeout(Duration::from_millis(timeout_ms), fut)
-        .await
-        .map_err(|_| RouteError {
-            err: xpanel_err(ErrorCode::ServiceUnavailable, "Agent route timed out"),
+    let mut task = tokio::spawn(fut);
+    match timeout(Duration::from_millis(timeout_ms), &mut task).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(join)) => Err(RouteError {
+            err: xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!("agent route task failed: {join}"),
+            ),
             instance,
-        })?
+        }),
+        Err(_) => Err(RouteError {
+            err: xpanel_err_detail(
+                ErrorCode::ServiceUnavailable,
+                "the host is still working on this request; its outcome is not known yet",
+                &[
+                    ("stateChanged", serde_json::json!(null)),
+                    ("verificationRequired", serde_json::json!(true)),
+                ],
+            ),
+            instance,
+        }),
+    }
 }
 
 async fn verify_service(
@@ -1151,6 +1451,7 @@ async fn reconcile_handler(
         account_id: parsed.account_id,
         reseller_id: parsed.reseller_id,
     });
+    let scope_account = scope.account_id.clone();
     with_route_timeout(
         state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
         uri.path().to_string(),
@@ -1160,13 +1461,24 @@ async fn reconcile_handler(
                 .reconcile_async(parsed.force, &caller.actor, scope)
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
+            if outcome.status == "failed" {
+                return Err(RouteError::from_err(apply_failure(&outcome), &uri));
+            }
             revoke_inactive_terminals(&state).await;
+            // PostgreSQL lives outside the reconciled snapshot; a suspension must reach it too.
+            let store = crate::autossl::open_store(&state);
+            crate::postgres::apply_all(&state.executor, &store, scope_account.as_deref())
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
             Ok(json_response(StatusCode::OK, &outcome))
         },
     )
     .await
 }
 
+/// Applies the desired state after a state change the API has already authorized. Any
+/// authenticated principal may ask, because it only converges the host to the stored state:
+/// it is never forced and takes no input beyond the live-event scope.
 async fn state_apply_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -1178,22 +1490,32 @@ async fn state_apply_handler(
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: ReconcileBody = parse_optional_json_body(&body, &uri)?;
     let scope = parsed.scope.unwrap_or(LiveEventScope {
         account_id: parsed.account_id,
         reseller_id: parsed.reseller_id,
     });
+    let scope_account = scope.account_id.clone();
     with_route_timeout(
         state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
         uri.path().to_string(),
         async move {
             let outcome = state
                 .reconciler
-                .reconcile_async(true, &caller.actor, scope)
+                .reconcile_async(false, &caller.actor, scope)
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
+            // a rolled-back generation is a failed apply, never a 200
+            if outcome.status == "failed" {
+                return Err(RouteError::from_err(apply_failure(&outcome), &uri));
+            }
             revoke_inactive_terminals(&state).await;
+            // PostgreSQL lives outside the reconciled snapshot; a suspension must reach it too.
+            let store = crate::autossl::open_store(&state);
+            crate::postgres::apply_all(&state.executor, &store, scope_account.as_deref())
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
             Ok(json_response(StatusCode::OK, &outcome))
         },
     )
@@ -1256,12 +1578,107 @@ async fn host_server_health_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let report = evaluate_server_health(&state.executor, &state.store, &state.reconciler)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let report = crate::server_health::evaluate(&state).await;
         Ok(json_no_store(StatusCode::OK, &report))
     })
     .await
+}
+
+/// One on-demand alert evaluation, recorded and delivered like a scheduled one.
+async fn host_alerts_evaluate_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let outcome = crate::alerts::tick(&state, false)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(
+            StatusCode::OK,
+            &serde_json::json!({ "outcome": outcome }),
+        ))
+    })
+    .await
+}
+
+/// The webhook signing key's fingerprint and origin; the key itself never leaves this route.
+async fn host_signing_key_get_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+    Ok(json_no_store(
+        StatusCode::OK,
+        &crate::alerts::signing_key_view(&server_dir),
+    ))
+}
+
+/// Creates or replaces the root-only webhook signing key and returns it this once.
+async fn host_signing_key_post_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    let created_by = body["createdBy"].as_str().unwrap_or_default();
+    let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+    let created =
+        crate::alerts::create_signing_key(&server_dir, created_by, time::OffsetDateTime::now_utc())
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &created))
+}
+
+/// One test message on every saved notification channel, with each channel's real outcome.
+async fn host_notifications_test_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let sent = crate::alerts::test_tick(&state)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &sent))
+    })
+    .await
+}
+
+/// A notification template test: the rendered text goes to the administrator address only.
+async fn host_notifications_admin_mail_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    let (Some(subject), Some(text)) = (body["subject"].as_str(), body["text"].as_str()) else {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "subject and text are required"),
+            &uri,
+        ));
+    };
+    let sent = crate::alerts::admin_mail(&state, subject, text)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &sent))
 }
 
 async fn host_server_limits_handler(
@@ -1302,26 +1719,24 @@ async fn host_server_observation_handler(
     let observed = now_iso_millis_utc();
     match kind.as_str() {
         "network" => {
-            let hostname = fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            Ok(json_response(
-                StatusCode::OK,
-                &serde_json::json!({
-                    "observedAt": observed,
-                    "hostname": {
-                        "state": if hostname.is_some() { "read" } else { "unavailable" },
-                        "value": hostname,
-                    },
-                    "resolvers": { "state": "read", "value": [] },
-                    "interfaces": { "state": "read", "items": [] },
-                    "routes4": { "items": [] },
-                    "routes6": { "items": [] },
-                    "hostnameComparison": "match",
-                    "pool": [],
-                }),
-            ))
+            let mut out = crate::server_network::observe(state.executor.as_ref()).await;
+            let snapshot = state
+                .store
+                .read_snapshot()
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+            let saved = snapshot
+                .server
+                .as_ref()
+                .map(|s| s.settings.hostname.as_str());
+            out["hostnameComparison"] = serde_json::json!(crate::server_network::compare_hostname(
+                out["hostname"]["value"].as_str(),
+                saved
+            ));
+            out["pool"] = serde_json::json!(crate::server_network::compare_pool(
+                &out["interfaces"],
+                &snapshot.ip_pool
+            ));
+            Ok(json_no_store(StatusCode::OK, &out))
         }
         "role" => {
             let services = read_host_services(&state.executor)
@@ -1360,31 +1775,20 @@ async fn host_server_observation_handler(
                     "--output=json".to_string(),
                 ])
                 .await;
-            let (timer_state, items) = match res {
-                Ok(r) if r.ok => {
-                    let parsed = serde_json::from_str::<Vec<serde_json::Value>>(&r.stdout)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|t| {
-                            serde_json::json!({
-                                "unit": t.get("unit").and_then(serde_json::Value::as_str).unwrap_or(""),
-                                "activates": t.get("activates").and_then(serde_json::Value::as_str).unwrap_or(""),
-                                "next": t.get("next").cloned().unwrap_or(serde_json::Value::Null),
-                                "last": t.get("last").cloned().unwrap_or(serde_json::Value::Null),
-                                "owner": serde_json::Value::Null,
-                            })
-                        })
-                        .collect();
-                    ("read", parsed)
-                }
-                _ => ("unavailable", Vec::new()),
+            let timers = match res
+                .ok()
+                .filter(|r| r.ok)
+                .and_then(|r| crate::server_network::parse_timers(&r.stdout))
+            {
+                Some(items) => serde_json::json!({ "state": "read", "items": items }),
+                None => serde_json::json!({ "state": "unavailable", "items": [] }),
             };
-            Ok(json_response(
+            Ok(json_no_store(
                 StatusCode::OK,
                 &serde_json::json!({
                     "observedAt": observed,
-                    "timers": { "state": timer_state, "items": items },
-                    "cronDirectory": { "state": "read", "items": [] },
+                    "timers": timers,
+                    "cronDirectory": crate::server_network::cron_directory(std::path::Path::new("/etc/cron.d")),
                 }),
             ))
         }
@@ -1404,6 +1808,23 @@ async fn host_server_observation_handler(
     }
 }
 
+async fn host_trusted_proxies_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let conf = xpanel_os::profiles::profile_for_supported_os(&state.os)
+        .ok()
+        .and_then(|p| fs::read_to_string(format!("{}/nginx.conf", p.paths.nginx_root)).ok());
+    Ok(json_response(
+        StatusCode::OK,
+        &crate::trusted_proxies::observe(conf.as_deref()),
+    ))
+}
+
 async fn host_addresses_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -1413,11 +1834,15 @@ async fn host_addresses_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let addresses = read_host_addresses(&state.executor).await;
+        let interfaces = crate::host_info::read_interface_addresses(&state.executor).await;
+        let default_ipv4 = crate::host_info::read_default_ipv4(&state.executor).await;
+        let addresses: Vec<&str> = interfaces.iter().map(|a| a.address.as_str()).collect();
         Ok(json_response(
             StatusCode::OK,
             &serde_json::json!({
                 "addresses": addresses,
+                "interfaces": interfaces,
+                "defaultIpv4": default_ipv4,
                 "observedAt": now_iso_millis_utc(),
             }),
         ))
@@ -1454,50 +1879,119 @@ async fn host_services_sub_get_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(rest): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let service_id = rest.split('/').next().unwrap_or("");
-    let services = read_host_services(&state.executor)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    let matched = services.into_iter().find(|s| s.id == service_id);
-    if rest.ends_with("/logs") {
-        let lines = state
-            .executor
-            .run_command(&[
-                "/usr/bin/journalctl".to_string(),
-                "-u".to_string(),
-                service_id.to_string(),
-                "-n".to_string(),
-                "100".to_string(),
-                "--no-pager".to_string(),
-            ])
+    let fail = |e| RouteError::from_err(e, &uri);
+    let run = state.executor.as_ref();
+    let settings = state.store.get_server_settings().ok().flatten();
+    let out = match rest.as_str() {
+        "certificates" => {
+            crate::service_detail::certificates(settings.as_ref().map(|s| s.hostname.as_str()))
+        }
+        "dns" => {
+            let saved = state.store.list_dns_zones(None).ok().map(|zones| {
+                dns_host::saved_zones(&zones)
+                    .into_iter()
+                    .map(|z| (z.name, z.serial))
+                    .collect()
+            });
+            crate::service_detail::dns(
+                run,
+                service_row_by_id(run, "pdns").await,
+                saved,
+                std::path::Path::new(crate::compiler::ZONE_DIR),
+            )
             .await
-            .map(|r| {
-                r.stdout
-                    .lines()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        return Ok(json_response(
-            StatusCode::OK,
-            &serde_json::json!({
-                "service": matched,
+        }
+        "dns/zone-check" => crate::service_detail::dns_zone_check(
+            run,
+            query.get("zone").map(String::as_str).unwrap_or_default(),
+        )
+        .await
+        .map_err(fail)?,
+        "ftp" => {
+            let policy: Option<xpanel_os::ServerFtpSettings> = settings
+                .as_ref()
+                .and_then(|s| s.ftp.clone())
+                .and_then(|v| serde_json::from_value(v).ok());
+            let ftp_accounts = state
+                .store
+                .list_account_records()
+                .ok()
+                .and_then(|accounts| {
+                    accounts.iter().try_fold(0usize, |n, acc| {
+                        let users = state.store.list_service_users(&acc.account.id).ok()?;
+                        Some(n + users.iter().filter(|u| u.services.ftp).count())
+                    })
+                });
+            crate::service_detail::ftp(
+                run,
+                service_row_by_id(run, "pure-ftpd").await,
+                policy.as_ref(),
+                ftp_accounts,
+                state.os.family != xpanel_core::OsFamily::Debian,
+            )
+            .await
+        }
+        "openlitespeed" => {
+            crate::service_detail::openlitespeed(
+                run,
+                crate::service_detail::openlitespeed_binary_present(),
+            )
+            .await
+        }
+        _ if rest.ends_with("/logs") => {
+            let service_id = rest.split('/').next().unwrap_or("");
+            let lines = state
+                .executor
+                .run_command(&[
+                    "/usr/bin/journalctl".to_string(),
+                    "-u".to_string(),
+                    service_id.to_string(),
+                    "-n".to_string(),
+                    "100".to_string(),
+                    "--no-pager".to_string(),
+                ])
+                .await
+                .map(|r| {
+                    r.stdout
+                        .lines()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            serde_json::json!({
+                "service": service_row_by_id(run, service_id).await,
                 "lines": lines,
                 "observedAt": now_iso_millis_utc(),
-            }),
-        ));
-    }
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "service": matched,
-            "subpath": rest,
-            "observedAt": now_iso_millis_utc(),
-        }),
-    ))
+            })
+        }
+        _ => {
+            return Err(fail(xpanel_err(
+                ErrorCode::NotFound,
+                "service route not found",
+            )));
+        }
+    };
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+async fn service_row_by_id(
+    run: &LinuxHostExecutor,
+    id: &str,
+) -> Option<crate::host_info::HostServiceStatus> {
+    read_host_services(run)
+        .await
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|s| s.id == id))
+}
+
+/// The service id of a `<id>/restart` path; any other path changes nothing.
+fn service_restart_target(rest: &str) -> Option<&str> {
+    rest.strip_suffix("/restart")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
 async fn host_services_sub_post_handler(
@@ -1513,10 +2007,19 @@ async fn host_services_sub_post_handler(
         return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let _ = parse_json_value(&body, &uri)?;
-    let parts: Vec<&str> = rest.split('/').collect();
-    if parts.len() == 2 && parts[1] == "restart" {
-        let id = parts[0].to_string();
+    let payload = parse_json_value(&body, &uri)?;
+    if rest == "openlitespeed/action" {
+        let out = crate::service_detail::openlitespeed_action(
+            state.executor.as_ref(),
+            crate::service_detail::openlitespeed_binary_present(),
+            &payload,
+        )
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_response(StatusCode::OK, &out));
+    }
+    if let Some(id) = service_restart_target(&rest) {
+        let id = id.to_string();
         return with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
             let service = restart_host_service(&state.executor, &id, &state.os)
                 .await
@@ -1531,13 +2034,10 @@ async fn host_services_sub_post_handler(
         })
         .await;
     }
-    let id = parts.first().copied().unwrap_or("").to_string();
-    let service = restart_host_service(&state.executor, &id, &state.os)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "service": service, "observedAt": now_iso_millis_utc() }),
+    // Only `<id>/restart` and the OpenLiteSpeed action change a service.
+    Err(RouteError::from_err(
+        xpanel_err(ErrorCode::NotFound, "service route not found"),
+        &uri,
     ))
 }
 
@@ -1722,6 +2222,148 @@ async fn host_monitoring_bandwidth_limits_handler(
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &report))
+}
+
+/// What the kernel exports of the applied File Sharing configuration.
+async fn host_file_sharing_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    use xpanel_os::nfs;
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let applied = crate::state_store::read_json_if_exists::<serde_json::Value>(
+        &state
+            .store
+            .root_dir()
+            .join("server/file-sharing/applied.json"),
+    )
+    .map_err(|e| RouteError::from_err(e, &uri))?
+    .map(|raw| nfs::parse_share_config(&raw))
+    .transpose()
+    .map_err(|e| RouteError::from_err(e, &uri))?
+    .unwrap_or_default();
+    let managed = std::fs::read_to_string(nfs::MANAGED_EXPORTS_PATH).ok();
+    // Without exportfs there is no NFS server; a stopped server keeps a stale table, so only
+    // running nfsd threads make the table the active exports.
+    let installed = std::path::Path::new(nfs::EXPORTFS_BIN).exists();
+    let running = std::fs::read_to_string("/proc/fs/nfsd/threads")
+        .is_ok_and(|t| t.trim().parse::<u32>().is_ok_and(|n| n > 0));
+    let etab = (installed && running)
+        .then(|| std::fs::read_to_string(nfs::NFS_ETAB_PATH).ok())
+        .flatten();
+    let observed = nfs::observe(&applied, managed.as_deref(), etab.as_deref());
+    Ok(json_no_store(
+        StatusCode::OK,
+        &serde_json::json!({ "installed": installed, "observed": observed }),
+    ))
+}
+
+async fn host_schedulers_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let view = crate::schedulers::schedulers_view(std::path::Path::new(
+        crate::schedulers::SCHEDULER_STATUS_PATH,
+    ));
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+async fn host_watchdog_get_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let view = crate::host_watch::watchdog_view(
+        state.store.root_dir(),
+        std::path::Path::new(crate::host_watch::HOST_WATCH_STATE),
+        crate::host_watch::now_ms(),
+    );
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+async fn host_watchdog_put_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    host_watchdog_put(state, peer, headers, uri, None, body).await
+}
+
+async fn host_watchdog_service_put_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(service): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    host_watchdog_put(state, peer, headers, uri, Some(service), body).await
+}
+
+async fn host_watchdog_put(
+    state: Arc<AgentAppState>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    service: Option<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: serde_json::Value = parse_json_body(&body, &uri)?;
+    let view = crate::host_watch::put_watchdog(&state, &caller.actor, service.as_deref(), &parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+async fn host_guardian_get_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let view = crate::host_watch::guardian_view(
+        state.store.root_dir(),
+        std::path::Path::new(crate::host_watch::HOST_WATCH_STATE),
+    );
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+async fn host_guardian_put_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: serde_json::Value = parse_json_body(&body, &uri)?;
+    let view = crate::host_watch::put_guardian(&state, &caller.actor, &parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &view))
 }
 
 async fn host_monitoring_io_handler(
@@ -2177,8 +2819,27 @@ async fn host_dkim_public_handler(
     Query(q): Query<DkimPublicQuery>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let material = read_opendkim_public_material(&state.executor, &q.domain)
+    // a public key is published by the domain's owner too (email authentication repair)
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    if caller.role != CallerRole::Root {
+        let owner = state
+            .store
+            .list_domains(None)
+            .map_err(|e| RouteError::from_err(e, &uri))?
+            .into_iter()
+            .find(|d| d.name.eq_ignore_ascii_case(&q.domain))
+            .map(|d| state.store.get_account(&d.account_id))
+            .transpose()
+            .map_err(|e| RouteError::from_err(e, &uri))?
+            .flatten()
+            .ok_or_else(|| {
+                RouteError::from_err(xpanel_err(ErrorCode::NotFound, "domain not found"), &uri)
+            })?;
+        assert_account_caller(&caller, &owner, state.db.as_ref(), "dkim.public")
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+    }
+    let material = crate::opendkim::read_public_material(&state.executor, &q.domain)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     match material {
@@ -2193,13 +2854,75 @@ async fn host_dkim_public_handler(
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DkimSignBody {
-    domain: String,
+/// Observed Postfix and Dovecot settings of one mail server page beside the rendered values.
+async fn host_mail_server_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    Path(page): Path<String>,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    if crate::mail_server::page_keys(&page).is_none() || uri.query().is_some() {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::NotFound, "unknown mail server page"),
+            &uri,
+        ));
+    }
+    let os = xpanel_os::profiles::profile_for_supported_os(&state.os)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    // A generation that does not compile leaves the rendered column unavailable, never half-filled.
+    let desired = crate::reconciler::compile_desired_generation_for_root(
+        &snapshot,
+        &state.os,
+        state.reconciler.quota_filesystem.as_deref(),
+        Some(state.store.root_dir()),
+        crate::reconciler::resolve_host_bin_dir().as_deref(),
+    )
+    .ok()
+    .and_then(|g| {
+        crate::mail_server::desired(&g.files, &os.paths.postfix_dir, &os.paths.dovecot_dir)
+    });
+    let observation = crate::mail_server::observe(&state.executor).await;
+    let body = crate::mail_server::view(&page, &observation, desired.as_ref())
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &body))
 }
 
-async fn host_dkim_sign_handler(
+/// Observed state of the saved server mail policy sections and the spam filter.
+async fn host_mailx_state_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let os = xpanel_os::profiles::profile_for_supported_os(&state.os)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let body = crate::mail_policy::observe(
+        &state.executor,
+        state.store.root_dir(),
+        &snapshot,
+        &os.paths.postfix_dir,
+        &os.paths.dovecot_dir,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &body))
+}
+
+/// DNS checks of hosted domains; the API builds the targets from the saved state.
+async fn host_mail_quality_check_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
@@ -2207,45 +2930,38 @@ async fn host_dkim_sign_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    if let Some(fenced) = check_lifecycle_fence(&state) {
-        return Ok(fenced);
-    }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let parsed: DkimSignBody = parse_json_body(&body, &uri)?;
-    let probe = probe_dkim_outcome();
-    let status = probe
-        .get("status")
-        .and_then(|s| s.as_str())
-        .unwrap_or("unavailable");
-    if status != "ready" {
-        return Err(RouteError::from_err(
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("OpenDKIM signing helper is {status} on this host"),
-            ),
-            &uri,
-        ));
-    }
-    let mat = read_opendkim_public_material(&state.executor, &parsed.domain)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?
-        .ok_or_else(|| {
-            RouteError::from_err(
-                xpanel_err(
-                    ErrorCode::NotFound,
-                    format!("DKIM signing material not found for {}", parsed.domain),
-                ),
-                &uri,
-            )
-        })?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "signed": true,
-            "domain": parsed.domain,
-            "selector": mat.get("selector"),
-        }),
-    ))
+    let parsed: serde_json::Value = parse_optional_json_body(&body, &uri)?;
+    let targets =
+        crate::mail_quality::parse_targets(&parsed).map_err(|e| RouteError::from_err(e, &uri))?;
+    with_route_timeout(60_000, uri.path().to_string(), async move {
+        let res = crate::mail_quality::run_checks(&state.executor, &targets)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &res))
+    })
+    .await
+}
+
+async fn host_mail_quality_no_mail_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: serde_json::Value = parse_json_body(&body, &uri)?;
+    let domains =
+        crate::mail_quality::parse_domains(&parsed).map_err(|e| RouteError::from_err(e, &uri))?;
+    with_route_timeout(60_000, uri.path().to_string(), async move {
+        let res = crate::mail_quality::domains_without_mail(&state.executor, &domains)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &res))
+    })
+    .await
 }
 
 // ============================================================================
@@ -2271,6 +2987,7 @@ async fn account_files_handler(
         .map_err(|e| RouteError::from_err(e, &uri))?;
     let raw_body: RawFileBody = parse_json_body(&body, &uri)?;
     let (file_req, _) = parse_file_request(raw_body).map_err(|e| RouteError::from_err(e, &uri))?;
+    let envelope = list_envelope_key(&file_req);
     let runner = state.file_runner.as_ref().ok_or_else(|| {
         RouteError::from_err(
             xpanel_err(
@@ -2287,18 +3004,348 @@ async fn account_files_handler(
         ));
     }
     let home_root = acc.account.home.clone();
-    let disk_quota_mb = state
-        .store
-        .get_plan(&acc.account.plan_id)
-        .ok()
-        .flatten()
-        .map(|p| acc.effective_resources(&p).disk_mb)
-        .unwrap_or(Limit::Unlimited);
+    let disk_quota_mb = account_disk_limit(&state, &acc);
     let outcome = runner
         .execute_request(&acc, &home_root, disk_quota_mb, file_req)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
+    let outcome = match envelope {
+        Some(key) => serde_json::json!({ key: outcome }),
+        None => outcome,
+    };
     Ok(json_no_store(StatusCode::OK, &outcome))
+}
+
+async fn account_directory_privacy_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let acc = resolve_account_by_username(&state, &username, &uri)?;
+    assert_account_caller(
+        &caller,
+        &acc,
+        state.db.as_ref(),
+        "web_features.directory-privacy",
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let request: serde_json::Value = parse_json_body(&body, &uri)?;
+    let runner = state.file_runner.as_ref().ok_or_else(|| {
+        RouteError::from_err(
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "Confined account file helper is unavailable on this host",
+            ),
+            &uri,
+        )
+    })?;
+    if !crate::ports::is_account_home(&acc.account.home, &acc.account.username) {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "invalid account home directory"),
+            &uri,
+        ));
+    }
+    let domains = state
+        .store
+        .list_domains(Some(&acc.account.id))
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let engine = state
+        .store
+        .get_server_settings()
+        .map_err(|e| RouteError::from_err(e, &uri))?
+        .map(|s| s.engine);
+    let ctx = crate::directory_privacy::Context {
+        account_id: &acc.account.id,
+        username: &acc.account.username,
+        home: &acc.account.home,
+        status: acc.account.status,
+        engine,
+        domains: &domains,
+    };
+    let files = crate::directory_privacy::ConfinedFiles {
+        runner,
+        executor: &state.executor,
+        account: &acc,
+        disk_quota_mb: state
+            .store
+            .get_plan(&acc.account.plan_id)
+            .ok()
+            .flatten()
+            .map(|p| acc.effective_resources(&p).disk_mb)
+            .unwrap_or(Limit::Unlimited),
+    };
+    let view = crate::directory_privacy::run(&ctx, &files, &request)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+async fn account_htaccess_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((username, domain_id)): Path<(String, String)>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let acc = resolve_account_by_username(&state, &username, &uri)?;
+    assert_account_caller(&caller, &acc, state.db.as_ref(), "domains.htaccess")
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let request: serde_json::Value = parse_json_body(&body, &uri)?;
+    let runner = state.file_runner.as_ref().ok_or_else(|| {
+        RouteError::from_err(
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "Confined account file helper is unavailable on this host",
+            ),
+            &uri,
+        )
+    })?;
+    if !crate::ports::is_account_home(&acc.account.home, &acc.account.username) {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "invalid account home directory"),
+            &uri,
+        ));
+    }
+    let domains = state
+        .store
+        .list_domains(Some(&acc.account.id))
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let settings = state
+        .store
+        .get_server_settings()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let target = crate::htaccess_editor::derive(
+        &acc.account,
+        &domains,
+        &domain_id,
+        settings.as_ref().map(|s| s.engine),
+        settings.as_ref().map_or(0, |s| s.backend_port),
+        settings
+            .as_ref()
+            .is_some_and(|s| s.apache_mpm == xpanel_core::ApacheMpm::Itk),
+    )
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let profile = xpanel_os::profiles::profile_for_supported_os(&state.os)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let host = crate::htaccess_editor::NativeHost {
+        files: crate::directory_privacy::ConfinedFiles {
+            runner,
+            executor: &state.executor,
+            account: &acc,
+            disk_quota_mb: state
+                .store
+                .get_plan(&acc.account.plan_id)
+                .ok()
+                .flatten()
+                .map(|p| acc.effective_resources(&p).disk_mb)
+                .unwrap_or(Limit::Unlimited),
+        },
+        executor: &state.executor,
+        apache_ctl: profile.paths.apache_ctl.clone(),
+        main_conf: profile.paths.apache_main_conf.clone(),
+    };
+    let view = crate::htaccess_editor::run(&host, &target, &caller.actor, &request)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+/// `POST /accounts/{username}/staging/{domainId}/{copy|review|promote|discard}`: the signed-in
+/// account owner only, with staging enabled by the account plan.
+async fn account_staging_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((username, domain_id, action)): Path<(String, String, String)>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let refuse =
+        |code: ErrorCode, message: &str| RouteError::from_err(xpanel_err(code, message), &uri);
+    if !matches!(action.as_str(), "copy" | "review" | "promote" | "discard") {
+        return Err(refuse(ErrorCode::NotFound, "staging action not found"));
+    }
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let acc = resolve_account_by_username(&state, &username, &uri)?;
+    if caller.role != CallerRole::User {
+        return Err(refuse(
+            ErrorCode::Forbidden,
+            "staging requires the signed-in account owner",
+        ));
+    }
+    assert_account_caller(&caller, &acc, state.db.as_ref(), "staging")
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let request: serde_json::Value = parse_json_body(&body, &uri)?;
+    let runner = state.file_runner.as_ref().ok_or_else(|| {
+        refuse(
+            ErrorCode::PreconditionFailed,
+            "the confined account file writer is not installed on this server",
+        )
+    })?;
+    if !crate::ports::is_account_home(&acc.account.home, &acc.account.username) {
+        return Err(refuse(
+            ErrorCode::Validation,
+            "invalid account home directory",
+        ));
+    }
+    let plan = state
+        .store
+        .get_plan(&acc.account.plan_id)
+        .map_err(|e| RouteError::from_err(e, &uri))?
+        .ok_or_else(|| {
+            refuse(
+                ErrorCode::PreconditionFailed,
+                "the account plan is unavailable",
+            )
+        })?;
+    let features = state
+        .store
+        .get_feature_list(&plan.feature_list_id)
+        .map_err(|e| RouteError::from_err(e, &uri))?
+        .ok_or_else(|| {
+            refuse(
+                ErrorCode::PreconditionFailed,
+                "the account plan is unavailable",
+            )
+        })?;
+    if features
+        .disabled
+        .iter()
+        .any(|f| f == crate::staging::FEATURE)
+    {
+        return Err(refuse(
+            ErrorCode::Forbidden,
+            "staging sites are disabled by the account plan",
+        ));
+    }
+    let domains = state
+        .store
+        .list_domains(Some(&acc.account.id))
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let target = crate::staging::target(&acc, &domain_id, &domains)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let files = crate::staging::ConfinedStagingFiles {
+        runner,
+        account: &acc,
+        disk_quota_mb: acc.effective_resources(&plan).disk_mb,
+    };
+    let view = crate::staging::handle(
+        state.db.as_ref(),
+        &caller,
+        &files,
+        &target,
+        &action,
+        &request,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+async fn account_leech_protection_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    use crate::leech_protection as leech;
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let acc = resolve_account_by_username(&state, &username, &uri)?;
+    assert_account_caller(&caller, &acc, state.db.as_ref(), "account.leech_protection")
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let request: serde_json::Value = parse_json_body(&body, &uri)?;
+    let fail = |m: &str| RouteError::from_err(xpanel_err(ErrorCode::Validation, m), &uri);
+    let keys = |k: &[&str]| {
+        request
+            .as_object()
+            .is_some_and(|o| o.len() == k.len() && k.iter().all(|x| o.contains_key(*x)))
+    };
+    let op = request["op"].as_str().unwrap_or_default();
+    if op == "check" && keys(&["op", "folder"]) {
+        let folder =
+            leech::parse_folder(&request["folder"]).map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_no_store(
+            StatusCode::OK,
+            &serde_json::json!({ "folder": folder }),
+        ));
+    }
+    let engine = state
+        .store
+        .get_server_settings()
+        .map_err(|e| RouteError::from_err(e, &uri))?
+        .map(|s| s.engine);
+    let reason = if state.file_runner.is_none() {
+        Some("monitor")
+    } else if engine != Some(xpanel_core::Engine::Apache) {
+        Some("engine")
+    } else {
+        None
+    };
+    let folders = match op {
+        "status" if keys(&["op"]) => {
+            let record = leech::saved(state.store.root_dir(), &acc.account.id)
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+            leech::status(
+                &acc.account.id,
+                &record.map(|r| r.folders).unwrap_or_default(),
+            )
+            .await
+        }
+        "apply" if keys(&["op", "path"]) => {
+            let path = request["path"]
+                .as_str()
+                .and_then(|p| crate::directory_privacy::assert_folder(p).ok())
+                .ok_or_else(|| {
+                    fail("the folder must be a canonical path inside the account home")
+                })?;
+            if let Some(r) = reason {
+                let mut e = xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    "leech protection cannot be applied on this host",
+                );
+                e.detail.insert("reason".to_owned(), serde_json::json!(r));
+                return Err(RouteError::from_err(e, &uri));
+            }
+            leech::apply_account(&state, &acc, Some(path))
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?
+        }
+        _ => return Err(fail("unsupported leech protection request")),
+    };
+    let view = serde_json::json!({
+        "context": { "accountId": acc.account.id, "username": acc.account.username },
+        "capabilities": { "canSave": reason.is_none(), "reason": reason },
+        "folders": folders,
+    });
+    Ok(json_no_store(StatusCode::OK, &view))
 }
 
 async fn account_purge_handler(
@@ -2327,6 +3374,9 @@ async fn account_purge_handler(
             .reconcile_async(true, &caller.actor, LiveEventScope::default())
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
+        if outcome.status == "failed" {
+            return Err(RouteError::from_err(apply_failure(&outcome), &uri));
+        }
         Ok(json_response(
             StatusCode::OK,
             &serde_json::json!({
@@ -2500,18 +3550,11 @@ async fn account_ssl_root_handler(
         "ssl.read",
     )
     .await?;
-    let out = host_ssl_route(
-        &state.executor,
-        &state.store,
-        &state.os,
-        Some(&acc),
-        None,
-        None,
-        "GET",
-        &serde_json::json!({}),
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let base = ssl_store::store_dir(std::path::Path::new(XP_SSL_DIR), Some(&acc.account.id));
+    let out = run_blocking(&uri, move || {
+        ssl_store::store_route(&base, "GET", None, None, &serde_json::json!({}))
+    })
+    .await?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
@@ -2541,21 +3584,359 @@ async fn account_ssl_rest_handler(
     .await?;
     let payload = parse_json_value(&body, &uri)?;
     let mut parts = rest.splitn(2, '/');
-    let kind = parts.next().filter(|s| !s.is_empty());
-    let id = parts.next().filter(|s| !s.is_empty());
-    let out = host_ssl_route(
-        &state.executor,
-        &state.store,
-        &state.os,
-        Some(&acc),
-        kind,
-        id,
-        method.as_str(),
-        &payload,
+    let kind = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+    let id = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+    let base = ssl_store::store_dir(std::path::Path::new(XP_SSL_DIR), Some(&acc.account.id));
+    let out = run_blocking(&uri, move || {
+        ssl_store::store_route(
+            &base,
+            method.as_str(),
+            kind.as_deref(),
+            id.as_deref(),
+            &payload,
+        )
+    })
+    .await?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// Checks pasted or stored certificate material for a domain of the account and writes it
+/// under a new certificate id. The API records it and binds the domain through `/state/apply`.
+async fn account_certificate_install_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ssl.install",
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let store = crate::autossl::open_store(&state);
+    let account_id = acc.account.id.clone();
+    let out = run_blocking(&uri, move || {
+        ssl_store::prepare_domain_certificate(
+            &store,
+            std::path::Path::new(XP_SSL_DIR),
+            &account_id,
+            &payload,
+        )
+    })
+    .await?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// Runs a blocking SSL storage or openssl step off the async workers.
+async fn run_blocking<T: Send + 'static>(
+    uri: &Uri,
+    task: impl FnOnce() -> xpanel_core::Result<T> + Send + 'static,
+) -> RouteResult<T> {
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|_| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::ServiceUnavailable, "the host task stopped"),
+                uri,
+            )
+        })?
+        .map_err(|e| RouteError::from_err(e, uri))
+}
+
+/// Drops account MariaDB databases and users on the server. The caller removes them from the
+/// desired state only after this succeeds, so a failed drop leaves both sides unchanged.
+/// phpMyAdmin readiness for the account (GET) and its single sign-on (POST).
+async fn account_phpmyadmin_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let sign_on = method == Method::POST;
+    if sign_on && let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        if sign_on {
+            "databases.signon"
+        } else {
+            "databases.read"
+        },
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let out = if sign_on {
+            crate::phpmyadmin::account_sign_on(&state, &acc, &payload).await
+        } else {
+            crate::phpmyadmin::account_view(&state, &acc).await
+        }
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &out))
+    })
+    .await
+}
+
+/// phpPgAdmin readiness for the account (GET) and its single sign-on (POST).
+async fn account_phppgadmin_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let sign_on = method == Method::POST;
+    if sign_on && let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        if sign_on {
+            "databases.signon"
+        } else {
+            "databases.read"
+        },
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let host = crate::phppgadmin::PgLiveHost(&state.executor);
+        let family = state.os.family;
+        let installed = crate::phppgadmin::installed(family);
+        let out = if sign_on {
+            crate::phppgadmin::account_sign_on(&host, family, installed, &acc, &payload)
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?
+        } else {
+            crate::phppgadmin::account_view(&host, family, installed, &acc).await
+        };
+        Ok(json_no_store(StatusCode::OK, &out))
+    })
+    .await
+}
+
+async fn account_databases_drop_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "databases.delete",
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let names = |key: &str| -> Vec<String> {
+        payload
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (databases, users) = (names("databases"), names("users"));
+    let prefix = format!("{}_", acc.account.username);
+    let mut stmts = Vec::new();
+    let invalid = |name: &str| {
+        RouteError::from_err(
+            xpanel_err(
+                ErrorCode::Validation,
+                format!("{name} does not belong to account {}", acc.account.username),
+            ),
+            &uri,
+        )
+    };
+    for db in &databases {
+        if !db.starts_with(&prefix) {
+            return Err(invalid(db));
+        }
+        stmts.extend(xpanel_os::db::drop_database(db).map_err(|e| RouteError::from_err(e, &uri))?);
+    }
+    for user in &users {
+        if !user.starts_with(&prefix) {
+            return Err(invalid(user));
+        }
+    }
+    if stmts.is_empty() && users.is_empty() {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "nothing to drop"),
+            &uri,
+        ));
+    }
+    let user_refs: Vec<&str> = users.iter().map(String::as_str).collect();
+    state
+        .executor
+        .drop_mariadb_users(&user_refs)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if !stmts.is_empty() {
+        state
+            .executor
+            .run_mariadb(&stmts.join("\n"))
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+    }
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "dropped": { "databases": databases, "users": users } }),
+    ))
+}
+
+/// Account PostgreSQL: `GET` reads the server live, `apply` converges it to the desired state,
+/// `drop` removes databases and roles on the server before they leave the desired state.
+async fn account_postgresql_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "postgresql",
+    )
+    .await?;
+    let path = uri.path().to_owned();
+    let to_err = |e| RouteError::from_err(e, &uri);
+    let out = if path.ends_with("/apply") {
+        if let Some(fenced) = check_lifecycle_fence(&state) {
+            return Ok(fenced);
+        }
+        let store = crate::autossl::open_store(&state);
+        let stored = store
+            .get_account_by_id(&acc.account.id)
+            .map_err(to_err)?
+            .ok_or_else(|| {
+                RouteError::from_err(xpanel_err(ErrorCode::NotFound, "account not found"), &uri)
+            })?;
+        crate::postgres::apply(&state.executor, &store, &stored)
+            .await
+            .map_err(to_err)?
+    } else if path.ends_with("/drop") {
+        if let Some(fenced) = check_lifecycle_fence(&state) {
+            return Ok(fenced);
+        }
+        let payload = parse_json_value(&body, &uri)?;
+        let list = |k: &str| -> Vec<String> {
+            payload
+                .get(k)
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
+        crate::postgres::drop(&state.executor, &acc, &list("databases"), &list("users"))
+            .await
+            .map_err(to_err)?;
+        serde_json::json!({ "dropped": true })
+    } else {
+        crate::postgres::live(&state.executor, &acc)
+            .await
+            .map_err(to_err)?
+    };
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+async fn account_certificate_issue_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ssl.create",
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let domain = payload
+        .get("domain")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "domain is required"),
+                &uri,
+            )
+        })?
+        .to_owned();
+    let cert_id = payload
+        .get("certificateId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let path = uri.path().to_string();
+    // A certificate request waits on the CA's validation, which outlasts the default timeout.
+    with_route_timeout(
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
+        path,
+        async move {
+            let row =
+                crate::autossl::issue_domain(&state, &acc.account.id, &domain, cert_id.as_deref())
+                    .await
+                    .map_err(|e| RouteError::from_err(e, &uri))?;
+            Ok(json_response(StatusCode::CREATED, &row))
+        },
     )
     .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_certificates_handler(
@@ -2619,6 +4000,8 @@ async fn account_backups_list_handler(
 struct AccountBackupCreateBody {
     #[serde(default)]
     exclude_mail: bool,
+    #[serde(default)]
+    exclude_databases: bool,
 }
 
 async fn account_backups_create_handler(
@@ -2639,15 +4022,37 @@ async fn account_backups_create_handler(
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     let parsed: AccountBackupCreateBody = parse_optional_json_body(&body, &uri)?;
+    let databases = if parsed.exclude_databases {
+        Vec::new()
+    } else {
+        state
+            .store
+            .list_databases(&acc.account.id)
+            .map_err(|e| RouteError::from_err(e, &uri))?
+    };
+    // The account's saved zones go in like a scheduled run's, so a partial restore can offer them.
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let zones = crate::backups::account_zones(&snapshot.domains, &snapshot.zones, &acc.account.id);
     let archive = create_account_backup(
         &state.executor,
         &state.backup_root,
         &acc,
         parsed.exclude_mail,
+        &databases,
+        &crate::backups::ArchiveContent {
+            zones,
+            ..Default::default()
+        },
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::CREATED, &archive))
+    Ok(json_response(
+        StatusCode::CREATED,
+        &serde_json::json!({ "backup": archive }),
+    ))
 }
 
 async fn account_backup_download_handler(
@@ -2674,13 +4079,58 @@ async fn account_backup_download_handler(
         ));
     }
     let path = state.backup_root.join(&acc.account.username).join(&backup);
-    let bytes = read_backup_bytes(&path, MAX_AGENT_BODY_BYTES)
+    let file = crate::peer_auth::open_nofollow_readonly(&path)
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(raw_response(
-        StatusCode::OK,
-        backup_media_type(&backup),
-        bytes,
-    ))
+    let len = file
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::NotFound, "backup archive not found"),
+                &uri,
+            )
+        })?;
+    stream_file(file, len, backup_media_type(&backup), &backup, &uri)
+}
+
+/// A file as an attachment, streamed in chunks: an archive is never held in memory whole.
+fn stream_file(
+    file: std::fs::File,
+    len: u64,
+    media_type: &str,
+    name: &str,
+    uri: &Uri,
+) -> RouteResult<Response> {
+    let stream = futures::stream::unfold(tokio::fs::File::from_std(file), |mut f| async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        match tokio::io::AsyncReadExt::read(&mut f, &mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(Bytes::from(buf)), f))
+            }
+            // The body ends at its first error, so the stream is not polled again.
+            Err(e) => Some((Err(e), f)),
+        }
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, media_type)
+        .header(header::CONTENT_LENGTH, len)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{name}\""),
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from_stream(stream))
+        .map_err(|_| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::ServiceUnavailable, "invalid download response"),
+                uri,
+            )
+        })
 }
 
 async fn account_backup_preview_handler(
@@ -2700,12 +4150,13 @@ async fn account_backup_preview_handler(
         "backups.preview",
     )
     .await?;
-    let entries = account_backup_preview(&state.executor, &state.backup_root, &acc, &backup)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let preview =
+        crate::backup_restore::home_preview(&state.executor, &state.backup_root, &acc, &backup)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
         StatusCode::OK,
-        &serde_json::json!({ "backup": backup, "entries": entries }),
+        &serde_json::json!({ "preview": preview }),
     ))
 }
 
@@ -2726,17 +4177,19 @@ async fn account_backup_preview_csv_handler(
         "backups.preview",
     )
     .await?;
-    let entries = account_backup_preview(&state.executor, &state.backup_root, &acc, &backup)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    let mut csv = String::from("mode,sizeBytes,path\n");
-    for e in entries {
-        let mode = e.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-        let size = e.get("sizeBytes").and_then(|v| v.as_u64()).unwrap_or(0);
-        let path = e.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let preview =
+        crate::backup_restore::home_preview(&state.executor, &state.backup_root, &acc, &backup)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+    let mut csv = String::from("Path,Result,Archive bytes,Current bytes\n");
+    for row in preview["rows"].as_array().into_iter().flatten() {
+        let bytes = |key: &str| row[key].as_u64().map(|b| b.to_string()).unwrap_or_default();
         csv.push_str(&format!(
-            "{mode},{size},\"{}\"\n",
-            path.replace('"', "\"\"")
+            "\"{}\",{},{},{}\n",
+            row["path"].as_str().unwrap_or("").replace('"', "\"\""),
+            row["state"].as_str().unwrap_or(""),
+            bytes("archiveBytes"),
+            bytes("currentBytes"),
         ));
     }
     Ok(raw_response(
@@ -2746,11 +4199,11 @@ async fn account_backup_preview_csv_handler(
     ))
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountBackupRestoreBody {
-    #[serde(default)]
-    preserve_mail: bool,
+    expected_revision: String,
+    confirmation: String,
 }
 
 async fn account_backup_restore_handler(
@@ -2770,18 +4223,22 @@ async fn account_backup_restore_handler(
     assert_account_caller(&caller, &acc, state.db.as_ref(), "backups.restore")
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let parsed: AccountBackupRestoreBody = parse_optional_json_body(&body, &uri)?;
-    let outcome = restore_account_backup(
+    let parsed: AccountBackupRestoreBody = parse_json_body(&body, &uri)?;
+    let outcome = crate::backup_restore::restore_home(
         &state.executor,
         &state.backup_root,
         &acc,
         &backup,
-        parsed.preserve_mail,
+        &parsed.expected_revision,
+        &parsed.confirmation,
         state.os.family,
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &outcome))
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "backup": outcome }),
+    ))
 }
 
 async fn account_backup_components_handler(
@@ -2805,31 +4262,37 @@ async fn account_backup_components_handler(
         "backups.components",
     )
     .await?;
-    let payload = parse_json_value(&body, &uri)?;
-    let file = payload
-        .get("backup")
-        .or_else(|| payload.get("file"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if action == "restore" && !file.is_empty() {
-        let out = restore_account_backup(
-            &state.executor,
-            &state.backup_root,
-            &acc,
-            file,
-            true,
-            state.os.family,
-        )
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(json_response(StatusCode::OK, &out));
-    }
-    let list = list_account_backups(&state.backup_root, &acc)
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "action": action, "backups": list }),
-    ))
+    let parsed = parse_json_value(&body, &uri)?;
+    let fail = |e| RouteError::from_err(e, &uri);
+    let databases = state.store.list_databases(&acc.account.id).map_err(fail)?;
+    let users = state
+        .store
+        .list_service_users(&acc.account.id)
+        .map_err(fail)?;
+    let zones: Vec<String> = state
+        .store
+        .list_dns_zones(Some(&acc.account.id))
+        .map_err(fail)?
+        .into_iter()
+        .map(|z| z.name)
+        .collect();
+    let now = crate::backup_restore::ComponentContext {
+        databases: &databases,
+        users: &users,
+        zones: &zones,
+        disk_limit: account_disk_limit(&state, &acc),
+    };
+    let out = crate::backup_restore::components(
+        &state.executor,
+        &state.backup_root,
+        &acc,
+        &now,
+        &action,
+        &parsed,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
 }
 
 async fn account_backup_files_handler(
@@ -2850,13 +4313,36 @@ async fn account_backup_files_handler(
         "backups.files",
     )
     .await?;
-    let _ = parse_json_value(&body, &uri)?;
-    let archives = list_account_backups(&state.backup_root, &acc)
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "action": action, "backups": archives }),
-    ))
+    if action == "list" {
+        let archives = list_account_backups(&state.backup_root, &acc)
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        // Archives are listed by name and size; nothing re-reads them here.
+        let rows: Vec<serde_json::Value> = archives
+            .into_iter()
+            .map(|a| serde_json::json!({ "file": a.file, "bytes": a.bytes, "integrity": "unverified" }))
+            .collect();
+        return Ok(json_response(
+            StatusCode::OK,
+            &serde_json::json!({ "archives": rows }),
+        ));
+    }
+    if action == "restore"
+        && let Some(fenced) = check_lifecycle_fence(&state)
+    {
+        return Ok(fenced);
+    }
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::backup_restore::files(
+        &state.executor,
+        &state.backup_root,
+        &acc,
+        account_disk_limit(&state, &acc),
+        &action,
+        &parsed,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
 }
 
 async fn account_file_restoration_handler(
@@ -2878,10 +4364,36 @@ async fn account_file_restoration_handler(
     .await?;
     let archives = list_account_backups(&state.backup_root, &acc)
         .map_err(|e| RouteError::from_err(e, &uri))?;
+    // Newest first; archives are listed by name and size, each is read when it is opened.
+    let rows: Vec<serde_json::Value> = archives
+        .into_iter()
+        .rev()
+        .map(|a| {
+            serde_json::json!({
+                "file": a.file,
+                "bytes": a.bytes,
+                "createdAt": crate::backup_restore::archive_created_at(&a.file),
+                "integrity": "unverified",
+                "reason": null,
+            })
+        })
+        .collect();
     Ok(json_response(
         StatusCode::OK,
-        &serde_json::json!({ "archives": archives, "snapshots": archives }),
+        &serde_json::json!({ "archives": rows }),
     ))
+}
+
+/// The account's effective plan disk quota; an account without a readable plan is unlimited
+/// here, as in the file manager.
+fn account_disk_limit(state: &AgentAppState, acc: &AccountRecord) -> Limit {
+    state
+        .store
+        .get_plan(&acc.account.plan_id)
+        .ok()
+        .flatten()
+        .map(|p| acc.effective_resources(&p).disk_mb)
+        .unwrap_or(Limit::Unlimited)
 }
 
 async fn account_file_restoration_action_handler(
@@ -2905,29 +4417,18 @@ async fn account_file_restoration_action_handler(
         "file_restoration",
     )
     .await?;
-    let payload = parse_json_value(&body, &uri)?;
-    let file = payload
-        .get("backup")
-        .or_else(|| payload.get("snapshot"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if action == "restore" && !file.is_empty() {
-        let out = restore_account_backup(
-            &state.executor,
-            &state.backup_root,
-            &acc,
-            file,
-            true,
-            state.os.family,
-        )
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(json_response(StatusCode::OK, &out));
-    }
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "action": action, "username": acc.account.username }),
-    ))
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::backup_restore::files(
+        &state.executor,
+        &state.backup_root,
+        &acc,
+        account_disk_limit(&state, &acc),
+        &action,
+        &parsed,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
 }
 
 async fn account_website_backups_handler(
@@ -2949,21 +4450,67 @@ async fn account_website_backups_handler(
         "website_backups",
     )
     .await?;
+    let disk = account_disk_limit(&state, &acc);
     if method == Method::POST {
         if let Some(fenced) = check_lifecycle_fence(&state) {
             return Ok(fenced);
         }
-        let _ = parse_json_value(&body, &uri)?;
-        let archive = create_account_backup(&state.executor, &state.backup_root, &acc, true)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(json_response(StatusCode::CREATED, &archive));
+        let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+        let parsed = parse_json_value(&body, &uri)?;
+        let (status, out) =
+            crate::website_backups::mutate(state.clone(), acc, caller, disk, &parsed)
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_response(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+            &out,
+        ));
     }
-    let archives = list_account_backups(&state.backup_root, &acc)
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    let payload =
-        crate::account_views::build_account_website_backups(&state.store, &acc, &archives);
+    let query: BTreeMap<String, String> = uri
+        .query()
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .into_owned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if query.keys().any(|k| k != "domainId") {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "only domainId may be given"),
+            &uri,
+        ));
+    }
+    let payload = crate::website_backups::view(
+        &state,
+        &acc,
+        disk,
+        query.get("domainId").map(String::as_str),
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &payload))
+}
+
+async fn account_website_backup_download_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((username, domain_id, id)): Path<(String, String, String)>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "website_backups",
+    )
+    .await?;
+    let (file, len, name) = crate::website_backups::open_archive(&state, &acc, &domain_id, &id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    stream_file(file, len, "application/gzip", &name, &uri)
 }
 
 // ============================================================================
@@ -3245,8 +4792,6 @@ async fn service_manager_handler(
 #[serde(rename_all = "camelCase")]
 struct ServiceManagerActionBody {
     #[serde(default)]
-    service: Option<String>,
-    #[serde(default)]
     unit: Option<String>,
     action: String,
     #[serde(default)]
@@ -3268,7 +4813,7 @@ async fn service_manager_action_body_handler(
     }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: ServiceManagerActionBody = parse_json_body(&body, &uri)?;
-    let target_unit = parsed.unit.or(parsed.service);
+    let target_unit = parsed.unit;
     let expected_rev = parsed.expected_revision.unwrap_or_default();
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let outcome = execute_service_manager_action(
@@ -3277,38 +4822,6 @@ async fn service_manager_action_body_handler(
             &caller.actor,
             &parsed.action,
             target_unit.as_deref(),
-            parsed.confirmation.as_deref(),
-            &expected_rev,
-        )
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-        Ok(json_response(StatusCode::OK, &outcome))
-    })
-    .await
-}
-
-async fn service_manager_action_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    if let Some(fenced) = check_lifecycle_fence(&state) {
-        return Ok(fenced);
-    }
-    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let parsed: ServiceManagerActionBody = parse_json_body(&body, &uri)?;
-    let expected_rev = parsed.expected_revision.unwrap_or_default();
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let outcome = execute_service_manager_action(
-            &state.executor,
-            state.db.as_ref(),
-            &caller.actor,
-            &parsed.action,
-            Some(&id),
             parsed.confirmation.as_deref(),
             &expected_rev,
         )
@@ -3334,19 +4847,16 @@ async fn host_security_ssh_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_security_ssh(
-        &state.executor,
-        "GET",
-        None,
-        q.window.as_deref(),
-        &serde_json::json!({}),
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let keys = crate::root_ssh_keys::observe(&crate::root_ssh_keys::RootKeyPaths::for_state_root(
+        state.store.root_dir(),
+    ));
+    let out = host_security_ssh(&state.executor, keys, q.window.as_deref())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
-async fn host_security_ssh_keys_handler(
+async fn host_security_ssh_counters_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
@@ -3354,19 +4864,42 @@ async fn host_security_ssh_keys_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_security_ssh(
-        &state.executor,
-        "GET",
-        Some("keys"),
-        None,
-        &serde_json::json!({}),
-    )
-    .await
+    let out = crate::host_ops::ssh_counters(&state.executor)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_security_ssh_keys_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if method != Method::GET
+        && let Some(fenced) = check_lifecycle_fence(&state)
+    {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let paths = crate::root_ssh_keys::RootKeyPaths::for_state_root(state.store.root_dir());
+    let out = match method {
+        Method::GET => Ok(crate::root_ssh_keys::observe(&paths)),
+        Method::POST => crate::root_ssh_keys::add_key(&paths, &parse_json_value(&body, &uri)?),
+        _ => {
+            let body = parse_json_value(&body, &uri)?;
+            let sessions = crate::root_ssh_keys::detect_session_keys(&state.executor).await;
+            crate::root_ssh_keys::remove_key(&paths, &body, sessions.as_ref())
+        }
+    }
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
-async fn host_ssh_service_handler(
+async fn host_root_password_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
@@ -3379,10 +4912,76 @@ async fn host_ssh_service_handler(
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let out = host_security_ssh(&state.executor, "POST", Some("service"), None, &payload)
+    let out = crate::root_identity::set_root_password(&state.executor, &payload)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// The certificate of a WHM domain forward: no account owns the name, so root alone asks for it.
+async fn host_domain_forward_certificate_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let domain = payload
+        .get("domain")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "domain is required"),
+                &uri,
+            )
+        })?
+        .to_owned();
+    let path = uri.path().to_string();
+    // A certificate request waits on the CA's validation, which outlasts the default timeout.
+    with_route_timeout(
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
+        path,
+        async move {
+            let out = crate::autossl::issue_forward(&state, &domain)
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+            Ok(json_no_store(StatusCode::OK, &out))
+        },
+    )
+    .await
+}
+
+/// `POST /host/security/ssh/{prepare,probe,service}`: the SSH page's checks and daemon control.
+async fn host_security_ssh_action_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    Path(action): Path<String>,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let out = match action.as_str() {
+        "prepare" => {
+            crate::ssh_host::prepare(&state.executor, state.store.root_dir(), &payload).await
+        }
+        "probe" => crate::ssh_host::probe_route(&payload).await,
+        "service" => crate::ssh_host::service(&state.executor, &state.os, &payload).await,
+        _ => Err(xpanel_err(ErrorCode::NotFound, "unknown SSH action")),
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn host_security_tools_handler(
@@ -3395,12 +4994,18 @@ async fn host_security_tools_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    if method != Method::GET
+        && let Some(fenced) = check_lifecycle_fence(&state)
+    {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let query = uri.query().map(str::to_owned);
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let out = crate::host_security_tools::dispatch_security_tools(
             &state,
+            &caller.actor,
             method.as_str(),
             &rest,
             query.as_deref(),
@@ -3423,12 +5028,13 @@ async fn host_databases_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let query = uri.query().map(str::to_owned);
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let out = crate::host_databases::dispatch_databases(
             &state,
+            &caller.actor,
             method.as_str(),
             &rest,
             query.as_deref(),
@@ -3451,12 +5057,13 @@ async fn host_php_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let query = uri.query().map(str::to_owned);
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let out = crate::host_php_software::dispatch_php(
             &state,
+            &caller.actor,
             method.as_str(),
             &rest,
             query.as_deref(),
@@ -3479,12 +5086,19 @@ async fn host_software_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let query = uri.query().map(str::to_owned);
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+    // A software change (a container stack, a policy) reconciles, which starts units.
+    let wait = if method == Method::GET {
+        state.route_timeout_ms
+    } else {
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS)
+    };
+    with_route_timeout(wait, uri.path().to_string(), async move {
         let out = crate::host_php_software::dispatch_software(
             &state,
+            &caller.actor,
             method.as_str(),
             &rest,
             query.as_deref(),
@@ -3575,12 +5189,13 @@ async fn host_monitoring_benchmark_jobs_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let out = crate::host_monitoring::host_monitoring_benchmark_job(&state, &parsed)
-            .await
-            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let out =
+            crate::host_monitoring::host_monitoring_benchmark_job(&state, &caller.actor, &parsed)
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
         Ok(json_response(StatusCode::ACCEPTED, &out))
     })
     .await
@@ -3734,16 +5349,10 @@ async fn host_configuration_health_get_handler(
     uri: Uri,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_configuration_health(
-        &state.executor,
-        &state.store,
-        &state.reconciler,
-        false,
-        &caller.actor,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let out = host_configuration_health(&state.executor, &state.store, &state.reconciler)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
@@ -3752,24 +5361,28 @@ async fn host_configuration_health_repair_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_configuration_health(
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let out = crate::host_ops::repair_configuration_target(
         &state.executor,
         &state.store,
         &state.reconciler,
-        true,
-        &caller.actor,
+        &payload,
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
 
+/// `GET diagnostics`, `POST preview` and `POST run` of the Repair Center. A preview or run is
+/// checked against the revision of fresh diagnostics; a run is a host job whose verification
+/// reads the targeted diagnostic again.
 async fn host_repair_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -3781,30 +5394,71 @@ async fn host_repair_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let _ = parse_json_value(&body, &uri)?;
-    if method == Method::POST && action == "run" {
-        if let Some(fenced) = check_lifecycle_fence(&state) {
-            return Ok(fenced);
+    let fail = |e| RouteError::from_err(e, &uri);
+    let family = state.os.family;
+    let drift = state.reconciler.check_drift().await.ok();
+    let report =
+        crate::repair_center::diagnostics(state.executor.as_ref(), family, drift.as_ref()).await;
+    match (method.as_str(), action.as_str()) {
+        ("GET", "diagnostics") => Ok(json_no_store(StatusCode::OK, &report)),
+        ("POST", "preview" | "run") => {
+            let payload = parse_json_value(&body, &uri)?;
+            let repair_id = crate::repair_center::check_request(
+                &payload,
+                report["revision"].as_str().unwrap_or_default(),
+            )
+            .map_err(fail)?;
+            let preview =
+                crate::repair_center::preview(state.executor.as_ref(), family, &repair_id)
+                    .await
+                    .map_err(fail)?;
+            if action == "preview" {
+                return Ok(json_response(StatusCode::OK, &preview));
+            }
+            if let Some(fenced) = check_lifecycle_fence(&state) {
+                return Ok(fenced);
+            }
+            let mut plan = crate::repair_center::plan(&preview, &payload).map_err(fail)?;
+            let executor = state.executor.clone();
+            plan.verify = Some(Box::new(move || {
+                Box::pin(async move {
+                    crate::repair_center::verify_after(executor.as_ref(), &repair_id).await
+                })
+            }));
+            let job = state.jobs.submit(plan, &caller.actor).await.map_err(fail)?;
+            Ok(json_response(
+                StatusCode::ACCEPTED,
+                &serde_json::json!({ "job": job, "preview": preview }),
+            ))
         }
-        let outcome = state
-            .reconciler
-            .reconcile_async(true, &caller.actor, LiveEventScope::default())
+        _ => Err(fail(xpanel_err(
+            ErrorCode::NotFound,
+            "repair route not found",
+        ))),
+    }
+}
+
+/// Host checks of up to `MAX_HEALTH_ACCOUNTS` saved accounts named in `{ "accounts": [..] }`.
+async fn host_accounts_health_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let names =
+        crate::account_repair::account_names(&parsed, crate::account_health::MAX_HEALTH_ACCOUNTS)
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let report = crate::account_health::evaluate(&state, &names)
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(json_response(
-            StatusCode::OK,
-            &serde_json::json!({ "action": action, "outcome": outcome }),
-        ));
-    }
-    let drift = state
-        .reconciler
-        .check_drift()
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "action": action, "drift": drift }),
-    ))
+        Ok(json_no_store(StatusCode::OK, &report))
+    })
+    .await
 }
 
 async fn host_accounts_repair_preview_handler(
@@ -3816,16 +5470,36 @@ async fn host_accounts_repair_preview_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let _ = parse_json_value(&body, &uri)?;
-    let drift = state
-        .reconciler
-        .check_drift()
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "preview": true, "drift": drift }),
-    ))
+    let parsed = parse_json_value(&body, &uri)?;
+    let targets = repair_targets(&state, &parsed, &uri)?;
+    let preview = crate::account_repair::ownership_preview(&state.executor, &targets).await;
+    Ok(json_response(StatusCode::OK, &preview))
+}
+
+/// The chosen saved accounts (never terminating) as repair targets; identities come from saved
+/// state only.
+fn repair_targets(
+    state: &AgentAppState,
+    body: &serde_json::Value,
+    uri: &Uri,
+) -> RouteResult<Vec<crate::account_repair::RepairTarget>> {
+    let names =
+        crate::account_repair::account_names(body, crate::account_repair::MAX_REPAIR_ACCOUNTS)
+            .map_err(|e| RouteError::from_err(e, uri))?;
+    names
+        .iter()
+        .map(|name| {
+            let acc = state
+                .store
+                .get_account_by_username(name)
+                .map_err(|e| RouteError::from_err(e, uri))?
+                .filter(|a| a.account.status != AccountStatus::Terminating)
+                .ok_or_else(|| {
+                    RouteError::from_err(xpanel_err(ErrorCode::NotFound, "account not found"), uri)
+                })?;
+            crate::account_repair::RepairTarget::of(&acc).map_err(|e| RouteError::from_err(e, uri))
+        })
+        .collect()
 }
 
 async fn host_accounts_repair_run_handler(
@@ -3840,13 +5514,43 @@ async fn host_accounts_repair_run_handler(
         return Ok(fenced);
     }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let _ = parse_json_value(&body, &uri)?;
-    let outcome = state
-        .reconciler
-        .reconcile_async(true, &caller.actor, LiveEventScope::default())
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &outcome))
+    let parsed = parse_json_value(&body, &uri)?;
+    let targets = repair_targets(&state, &parsed, &uri)?;
+    let (ownership, rerender) =
+        crate::account_repair::repair_fixes(&parsed).map_err(|e| RouteError::from_err(e, &uri))?;
+    // Saved configuration is rendered for the whole server at once; a re-render reconciles it.
+    let reconcile = if rerender {
+        let outcome = state
+            .reconciler
+            .reconcile_async(true, &caller.actor, LiveEventScope::default())
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        if outcome.status == "failed" {
+            return Err(RouteError::from_err(apply_failure(&outcome), &uri));
+        }
+        Some(outcome.status)
+    } else {
+        None
+    };
+    let job = if ownership {
+        let plan = crate::account_repair::ownership_plan(state.executor.clone(), &targets);
+        let job = state
+            .jobs
+            .submit(plan, &caller.actor)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Some(serde_json::json!({ "id": job.id, "kind": job.kind, "status": job.status }))
+    } else {
+        None
+    };
+    Ok(json_response(
+        if job.is_some() {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::OK
+        },
+        &serde_json::json!({ "accounts": targets.len(), "job": job, "reconcile": reconcile }),
+    ))
 }
 
 async fn host_account_rearrange_handler(
@@ -3877,6 +5581,9 @@ async fn host_account_rearrange_handler(
         )
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
+    if outcome.status == "failed" {
+        return Err(RouteError::from_err(apply_failure(&outcome), &uri));
+    }
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({ "method": method.as_str(), "username": username, "reconcile": outcome }),
@@ -4036,65 +5743,116 @@ async fn host_account_cleanup_handler(
             }
         }
     }
-    if let Some(db_users) = parsed.get("dbUsers").and_then(serde_json::Value::as_array) {
-        for u in db_users {
-            if let Some(name) = u.as_str()
-                && name.starts_with(&prefix)
-            {
-                for host in ["localhost", "127.0.0.1", "%"] {
-                    if let Ok(stmts) = xpanel_os::db::drop_user(name, host) {
-                        sql_stmts.extend(stmts);
-                    }
-                }
-            }
-        }
+    let db_users: Vec<&str> = parsed
+        .get("dbUsers")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    // Every step below is idempotent, so a failed cleanup is reported and can be run again.
+    let mut failures: Vec<String> = Vec::new();
+    if !sql_stmts.is_empty()
+        && let Err(e) = state.executor.run_mariadb(&sql_stmts.join("\n")).await
+    {
+        failures.push(format!("databases: {}", e.message));
     }
-    if !sql_stmts.is_empty() {
-        let _ = state
-            .executor
-            .run_action(&crate::executor::HostAction::Sql {
-                engine: "mariadb".to_string(),
-                statements: sql_stmts,
-            })
-            .await;
+    if let Err(e) = state.executor.drop_mariadb_users(&db_users).await {
+        failures.push(format!("database users: {}", e.message));
+    }
+    if let Err(e) = crate::postgres::drop_account(&state.executor, &username).await {
+        failures.push(format!("postgresql: {}", e.message));
     }
 
     // 3. Clear disk quota, remove Linux user & group, and remove home directory
+    let mut run_step =
+        async |label: &str, argv: Vec<String>| match state.executor.run_command(&argv).await {
+            Ok(res) if res.ok => {}
+            Ok(res) => failures.push(format!("{label}: {}", res.stderr.trim())),
+            Err(e) => failures.push(format!("{label}: {}", e.message)),
+        };
     if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/setquota").exists() {
-        let _ = state
-            .executor
-            .run_command(&[
-                "/usr/sbin/setquota".to_string(),
-                "-u".to_string(),
-                username.clone(),
-                "0".to_string(),
-                "0".to_string(),
-                "0".to_string(),
-                "0".to_string(),
-                "/".to_string(),
-            ])
-            .await;
+        run_step(
+            "disk quota",
+            [
+                "/usr/sbin/setquota",
+                "-u",
+                &username,
+                "0",
+                "0",
+                "0",
+                "0",
+                "/",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+        )
+        .await;
     }
-    if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/userdel").exists() {
-        let _ = state
-            .executor
-            .run_command(&["/usr/sbin/userdel".to_string(), username.clone()])
-            .await;
+    if resolved_uid.is_some() {
+        run_step(
+            "linux user",
+            vec!["/usr/sbin/userdel".to_string(), username.clone()],
+        )
+        .await;
     }
-    if resolved_gid.is_some() && std::path::Path::new("/usr/sbin/groupdel").exists() {
-        let _ = state
-            .executor
-            .run_command(&["/usr/sbin/groupdel".to_string(), username.clone()])
-            .await;
+    // userdel usually removes the private group too; only a group left behind is deleted.
+    let group_left = std::fs::read_to_string("/etc/group").is_ok_and(|g| {
+        g.lines()
+            .any(|l| l.split(':').next() == Some(username.as_str()))
+    });
+    if resolved_gid.is_some() && group_left {
+        run_step(
+            "linux group",
+            vec!["/usr/sbin/groupdel".to_string(), username.clone()],
+        )
+        .await;
     }
-    if !home.is_empty() && crate::ports::is_account_home(&home, &username) {
-        let _ = state.executor.remove_path(&home).await;
+    if !home.is_empty()
+        && crate::ports::is_account_home(&home, &username)
+        && let Err(e) = state.executor.remove_path(&home).await
+    {
+        failures.push(format!("home directory: {}", e.message));
+    }
+    // A later account that reuses the name or uid must not inherit this one's logs.
+    for (label, dir) in account_log_dirs(&username) {
+        if let Err(e) = state.executor.remove_path(&dir).await {
+            failures.push(format!("{label}: {}", e.message));
+        }
     }
 
+    if !failures.is_empty() {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                format!(
+                    "account {username} was only partly removed from the server: {}",
+                    failures.join("; ")
+                ),
+            ),
+            &uri,
+        ));
+    }
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({ "cleaned": true, "username": username }),
     ))
+}
+
+/// The log folders the host keeps per account name, outside its home: the account's log folder
+/// (site and PHP-FPM logs, held archives) and its archive staging.
+fn account_log_dirs(username: &str) -> [(&'static str, String); 2] {
+    [
+        ("logs", xpanel_os::account_logs::account_dir(username)),
+        (
+            "staged site log archives",
+            format!(
+                "{}/{username}",
+                crate::log_rotation::LOG_ARCHIVE_STAGING_DIR
+            ),
+        ),
+    ]
 }
 
 async fn host_default_site_requests_handler(
@@ -4105,21 +5863,63 @@ async fn host_default_site_requests_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let log = state
-        .executor
-        .read_file("/var/log/nginx/access.log")
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let lines: Vec<&str> = log.lines().rev().take(100).collect();
-    Ok(json_response(
+    let observation = run_blocking(&uri, || {
+        Ok(crate::default_site_requests::observe(
+            std::path::Path::new(xpanel_os::web::NGINX_DEFAULT_ACCESS_LOG),
+            &now_iso_millis_utc(),
+        ))
+    })
+    .await?;
+    Ok(json_no_store(
         StatusCode::OK,
-        &serde_json::json!({
-            "requests": lines,
-            "observedAt": now_iso_millis_utc(),
-        }),
+        &serde_json::json!({ "observation": observation }),
     ))
+}
+
+async fn host_site_software_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let out = run_blocking(&uri, || Ok(crate::site_software::view(&Default::default()))).await?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_site_software_import_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    let out = run_blocking(&uri, move || {
+        crate::site_software::import(&Default::default(), &body)
+    })
+    .await?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_site_software_artifacts_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    let out = run_blocking(&uri, move || {
+        crate::site_software::receive_artifact(&Default::default(), &body)
+    })
+    .await?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn host_ssl_root_get_handler(
@@ -4130,18 +5930,11 @@ async fn host_ssl_root_get_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_ssl_route(
-        &state.executor,
-        &state.store,
-        &state.os,
-        None,
-        None,
-        None,
-        "GET",
-        &serde_json::json!({}),
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let base = ssl_store::store_dir(std::path::Path::new(XP_SSL_DIR), None);
+    let out = run_blocking(&uri, move || {
+        ssl_store::store_route(&base, "GET", None, None, &serde_json::json!({}))
+    })
+    .await?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
@@ -4157,20 +5950,33 @@ async fn host_ssl_autossl_handler(
         return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let payload = parse_json_value(&body, &uri)?;
-    let out = host_ssl_route(
-        &state.executor,
-        &state.store,
-        &state.os,
-        None,
-        Some("autossl"),
-        None,
-        "POST",
-        &payload,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    let _ = parse_json_value(&body, &uri)?;
+    // Certificate requests take seconds each, so the run continues after the response.
+    if !crate::autossl::try_start_run() {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Conflict, "an AutoSSL run is already in progress"),
+            &uri,
+        ));
+    }
+    let writer_guard = match acquire_writer_admission(&state).await {
+        Ok(guard) => guard,
+        Err(resp) => {
+            crate::autossl::finish_run();
+            return Ok(resp);
+        }
+    };
+    let bg = state.clone();
+    tokio::spawn(async move {
+        let _writer_guard = writer_guard;
+        if let Err(err) = crate::autossl::run(&bg, None, true).await {
+            tracing::warn!(error = %err, "manual autossl run failed");
+        }
+        crate::autossl::finish_run();
+    });
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        &serde_json::json!({ "state": "started" }),
+    ))
 }
 
 async fn host_ssl_cert_install_handler(
@@ -4187,19 +5993,17 @@ async fn host_ssl_cert_install_handler(
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let out = host_ssl_route(
-        &state.executor,
-        &state.store,
-        &state.os,
-        None,
-        Some("install"),
-        Some(&id),
-        "POST",
-        &payload,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    let store = crate::autossl::open_store(&state);
+    let out = run_blocking(&uri, move || {
+        ssl_store::prepare_service_certificate(
+            &store,
+            std::path::Path::new(XP_SSL_DIR),
+            &id,
+            &payload,
+        )
+    })
+    .await?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn host_ssl_kind_handler(
@@ -4219,18 +6023,11 @@ async fn host_ssl_kind_handler(
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let out = host_ssl_route(
-        &state.executor,
-        &state.store,
-        &state.os,
-        None,
-        Some(&kind),
-        None,
-        method.as_str(),
-        &payload,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let base = ssl_store::store_dir(std::path::Path::new(XP_SSL_DIR), None);
+    let out = run_blocking(&uri, move || {
+        ssl_store::store_route(&base, method.as_str(), Some(&kind), None, &payload)
+    })
+    .await?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
@@ -4251,18 +6048,11 @@ async fn host_ssl_item_handler(
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let out = host_ssl_route(
-        &state.executor,
-        &state.store,
-        &state.os,
-        None,
-        Some(&kind),
-        Some(&id),
-        method.as_str(),
-        &payload,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let base = ssl_store::store_dir(std::path::Path::new(XP_SSL_DIR), None);
+    let out = run_blocking(&uri, move || {
+        ssl_store::store_route(&base, method.as_str(), Some(&kind), Some(&id), &payload)
+    })
+    .await?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
@@ -4274,18 +6064,10 @@ async fn host_mail_queue_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_mail_queue(&state.executor)
+    let out = crate::mail_queue::listing(&state.executor)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MailQueueActionBody {
-    action: String,
-    #[serde(default)]
-    queue_id: Option<String>,
 }
 
 async fn host_mail_queue_action_handler(
@@ -4300,11 +6082,73 @@ async fn host_mail_queue_action_handler(
         return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let parsed: MailQueueActionBody = parse_json_body(&body, &uri)?;
-    let out = host_mail_queue_action(&state.executor, &parsed.action, parsed.queue_id.as_deref())
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::mail_queue::act(&state.executor, &parsed)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Sends on what Postfix holds for an account's domains before a live transfer's final sync.
+async fn host_mail_queue_drain_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::mail_queue::drain(&state.executor, &parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailQueueHeldBody {
+    senders: Vec<String>,
+    action: String,
+}
+
+async fn host_mail_queue_held_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: MailQueueHeldBody = parse_json_body(&body, &uri)?;
+    let out = crate::mail_holds::act_on_held(&state.executor, &parsed.senders, &parsed.action)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// The selectors and window of a root mail log read, checked before the journal is read.
+fn mail_log_window(
+    uri: &Uri,
+    allowed: &[&str],
+) -> RouteResult<(
+    crate::mail_log::Window,
+    std::collections::BTreeMap<String, String>,
+)> {
+    let seen = crate::mail_log::selectors(uri.query().unwrap_or(""), allowed)
+        .map_err(|e| RouteError::from_err(e, uri))?;
+    let get = |k: &str| seen.get(k).map(String::as_str).unwrap_or("");
+    let window = crate::mail_log::Window::new(get("since"), get("until"))
+        .map_err(|e| RouteError::from_err(e, uri))?;
+    Ok((window, seen))
 }
 
 async fn host_mail_log_handler(
@@ -4315,13 +6159,28 @@ async fn host_mail_log_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_mail_log_or_report(&state.executor, "log", 200)
-        .await
+    let (window, seen) = mail_log_window(
+        &uri,
+        &[
+            "since",
+            "until",
+            "sender",
+            "recipient",
+            "domain",
+            "status",
+            "dsn",
+        ],
+    )?;
+    let filters = crate::mail_log::Filters::parse(|k| seen.get(k).cloned())
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_no_store(StatusCode::OK, &out))
+    let observation = crate::mail_log::observe(&window).await;
+    Ok(json_no_store(
+        StatusCode::OK,
+        &crate::mail_log::server_view(&observation, &filters),
+    ))
 }
 
-async fn host_mail_relayers_handler(
+async fn host_mail_log_report_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
@@ -4329,24 +6188,16 @@ async fn host_mail_relayers_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_mail_log_or_report(&state.executor, "relayers", 200)
-        .await
+    let (window, _) = mail_log_window(&uri, &["since", "until"])?;
+    let observation = crate::mail_log::observe(&window).await;
+    let snapshot = state
+        .store
+        .read_snapshot()
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_no_store(StatusCode::OK, &out))
-}
-
-async fn host_mail_sent_summary_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = host_mail_log_or_report(&state.executor, "sent_summary", 200)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_no_store(StatusCode::OK, &out))
+    Ok(json_no_store(
+        StatusCode::OK,
+        &crate::mail_log::report(&observation, &snapshot),
+    ))
 }
 
 async fn host_mail_maintenance_handler(
@@ -4357,16 +6208,42 @@ async fn host_mail_maintenance_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let postfix_ok = std::path::Path::new("/usr/sbin/postconf").exists();
-    let dovecot_ok = std::path::Path::new("/usr/bin/doveadm").exists();
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "postfixAvailable": postfix_ok,
-            "dovecotAvailable": dovecot_ok,
-            "observedAt": now_iso_millis_utc(),
-        }),
-    ))
+    let mut mailbox = None;
+    for (k, v) in url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
+        if k != "mailbox" || mailbox.is_some() {
+            return Err(RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "only one mailbox may be named"),
+                &uri,
+            ));
+        }
+        mailbox = Some(v.into_owned());
+    }
+    let out = crate::mail_maintenance::read(&state.executor, &state.store, mailbox.as_deref())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_mail_maintenance_job_start_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::mail_maintenance::start_job(
+        state.executor.clone(),
+        state.db.clone(),
+        &state.store,
+        &caller.actor,
+        &parsed,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::CREATED, &out))
 }
 
 async fn host_mail_maintenance_jobs_handler(
@@ -4388,23 +6265,97 @@ async fn host_mail_maintenance_jobs_handler(
     ))
 }
 
+/// `{ "accounts": "all" | [names] }`: ownership and modes of each chosen account's `~/mail`, as
+/// host jobs of ten accounts each. Accounts without a mail folder have nothing to repair.
 async fn host_mail_maintenance_repair_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let outcome = state
-        .reconciler
-        .reconcile_async(false, &caller.actor, LiveEventScope::default())
-        .await
+    let parsed = parse_json_value(&body, &uri)?;
+    let wanted = match parsed.get("accounts") {
+        Some(v) if v == "all" => None,
+        _ => Some(
+            crate::account_repair::account_names(&parsed, 10_000)
+                .map_err(|e| RouteError::from_err(e, &uri))?,
+        ),
+    };
+    let saved: Vec<AccountRecord> = state
+        .store
+        .list_account_records()
+        .map_err(|e| RouteError::from_err(e, &uri))?
+        .into_iter()
+        .filter(|a| a.account.status != AccountStatus::Terminating)
+        .filter(|a| {
+            std::fs::symlink_metadata(format!("{}/mail", a.account.home)).is_ok_and(|m| m.is_dir())
+        })
+        .collect();
+    if let Some(names) = &wanted
+        && names
+            .iter()
+            .any(|n| !saved.iter().any(|a| &a.account.username == n))
+    {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::NotFound,
+                "account not found or has no mail folder",
+            ),
+            &uri,
+        ));
+    }
+    let mut targets = saved
+        .iter()
+        .filter(|a| {
+            wanted
+                .as_ref()
+                .is_none_or(|n| n.contains(&a.account.username))
+        })
+        .map(crate::account_repair::RepairTarget::of)
+        .collect::<xpanel_core::Result<Vec<_>>>()
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &outcome))
+    targets.sort_by(|a, b| a.username.cmp(&b.username));
+    if targets.is_empty() {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "no saved account has a mail folder to repair",
+            ),
+            &uri,
+        ));
+    }
+    let mut jobs = Vec::new();
+    for plan in crate::account_repair::mail_plans(&state.executor, &targets) {
+        match state.jobs.submit(plan, &caller.actor).await {
+            Ok(job) => jobs
+                .push(serde_json::json!({ "id": job.id, "kind": job.kind, "status": job.status })),
+            Err(e) if jobs.is_empty() => return Err(RouteError::from_err(e, &uri)),
+            Err(_) => {
+                return Err(RouteError::from_err(
+                    crate::error::xpanel_err_detail(
+                        ErrorCode::ServiceUnavailable,
+                        "only some repair jobs were queued; review host jobs before retrying",
+                        &[
+                            ("stateChanged", serde_json::json!(true)),
+                            ("verificationRequired", serde_json::json!(true)),
+                            ("jobs", serde_json::json!(jobs)),
+                        ],
+                    ),
+                    &uri,
+                ));
+            }
+        }
+    }
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        &serde_json::json!({ "accounts": targets.len(), "jobs": jobs }),
+    ))
 }
 
 async fn host_mail_mailing_lists_restart_handler(
@@ -4418,7 +6369,7 @@ async fn host_mail_mailing_lists_restart_handler(
         return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let svc = restart_host_service(&state.executor, "mailman3", &state.os).await;
+    let svc = restart_host_service(&state.executor, "postfix", &state.os).await;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
@@ -4426,6 +6377,25 @@ async fn host_mail_mailing_lists_restart_handler(
             "observedAt": now_iso_millis_utc(),
         }),
     ))
+}
+
+/// The API checks the caller may act for the account before it calls; the mailbox is checked
+/// against the desired state again here.
+async fn host_mail_quarantine_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(action): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let out = crate::mail_quarantine::run(&state.executor, &state.store, &action, &payload)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn host_mail_trace_handler(
@@ -4438,49 +6408,15 @@ async fn host_mail_trace_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let query = payload
-        .get("query")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let logs = host_mail_log_or_report(&state.executor, "trace", 300)
-        .await
+    let snapshot = state
+        .store
+        .read_snapshot()
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let matched: Vec<_> = logs
-        .get("lines")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .filter(|l| query.is_empty() || l.as_str().is_some_and(|s| s.contains(&query)))
-        .cloned()
-        .collect();
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "matches": matched }),
-    ))
-}
-
-async fn host_mailx_config_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path(rest): Path<String>,
-    body: Bytes,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let _ = parse_json_value(&body, &uri)?;
-    let postfix = std::path::Path::new("/usr/sbin/postconf").exists();
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "section": rest,
-            "postfixAvailable": postfix,
-            "observedAt": now_iso_millis_utc(),
-        }),
-    ))
+    let out =
+        crate::mail_trace::trace(&state.executor, state.store.root_dir(), &snapshot, &payload)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 // ============================================================================
@@ -4780,12 +6716,10 @@ async fn upgrade_packages_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let obs = state
-        .lifecycle
-        .observe_upgrade()
+    let view = crate::release_packages::read_view(&state)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_no_store(StatusCode::OK, &obs))
+    Ok(json_no_store(StatusCode::OK, &view))
 }
 
 async fn upgrade_packages_retry_handler(
@@ -4793,15 +6727,18 @@ async fn upgrade_packages_retry_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let st = state
-        .lifecycle
-        .upgrade_status()
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::release_packages::retry(&state, &parsed, &caller.actor)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_no_store(StatusCode::OK, &st))
+    Ok(json_no_store(StatusCode::ACCEPTED, &out))
 }
 
 async fn generations_list_handler(
@@ -4876,10 +6813,11 @@ async fn generation_rollback_handler(
     .await
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ResolveFailedBody {
-    generation_id: u64,
+    #[serde(default)]
+    attest_pre_actions: bool,
 }
 
 async fn generation_resolve_failed_handler(
@@ -4887,31 +6825,18 @@ async fn generation_resolve_failed_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    Path(gen_id): Path<u64>,
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let parsed: ResolveFailedBody = parse_json_body(&body, &uri)?;
+    let parsed: ResolveFailedBody = parse_optional_json_body(&body, &uri)?;
     let res = state
         .reconciler
-        .resolve_failed_generation(parsed.generation_id, &caller.actor)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &res))
-}
-
-async fn generation_resolve_failed_path_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path(gen_id): Path<u64>,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let res = state
-        .reconciler
-        .resolve_failed_generation(gen_id, &caller.actor)
+        .resolve_failed_generation(gen_id, &caller.actor, parsed.attest_pre_actions)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &res))
@@ -4961,8 +6886,7 @@ async fn host_db_profiles_list_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = handle_db_profiles("GET", None, None, &serde_json::json!({}))
-        .await
+    let out = crate::db_profiles::read(&crate::db_profiles::ProfilePaths::host())
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
@@ -4977,25 +6901,12 @@ async fn host_db_profiles_create_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let out = handle_db_profiles("POST", None, None, &payload)
+    let input =
+        crate::db_profiles::parse_input(&payload).map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = crate::db_profiles::save(&crate::db_profiles::ProfilePaths::host(), input)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::CREATED, &out))
-}
-
-async fn host_db_profile_get_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path(name): Path<String>,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = handle_db_profiles("GET", Some(&name), None, &serde_json::json!({}))
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
 }
 
 async fn host_db_profile_put_handler(
@@ -5009,7 +6920,15 @@ async fn host_db_profile_put_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let out = handle_db_profiles("PUT", Some(&name), None, &payload)
+    let input =
+        crate::db_profiles::parse_input(&payload).map_err(|e| RouteError::from_err(e, &uri))?;
+    if input.name != name {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "a profile name cannot change"),
+            &uri,
+        ));
+    }
+    let out = crate::db_profiles::save(&crate::db_profiles::ProfilePaths::host(), input)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
@@ -5024,24 +6943,148 @@ async fn host_db_profile_delete_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = handle_db_profiles("DELETE", Some(&name), None, &serde_json::json!({}))
+    let out = crate::db_profiles::remove(&crate::db_profiles::ProfilePaths::host(), &name)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
 
+/// `validate` connects through the profile's option file and records the result; `activate`
+/// validates, switches the admin client file and confirms it with a live probe.
 async fn host_db_profile_action_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
     Path((name, action)): Path<(String, String)>,
-    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let payload = parse_json_value(&body, &uri)?;
-    let out = handle_db_profiles("POST", Some(&name), Some(&action), &payload)
+    let paths = crate::db_profiles::ProfilePaths::host();
+    let out = match action.as_str() {
+        "validate" => crate::db_profiles::validate(&state.executor, &paths, &name).await,
+        "activate" => {
+            // MariaDB databases and every database user live on the active server.
+            let snapshot = state
+                .store
+                .read_snapshot()
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+            let saved = snapshot
+                .databases
+                .iter()
+                .filter(|db| db.engine.is_empty() || db.engine == "mariadb")
+                .count()
+                + snapshot.database_users.len();
+            let executor = state.executor.clone();
+            crate::db_profiles::activate(&state.executor, &paths, &name, saved, async move || {
+                executor.run_mariadb("SELECT 1;").await.map(|_| ())
+            })
+            .await
+        }
+        _ => Err(xpanel_err(
+            ErrorCode::NotFound,
+            "database profile action not found",
+        )),
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// `/host/backups/credentials`: profiles without secrets (the built-in local-disk profile first);
+/// POST creates an SSH key pair for SFTP and rsync, or saves an S3 key pair or an FTP login. Root
+/// only.
+async fn host_backup_credentials_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let paths = crate::backup_transport::TransportPaths::host();
+    if method == Method::GET {
+        let out = crate::backup_transport::profiles_view(&paths)
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_response(StatusCode::OK, &out));
+    }
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::backup_transport::create_profile(&state.executor, &paths, &parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::CREATED, &out))
+}
+
+/// `/host/backups/destinations/{id}/test`: writes, reads back and removes a probe object.
+async fn host_backup_destination_test_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::backup_transport::probe(
+        &state.executor,
+        &crate::backup_transport::TransportPaths::host(),
+        state.store.root_dir(),
+        &id,
+        &parsed,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RetentionApplyBody {
+    expected_plan_digest: String,
+}
+
+/// `/host/backups/destinations/{id}/retention`: GET plans retention of the archives listed at an
+/// active destination; POST deletes exactly the expired archives of the plan it confirms.
+async fn host_backup_destination_retention_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let out = if method == Method::GET {
+        state.backups.retention_preview(&id).await
+    } else {
+        let parsed: RetentionApplyBody = parse_json_body(&body, &uri)?;
+        state
+            .backups
+            .retention_apply(&caller.actor, &id, &parsed.expected_plan_digest)
+            .await
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// `/host/backups/destinations/{id}/space`: free and total bytes at a verified destination.
+async fn host_backup_destination_space_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let out = state
+        .backups
+        .space(&id)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
@@ -5056,18 +7099,16 @@ async fn host_application_projects_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let payload = if body.is_empty() {
-        serde_json::json!({})
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let out = if method == Method::GET {
+        crate::account_runtime::projects_view(&state).await
     } else {
-        parse_json_value(&body, &uri)?
-    };
-    let out = crate::host_php_software::dispatch_host_application_projects(
-        &state,
-        method.as_str(),
-        &payload,
-    )
-    .await
+        if let Some(fenced) = check_lifecycle_fence(&state) {
+            return Ok(fenced);
+        }
+        let payload = parse_json_value(&body, &uri)?;
+        crate::account_runtime::projects_mutate(&state, &caller.actor, &payload).await
+    }
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
@@ -5080,7 +7121,8 @@ async fn host_application_projects_log_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = crate::host_php_software::dispatch_host_application_projects_log(&state, uri.query())
+    let out = crate::account_runtime::projects_log(&state, uri.query())
+        .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
@@ -5093,34 +7135,10 @@ async fn host_composer_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let present = std::path::Path::new("/usr/local/bin/composer").exists()
-        || std::path::Path::new("/usr/bin/composer").exists();
-    let executable = if std::path::Path::new("/usr/local/bin/composer").exists() {
-        "/usr/local/bin/composer"
-    } else {
-        "/usr/bin/composer"
-    };
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "scope": "saved-site-document-roots",
-            "observedAt": now_iso_millis_utc(),
-            "binary": {
-                "state": if present { "read" } else { "unavailable" },
-                "executable": executable,
-                "version": serde_json::Value::Null,
-            },
-            "projects": [],
-            "selected": serde_json::Value::Null,
-            "actions": {
-                "install": false,
-                "update": false,
-                "mirror": false,
-                "reason": if present { serde_json::Value::Null } else { serde_json::json!("composer_not_installed") },
-            },
-            "composerPresent": present,
-        }),
-    ))
+    let view = crate::host_composer::workspace(&state, uri.query())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &view))
 }
 
 async fn host_composer_job_handler(
@@ -5129,13 +7147,15 @@ async fn host_composer_job_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(action): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "action": action, "jobs": [] }),
-    ))
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: serde_json::Value = parse_json_body(&body, &uri)?;
+    let (status, out) = crate::host_composer::job(&state, &action, &parsed, &caller.actor)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(status, &out))
 }
 
 async fn host_dns_tools_handler(
@@ -5143,33 +7163,220 @@ async fn host_dns_tools_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
-    Path(rest): Path<String>,
-    body: Bytes,
+    Path(tool): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let payload = parse_json_value(&body, &uri)?;
-    if let Some(target) = payload
-        .get("domain")
-        .or_else(|| payload.get("host"))
-        .and_then(|v| v.as_str())
-        && let Ok(dom) = is_valid_domain_name(target)
-    {
-        let dig = account_network_tool(&state.executor, "dig", &dom)
-            .await
-            .ok();
-        return Ok(json_response(
-            StatusCode::OK,
-            &serde_json::json!({ "tool": rest, "domain": dom, "result": dig }),
-        ));
+    let page = query.get("page").map(String::as_str);
+    let fail = |e| RouteError::from_err(e, &uri);
+    let zones = dns_host::saved_zones(&state.store.list_dns_zones(None).map_err(fail)?);
+    let run = state.executor.as_ref();
+    let out = match tool.as_str() {
+        "compare" => dns_host::compare_zones(run, &zones, page, crate::compiler::ZONE_DIR).await,
+        "nameservers" => {
+            let local = crate::host_info::read_interface_addresses(run)
+                .await
+                .into_iter()
+                .map(|a| a.address.to_ascii_lowercase())
+                .collect();
+            dns_host::check_nameservers(run, &zones, page, &local).await
+        }
+        "check" => dns_host::check_zones(run, &zones, page).await,
+        _ => return Err(fail(xpanel_err(ErrorCode::NotFound, "unknown DNS tool"))),
+    };
+    Ok(json_response(StatusCode::OK, &out.map_err(fail)?))
+}
+
+/// One zone's DNSSEC keys through pdnsutil: the zone's account owner, its reseller or root.
+async fn host_dnssec_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(zone): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let fail = |e| RouteError::from_err(e, &uri);
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    if !dns_host::is_zone(&zone) {
+        return Err(fail(xpanel_err(
+            ErrorCode::Validation,
+            "a lowercase zone name is required",
+        )));
     }
+    let request = dns_host::parse_dnssec_request(&parse_json_value(&body, &uri)?).map_err(fail)?;
+    let stored = state
+        .store
+        .list_dns_zones(None)
+        .map_err(fail)?
+        .into_iter()
+        .find(|z| z.name == zone)
+        .ok_or_else(|| fail(xpanel_err(ErrorCode::NotFound, "zone not found")))?;
+    match stored.account_id.as_deref() {
+        None => assert_root_caller(&caller, state.db.as_ref(), uri.path()).await,
+        Some(id) => {
+            let acc = state
+                .store
+                .get_account(id)
+                .map_err(fail)?
+                .ok_or_else(|| fail(xpanel_err(ErrorCode::NotFound, "zone not found")))?;
+            assert_account_caller(&caller, &acc, state.db.as_ref(), "dns.dnssec").await
+        }
+    }
+    .map_err(fail)?;
+    // One DNSSEC change at a time on this host, so a check and its change never interleave.
+    static CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = CHANGES.lock().await;
+    let run = state.executor.as_ref();
+    let (view, added) = if request == dns_host::DnssecRequest::Read {
+        (
+            dns_host::read_dnssec_view(run, &zone).await.map_err(fail)?,
+            Vec::new(),
+        )
+    } else {
+        dns_host::run_dnssec_change(run, &zone, &request)
+            .await
+            .map_err(fail)?
+    };
     Ok(json_response(
         StatusCode::OK,
-        &serde_json::json!({
-            "tool": rest,
-            "pdnsPresent": std::path::Path::new("/usr/bin/pdnsutil").exists(),
-            "digPresent": std::path::Path::new("/usr/bin/dig").exists(),
-        }),
+        &serde_json::json!({ "view": view, "addedKeyIds": added }),
+    ))
+}
+
+/// The IPv4 addresses the local authoritative listener gives a host name.
+async fn host_dns_lookup_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let name = query.get("name").map(String::as_str).unwrap_or("");
+    let out = dns_host::lookup(state.executor.as_ref(), name)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Catalog stanzas and zone files no published zone owns. POST rewrites the catalog from the
+/// published zones, removes the orphan zone files and makes PowerDNS read the catalog again.
+async fn host_dns_cleanup_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    method: Method,
+) -> RouteResult<Response> {
+    use crate::compiler::{ZONE_CATALOG, ZONE_DIR, published_zones, zone_catalog};
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let fail = |e| RouteError::from_err(e, &uri);
+    let snapshot = state.store.read_snapshot().map_err(fail)?;
+    let saved: Vec<String> = published_zones(&snapshot)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let scan = |catalog: Option<String>| {
+        let (files, truncated) = dns_host::list_zone_files(ZONE_DIR, 5000);
+        dns_host::scan_catalog(catalog.as_deref(), &saved, &files, truncated)
+    };
+    let before = scan(state.executor.read_file(ZONE_CATALOG).await.map_err(fail)?);
+    if method == Method::GET {
+        return Ok(json_response(StatusCode::OK, &before));
+    }
+    let names = |key: &str| -> Vec<String> {
+        before[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    let orphan_files = names("orphanFiles");
+    let cleaned = names("duplicates").len() + names("orphanStanzas").len() + orphan_files.len();
+    let exec = &state.executor;
+    exec.write_file(ZONE_CATALOG, &zone_catalog(&saved), 0o644, "root", "root")
+        .await
+        .map_err(fail)?;
+    for name in &orphan_files {
+        exec.remove_path(&format!("{ZONE_DIR}/{name}"))
+            .await
+            .map_err(fail)?;
+    }
+    for verb in ["rediscover", "reload"] {
+        exec.run_action(&HostAction::Exec {
+            argv: vec![dns_host::PDNS_CONTROL.to_owned(), verb.to_owned()],
+            run_as_user: None,
+        })
+        .await
+        .map_err(fail)?;
+    }
+    let after = scan(exec.read_file(ZONE_CATALOG).await.map_err(fail)?);
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "cleaned": cleaned, "before": before, "after": after }),
+    ))
+}
+
+/// Renders the saved resolvers into /etc/resolv.conf and reads the file back.
+async fn host_resolvers_apply_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let fail = |e| RouteError::from_err(e, &uri);
+    let saved: Option<serde_json::Value> = crate::state_store::read_json_if_exists(
+        &state.store.root_dir().join("server/ops-resolvers.json"),
+    )
+    .map_err(fail)?;
+    let Some(saved) = saved else {
+        return Err(fail(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "no resolvers are saved",
+        )));
+    };
+    let resolvers = dns_host::validate_resolvers(&saved["resolvers"]).map_err(fail)?;
+    let exec = &state.executor;
+    if std::path::Path::new("/etc/NetworkManager/conf.d").is_dir() {
+        exec.write_file(
+            dns_host::NM_DNS_NONE,
+            dns_host::NM_DNS_NONE_CONTENT,
+            0o644,
+            "root",
+            "root",
+        )
+        .await
+        .map_err(fail)?;
+        // A host whose NetworkManager is not running has nothing that rewrites resolv.conf.
+        let _ = exec
+            .run_command(
+                &["/usr/bin/systemctl", "reload", "NetworkManager.service"].map(str::to_owned),
+            )
+            .await;
+    }
+    // A symlink to the systemd-resolved stub reads as absent: there are no lines to keep.
+    let previous = exec.read_file(dns_host::RESOLV_CONF).await.ok().flatten();
+    let content = dns_host::render_resolv_conf(&resolvers, previous.as_deref());
+    exec.write_file(dns_host::RESOLV_CONF, &content, 0o644, "root", "root")
+        .await
+        .map_err(fail)?;
+    if std::path::Path::new("/sys/fs/selinux/enforce").exists() {
+        let _ = exec
+            .run_command(&["/usr/sbin/restorecon", dns_host::RESOLV_CONF].map(str::to_owned))
+            .await;
+    }
+    let written = exec.read_file(dns_host::RESOLV_CONF).await.ok().flatten();
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "applied": written.as_deref() == Some(content.as_str()), "resolvers": resolvers }),
     ))
 }
 
@@ -5255,24 +7462,20 @@ async fn host_logs_handler(
         ));
     }
     if sub == "security-analysis" {
-        return Ok(json_response(
-            StatusCode::OK,
-            &serde_json::json!({
-                "site": "all",
-                "observedAt": observed,
-                "scan": {
-                    "fileExists": false,
-                    "sizeBytes": 0,
-                    "scannedBytes": 0,
-                    "complete": true,
-                    "requests": 0,
-                    "unparsed": 0,
-                    "flagged": 0,
-                },
-                "findings": [],
-                "topClients": [],
-            }),
-        ));
+        let fail = |e| RouteError::from_err(e, &uri);
+        let domain_id = uri
+            .query()
+            .unwrap_or("")
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| *k == "domainId")
+            .map(|(_, v)| v)
+            .unwrap_or("");
+        let snapshot = state.store.read_snapshot().map_err(fail)?;
+        let log = crate::log_security::site_log(&snapshot, domain_id, false).map_err(fail)?;
+        let out = crate::log_security::report(std::path::Path::new(&log.path), &log.site)
+            .map_err(fail)?;
+        return Ok(json_no_store(StatusCode::OK, &out));
     }
     let unit = if sub.is_empty() { "xpanel" } else { sub };
     let res = state
@@ -5328,21 +7531,6 @@ async fn host_logs_handler(
     ))
 }
 
-async fn host_nginx_cache_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let cache_dir = std::path::Path::new("/var/cache/nginx");
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "present": cache_dir.is_dir(), "observedAt": now_iso_millis_utc() }),
-    ))
-}
-
 async fn host_software_center_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -5351,46 +7539,181 @@ async fn host_software_center_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let services = read_host_services(&state.executor)
-        .await
-        .unwrap_or_default();
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "services": services }),
-    ))
+    let page = uri
+        .query()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("page=")))
+        .map(str::to_owned);
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let out = crate::host_packages::center_view(&state, page.as_deref())
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &out))
+    })
+    .await
 }
 
+/// `GET /host/panel-access`: the saved panel binding, its trial and whether a move is staged.
+async fn host_panel_access_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let out = crate::panel_binding::observe(&*state)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// `POST /host/panel-access/apply`, `/confirm` and `/revert`: the panel binding trial.
+async fn host_panel_access_action_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(action): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    with_route_timeout(
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
+        uri.path().to_string(),
+        async move {
+            use crate::panel_binding as binding;
+            let out = match action.as_str() {
+                "apply" => {
+                    let next = binding::parse_binding(
+                        parsed.get("binding").unwrap_or(&serde_json::Value::Null),
+                    );
+                    let caller = binding::parse_caller(&parsed);
+                    match (next, caller) {
+                        (Ok(next), Ok(caller)) => {
+                            let out = binding::apply(
+                                &*state,
+                                &next,
+                                &caller,
+                                time::OffsetDateTime::now_utc(),
+                            )
+                            .await;
+                            if let Some(deadline) = out
+                                .as_ref()
+                                .ok()
+                                .and_then(|o| o["deadline"].as_str())
+                                .and_then(|d| {
+                                    time::OffsetDateTime::parse(
+                                        d,
+                                        &time::format_description::well_known::Rfc3339,
+                                    )
+                                    .ok()
+                                })
+                            {
+                                binding::schedule_revert(state.clone(), deadline);
+                            }
+                            out
+                        }
+                        (Err(e), _) | (_, Err(e)) => Err(e),
+                    }
+                }
+                "confirm" => match binding::parse_caller(&parsed) {
+                    Ok(caller) => binding::confirm(&*state, &caller).await,
+                    Err(e) => Err(e),
+                },
+                "revert" => binding::revert(&*state).await,
+                _ => Err(xpanel_err(
+                    ErrorCode::NotFound,
+                    format!("panel access route /host/panel-access/{action} not found"),
+                )),
+            }
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+            Ok(json_response(StatusCode::OK, &out))
+        },
+    )
+    .await
+}
+
+/// `GET /host/web-stack`: the stack profiles and what this host has installed.
+async fn host_web_stack_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let out = crate::web_stack::view(&state)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &out))
+    })
+    .await
+}
+
+/// `POST /host/web-stack/preview` and `/apply`: the reviewed package plan of a stack selection.
+async fn host_web_stack_action_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(action): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let out = match action.as_str() {
+            "preview" => crate::web_stack::preview(&state, &parsed).await,
+            "apply" => crate::web_stack::apply(&state, &parsed, &caller.actor).await,
+            _ => Err(xpanel_err(
+                ErrorCode::NotFound,
+                format!("web stack route /host/web-stack/{action} not found"),
+            )),
+        }
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &out))
+    })
+    .await
+}
+
+/// `POST /host/software-center/preview` and `/apply`: reviewed catalog package changes.
 async fn host_software_center_sub_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    method: Method,
     Path(rest): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let services = read_host_services(&state.executor)
-        .await
-        .unwrap_or_default();
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "section": rest, "services": services }),
-    ))
-}
-
-async fn host_container_log_stream_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> RouteResult<Response> {
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let line = serde_json::json!({ "type": "ready", "observedAt": now_iso_millis_utc() });
-    Ok(raw_response(
-        StatusCode::OK,
-        "application/x-ndjson; charset=utf-8",
-        format!("{line}\n").into_bytes(),
-    ))
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    // A preview resolves the package manager's full plan, which alone takes over 10 s on a
+    // single core; it gets the same budget as the software changes it plans.
+    let budget = state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS);
+    with_route_timeout(budget, uri.path().to_string(), async move {
+        let out = match (method.as_str(), rest.as_str()) {
+            ("POST", "preview") => crate::host_packages::center_preview(&state, &parsed).await,
+            ("POST", "apply") => {
+                crate::host_packages::center_apply(&state, &parsed, &caller.actor).await
+            }
+            _ => Err(xpanel_err(
+                ErrorCode::NotFound,
+                format!("software center route /host/software-center/{rest} not found"),
+            )),
+        }
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &out))
+    })
+    .await
 }
 
 async fn host_support_bundle_handler(
@@ -5415,6 +7738,8 @@ async fn host_support_bundle_handler(
     ))
 }
 
+/// `GET /host/updates/plan[?excludeKernel=true]`, `POST /host/updates/refresh` and
+/// `POST /host/updates/apply`.
 async fn host_updates_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -5422,27 +7747,38 @@ async fn host_updates_handler(
     method: Method,
     uri: Uri,
     Path(action): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     if method == Method::GET && action == "plan" {
-        let query = uri.query().map(str::to_owned);
-        return with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-            let out = crate::host_php_software::host_updates_plan(&state, query.as_deref())
-                .await
-                .map_err(|e| RouteError::from_err(e, &uri))?;
-            Ok(json_response(StatusCode::OK, &out))
-        })
-        .await;
+        let exclude_kernel = match uri.query() {
+            None | Some("") => false,
+            Some("excludeKernel=true") => true,
+            Some(_) => {
+                return Err(RouteError::from_err(
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        "only the reviewed kernel exclusion option is accepted",
+                    ),
+                    &uri,
+                ));
+            }
+        };
+        let out = crate::system_updates::plan_view(&state, exclude_kernel).await;
+        return Ok(json_no_store(StatusCode::OK, &out));
     }
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "action": action,
-            "osFamily": format!("{:?}", state.os.family),
-            "observedAt": now_iso_millis_utc(),
-        }),
-    ))
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = match (method.as_str(), action.as_str()) {
+        ("POST", "refresh") => crate::system_updates::refresh(&state, &parsed, &caller.actor).await,
+        ("POST", "apply") => crate::system_updates::apply(&state, &parsed, &caller.actor).await,
+        _ => Err(xpanel_err(
+            ErrorCode::NotFound,
+            format!("update action '{action}' not found"),
+        )),
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::ACCEPTED, &out))
 }
 
 async fn host_web_stats_process_handler(
@@ -5450,17 +7786,42 @@ async fn host_web_stats_process_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "awstatsPresent": std::path::Path::new("/usr/lib/cgi-bin/awstats.pl").exists(),
-            "webalizerPresent": std::path::Path::new("/usr/bin/webalizer").exists(),
-            "observedAt": now_iso_millis_utc(),
-        }),
-    ))
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::web_stats::process_now(state.clone(), &parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::ACCEPTED, &out))
+}
+
+async fn host_web_stats_status_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let bandwidth = state.bandwidth.ledger_summary().await;
+    let out = crate::web_stats::host_status(
+        &crate::web_stats::StatsPaths::host(),
+        state.store.root_dir(),
+        &snapshot,
+        bandwidth.as_ref(),
+        time::OffsetDateTime::now_utc(),
+    )
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn job_log_handler(
@@ -5480,9 +7841,49 @@ async fn job_log_handler(
         .ok_or_else(|| {
             RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Job not found"), &uri)
         })?;
+    let query: std::collections::HashMap<String, String> = uri
+        .query()
+        .map(|q| {
+            q.split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let number = |key: &str, default: usize| -> std::result::Result<usize, RouteError> {
+        query.get(key).map_or(Ok(default), |v| {
+            v.parse::<usize>().map_err(|_| {
+                RouteError::from_err(
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        format!("{key} must be a whole number"),
+                    ),
+                    &uri,
+                )
+            })
+        })
+    };
+    let text = state.jobs.log_text(&job);
+    let total = text.len();
+    let mut offset = number("offset", 0)?.min(total);
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let mut end = offset
+        .saturating_add(number("limit", 65_536)?.clamp(1, 262_144))
+        .min(total);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
     Ok(json_no_store(
         StatusCode::OK,
-        &serde_json::json!({ "job": job, "lines": [] }),
+        &serde_json::json!({
+            "offset": offset,
+            "nextOffset": end,
+            "totalBytes": total,
+            "text": &text[offset..end],
+            "truncated": end < total,
+        }),
     ))
 }
 
@@ -5495,24 +7896,14 @@ async fn job_cancel_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let mut job = state
-        .db
-        .get_durable_job(&id)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?
-        .ok_or_else(|| {
-            RouteError::from_err(xpanel_err(ErrorCode::NotFound, "Job not found"), &uri)
-        })?;
-    job.cancel_requested = true;
-    job.updated_at = now_iso_utc();
-    let updated = state
-        .db
-        .update_durable_job(job)
+    let job = state
+        .jobs
+        .cancel(&id)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
         StatusCode::OK,
-        &serde_json::json!({ "job": updated }),
+        &serde_json::json!({ "job": job }),
     ))
 }
 
@@ -5682,6 +8073,348 @@ async fn account_cron_run_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
+const FTP_WELCOME_MAX: usize = 2048;
+
+/// `<home>/public_ftp/.banner`, the message pure-ftpd shows anonymous sessions at sign-in.
+fn ftp_welcome_path(acc: &AccountRecord) -> String {
+    format!("{}/public_ftp/.banner", acc.account.home)
+}
+
+async fn account_ftp_welcome_get_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ftp.anonymous.read",
+    )
+    .await?;
+    // Read as the account, so a planted symlink reaches only what the account can read.
+    let argv = ["/usr/bin/cat".to_owned(), ftp_welcome_path(&acc)];
+    let welcome = state
+        .executor
+        .run_command_input(&argv, Some(&acc.account.username), None)
+        .await
+        .ok()
+        .filter(|r| r.ok && r.stdout.len() <= FTP_WELCOME_MAX * 4)
+        .map(|r| r.stdout);
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "welcome": welcome }),
+    ))
+}
+
+/// Prepares `public_ftp` (and `incoming`, writable by anonymous sessions only with uploads) and
+/// writes the welcome message, every step as the account before a login can reach it.
+async fn account_ftp_welcome_put_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "ftp.anonymous.write",
+    )
+    .await?;
+    let body: serde_json::Value = parse_json_body(&body, &uri)?;
+    let invalid = |m: &str| RouteError::from_err(xpanel_err(ErrorCode::Validation, m), &uri);
+    let welcome = body
+        .get("welcome")
+        .and_then(serde_json::Value::as_str)
+        .filter(|w| {
+            w.chars().count() <= FTP_WELCOME_MAX
+                && !w
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
+        })
+        .ok_or_else(|| {
+            invalid("the welcome message must be plain text of at most 2048 characters")
+        })?;
+    let uploads = body
+        .get("uploads")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| invalid("uploads must be a boolean"))?;
+    let root = format!("{}/public_ftp", acc.account.home);
+    let banner = ftp_welcome_path(&acc);
+    let user = acc.account.username.as_str();
+    let steps: [(Vec<String>, Option<&[u8]>); 5] = [
+        (
+            vec![
+                "/usr/bin/mkdir".into(),
+                "-p".into(),
+                format!("{root}/incoming"),
+            ],
+            None,
+        ),
+        (
+            vec!["/usr/bin/chmod".into(), "0755".into(), root.clone()],
+            None,
+        ),
+        (
+            vec![
+                "/usr/bin/chmod".into(),
+                if uploads { "0733" } else { "0700" }.into(),
+                format!("{root}/incoming"),
+            ],
+            None,
+        ),
+        (
+            vec![
+                "/usr/bin/dd".into(),
+                format!("of={banner}"),
+                "status=none".into(),
+            ],
+            Some(welcome.as_bytes()),
+        ),
+        (
+            vec!["/usr/bin/chmod".into(), "0644".into(), banner.clone()],
+            None,
+        ),
+    ];
+    for (argv, input) in steps {
+        let ok = state
+            .executor
+            .run_command_input(&argv, Some(user), input)
+            .await
+            .is_ok_and(|r| r.ok);
+        if !ok {
+            return Err(RouteError::from_err(
+                crate::error::xpanel_err_detail(
+                    ErrorCode::ServiceUnavailable,
+                    "the welcome message could not be saved",
+                    &[
+                        ("stateChanged", serde_json::json!(true)),
+                        ("verificationRequired", serde_json::json!(true)),
+                    ],
+                ),
+                &uri,
+            ));
+        }
+    }
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "welcome": welcome }),
+    ))
+}
+
+fn account_domain_names(
+    state: &AgentAppState,
+    acc: &AccountRecord,
+    uri: &Uri,
+) -> RouteResult<Vec<String>> {
+    Ok(state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, uri))?
+        .domains
+        .into_iter()
+        .filter(|d| d.account_id == acc.account.id)
+        .map(|d| d.name)
+        .collect())
+}
+
+async fn account_cloudflare_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "cloudflare.read",
+    )
+    .await?;
+    let owned = account_domain_names(&state, &acc, &uri)?;
+    let out = crate::cloudflare::domains(state.store.root_dir(), &owned)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+async fn account_cloudflare_zone_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "cloudflare.read",
+    )
+    .await?;
+    let domain = uri
+        .query()
+        .and_then(|q| q.strip_prefix("domain="))
+        .filter(|d| {
+            !d.is_empty()
+                && d.len() <= 253
+                && d.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+        })
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "exactly one domain is required"),
+                &uri,
+            )
+        })?
+        .to_owned();
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let owned: Vec<String> = snapshot
+        .domains
+        .iter()
+        .filter(|d| d.account_id == acc.account.id)
+        .map(|d| d.name.clone())
+        .collect();
+    let local = snapshot
+        .zones
+        .iter()
+        .find(|z| z.name == domain)
+        .map(|z| z.records.as_slice());
+    let out = crate::cloudflare::zone(
+        &state.executor,
+        state.store.root_dir(),
+        &owned,
+        &domain,
+        local,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+async fn account_cloudflare_purge_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "cloudflare.purge",
+    )
+    .await?;
+    let body: serde_json::Value = parse_json_body(&body, &uri)?;
+    let domain = body
+        .get("domain")
+        .and_then(serde_json::Value::as_str)
+        .filter(|_| body.as_object().is_some_and(|o| o.len() == 1))
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "exactly one domain is required"),
+                &uri,
+            )
+        })?;
+    let owned = account_domain_names(&state, &acc, &uri)?;
+    let out = crate::cloudflare::purge(&state.executor, state.store.root_dir(), &owned, domain)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// The record of a site just created with "add a record automatically"; the answer says what was
+/// written or why nothing was.
+async fn account_cloudflare_site_record_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "cloudflare.site_record",
+    )
+    .await?;
+    let is_root = require_caller(&state, peer.as_deref(), &headers, &uri)
+        .await?
+        .role
+        == crate::peer_auth::CallerRole::Root;
+    let body: serde_json::Value = parse_json_body(&body, &uri)?;
+    let domain = body
+        .get("domain")
+        .and_then(serde_json::Value::as_str)
+        .filter(|_| body.as_object().is_some_and(|o| o.len() == 1))
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "exactly one domain is required"),
+                &uri,
+            )
+        })?;
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let site = snapshot
+        .domains
+        .iter()
+        .find(|d| d.account_id == acc.account.id && d.name == domain)
+        .ok_or_else(|| {
+            RouteError::from_err(xpanel_err(ErrorCode::NotFound, "domain not found"), &uri)
+        })?;
+    let ipv4 = site
+        .ipv4
+        .clone()
+        .unwrap_or_else(|| acc.account.ipv4.clone());
+    let policy = crate::host_security_tools::read_tool_state(&state, "auto-dns")
+        .map_err(|e| RouteError::from_err(e, &uri))?
+        .unwrap_or_else(|| serde_json::json!({ "enabled": false }));
+    let owned = account_domain_names(&state, &acc, &uri)?;
+    let out = crate::cloudflare::publish_site_record(
+        &state.executor,
+        state.store.root_dir(),
+        &policy,
+        &owned,
+        domain,
+        Some(&ipv4),
+        is_root,
+    )
+    .await;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
 async fn account_ftp_sessions_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -5699,9 +8432,42 @@ async fn account_ftp_sessions_handler(
         "ftp.sessions",
     )
     .await?;
-    Ok(json_no_store(
-        StatusCode::OK,
-        &account_ftp_sessions(&state.executor, &acc.account.username).await,
+    let logins = ftp_logins(&state, &acc, &uri)?;
+    let executor = state.executor.clone();
+    let run = |argv: Vec<String>| {
+        let executor = executor.clone();
+        async move { executor.run_command(&argv).await }
+    };
+    let present = std::path::Path::new(crate::ftp_sessions::FTP_WHO).exists();
+    let view = crate::ftp_sessions::read(&run, present, &logins, &now_iso_millis_utc()).await;
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+/// The account's FTP logins: its user, its FTP service users and its domains' anonymous logins.
+fn ftp_logins(
+    state: &AgentAppState,
+    acc: &AccountRecord,
+    uri: &Uri,
+) -> RouteResult<std::collections::BTreeSet<String>> {
+    let users: Vec<String> = state
+        .store
+        .list_service_users(&acc.account.id)
+        .map_err(|e| RouteError::from_err(e, uri))?
+        .into_iter()
+        .filter(|u| u.services.ftp)
+        .map(|u| u.login)
+        .collect();
+    let domains: Vec<String> = state
+        .store
+        .list_domains(Some(&acc.account.id))
+        .map_err(|e| RouteError::from_err(e, uri))?
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    Ok(crate::ftp_sessions::account_logins(
+        &acc.account.username,
+        &users,
+        &domains,
     ))
 }
 
@@ -5711,9 +8477,13 @@ async fn account_ftp_disconnect_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let (_, acc) = owner_tool(
         &state,
         peer.as_deref(),
         &headers,
@@ -5722,10 +8492,21 @@ async fn account_ftp_disconnect_handler(
         "ftp.disconnect",
     )
     .await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "username": acc.account.username, "disconnected": 0 }),
-    ))
+    let target = crate::ftp_sessions::parse_target(&parse_json_value(&body, &uri)?)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let logins = ftp_logins(&state, &acc, &uri)?;
+    let executor = state.executor.clone();
+    let run = |argv: Vec<String>| {
+        let executor = executor.clone();
+        async move { executor.run_command(&argv).await }
+    };
+    let present = std::path::Path::new(crate::ftp_sessions::FTP_WHO).exists();
+    let uid = acc.account.uid;
+    let signal = |pid| crate::ftp_sessions::terminate(pid, uid);
+    let out = crate::ftp_sessions::disconnect(&run, &signal, present, &logins, target)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_ftp_monthly_report_handler(
@@ -5792,35 +8573,34 @@ async fn account_logs_archives_handler(
         "logs.archives",
     )
     .await?;
-    let dir = std::path::PathBuf::from(&acc.account.home).join("logs");
     let observed = now_iso_millis_utc();
-    let archives: Vec<serde_json::Value> = fs::read_dir(&dir)
-        .ok()
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let meta = e.metadata().ok()?;
-                    if !meta.is_file() {
-                        return None;
-                    }
-                    let name = e.file_name().to_string_lossy().to_string();
-                    Some(serde_json::json!({
-                        "name": name,
-                        "site": acc.account.primary_domain,
-                        "day": &observed[..10],
-                        "sizeBytes": meta.len(),
-                        "mtime": observed,
-                    }))
-                })
-                .collect()
+    let listed = crate::log_rotation::list_account_archives(&acc);
+    let archives: Vec<serde_json::Value> = listed
+        .iter()
+        .flatten()
+        .map(|(name, day, size, mtime)| {
+            serde_json::json!({
+                "name": name,
+                "site": crate::log_rotation::parse_archive_name(name).map(|p| p.0),
+                "day": day,
+                "sizeBytes": size,
+                "mtime": crate::schedulers::iso(
+                    time::OffsetDateTime::from_unix_timestamp(*mtime)
+                        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+                ),
+            })
         })
-        .unwrap_or_default();
+        .collect();
+    let paths = crate::log_rotation::RotationPaths::host(state.store.root_dir());
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
-            "available": true,
+            "context": { "accountId": acc.account.id, "username": acc.account.username },
+            // No ~/logs yet is an empty archive; a ~/logs that is not the account's own is unavailable.
+            "available": listed.is_some()
+                || fs::symlink_metadata(std::path::Path::new(&acc.account.home).join("logs")).is_err(),
             "archives": archives,
-            "pending": serde_json::Value::Null,
+            "pending": crate::log_rotation::held_pending(&paths, &acc.account.username),
             "observedAt": observed,
         }),
     ))
@@ -5861,6 +8641,27 @@ async fn account_logs_archive_download_handler(
     ))
 }
 
+/// The newest `max` bytes of the access or error log of the account's site serving `domain_id`;
+/// a domain of another account is not found.
+fn account_site_log(
+    state: &AgentAppState,
+    acc: &AccountRecord,
+    domain_id: &str,
+    error: bool,
+    max: u64,
+) -> xpanel_core::Result<(crate::log_security::SiteLog, crate::log_security::LogTail)> {
+    let snapshot = state.store.read_snapshot()?;
+    let log = crate::log_security::site_log(&snapshot, domain_id, error)?;
+    if log.username != acc.account.username {
+        return Err(crate::error::xpanel_err(
+            xpanel_core::ErrorCode::NotFound,
+            "domain not found",
+        ));
+    }
+    let tail = crate::log_security::read_tail(std::path::Path::new(&log.path), &log.site, max)?;
+    Ok((log, tail))
+}
+
 async fn account_domain_access_log_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -5878,20 +8679,21 @@ async fn account_domain_access_log_handler(
         "logs.access",
     )
     .await?;
-    let path = format!("{}/logs/{domain_id}-access.log", acc.account.home);
-    let raw = state
-        .executor
-        .read_file(&path)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let (log, tail) = account_site_log(
+        &state,
+        &acc,
+        &domain_id,
+        false,
+        crate::account_views::LOG_VIEW_MAX_BYTES,
+    )
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     let payload = crate::account_views::build_account_log_view(
         &state.store,
         &acc,
         &domain_id,
         "access",
-        &raw,
+        &log.site,
+        &tail,
     );
     Ok(json_response(StatusCode::OK, &payload))
 }
@@ -5913,18 +8715,18 @@ async fn account_domain_access_download_handler(
         "logs.download",
     )
     .await?;
-    let path = format!("{}/logs/{domain_id}-access.log", acc.account.home);
-    let raw = state
-        .executor
-        .read_file(&path)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let (_, tail) = account_site_log(
+        &state,
+        &acc,
+        &domain_id,
+        false,
+        crate::executor::MAX_READ_FILE_BYTES as u64,
+    )
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(raw_response(
         StatusCode::OK,
         "text/plain; charset=utf-8",
-        raw.into_bytes(),
+        tail.text.into_bytes(),
     ))
 }
 
@@ -5945,16 +8747,22 @@ async fn account_domain_error_log_handler(
         "logs.error",
     )
     .await?;
-    let path = format!("{}/logs/{domain_id}-error.log", acc.account.home);
-    let raw = state
-        .executor
-        .read_file(&path)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let payload =
-        crate::account_views::build_account_log_view(&state.store, &acc, &domain_id, "error", &raw);
+    let (log, tail) = account_site_log(
+        &state,
+        &acc,
+        &domain_id,
+        true,
+        crate::account_views::LOG_VIEW_MAX_BYTES,
+    )
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let payload = crate::account_views::build_account_log_view(
+        &state.store,
+        &acc,
+        &domain_id,
+        "error",
+        &log.site,
+        &tail,
+    );
     Ok(json_response(StatusCode::OK, &payload))
 }
 
@@ -6016,14 +8824,59 @@ async fn account_databases_maintenance_handler(
         .store
         .list_databases(&acc.account.id)
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "checked": dbs.len(),
-            "action": payload.get("action"),
-            "observedAt": now_iso_millis_utc(),
-        }),
-    ))
+    let path = uri.path().to_string();
+    // REPAIR TABLE, copies and imports outlast the default route timeout; the 280 s transfer
+    // budget in mariadb_ops ends first, so the caller gets its error rather than a cut-off.
+    with_route_timeout(state.route_timeout_ms.max(290_000), path, async move {
+        let field = |k: &str| {
+            payload
+                .get(k)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let report = if uri.path().ends_with("/copy") {
+            crate::mariadb_ops::copy_database(
+                &state.executor,
+                &acc,
+                &dbs,
+                &field("from"),
+                &field("to"),
+            )
+            .await
+        } else if uri.path().ends_with("/import") {
+            crate::mariadb_ops::import_dump(
+                &state.executor,
+                &acc,
+                &dbs,
+                &field("database"),
+                &field("path"),
+            )
+            .await
+        } else if uri.path().ends_with("/charset") {
+            crate::mariadb_ops::set_charset(
+                &state.executor,
+                &acc,
+                &dbs,
+                &field("database"),
+                &field("charset"),
+                &field("collation"),
+            )
+            .await
+        } else {
+            crate::mariadb_ops::maintenance(
+                &state.executor,
+                &acc,
+                &dbs,
+                &field("database"),
+                &field("operation"),
+            )
+            .await
+        }
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &report))
+    })
+    .await
 }
 
 async fn account_email_disk_usage_handler(
@@ -6032,6 +8885,7 @@ async fn account_email_disk_usage_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(username): Path<String>,
+    Query(query): Query<BTreeMap<String, String>>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_account_or_mailbox_scope(
@@ -6043,8 +8897,15 @@ async fn account_email_disk_usage_handler(
         "email.disk_usage",
     )
     .await?;
-    let out = handle_account_email_disk_usage(&state.store, &username, None)
-        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = crate::mail_maintenance::account_disk_usage(
+        &state.executor,
+        &state.store,
+        &username,
+        query.get("mailbox").map(String::as_str),
+        None,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
@@ -6067,13 +8928,16 @@ async fn account_email_disk_usage_cleanup_handler(
     )
     .await?;
     let payload = parse_json_value(&body, &uri)?;
-    let days = payload
-        .get("olderThanDays")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(30);
-    let out = handle_account_email_disk_usage(&state.store, &username, Some(days))
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
+    let out = crate::mail_maintenance::account_disk_usage(
+        &state.executor,
+        &state.store,
+        &username,
+        None,
+        Some(&payload),
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_email_connect_devices_handler(
@@ -6170,35 +9034,91 @@ async fn account_webmail_file_handler(
             render_autoconfig_xml(&ctx.domain).into_bytes(),
         ));
     }
-    if rest.ends_with("apple.mobileconfig") {
+    if rest == "dav-config/apple.mobileconfig" {
+        let profile = crate::mail_ops::mailbox_dav_mobileconfig(&state.store, &ctx)
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(raw_response(
+            StatusCode::OK,
+            "application/x-apple-aspen-config",
+            profile.into_bytes(),
+        ));
+    }
+    if rest == "connect-devices/apple.mobileconfig" {
         return Ok(raw_response(
             StatusCode::OK,
             "application/x-apple-aspen-config",
             render_mobileconfig_xml(&ctx.domain, &ctx.email).into_bytes(),
         ));
     }
-    if rest.starts_with("calendars/") {
-        let cal_id = rest.split('/').nth(1).unwrap_or("default");
-        let ics = render_calendar_ics(&ctx, cal_id).map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(raw_response(
-            StatusCode::OK,
-            "text/calendar; charset=utf-8",
-            ics.into_bytes(),
-        ));
-    }
-    if rest.starts_with("contacts/") {
-        let cid = rest.split('/').nth(1).filter(|s| *s != "export");
-        let vcf = render_contacts_vcf(&ctx, cid).map_err(|e| RouteError::from_err(e, &uri))?;
-        return Ok(raw_response(
-            StatusCode::OK,
-            "text/vcard; charset=utf-8",
-            vcf.into_bytes(),
-        ));
+    if let Some(cal) = rest.strip_prefix("calendars/") {
+        let (id, kind) = cal.split_once('/').unwrap_or((cal, ""));
+        let out = crate::mail_calendar::handle(
+            &state.store,
+            &ctx,
+            "webmail.calendars.export",
+            &serde_json::json!({ "id": id }),
+        )
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(match kind {
+            "export" => json_no_store(StatusCode::OK, &out),
+            "ics" => raw_response(
+                StatusCode::OK,
+                "text/calendar; charset=utf-8",
+                out["ics"].as_str().unwrap_or_default().as_bytes().to_vec(),
+            ),
+            _ => {
+                return Err(RouteError::from_err(
+                    xpanel_err(ErrorCode::NotFound, "Webmail artifact not found"),
+                    &uri,
+                ));
+            }
+        });
     }
     Err(RouteError::from_err(
         xpanel_err(ErrorCode::NotFound, "Webmail artifact not found"),
         &uri,
     ))
+}
+
+/// `domainId` and an optional `path`, each at most once, and nothing else.
+fn application_selection(uri: &Uri) -> RouteResult<Option<(String, String)>> {
+    let bad = || {
+        RouteError::from_err(
+            xpanel_err(
+                ErrorCode::Validation,
+                "select one owned domain and an optional directory under it",
+            ),
+            uri,
+        )
+    };
+    let pairs: Vec<(String, String)> =
+        url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .into_owned()
+            .collect();
+    let one = |k: &str| {
+        let found: Vec<&String> = pairs
+            .iter()
+            .filter(|(n, _)| n == k)
+            .map(|(_, v)| v)
+            .collect();
+        (found.len() <= 1).then(|| found.first().map(|v| (*v).clone()))
+    };
+    if pairs.iter().any(|(k, _)| k != "domainId" && k != "path") {
+        return Err(bad());
+    }
+    let (Some(domain), Some(path)) = (one("domainId"), one("path")) else {
+        return Err(bad());
+    };
+    match domain {
+        None if path.is_some() => Err(bad()),
+        None => Ok(None),
+        Some(d) => {
+            let path = crate::site_applications::read_path(path.as_deref())
+                .map_err(|e| RouteError::from_err(e, uri))?;
+            Ok(Some((d, path)))
+        }
+    }
 }
 
 async fn account_applications_handler(
@@ -6218,8 +9138,63 @@ async fn account_applications_handler(
         "apps.list",
     )
     .await?;
-    let payload = crate::account_views::build_account_applications_view(&state.store, &acc);
-    Ok(json_response(StatusCode::OK, &payload))
+    let selection = application_selection(&uri)?;
+    let domains = state
+        .store
+        .list_domains(Some(&acc.account.id))
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let runner = crate::site_applications::Runner::Account(Box::new(acc.clone()));
+    let view = crate::site_applications::account_view(
+        &runner,
+        &Default::default(),
+        &acc,
+        domains,
+        selection,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &view))
+}
+
+/// Runs one reviewed application change of `acc` to the end.
+async fn run_application_change(
+    state: &AgentAppState,
+    acc: &crate::ports::AccountRecord,
+    body: &serde_json::Value,
+    uri: &Uri,
+) -> RouteResult<serde_json::Value> {
+    use crate::site_applications as apps;
+    if acc.account.status != xpanel_core::AccountStatus::Active {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Forbidden, "this account is not active"),
+            uri,
+        ));
+    }
+    let change = apps::read_change(body).map_err(|e| RouteError::from_err(e, uri))?;
+    let domain = state
+        .store
+        .get_domain(&change.domain_id)
+        .map_err(|e| RouteError::from_err(e, uri))?
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(
+                    ErrorCode::NotFound,
+                    "the domain is not an active site of this account",
+                ),
+                uri,
+            )
+        })?;
+    let target =
+        apps::target(acc, &domain, &change.path).map_err(|e| RouteError::from_err(e, uri))?;
+    apps::run_change(
+        &apps::Runner::Account(Box::new(acc.clone())),
+        &Default::default(),
+        acc,
+        &target,
+        change,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, uri))
 }
 
 async fn account_applications_jobs_handler(
@@ -6228,6 +9203,7 @@ async fn account_applications_jobs_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
@@ -6239,15 +9215,9 @@ async fn account_applications_jobs_handler(
         "apps.jobs",
     )
     .await?;
-    let jobs = state
-        .db
-        .list_durable_jobs(Some("app."), None, 30)
-        .await
-        .unwrap_or_default();
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "username": acc.account.username, "jobs": jobs }),
-    ))
+    let body = parse_json_value(&body, &uri)?;
+    let out = run_application_change(&state, &acc, &body, &uri).await?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_applications_recover_handler(
@@ -6256,7 +9226,9 @@ async fn account_applications_recover_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
+    use crate::site_applications as apps;
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
         &state,
@@ -6267,12 +9239,121 @@ async fn account_applications_recover_handler(
         "apps.recover",
     )
     .await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "recovered": false, "username": acc.account.username }),
-    ))
+    let body = parse_json_value(&body, &uri)?;
+    let bad = || {
+        RouteError::from_err(
+            xpanel_err(
+                ErrorCode::Validation,
+                "choose an owned domain and an optional directory under it",
+            ),
+            &uri,
+        )
+    };
+    let o = body
+        .as_object()
+        .filter(|o| o.keys().all(|k| k == "domainId" || k == "path"))
+        .ok_or_else(bad)?;
+    let domain_id = o
+        .get("domainId")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(bad)?;
+    let path = apps::read_path(o.get("path").and_then(serde_json::Value::as_str))
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let domain = state
+        .store
+        .get_domain(domain_id)
+        .map_err(|e| RouteError::from_err(e, &uri))?
+        .ok_or_else(bad)?;
+    let target = apps::target(&acc, &domain, &path).map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = apps::recover(&apps::Runner::Account(Box::new(acc.clone())), &target)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
+/// The account and domain of a root application request, from the domain id alone.
+fn application_site(
+    state: &AgentAppState,
+    domain_id: &str,
+    uri: &Uri,
+) -> RouteResult<(crate::ports::AccountRecord, crate::ports::DomainRecord)> {
+    let missing = || {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::NotFound, "the domain is not an account site"),
+            uri,
+        )
+    };
+    let domain = state
+        .store
+        .get_domain(domain_id)
+        .map_err(|e| RouteError::from_err(e, uri))?
+        .ok_or_else(missing)?;
+    let acc = state
+        .store
+        .get_account(&domain.account_id)
+        .map_err(|e| RouteError::from_err(e, uri))?
+        .ok_or_else(missing)?;
+    Ok((acc, domain))
+}
+
+async fn host_site_software_instances_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let st = state.clone();
+    let out = run_blocking(&uri, move || {
+        Ok(crate::site_applications::all_instances(
+            &st.store.list_account_records()?,
+            &st.store.list_domains(None)?,
+        ))
+    })
+    .await?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_site_software_target_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let Some((domain_id, path)) = application_selection(&uri)? else {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "choose an account site to inspect"),
+            &uri,
+        ));
+    };
+    let (acc, domain) = application_site(&state, &domain_id, &uri)?;
+    let runner = crate::site_applications::Runner::Account(Box::new(acc.clone()));
+    let out =
+        crate::site_applications::target_view(&runner, &Default::default(), &acc, &domain, &path)
+            .await;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_site_software_jobs_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    let domain_id = body["domainId"].as_str().unwrap_or_default().to_owned();
+    let (acc, _) = application_site(&state, &domain_id, &uri)?;
+    let out = run_application_change(&state, &acc, &body, &uri).await?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// Whether git is installed; repositories and their releases are the API's saved state.
 async fn account_git_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -6281,27 +9362,57 @@ async fn account_git_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc =
+    let _ =
         require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "git")
             .await?;
-    Ok(json_response(
+    let available = std::path::Path::new(crate::account_git::GIT_BIN).exists();
+    Ok(json_no_store(
         StatusCode::OK,
-        &serde_json::json!({
-            "username": acc.account.username,
-            "gitPresent": std::path::Path::new("/usr/bin/git").exists(),
-            "repositories": [],
-        }),
+        &serde_json::json!({ "available": available }),
     ))
 }
 
-async fn account_git_view_handler(
-    state: State<Arc<AgentAppState>>,
+/// One repository operation, run as the account and answered with the repository read back.
+async fn account_git_operate_handler(
+    State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
-    username: Path<String>,
+    Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
-    account_git_handler(state, peer, headers, uri, username).await
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc =
+        require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "git")
+            .await?;
+    let body = parse_json_value(&body, &uri)?;
+    let own = state
+        .store
+        .read_snapshot()
+        .map(|s| crate::account_git::own_addresses(&s))
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = crate::account_git::operate(&acc, &own, &body)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn account_git_view_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    Query(query): Query<std::collections::BTreeMap<String, String>>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc =
+        require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "git")
+            .await?;
+    let out = crate::account_git::view(&acc, &query)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_images_handler(
@@ -6309,7 +9420,9 @@ async fn account_images_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    method: Method,
     Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
@@ -6321,10 +9434,13 @@ async fn account_images_handler(
         "images",
     )
     .await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "username": acc.account.username, "images": [] }),
-    ))
+    let parsed = (method == Method::POST)
+        .then(|| parse_json_body(&body, &uri))
+        .transpose()?;
+    let out = crate::account_software::images(&state, &acc, parsed.as_ref())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_network_tool_handler(
@@ -6336,7 +9452,7 @@ async fn account_network_tool_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(
+    let acc = require_account_or_mailbox_scope(
         &state,
         peer.as_deref(),
         &headers,
@@ -6346,12 +9462,7 @@ async fn account_network_tool_handler(
     )
     .await?;
     let payload = parse_json_value(&body, &uri)?;
-    let target = payload
-        .get("target")
-        .or_else(|| payload.get("host"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let out = account_network_tool(&state.executor, &tool, target)
+    let out = crate::network_tools::run(&state.executor, &acc.account.id, &tool, &payload)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
@@ -6362,7 +9473,9 @@ async fn account_packages_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    method: Method,
     Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
@@ -6374,11 +9487,44 @@ async fn account_packages_handler(
         "packages",
     )
     .await?;
-    let payload = crate::account_views::build_account_packages_view(&acc);
-    Ok(json_response(StatusCode::OK, &payload))
+    let parsed = (method == Method::POST)
+        .then(|| parse_json_body(&body, &uri))
+        .transpose()?;
+    let out = crate::account_software::pear_packages(&state, &acc, parsed.as_ref())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_perl_modules_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    method: Method,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "perl",
+    )
+    .await?;
+    let parsed = (method == Method::POST)
+        .then(|| parse_json_body(&body, &uri))
+        .transpose()?;
+    let (status, out) = crate::account_software::perl_modules(&state, &acc, parsed.as_ref())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(status, &out))
+}
+
+async fn account_perl_modules_log_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
@@ -6392,36 +9538,13 @@ async fn account_perl_modules_handler(
         &headers,
         &uri,
         &username,
-        "perl",
-    )
-    .await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "username": acc.account.username, "modules": [] }),
-    ))
-}
-
-async fn account_perl_modules_log_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path(username): Path<String>,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(
-        &state,
-        peer.as_deref(),
-        &headers,
-        &uri,
-        &username,
         "perl.log",
     )
     .await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "lines": [] }),
-    ))
+    let out = crate::account_software::perl_log(&state, &acc)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_perl_modules_search_handler(
@@ -6452,14 +9575,56 @@ async fn account_pgp_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    method: Method,
     Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
+    use crate::account_pgp::{Request, parse_request, run_for_account};
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc =
-        require_account_or_mailbox_scope(&state, peer.as_deref(), &headers, &uri, &username, "pgp")
-            .await?;
-    let payload = crate::account_views::build_account_pgp_view(&state.store, &acc);
-    Ok(json_response(StatusCode::OK, &payload))
+    let (caller, acc) =
+        owner_tool(&state, peer.as_deref(), &headers, &uri, &username, "pgp").await?;
+    if method == Method::GET {
+        let out = run_for_account(&state, &acc, Request::Read)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_no_store(StatusCode::OK, &out));
+    }
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let request = parse_request(method.as_str(), &parse_json_value(&body, &uri)?)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = run_for_account(&state, &acc, request)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let recorded = state
+        .db
+        .append_audit(xpanel_db::NewAuditEntry {
+            actor: caller.actor.clone(),
+            action: format!(
+                "account.pgp.{}",
+                out["application"]["status"].as_str().unwrap_or("changed")
+            ),
+            target: format!("account:{}", acc.account.username),
+            detail: std::collections::BTreeMap::from([(
+                "fingerprint".to_owned(),
+                out["application"]["fingerprint"].clone(),
+            )]),
+            outcome: xpanel_core::AuditOutcome::Ok,
+            principal_id: Some(caller.principal_id.clone()),
+            ip: None,
+        })
+        .await;
+    if recorded.is_err() {
+        let mut e = xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "the OpenPGP change was made, but its audit record could not be written",
+        );
+        e.detail
+            .insert("stateChanged".to_owned(), serde_json::json!(true));
+        return Err(RouteError::from_err(e, &uri));
+    }
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_pgp_public_handler(
@@ -6470,7 +9635,7 @@ async fn account_pgp_public_handler(
     Path((username, fingerprint)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(
+    let (_, acc) = owner_tool(
         &state,
         peer.as_deref(),
         &headers,
@@ -6479,13 +9644,17 @@ async fn account_pgp_public_handler(
         "pgp.public",
     )
     .await?;
-    Err(RouteError::from_err(
-        xpanel_err(
-            ErrorCode::NotFound,
-            format!("PGP key '{fingerprint}' not found"),
-        ),
-        &uri,
-    ))
+    if !crate::account_pgp::is_fingerprint(&fingerprint) {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "invalid OpenPGP fingerprint"),
+            &uri,
+        ));
+    }
+    let request = crate::account_pgp::Request::Export { fingerprint };
+    let out = crate::account_pgp::run_for_account(&state, &acc, request)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_plugin_icon_handler(
@@ -6508,7 +9677,9 @@ async fn account_runtime_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    method: Method,
     Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
@@ -6520,8 +9691,24 @@ async fn account_runtime_handler(
         "runtime",
     )
     .await?;
-    let payload = crate::account_views::build_account_runtime_view(&state.store, &acc);
-    Ok(json_response(StatusCode::OK, &payload))
+    if method == Method::GET {
+        let payload = crate::account_runtime::account_view(&state, &acc)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_response(StatusCode::OK, &payload));
+    }
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let (status, out) = crate::account_runtime::mutate(&state, &acc, &caller.actor, &parsed, false)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+        &out,
+    ))
 }
 
 async fn account_runtime_log_handler(
@@ -6532,7 +9719,7 @@ async fn account_runtime_log_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(
+    let acc = require_account_or_mailbox_scope(
         &state,
         peer.as_deref(),
         &headers,
@@ -6541,10 +9728,10 @@ async fn account_runtime_log_handler(
         "runtime.log",
     )
     .await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "lines": [] }),
-    ))
+    let out = crate::account_runtime::app_log(&state, &acc, uri.query())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
 }
 
 async fn account_site_publisher_handler(
@@ -6555,7 +9742,7 @@ async fn account_site_publisher_handler(
     Path((username, domain_id)): Path<(String, String)>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(
+    let (_, acc) = owner_tool(
         &state,
         peer.as_deref(),
         &headers,
@@ -6564,8 +9751,10 @@ async fn account_site_publisher_handler(
         "site_publisher",
     )
     .await?;
-    let payload = crate::account_views::build_site_publisher_view(&state.store, &acc, &domain_id);
-    Ok(json_response(StatusCode::OK, &payload))
+    let out = site_publisher(&state, &acc, &domain_id, "read", &serde_json::json!({}))
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_site_publisher_action_handler(
@@ -6574,9 +9763,19 @@ async fn account_site_publisher_action_handler(
     headers: HeaderMap,
     uri: Uri,
     Path((username, domain_id, action)): Path<(String, String, String)>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_account_or_mailbox_scope(
+    if !matches!(action.as_str(), "preview" | "publish" | "rollback") {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::NotFound, "site publisher action not found"),
+            &uri,
+        ));
+    }
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let (caller, acc) = owner_tool(
         &state,
         peer.as_deref(),
         &headers,
@@ -6585,10 +9784,95 @@ async fn account_site_publisher_action_handler(
         "site_publisher",
     )
     .await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "domainId": domain_id, "action": action }),
-    ))
+    let body = parse_json_value(&body, &uri)?;
+    let out = site_publisher(&state, &acc, &domain_id, &action, &body)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if action != "preview" {
+        let recorded = state
+            .db
+            .append_audit(xpanel_db::NewAuditEntry {
+                actor: caller.actor.clone(),
+                action: format!("domain.site_publisher.{action}"),
+                target: format!(
+                    "domain:{}",
+                    out["context"]["domainName"].as_str().unwrap_or_default()
+                ),
+                detail: std::collections::BTreeMap::from([
+                    ("file".to_owned(), serde_json::json!("index.html")),
+                    ("revision".to_owned(), out["revision"].clone()),
+                ]),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id.clone()),
+                ip: None,
+            })
+            .await;
+        if recorded.is_err() {
+            let mut e = xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the site was changed, but its audit record could not be written",
+            );
+            e.detail
+                .insert("stateChanged".to_owned(), serde_json::json!(true));
+            return Err(RouteError::from_err(e, &uri));
+        }
+    }
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// One Site Publisher step for an owned domain: the files through the confined helper as the
+/// account, the publication journal root-owned under the state root.
+async fn site_publisher(
+    state: &AgentAppState,
+    acc: &AccountRecord,
+    domain_id: &str,
+    action: &str,
+    body: &serde_json::Value,
+) -> xpanel_core::Result<serde_json::Value> {
+    use crate::site_publisher as sp;
+    if action == "preview" {
+        let (html, hash) = sp::render(&sp::parse_draft(body)?);
+        return Ok(serde_json::json!({ "html": html, "hash": hash }));
+    }
+    let domains = state.store.list_domains(Some(&acc.account.id))?;
+    let target = sp::target(acc, domain_id, &domains)?;
+    let runner = state.file_runner.as_ref().ok_or_else(|| {
+        crate::error::host_gated("the confined account file helper is not installed on this server")
+    })?;
+    let plan = state.store.get_plan(&acc.account.plan_id)?.ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the account plan is unavailable",
+        )
+    })?;
+    let files = crate::staging::ConfinedStagingFiles {
+        runner,
+        account: acc,
+        disk_quota_mb: acc.effective_resources(&plan).disk_mb,
+    };
+    let journal_path = state
+        .store
+        .root_dir()
+        .join("server/site-publisher")
+        .join(&acc.account.id)
+        .join(format!("{}.json", target.domain_id));
+    let journal: Option<sp::Journal> = crate::state_store::read_json_if_exists(&journal_path)?;
+    let journal = journal.filter(|j| j.domain_id == target.domain_id && j.path == target.path);
+    let (view, next) = match action {
+        "publish" => sp::publish(&files, &target, journal.as_ref(), body, &now_iso_utc()).await?,
+        "rollback" => sp::rollback(&files, &target, journal.as_ref(), body).await?,
+        _ => return sp::read(&files, &target, journal.as_ref()).await,
+    };
+    if crate::state_store::atomic_write_json(&journal_path, &next, 0o600).is_err() {
+        let mut e = xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "the site was changed, but its recovery record could not be saved; the replaced files are in the account trash",
+        );
+        e.detail
+            .insert("stateChanged".to_owned(), serde_json::json!(true));
+        return Err(e);
+    }
+    Ok(view)
 }
 
 async fn account_virus_scan_handler(
@@ -6598,9 +9882,10 @@ async fn account_virus_scan_handler(
     uri: Uri,
     method: Method,
     Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(
+    let (caller, acc) = owner_tool(
         &state,
         peer.as_deref(),
         &headers,
@@ -6609,46 +9894,48 @@ async fn account_virus_scan_handler(
         "virus_scan",
     )
     .await?;
-    let clamav_present = std::path::Path::new("/usr/bin/clamscan").exists();
-    if !clamav_present && method == Method::POST {
-        return Err(RouteError::from_err(
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "/usr/bin/clamscan is not installed",
-            ),
-            &uri,
-        ));
+    let out = if method == Method::POST {
+        if let Some(fenced) = check_lifecycle_fence(&state) {
+            return Ok(fenced);
+        }
+        let parsed = parse_json_value(&body, &uri)?;
+        crate::antivirus::account_scan(&state, &acc, &parsed, &caller.actor).await
+    } else {
+        crate::antivirus::account_read(&state, &acc, None).await
     }
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "observedAt": now_iso_millis_utc(),
-            "engine": {
-                "state": if clamav_present { "read" } else { "not_installed" },
-                "version": serde_json::Value::Null,
-                "signatureVersion": serde_json::Value::Null,
-                "signatureDate": serde_json::Value::Null,
-            },
-            "jobsAvailable": clamav_present,
-            "limits": { "history": 20, "cooldownMinutes": 5, "findingsPerScan": 200 },
-            "start": {
-                "allowed": clamav_present,
-                "reason": if clamav_present { serde_json::Value::Null } else { serde_json::json!("not_installed") },
-                "availableAt": serde_json::Value::Null,
-            },
-            "username": acc.account.username,
-            "clamavPresent": clamav_present,
-            "scans": [],
-        }),
-    ))
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
-async fn account_web_stats_file_handler(
+/// An owner tool: the signed-in owner of an active account, or root acting for it.
+async fn owner_tool(
+    state: &AgentAppState,
+    peer: Option<&VerifiedRequestPeer>,
+    headers: &HeaderMap,
+    uri: &Uri,
+    username: &str,
+    op_name: &str,
+) -> RouteResult<(AgentCallerIdentity, AccountRecord)> {
+    let caller = require_caller(state, peer, headers, uri).await?;
+    let acc = resolve_account_by_username(state, username, uri)?;
+    assert_account_caller(&caller, &acc, state.db.as_ref(), op_name)
+        .await
+        .map_err(|e| RouteError::from_err(e, uri))?;
+    if !crate::ports::is_account_home(&acc.account.home, &acc.account.username) {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "invalid account home directory"),
+            uri,
+        ));
+    }
+    Ok((caller, acc))
+}
+
+async fn account_web_stats_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
-    Path((username, _scheme, domain, file)): Path<(String, String, String, String)>,
+    Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
@@ -6660,18 +9947,55 @@ async fn account_web_stats_file_handler(
         "web_stats",
     )
     .await?;
-    if file.contains("..") || file.contains('/') || domain.contains("..") || domain.contains('/') {
-        return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::Validation, "Invalid web-stats path"),
-            &uri,
-        ));
-    }
-    let path = std::path::PathBuf::from(&acc.account.home)
-        .join("tmp/webalizer")
-        .join(&domain)
-        .join(&file);
-    let bytes =
-        read_backup_bytes(&path, 8 * 1024 * 1024).map_err(|e| RouteError::from_err(e, &uri))?;
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = crate::web_stats::account_view(
+        &crate::web_stats::StatsPaths::host(),
+        state.store.root_dir(),
+        &snapshot,
+        &acc,
+        uri.query().unwrap_or(""),
+        time::OffsetDateTime::now_utc(),
+    )
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// One generated Webalizer page or image, read as the account: root never opens a path inside
+/// the account's home.
+async fn account_web_stats_file_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((username, scheme, domain, file)): Path<(String, String, String, String)>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "web_stats",
+    )
+    .await?;
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let bytes = crate::web_stats::webalizer_file(
+        &crate::web_stats::LinuxStatsHost,
+        &snapshot,
+        &acc,
+        &scheme,
+        &domain,
+        &file,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     let media = if file.ends_with(".png") {
         "image/png"
     } else {
@@ -6691,9 +10015,20 @@ async fn mail_op_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
-    let out = dispatch_mailbox_op(&state.executor, &state.store, &op, &payload)
+    let out = if op.starts_with("webmail.search_index.") {
+        // a rebuild is a durable job, which needs the agent's job store
+        crate::mail_maintenance::search_index(
+            state.executor.clone(),
+            state.db.clone(),
+            &state.store,
+            &op,
+            &payload,
+        )
         .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
+    } else {
+        dispatch_mailbox_op(&state.executor, &state.store, &op, &payload).await
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
@@ -6730,6 +10065,7 @@ async fn whmcs_provision_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
+/// The dyndns2 update the API forwards: its credentials, query and client address as JSON.
 async fn nic_update_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -6739,44 +10075,151 @@ async fn nic_update_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    let query: BTreeMap<String, String> = uri
-        .query()
-        .unwrap_or("")
-        .split('&')
-        .filter_map(|p| p.split_once('='))
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    let payload = parse_json_value(&body, &uri).unwrap_or_else(|_| serde_json::json!({}));
-    let txt = handle_nic_update(
-        &state.store,
-        &state.reconciler,
-        state.db.as_ref(),
-        &query,
-        &payload,
+    let req: crate::dynamic_dns::NicRequest = parse_json_body(&body, &uri)?;
+    let store = crate::autossl::open_store(&state);
+    let done = crate::dynamic_dns::update(
+        &store,
+        &crate::dynamic_dns::AgentNicHost(&state),
+        &crate::dynamic_dns::NIC_GUARD,
+        &req,
+        time::OffsetDateTime::now_utc(),
     )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(raw_response(
-        StatusCode::OK,
+    .await;
+    let mut resp = raw_response(
+        StatusCode::from_u16(done.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
         "text/plain; charset=utf-8",
-        txt.into_bytes(),
-    ))
+        format!("{}\n", done.text).into_bytes(),
+    );
+    let h = resp.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if done.status == 401 {
+        h.insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Basic realm=\"Dynamic DNS\""),
+        );
+    }
+    Ok(resp)
 }
 
-async fn git_webhook_handler(
+/// The public unsubscribe page, which the API forwards with the token and the reader's
+/// language; the signed token is the only credential.
+async fn mail_unsubscribe_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+    let store = crate::autossl::open_store(&state);
+    let post = method == Method::POST;
+    let query = uri.query().unwrap_or("").to_owned();
+    let (status, page) = tokio::task::spawn_blocking(move || {
+        crate::mail_marketing::unsubscribe(&store, post, &query)
+    })
+    .await
+    .unwrap_or((503, String::new()));
+    let mut resp = raw_response(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+        "text/html; charset=utf-8",
+        page.into_bytes(),
+    );
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; form-action 'self'"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(resp)
+}
+
+/// Before a campaign starts or a flow turns on: the host can send campaign mail.
+async fn host_mail_marketing_prepare_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
-    Path(wid): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let res = crate::mail_marketing::prepare(&crate::autossl::open_store(&state))
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &res))
+}
+
+/// Server dynamic DNS records: list and create.
+async fn host_ddns_records_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    let _ = parse_json_value(&body, &uri)?;
-    Ok(json_response(
-        StatusCode::ACCEPTED,
-        &serde_json::json!({ "accepted": true, "webhookId": wid }),
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+    let out = crate::ddns::records(&server_dir, method.as_str(), None, &body)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// One server dynamic DNS record: update (an empty secret keeps the saved one) and delete.
+async fn host_ddns_record_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+    let out = crate::ddns::records(&server_dir, method.as_str(), Some(&id), &body)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+async fn host_ddns_settings_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let body = parse_json_value(&body, &uri)?;
+    let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+    let out = crate::ddns::settings(&server_dir, method.as_str(), &body)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// Runs a dynamic DNS cycle now and returns its status (null when no record is saved).
+async fn host_ddns_check_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let status = crate::ddns::tick(&state, true)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(
+        StatusCode::OK,
+        &serde_json::json!({ "status": status }),
     ))
 }
 
@@ -6798,22 +10241,92 @@ async fn server_plugin_package_handler(
     ))
 }
 
-async fn server_theme_package_handler(
+/// Root only: the file steps of an addon domain conversion (`copy` or `cleanup`).
+async fn transfers_convert_addon_files_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
-    Path(id): Path<String>,
+    Path(op): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    Err(RouteError::from_err(
-        xpanel_err(
-            ErrorCode::NotFound,
-            format!("Theme package '{id}' not found"),
-        ),
-        &uri,
-    ))
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let fail = |e| RouteError::from_err(e, &uri);
+    let invalid = |m: &str| {
+        let mut e = xpanel_err(ErrorCode::Validation, m);
+        e.detail
+            .insert("stateChanged".to_owned(), serde_json::Value::Bool(false));
+        RouteError::from_err(e, &uri)
+    };
+    let body: serde_json::Map<String, serde_json::Value> = parse_json_body(&body, &uri)?;
+    let text = |k: &str| {
+        body.get(k)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let mut keys: Vec<&str> = body.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let out = match op.as_str() {
+        "copy" if keys == ["items", "source", "target"] => {
+            let source = resolve_account_by_username(&state, &text("source"), &uri)?;
+            let target = resolve_account_by_username(&state, &text("target"), &uri)?;
+            let items = body["items"]
+                .as_array()
+                .ok_or_else(|| invalid("copy items are required"))?
+                .iter()
+                .map(|i| {
+                    match (
+                        i["from"].as_str(),
+                        i["to"].as_str(),
+                        i.as_object().map(|o| o.len()),
+                    ) {
+                        (Some(from), Some(to), Some(2)) => Ok((from.to_owned(), to.to_owned())),
+                        _ => Err(invalid("each copy item is { from, to }")),
+                    }
+                })
+                .collect::<RouteResult<Vec<_>>>()?;
+            crate::addon_files::copy(&state.executor, &source, &target, &items)
+                .await
+                .map_err(fail)?
+        }
+        "cleanup" if keys == ["paths", "source"] => {
+            let source = resolve_account_by_username(&state, &text("source"), &uri)?;
+            let paths = body["paths"]
+                .as_array()
+                .ok_or_else(|| invalid("a bounded path list is required"))?
+                .iter()
+                .map(|p| {
+                    p.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("each path is a string"))
+                })
+                .collect::<RouteResult<Vec<_>>>()?;
+            let runner = state.file_runner.as_ref().ok_or_else(|| {
+                fail(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    "Confined account file helper is unavailable on this host",
+                ))
+            })?;
+            let quota = state
+                .store
+                .get_plan(&source.account.plan_id)
+                .ok()
+                .flatten()
+                .map(|p| source.effective_resources(&p).disk_mb)
+                .unwrap_or(Limit::Unlimited);
+            crate::addon_files::cleanup(runner, &source, quota, &paths)
+                .await
+                .map_err(fail)?
+        }
+        "copy" | "cleanup" => return Err(invalid("unsupported addon conversion file request")),
+        _ => return Err(fail(xpanel_err(ErrorCode::NotFound, "not found"))),
+    };
+    Ok(json_response(StatusCode::OK, &out))
 }
 
 async fn transfers_ssh_key_handler(
@@ -6824,13 +10337,477 @@ async fn transfers_ssh_key_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = transfer_ssh_key(&state.executor)
+    let out = crate::cpanel_fetch::transfer_key(&state.executor)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
 
-async fn transfers_source_package_create_handler(
+/// Reads an uploaded or fetched cPanel archive into its import plan; nothing is written.
+async fn transfers_cpanel_inspect_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let root = state.store.root_dir().to_path_buf();
+    let out =
+        tokio::task::spawn_blocking(move || crate::cpanel_import::inspect(&root, &id, &parsed))
+            .await
+            .map_err(|_| {
+                RouteError::from_err(
+                    xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"),
+                    &uri,
+                )
+            })?
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// What each DNS cluster member last did, and the key this server presents to members.
+async fn dns_cluster_view_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let store = crate::autossl::open_store(&state);
+    let pin = crate::dns_cluster::local_pin(&state.executor).await;
+    Ok(json_response(
+        StatusCode::OK,
+        &crate::dns_cluster::view(&store, pin),
+    ))
+}
+
+/// DNS cluster passes with the member tokens the panel unsealed for this request, and the
+/// calls other members make here (`peer`, after the panel matched their token and address).
+async fn dns_cluster_op_handler(
+    State(state): State<Arc<AgentAppState>>,
+    Path(op): Path<String>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let store = crate::autossl::open_store(&state);
+    let host = crate::dns_cluster::AgentClusterHost(&state);
+    if op == "peer" {
+        let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+        let (status, answer) = crate::dns_cluster::peer(&store, &host, &parsed).await;
+        return Ok(json_response(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+            &answer,
+        ));
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let _one = match op.as_str() {
+        "sync" | "reset" => Some(
+            crate::dns_cluster::Exclusive::enter().map_err(|e| RouteError::from_err(e, &uri))?,
+        ),
+        _ => None,
+    };
+    let out = match op.as_str() {
+        "hello" => crate::dns_cluster::hello(&host, &parsed).await,
+        "sync" => crate::dns_cluster::sync(&store, &host, &parsed).await,
+        "reset" => crate::dns_cluster::reset(&store, &host, &parsed).await,
+        _ => Err(xpanel_err(
+            ErrorCode::NotFound,
+            "unknown DNS cluster operation",
+        )),
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Calls one transfer source route of another xPanel server with the token the panel unsealed.
+async fn transfers_source_call_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::transfer_source::call(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Calls one peer route of a linked node over its pinned certificate, with the token the panel
+/// unsealed for this request.
+async fn nodes_call_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::transfer_source::node_call(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// The certificate a node presents, read without sending it anything.
+async fn nodes_observe_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::transfer_source::observe(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// The fingerprint of the management certificate this server's links are pinned to.
+async fn nodes_certificate_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        &crate::transfer_source::management_certificate().await,
+    ))
+}
+
+/// The SSH host keys a source presents, for root to confirm one before a fetch.
+async fn transfers_ssh_host_keys_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::cpanel_fetch::host_keys(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Runs pkgacct on a cPanel source over the pinned SSH connection and stores its archive.
+async fn transfers_cpanel_fetch_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::cpanel_fetch::fetch(state.store.root_dir(), &id, &parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Restores a reviewed cPanel archive into the account the panel created from its plan.
+async fn transfers_cpanel_restore_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let username = parsed
+        .get("username")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let acc = resolve_account_by_username(&state, &username, &uri)?;
+    let databases = state
+        .store
+        .list_databases(&acc.account.id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = crate::cpanel_import::restore(
+        &state.executor,
+        state.store.root_dir(),
+        &id,
+        &acc,
+        &databases,
+        &parsed,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+fn uuid_path(id: &str, uri: &Uri) -> RouteResult<()> {
+    if uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id) {
+        return Ok(());
+    }
+    Err(RouteError::from_err(
+        xpanel_err(ErrorCode::NotFound, "transfer task not found"),
+        uri,
+    ))
+}
+
+/// Starts a transfer task (`package`, `fetch`, `restore` or `home-changes`); 202 with the
+/// queued task.
+async fn transfers_task_start_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let fail = |e| RouteError::from_err(e, &uri);
+    let invalid = |m: &str| RouteError::from_err(xpanel_err(ErrorCode::Validation, m), &uri);
+    let allowed: &[&str] = match parsed["kind"].as_str() {
+        Some("package") => &["kind", "username", "live", "base"],
+        Some("fetch") => &[
+            "kind",
+            "username",
+            "url",
+            "token",
+            "tlsFingerprint",
+            "source",
+            "package",
+            "artifacts",
+        ],
+        Some("restore") => &["kind", "username", "fetch", "databases", "incremental"],
+        Some("home-changes") => &["kind", "username", "since"],
+        _ => return Err(invalid("unknown transfer task kind")),
+    };
+    if parsed
+        .as_object()
+        .is_some_and(|o| o.keys().any(|k| !allowed.contains(&k.as_str())))
+    {
+        return Err(invalid("unsupported transfer task fields"));
+    }
+    let username = parsed["username"].as_str().unwrap_or_default().to_owned();
+    if xpanel_core::validation::validate_username(&username).is_err() {
+        return Err(invalid("invalid username"));
+    }
+    let root = crate::transfer_tasks::default_root();
+    let st = state.clone();
+    let task = match parsed["kind"].as_str() {
+        Some("package") => {
+            let acc = resolve_account_by_username(&state, &username, &uri)?;
+            crate::backups::assert_backup_account_target(&acc).map_err(fail)?;
+            let live = match &parsed["live"] {
+                serde_json::Value::Null => false,
+                serde_json::Value::Bool(true) => true,
+                _ => return Err(invalid("live is true or absent")),
+            };
+            let base = match &parsed["base"] {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(b) if live => {
+                    uuid_path(b, &uri)?;
+                    Some(b.clone())
+                }
+                _ => return Err(invalid("a base package follows a live package only")),
+            };
+            crate::transfer_tasks::submit(&root, "package", &username, move |id| async move {
+                let databases = st.store.list_databases(&acc.account.id)?;
+                let root = crate::transfer_tasks::default_root();
+                crate::transfer_tasks::package(
+                    &st.executor,
+                    &root,
+                    &acc,
+                    &databases,
+                    &id,
+                    live,
+                    base.as_deref(),
+                )
+                .await
+            })
+            .await
+        }
+        Some("home-changes") => {
+            let acc = resolve_account_by_username(&state, &username, &uri)?;
+            crate::backups::assert_backup_account_target(&acc).map_err(fail)?;
+            let since = parsed["since"]
+                .as_u64()
+                .filter(|s| (1..=4_102_444_800).contains(s))
+                .ok_or_else(|| invalid("since is a time in seconds since the epoch"))?;
+            crate::transfer_tasks::submit(&root, "home-changes", &username, move |_| async move {
+                crate::transfer_tasks::home_changes(&st.executor, &acc, since).await
+            })
+            .await
+        }
+        Some("fetch") => {
+            let req = crate::transfer_source::parse_request(&parsed).map_err(fail)?;
+            let source = parsed["source"]
+                .as_str()
+                .filter(|s| xpanel_core::validation::validate_username(s).is_ok())
+                .ok_or_else(|| invalid("invalid source account"))?
+                .to_owned();
+            let package = parsed["package"].as_str().unwrap_or_default().to_owned();
+            uuid_path(&package, &uri)?;
+            let artifacts =
+                crate::transfer_tasks::parse_artifacts(&parsed["artifacts"]).map_err(fail)?;
+            crate::transfer_tasks::submit(&root, "fetch", &username, move |id| async move {
+                let root = crate::transfer_tasks::default_root();
+                crate::transfer_tasks::fetch(&root, &id, &req, &source, &package, &artifacts).await
+            })
+            .await
+        }
+        _ => {
+            // The fetch ran before this account existed; the restore needs it saved and applied.
+            let acc = resolve_account_by_username(&state, &username, &uri)?;
+            let fetch = parsed["fetch"].as_str().unwrap_or_default().to_owned();
+            uuid_path(&fetch, &uri)?;
+            let map = crate::transfer_tasks::parse_database_map(&parsed["databases"], &username)
+                .map_err(fail)?;
+            let incremental = match &parsed["incremental"] {
+                serde_json::Value::Null => false,
+                serde_json::Value::Bool(true) => true,
+                _ => return Err(invalid("incremental is true or absent")),
+            };
+            crate::transfer_tasks::submit(&root, "restore", &username, move |_| async move {
+                let databases = st.store.list_databases(&acc.account.id)?;
+                let root = crate::transfer_tasks::default_root();
+                crate::transfer_tasks::restore(
+                    &st.executor,
+                    &root,
+                    &acc,
+                    &databases,
+                    &fetch,
+                    &map,
+                    st.os.family,
+                    incremental,
+                )
+                .await
+            })
+            .await
+        }
+    }
+    .map_err(fail)?;
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        &serde_json::json!({ "task": task }),
+    ))
+}
+
+async fn transfers_task_get_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    uuid_path(&id, &uri)?;
+    let task = crate::transfer_tasks::get(&crate::transfer_tasks::default_root(), &id)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "task": task }),
+    ))
+}
+
+async fn transfers_task_discard_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    uuid_path(&id, &uri)?;
+    crate::transfer_tasks::discard(&crate::transfer_tasks::default_root(), &id)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "discarded": true }),
+    ))
+}
+
+/// Streams one packaged artifact to the source API in chunks; it is never held in memory whole.
+async fn transfers_package_artifact_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((id, artifact)): Path<(String, String)>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    uuid_path(&id, &uri)?;
+    let (file, len) = crate::transfer_tasks::open_artifact(
+        &crate::transfer_tasks::default_root(),
+        &id,
+        &artifact,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let stream = futures::stream::unfold(tokio::fs::File::from_std(file), |mut f| async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        match tokio::io::AsyncReadExt::read(&mut f, &mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(Bytes::from(buf)), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, len)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("x-content-type-options", "nosniff")
+        .body(axum::body::Body::from_stream(stream))
+        .map_err(|_| {
+            RouteError::from_err(
+                xpanel_err(ErrorCode::ServiceUnavailable, "invalid download response"),
+                &uri,
+            )
+        })
+}
+
+/// One account's view of the mail policy on the host (owner archive, greylisting, routing).
+async fn host_mailx_account_state_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
@@ -6838,84 +10815,199 @@ async fn transfers_source_package_create_handler(
     Path(username): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    if let Some(fenced) = check_lifecycle_fence(&state) {
-        return Ok(fenced);
-    }
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let acc = resolve_account_by_username(&state, &username, &uri)?;
-    let archive = create_account_backup(&state.executor, &state.backup_root, &acc, false)
-        .await
+    let _ = require_account_by_username_or_root(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "mailx.state",
+    )
+    .await?;
+    let os = xpanel_os::profiles::profile_for_supported_os(&state.os)
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::CREATED,
-        &serde_json::json!({
-            "id": Uuid::new_v4().to_string(),
-            "username": username,
-            "archive": archive,
-        }),
-    ))
-}
-
-async fn transfers_source_package_status_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path((username, id)): Path<(String, String)>,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let acc = resolve_account_by_username(&state, &username, &uri)?;
-    let archives = list_account_backups(&state.backup_root, &acc)
+    let snapshot = state
+        .store
+        .read_snapshot()
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "id": id, "username": username, "archives": archives }),
-    ))
+    let body = crate::mail_policy::account_state(
+        &state.executor,
+        state.store.root_dir(),
+        &snapshot,
+        &os.paths.postfix_dir,
+        &os.paths.dovecot_dir,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &body))
 }
 
-async fn transfers_source_package_delete_handler(
+/// Runs the saved archive retention of one of the account's domains.
+async fn host_mailx_account_retention_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
-    Path((username, id)): Path<(String, String)>,
+    Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "deleted": true, "username": username, "id": id }),
-    ))
+    let acc = require_account_by_username_or_root(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "mailx.retention",
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let domain = payload["domain"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = crate::mail_policy::archive_retention(
+        &state.executor,
+        state.store.root_dir(),
+        &snapshot,
+        &acc.account.id,
+        &domain,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
-async fn transfers_source_package_artifact_handler(
+/// Trains the spam filter with one of the account's mailboxes, run as the account.
+async fn host_mailx_account_learn_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
-    Path((username, _id, artifact)): Path<(String, String, String)>,
+    Path(username): Path<String>,
+    body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let acc = resolve_account_by_username(&state, &username, &uri)?;
-    if !crate::backups::is_valid_account_backup_name(&acc.account.username, &artifact) {
+    let acc = require_account_by_username_or_root(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "mailx.learn",
+    )
+    .await?;
+    let payload = parse_json_value(&body, &uri)?;
+    let spam = match payload["direction"].as_str() {
+        Some("spam") => true,
+        Some("ham") => false,
+        _ => {
+            return Err(RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "direction must be spam or ham"),
+                &uri,
+            ));
+        }
+    };
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let out = crate::mail_policy::learn(
+        &state.executor,
+        &snapshot,
+        &acc.account,
+        payload["mailbox"].as_str().unwrap_or(""),
+        spam,
+    )
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// DNS checks of the account's own domains; a target of another account is refused.
+async fn host_mailx_account_quality_check_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_by_username_or_root(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "mail.quality.check",
+    )
+    .await?;
+    let parsed: serde_json::Value = parse_optional_json_body(&body, &uri)?;
+    let targets =
+        crate::mail_quality::parse_targets(&parsed).map_err(|e| RouteError::from_err(e, &uri))?;
+    let snapshot = state
+        .store
+        .read_snapshot()
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    if !targets.iter().all(|t| {
+        snapshot
+            .domains
+            .iter()
+            .any(|d| d.account_id == acc.account.id && d.name.eq_ignore_ascii_case(&t.domain))
+    }) {
         return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::Validation, "Invalid transfer artifact"),
+            xpanel_err(
+                ErrorCode::Forbidden,
+                "only the account's own domains can be checked",
+            ),
             &uri,
         ));
     }
-    let path = state
-        .backup_root
-        .join(&acc.account.username)
-        .join(&artifact);
-    let bytes = read_backup_bytes(&path, MAX_AGENT_BODY_BYTES)
+    with_route_timeout(60_000, uri.path().to_string(), async move {
+        let res = crate::mail_quality::run_checks(&state.executor, &targets)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &res))
+    })
+    .await
+}
+
+/// Track Delivery of one hosting account: the mail log filtered to its own domains here.
+async fn host_mail_log_account_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_by_username_or_root(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "mail.log.account",
+    )
+    .await?;
+    let query = crate::mail_policy::LogQuery::parse(
+        uri.query().unwrap_or(""),
+        time::OffsetDateTime::now_utc(),
+    )
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    let snapshot = state
+        .store
+        .read_snapshot()
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(raw_response(
-        StatusCode::OK,
-        backup_media_type(&artifact),
-        bytes,
-    ))
+    let out = crate::mail_policy::account_log(&state.executor, &snapshot, &acc.account, &query)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn host_mailx_boxtrapper_handler(
@@ -7092,19 +11184,241 @@ async fn host_task_run_handler(
     ))
 }
 
+/// One signed test delivery to a saved webhook endpoint.
+async fn host_integrations_test_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let id = parsed
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let transport = crate::alerts::HostTransport {
+            executor: &state.executor,
+            sender: String::new(),
+        };
+        let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+        let out = crate::integrations::test_webhook(
+            &server_dir,
+            &id,
+            &transport,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &out))
+    })
+    .await
+}
+
+/// One synthetic event to the saved error reporting DSN.
+async fn host_error_reporting_test_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let transport = crate::alerts::HostTransport {
+            executor: &state.executor,
+            sender: String::new(),
+        };
+        let server_dir = state.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+        let out = crate::integrations::test_error_reporting(
+            &server_dir,
+            &transport,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &out))
+    })
+    .await
+}
+
+async fn host_reseller_email_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: serde_json::Value = serde_json::from_slice(&body).map_err(|_| {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "a JSON body is required"),
+            &uri,
+        )
+    })?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let out = crate::alerts::send_reseller_email(&state, &parsed)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &out))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AnnouncementRecipient {
+    username: String,
+    email: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AnnouncementBody {
+    from_name: String,
+    from_address: String,
+    subject: String,
+    body: String,
+    recipients: Vec<AnnouncementRecipient>,
+}
+
+/// The panel reviewed and confirmed this announcement; the host hands one message per recipient
+/// to the local MTA, in order, and reports each one it did not accept.
+const ANNOUNCEMENT_MAX_RECIPIENTS: usize = 5000;
+const ANNOUNCEMENT_ROUTE_TIMEOUT_MS: u64 = 290_000;
+
+async fn host_announcements_email_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: AnnouncementBody = parse_json_body(&body, &uri)?;
+    if parsed.recipients.is_empty()
+        || parsed.recipients.len() > ANNOUNCEMENT_MAX_RECIPIENTS
+        || parsed.body.is_empty()
+        || parsed.body.chars().count() > 20_000
+        || parsed.body.contains('\0')
+    {
+        return Err(RouteError::from_err(
+            xpanel_err(ErrorCode::Validation, "invalid announcement"),
+            &uri,
+        ));
+    }
+    with_route_timeout(
+        state.route_timeout_ms.max(ANNOUNCEMENT_ROUTE_TIMEOUT_MS),
+        uri.path().to_string(),
+        async move {
+            let (mut sent, mut failed) = (Vec::new(), Vec::new());
+            for r in &parsed.recipients {
+                match crate::schedulers::send_mail(
+                    &state.executor,
+                    &parsed.from_name,
+                    &parsed.from_address,
+                    &r.email,
+                    &parsed.subject,
+                    &parsed.body,
+                )
+                .await
+                {
+                    Ok(()) => sent.push(serde_json::json!({
+                        "username": r.username,
+                        "address": r.email,
+                    })),
+                    Err(e) => failed.push(serde_json::json!({
+                        "username": r.username,
+                        "error": e.code,
+                    })),
+                }
+            }
+            Ok(json_no_store(
+                StatusCode::OK,
+                &serde_json::json!({ "sent": sent, "failed": failed }),
+            ))
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn a_route_timeout_ends_the_wait_not_the_work() {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let err = with_route_timeout(20, "/slow".to_owned(), async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            flag.store(true, Ordering::SeqCst);
+            Ok(StatusCode::OK.into_response())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.err.code, ErrorCode::ServiceUnavailable);
+        assert_eq!(
+            err.err.detail["verificationRequired"],
+            serde_json::json!(true)
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            done.load(Ordering::SeqCst),
+            "the work was cut off with the wait"
+        );
+    }
+
+    #[test]
+    fn bandwidth_collection_routes_take_writer_admission_and_the_fence() {
+        use axum::http::Method;
+        // The ledger write on /metrics/collect is refused while fenced, for a GET as well.
+        assert!(super::route_requires_writer_admission(
+            &Method::GET,
+            "/metrics/collect"
+        ));
+        assert!(super::route_requires_writer_admission(
+            &Method::POST,
+            "/metrics/collect"
+        ));
+        assert!(!super::route_requires_writer_admission(
+            &Method::GET,
+            "/host/schedulers"
+        ));
+    }
+
+    #[test]
+    fn a_rolled_back_generation_is_an_error_with_its_reason() {
+        let outcome: crate::reconciler::ReconcileOutcome = serde_json::from_value(serde_json::json!({
+            "status": "failed", "rolledBack": true, "error": "sievec failed (exit 1): line 3: error"
+        }))
+        .unwrap();
+        let err = super::apply_failure(&outcome);
+        assert_eq!(err.code, ErrorCode::ConfigTestFailed);
+        assert!(err.message.contains("sievec failed"));
+        assert_eq!(err.detail["rolledBack"], serde_json::json!(true));
+        assert!(!err.detail.contains_key("verificationRequired"));
+    }
+
     use super::{
         AccountUsageQuery, AgentAppState, MAX_AGENT_INFLIGHT_REQUESTS, database_dump_handler,
-        host_account_cleanup_handler, host_account_usage_handler,
+        host_account_cleanup_handler, host_account_usage_handler, host_watchdog_put_handler,
         host_workspace_account_folders_handler, require_account_or_mailbox_scope,
         validate_cleanup_id,
     };
     use crate::backups::BackupRunController;
+    use crate::bandwidth::BandwidthMeterService;
     use crate::db_adapter::SqliteAgentDb;
     use crate::error::xpanel_err;
     use crate::executor::LinuxHostExecutor;
-    use crate::host_info::{BandwidthMeterService, HostMetricsService};
+    use crate::host_info::HostMetricsService;
     use crate::lifecycle_client::LifecycleClient;
     use crate::peer_auth::VerifiedRequestPeer;
     use crate::reconciler::HostReconciler;
@@ -7125,7 +11439,7 @@ mod tests {
 
     fn test_state(root: &std::path::Path) -> (Arc<AgentAppState>, Db) {
         let acc_dir = root.join("accounts/alice");
-        let db_dir = acc_dir.join("databases");
+        let db_dir = acc_dir.join("databases/mariadb");
         let other_dir = root.join("accounts/bob");
         std::fs::create_dir_all(&db_dir).unwrap();
         std::fs::create_dir_all(&other_dir).unwrap();
@@ -7214,6 +11528,7 @@ mod tests {
             backups.clone(),
         ));
         let admission = Arc::new(LifecycleAdmissionController::new());
+        let db_for_jobs = db.clone();
         let uid = unsafe { libc::geteuid() };
         let mut allowed_peer_uids = BTreeSet::new();
         allowed_peer_uids.insert(uid);
@@ -7234,6 +11549,11 @@ mod tests {
             lifecycle,
             admission,
             fenced: Arc::new(AtomicBool::new(false)),
+            jobs: crate::host_jobs::HostJobRunner::start(
+                db_for_jobs,
+                Arc::new(crate::host_jobs::testing::RecordingRunner::default()),
+                Arc::new(|| false),
+            ),
             inflight_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
             route_timeout_ms: 5_000,
         });
@@ -7307,6 +11627,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn antivirus_scans_are_jobs_and_remediation_needs_a_reported_file() {
+        let dir = std::env::temp_dir().join(format!("xpanel-av-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (state, _raw_db) = test_state(&dir);
+        let call = |method: &'static str, path: &'static str, body: serde_json::Value| {
+            let state = state.clone();
+            async move {
+                crate::host_security_tools::dispatch_security_tools(
+                    &state, "root", method, path, None, &body,
+                )
+                .await
+            }
+        };
+        let installed = std::path::Path::new(crate::antivirus::CLAMSCAN).exists();
+        let read = call("GET", "antivirus", serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(read["jobsAvailable"], serde_json::json!(true));
+        if !installed {
+            assert_eq!(read["engine"]["state"], serde_json::json!("unavailable"));
+            assert_eq!(
+                read["engine"]["reason"],
+                serde_json::json!("package-missing")
+            );
+            let err = call(
+                "POST",
+                "antivirus/scan",
+                serde_json::json!({ "account": "alice" }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::EngineUnavailable);
+            assert_eq!(err.detail["reason"], serde_json::json!("package-missing"));
+        }
+
+        // A scan is a host job with the fixed clamscan argv; exit 1 (infected) counts as done.
+        let alice = state
+            .store
+            .list_account_records()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.account.username == "alice")
+            .unwrap();
+        let plan = crate::antivirus::scan_plan(
+            &alice,
+            "/home/alice",
+            crate::antivirus::Scope {
+                home: true,
+                mail: true,
+                public_ftp: true,
+                public_web: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.steps[0].ok_codes, &[0, 1]);
+        assert_eq!(plan.steps[0].argv.last().unwrap(), "/home/alice");
+        let job = state.jobs.submit(plan, "root").await.unwrap();
+        crate::host_jobs::testing::settle(&state.db, &job.id).await;
+        let read = call("GET", "antivirus", serde_json::json!({}))
+            .await
+            .unwrap();
+        let scan = &read["scans"][0];
+        assert_eq!(scan["jobId"], serde_json::json!(job.id));
+        assert_eq!(scan["account"], serde_json::json!("alice"));
+        assert_eq!(scan["result"], serde_json::json!("clean"));
+        // The recorded log has no summary, so none is shown and the list is not complete.
+        assert_eq!(scan["summary"], serde_json::Value::Null);
+        assert_eq!(scan["listComplete"], serde_json::json!(false));
+
+        // Only a file the account's latest infected scan reported can be quarantined or deleted.
+        for action in ["antivirus/quarantine", "antivirus/delete"] {
+            let err = call(
+                "POST",
+                action,
+                serde_json::json!({ "account": "alice", "path": "/home/alice/public_html/index.php" }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::NotFound, "{action}");
+        }
+        let err = call(
+            "POST",
+            "antivirus/restore",
+            serde_json::json!({ "id": "11111111-1111-4111-8111-111111111111" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn host_tools_endpoints_return_valid_json_and_guard_init_pid() {
         let dir = std::env::temp_dir().join(format!("xpanel-tools-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -7333,6 +11745,7 @@ mod tests {
         ] {
             let res = crate::host_security_tools::dispatch_security_tools(
                 &state,
+                "root",
                 "GET",
                 path,
                 None,
@@ -7346,20 +11759,49 @@ mod tests {
         // dns-providers add/remove without echoing raw token
         let prov = crate::host_security_tools::dispatch_security_tools(
             &state,
+            "root",
             "POST",
             "dns-providers/accounts",
             None,
-            &serde_json::json!({ "label": "CF", "token": "secret-token-value" }),
+            &serde_json::json!({ "label": "CF", "token": "secret-token-value-0123456789abcdefghijk" }),
         )
         .await
         .unwrap();
         let prov_str = prov.to_string();
         assert!(!prov_str.contains("secret-token-value"));
+        let saved =
+            std::fs::read_to_string(dir.join("server/security-tools/dns-providers.json")).unwrap();
+        assert!(
+            saved.contains("secret-token-value"),
+            "the token is kept for provider calls"
+        );
+        let purge_body = serde_json::json!({ "domain": "example.com" });
+        let purge = || {
+            crate::host_security_tools::dispatch_security_tools(
+                &state,
+                "root",
+                "POST",
+                "dns-providers/purge",
+                None,
+                &purge_body,
+            )
+        };
+        let unlinked = purge().await.unwrap_err();
+        assert_eq!(unlinked.code, ErrorCode::NotFound);
+        // An account saved before tokens were kept cannot purge until it is connected again.
+        std::fs::write(
+            dir.join("server/security-tools/dns-providers.json"),
+            r#"{"accounts":[{"id":"cf-1","label":"CF"}],"links":[{"domain":"example.com","accountId":"cf-1"}]}"#,
+        )
+        .unwrap();
+        let missing = purge().await.unwrap_err();
+        assert_eq!(missing.detail["reason"], "token_missing");
         assert_eq!(prov["accounts"].as_array().unwrap().len(), 1);
 
         // isolation verify for seeded alice
         let iso = crate::host_security_tools::dispatch_security_tools(
             &state,
+            "root",
             "POST",
             "isolation/verify",
             None,
@@ -7412,7 +11854,6 @@ mod tests {
             "overview",
             "quota",
             "users",
-            "access-hosts",
             "processes",
             "engines",
             "upgrade",
@@ -7420,13 +11861,13 @@ mod tests {
             "phpmyadmin-access",
             "tuning",
             "servers",
-            "settings",
             "postgresql",
             "root-password",
             "services/redis",
         ] {
             let res = crate::host_databases::dispatch_databases(
                 &state,
+                "root",
                 "GET",
                 sub,
                 None,
@@ -7436,12 +11877,38 @@ mod tests {
             .unwrap_or_else(|e| panic!("GET /host/databases/{sub} failed: {e}"));
             assert!(res.is_object(), "databases/{sub} must return object");
         }
+        // Access hosts and Tweak Settings: SQL are desired state, served by the API.
+        for sub in ["access-hosts", "settings"] {
+            let err = crate::host_databases::dispatch_databases(
+                &state,
+                "root",
+                "GET",
+                sub,
+                None,
+                &serde_json::json!({}),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::NotFound, "{sub}");
+        }
+        let gated = crate::host_databases::dispatch_databases(
+            &state,
+            "root",
+            "POST",
+            "upgrade/apply",
+            None,
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(gated.code, ErrorCode::Validation);
 
         // 4. php, software, updates/plan, and tasks CRUD
-        for sub in ["inventory", "manage", "ini"] {
+        for sub in ["inventory", "manage"] {
             assert!(
                 crate::host_php_software::dispatch_php(
                     &state,
+                    "root",
                     "GET",
                     sub,
                     None,
@@ -7466,6 +11933,7 @@ mod tests {
             assert!(
                 crate::host_php_software::dispatch_software(
                     &state,
+                    "root",
                     "GET",
                     sub,
                     None,
@@ -7475,11 +11943,7 @@ mod tests {
                 .is_ok()
             );
         }
-        assert!(
-            crate::host_php_software::host_updates_plan(&state, None)
-                .await
-                .is_ok()
-        );
+        assert!(crate::system_updates::plan_view(&state, false).await["plan"]["state"].is_string());
         let created = crate::host_php_software::dispatch_host_tasks(
             &state,
             "POST",
@@ -7671,6 +12135,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn only_the_restart_path_restarts_a_host_service() {
+        assert_eq!(
+            super::service_restart_target("mariadb/restart"),
+            Some("mariadb")
+        );
+        for rest in [
+            "mariadb/action",
+            "mariadb",
+            "mariadb/stop",
+            "/restart",
+            "a/b/restart",
+        ] {
+            assert_eq!(super::service_restart_target(rest), None, "{rest}");
+        }
+    }
+
     #[tokio::test]
     async fn host_account_cleanup_rejects_system_paths_reserved_names_and_low_uids() {
         let dir = std::env::temp_dir().join(format!(
@@ -7809,6 +12290,117 @@ mod tests {
         .unwrap_or_else(|e| panic!("control-plane cleanup failed: {}", e.err));
         assert_eq!(ok_resp.status(), StatusCode::OK);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_cleanup_removes_the_logs_kept_under_the_account_name() {
+        let dirs: Vec<String> = super::account_log_dirs("charlie")
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(
+            dirs,
+            [
+                "/var/log/xpanel/accounts/charlie",
+                "/var/lib/xpanel-log-archive/charlie",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn watchdog_settings_are_root_only_revisioned_and_saved_to_their_file() {
+        let dir =
+            std::env::temp_dir().join(format!("xpanel-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (state, raw_db) = test_state(&dir);
+        raw_db
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO principals (
+                        id, kind, username, password_hash, force_password_change,
+                        password_changed_at, account_id, disabled, created_at, updated_at
+                    ) VALUES (
+                        '66666666-6666-4666-8666-666666666666', 'root', 'root',
+                        '$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g',
+                        0, '2026-01-01T00:00:00.000Z', NULL, 0,
+                        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+                    );",
+                )
+                .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, format!("{e}")))
+            })
+            .unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let peer = VerifiedRequestPeer {
+            peer: KernelPeerCredentials {
+                pid: 1,
+                uid,
+                gid: unsafe { libc::getegid() },
+            },
+            allowed_uids: BTreeSet::from([uid]),
+        };
+        let mut svc_headers = HeaderMap::new();
+        svc_headers.insert(
+            "x-xpanel-agent-token",
+            HeaderValue::from_static("test-svc-token"),
+        );
+        let mut user_headers = svc_headers.clone();
+        svc_headers.insert(
+            "x-xpanel-principal-id",
+            HeaderValue::from_static("66666666-6666-4666-8666-666666666666"),
+        );
+        user_headers.insert(
+            "x-xpanel-principal-id",
+            HeaderValue::from_static("55555555-5555-4555-8555-555555555555"),
+        );
+        let uri: Uri = "/host/watchdog".parse().unwrap();
+        let view = crate::host_watch::watchdog_view(&dir, &dir.join("watch.json"), 0);
+        let body = serde_json::json!({
+            "budgetPerHour": 3,
+            "services": { "nginx": { "enabled": true, "autoRestart": true, "intervalSec": 120 } },
+            "expectedRevision": view["revision"],
+        });
+
+        let denied = host_watchdog_put_handler(
+            State(state.clone()),
+            Some(Extension(peer.clone())),
+            user_headers,
+            uri.clone(),
+            Bytes::from(body.to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.err.code, ErrorCode::Forbidden);
+        assert!(!dir.join(crate::host_watch::WATCHDOG_FILE).exists());
+
+        let ok = host_watchdog_put_handler(
+            State(state.clone()),
+            Some(Extension(peer.clone())),
+            svc_headers.clone(),
+            uri.clone(),
+            Bytes::from(body.to_string()),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("watchdog save failed: {}", e.err));
+        assert_eq!(ok.status(), StatusCode::OK);
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(crate::host_watch::WATCHDOG_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["budgetPerHour"], 3);
+        assert_eq!(saved["services"]["nginx"]["intervalSec"], 120);
+
+        // The same stale revision is refused.
+        let stale = host_watchdog_put_handler(
+            State(state),
+            Some(Extension(peer)),
+            svc_headers,
+            uri,
+            Bytes::from(body.to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.err.code, ErrorCode::Conflict);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

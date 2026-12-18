@@ -1,5 +1,5 @@
 import { RefreshCw, ShieldAlert, Wrench } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -17,6 +18,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
@@ -99,15 +101,12 @@ export function DatabasesPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [overview, setOverview] = useState<OverviewPayload | null>(null)
-  const [quotaData, setQuotaData] = useState<QuotaPayload | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [driftFilter, setDriftFilter] = useState('')
 
   // Maintenance state
-  const [maintDb, setMaintDb] = useState('')
+  const [chosenMaintDb, setMaintDb] = useState('')
   const [maintAction, setMaintAction] = useState<'check' | 'repair'>('check')
   const [maintRows, setMaintRows] = useState<readonly MaintenanceTableRow[]>([])
   const [maintObservedAt, setMaintObservedAt] = useState<string | null>(null)
@@ -118,36 +117,32 @@ export function DatabasesPage(props: WorkspacePageProps) {
   const [mapUsers, setMapUsers] = useState('')
 
   // Quota form state
-  const [quotaDb, setQuotaDb] = useState('')
+  const [chosenQuotaDb, setQuotaDb] = useState('')
   const [quotaLimitMb, setQuotaLimitMb] = useState('')
 
   const [confirmRepair, setConfirmRepair] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    async (signal) => {
       const [ov, qt] = await Promise.all([
-        apiGet<OverviewPayload>('/api/server/databases/overview'),
-        apiGet<QuotaPayload>('/api/server/databases/quota').catch(() => null),
+        apiGet<OverviewPayload>('/api/server/databases/overview', { signal }),
+        apiGet<QuotaPayload>('/api/server/databases/quota', { signal }).catch(() => null),
       ])
-      setOverview(ov)
-      if (qt) {
-        setQuotaData(qt)
-        setQuotaDb(prev => (qt.rows.some(r => r.database === prev) ? prev : (qt.rows[0]?.database ?? '')))
-      }
-      const serverDbs = ov.databases.filter(d => d.sizeBytes !== null).map(d => d.name)
-      setMaintDb(prev => (serverDbs.includes(prev) ? prev : (serverDbs[0] ?? '')))
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+      return { overview: ov, quotaData: qt }
+    },
+    { topics: ['state', 'job', 'host:services'] },
+  )
+  const overview = data?.overview ?? null
+  const quotaData = data?.quotaData ?? null
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
+    setError(null)
+    await reload()
+  }
+  const quotaRows = quotaData?.rows ?? []
+  const quotaDb = quotaRows.some(r => r.database === chosenQuotaDb) ? chosenQuotaDb : (quotaRows[0]?.database ?? '')
+  const serverDbNames = (overview?.databases ?? []).filter(d => d.sizeBytes !== null).map(d => d.name)
+  const maintDb = serverDbNames.includes(chosenMaintDb) ? chosenMaintDb : (serverDbNames[0] ?? '')
 
   const filteredDatabases = useMemo(() => {
     if (!overview) return []
@@ -433,12 +428,12 @@ export function DatabasesPage(props: WorkspacePageProps) {
     setBusy(true)
     setError(null)
     try {
-      const res = await apiPut<QuotaPayload>('/api/server/databases/quota', {
+      await apiPut<QuotaPayload>('/api/server/databases/quota', {
         database: quotaDb,
         limitMb,
         expectedRevision: quotaData.revision,
       })
-      setQuotaData(res)
+      await reload()
       pushToast({ title: bi(locale, 'Database quota updated.', 'تم تحديث حصة قاعدة البيانات.'), tone: 'ok' })
     } catch (err) {
       setError(parseApiFailure(err, locale))
@@ -475,7 +470,6 @@ export function DatabasesPage(props: WorkspacePageProps) {
               label: bi(locale, 'Databases & drift', 'القواعد والتزامن'),
               content: (
                 <div className="space-y-4">
-                  <StatStrip items={stats} />
                   <DataTable
                     rows={filteredDatabases}
                     columns={dbColumns}
@@ -502,6 +496,7 @@ export function DatabasesPage(props: WorkspacePageProps) {
                       />
                     }
                   />
+                  <StatStrip items={stats} />
                 </div>
               ),
             },
@@ -724,38 +719,35 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [data, setData] = useState<DbUsersPayload | null>(null)
-  const [hostsData, setHostsData] = useState<AccessHostsPayload | null>(null)
-  const [hostsText, setHostsText] = useState('')
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [driftFilter, setDriftFilter] = useState('')
   const [confirmPush, setConfirmPush] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const { data: loaded, loading, error: loadError, reload } = useLiveResource(
+    async (signal) => {
       const [usersRes, hostsRes] = await Promise.all([
-        apiGet<DbUsersPayload>('/api/server/databases/users'),
-        apiGet<AccessHostsPayload>('/api/server/databases/access-hosts').catch(() => null),
+        apiGet<DbUsersPayload>('/api/server/databases/users', { signal }),
+        apiGet<AccessHostsPayload>('/api/server/databases/access-hosts', { signal }).catch(() => null),
       ])
-      setData(usersRes)
-      if (hostsRes) {
-        setHostsData(hostsRes)
-        setHostsText(hostsRes.hosts.map(h => h.host).join('\n'))
-      }
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
+      return { users: usersRes, hosts: hostsRes }
+    },
+  )
+  const data = loaded?.users ?? null
+  const hostsData = loaded?.hosts ?? null
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
+    setError(null)
+    await reload()
+  }
 
-  useEffect(() => {
-    void load()
-  }, [load])
+  const savedHosts = useMemo(
+    () => (hostsData ? { hostsText: hostsData.hosts.map(h => h.host).join('\n'), revision: hostsData.revision } : null),
+    [hostsData],
+  )
+  const hostsForm = useLiveForm(savedHosts, { hostsText: '', revision: '' })
+  const hostsText = hostsForm.values.hostsText
+  const setHostsText = (value: string) => hostsForm.set('hostsText', value)
 
   const filteredUsers = useMemo(() => {
     if (!data) return []
@@ -824,12 +816,12 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
         host,
         comment: hostsData.hosts.find(h => h.host === host)?.comment ?? '',
       }))
-      const updated = await apiPut<AccessHostsPayload>('/api/server/databases/access-hosts', {
+      await apiPut<AccessHostsPayload>('/api/server/databases/access-hosts', {
         hosts: payload,
-        expectedRevision: hostsData.revision,
+        expectedRevision: hostsForm.values.revision,
       })
-      setHostsData(updated)
-      setHostsText(updated.hosts.map(h => h.host).join('\n'))
+      hostsForm.markSaved()
+      await reload()
       pushToast({ title: bi(locale, 'Access hosts saved.', 'تم حفظ مضيفي الوصول.'), tone: 'ok' })
     } catch (err) {
       setError(parseApiFailure(err, locale))
@@ -934,6 +926,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
                     )}
                   />
                   <CardBody className="space-y-4">
+                    <LiveFormNotice form={hostsForm} />
                     <Field label={bi(locale, 'Allowed hosts (one per line)', 'المضيفون المسموح بهم (سطر لكل عنوان)')}>
                       {({ id }) => (
                         <textarea
@@ -1007,28 +1000,20 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<ParsedApiFailure | null>(null)
-  const [data, setData] = useState<DbProcessesPayload | null>(null)
+  const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [killTarget, setKillTarget] = useState<{ row: DbProcessRow; mode: 'query' | 'connection' } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  // The session list changes with server load, so it refetches on each host metrics sample too.
+  const { data, loading, error: loadError, reload } = useLiveResource(
+    (signal) => apiGet<DbProcessesPayload>('/api/server/databases/processes', { signal }),
+    { topics: ['state', 'job', 'host:metrics'] },
+  )
+  const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
+  const load = async () => {
     setError(null)
-    try {
-      const res = await apiGet<DbProcessesPayload>('/api/server/databases/processes')
-      setData(res)
-    } catch (err) {
-      setError(parseApiFailure(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+    await reload()
+  }
 
   const executeKill = async () => {
     if (!killTarget) return

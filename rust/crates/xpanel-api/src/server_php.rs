@@ -1,0 +1,644 @@
+//! Server PHP settings kept in the desired state: the default version, per-account version
+//! assignment, server php.ini values, PHP-FPM pool defaults and function exceptions. The agent
+//! renders them into every account pool and tests each pool with `php-fpm -t`; `store_mutate`
+//! applies the change before the reply is sent. Host observation (installed versions and the
+//! revision a change is bound to) comes from the agent's `/host/php/manage`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value, json};
+use xpanel_core::{ErrorCode, PhpHandler, Result, SiteType, XpanelError};
+use xpanel_os::validate::{PHP_EXCEPTION_FUNCTIONS, assert_php_version, sanitize_php_ini};
+use xpanel_state::validate::panel_config_revision;
+use xpanel_state::{
+    DomainPatch, FpmSettings, MutationOptions, PhpFunctionException, ServerSettings, StateStore,
+    now_iso_utc,
+};
+
+const EXCEPTIONS_NAMESPACE: &str = "php-exceptions";
+const POOL_DEFAULTS_NAMESPACE: &str = "php-pool-defaults";
+const INI_NAMESPACE: &str = "php-ini";
+const RELEASE_DEFAULT_VERSION: &str = "8.3";
+
+fn err(code: ErrorCode, message: impl Into<String>) -> XpanelError {
+    XpanelError::new(code, message)
+}
+
+/// The body has only these keys, so a misspelt field is refused rather than ignored.
+fn only<'a>(body: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>> {
+    let obj = body
+        .as_object()
+        .ok_or_else(|| err(ErrorCode::Validation, "a JSON object is required"))?;
+    if let Some(extra) = obj.keys().find(|k| !keys.contains(&k.as_str())) {
+        return Err(err(ErrorCode::Validation, format!("unknown field {extra}")));
+    }
+    Ok(obj)
+}
+
+fn str_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Result<&'a str> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| err(ErrorCode::Validation, format!("{key} is required")))
+}
+
+fn check_revision(obj: &Map<String, Value>, current: &str, message: &str) -> Result<()> {
+    match obj.get("expectedRevision").and_then(Value::as_str) {
+        Some(given) if given == current => Ok(()),
+        Some(_) => Err(err(ErrorCode::Conflict, message)),
+        None => Err(err(ErrorCode::Validation, "expectedRevision is required")),
+    }
+}
+
+fn applied(mut view: Value) -> Value {
+    view["application"] = json!({ "status": "applied" });
+    view
+}
+
+fn settings(store: &StateStore) -> Result<ServerSettings> {
+    store
+        .get_server_settings()?
+        .map(|s| s.settings)
+        .ok_or_else(|| {
+            err(
+                ErrorCode::PreconditionFailed,
+                "server settings have not been set up",
+            )
+        })
+}
+
+fn save(store: &StateStore, next: &ServerSettings, opts: &MutationOptions) -> Result<()> {
+    store.save_server_settings(next, None, opts).map(|_| ())
+}
+
+fn built_in_pool() -> FpmSettings {
+    serde_json::from_value(json!(xpanel_os::FpmSettings::default()))
+        .expect("the built-in FPM settings are valid")
+}
+
+fn default_version(settings: Option<&ServerSettings>) -> String {
+    settings
+        .and_then(|s| s.default_php_version.clone())
+        .unwrap_or_else(|| RELEASE_DEFAULT_VERSION.to_owned())
+}
+
+/// The host has PHP-FPM for this version, as the agent observed it.
+fn fpm_installed(observed: &Value, version: &str) -> bool {
+    observed["state"] == json!("read")
+        && observed["versions"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["version"] == json!(version) && r["fpmInstalled"] == json!(true))
+        })
+}
+
+fn bound_to_host(obj: &Map<String, Value>, observed: &Value) -> Result<()> {
+    let current = observed["revision"].as_str().unwrap_or("");
+    if current.is_empty() || obj.get("expectedRevision").and_then(Value::as_str) != Some(current) {
+        return Err(err(
+            ErrorCode::Conflict,
+            "PHP on this host changed since it was reviewed; reload before saving",
+        ));
+    }
+    Ok(())
+}
+
+// --- Pool defaults ------------------------------------------------------------------------------
+
+fn pool_count(store: &StateStore) -> Result<usize> {
+    let pools: BTreeSet<(String, String)> = store
+        .list_domains(None)?
+        .into_iter()
+        .filter(|d| d.site_type == SiteType::Php && d.php.handler == PhpHandler::Fpm)
+        .map(|d| (d.account_id, d.php.version))
+        .collect();
+    Ok(pools.len())
+}
+
+fn pool_defaults_of(settings: Option<&ServerSettings>) -> FpmSettings {
+    settings
+        .and_then(|s| s.php_pool_defaults.clone())
+        .unwrap_or_else(built_in_pool)
+}
+
+fn pool_defaults_view(store: &StateStore) -> Result<Value> {
+    let stored = store.get_server_settings()?;
+    let pool = pool_defaults_of(stored.as_ref().map(|s| &s.settings));
+    Ok(json!({
+        "pool": pool,
+        "revision": panel_config_revision(POOL_DEFAULTS_NAMESPACE, &json!(pool)),
+        "updatedAt": stored
+            .filter(|s| s.settings.php_pool_defaults.is_some())
+            .map(|s| s.updated_at),
+        "poolCount": pool_count(store)?,
+    }))
+}
+
+pub fn fpm_summary(store: &StateStore) -> Result<Value> {
+    let view = pool_defaults_view(store)?;
+    let srv = store.get_server_settings()?;
+    Ok(json!({
+        "defaultPhpVersion": default_version(srv.as_ref().map(|s| &s.settings)),
+        "fpmPoolDefaults": view["pool"],
+        "fpmPoolCount": view["poolCount"],
+    }))
+}
+
+pub fn pool_defaults_get(store: &StateStore) -> Result<Value> {
+    Ok(json!({ "poolDefaults": pool_defaults_view(store)? }))
+}
+
+pub fn pool_defaults_put(
+    store: &StateStore,
+    body: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let obj = only(
+        body,
+        &[
+            "mode",
+            "maxChildren",
+            "startServers",
+            "minSpareServers",
+            "maxSpareServers",
+            "maxRequests",
+            "processIdleTimeoutSec",
+            "expectedRevision",
+        ],
+    )?;
+    let mut next = settings(store)?;
+    let current = pool_defaults_of(Some(&next));
+    check_revision(
+        obj,
+        &panel_config_revision(POOL_DEFAULTS_NAMESPACE, &json!(current)),
+        "the pool defaults changed since they were read; reload before saving",
+    )?;
+    let mut raw = obj.clone();
+    raw.remove("expectedRevision");
+    let pool: FpmSettings = serde_json::from_value(Value::Object(raw))
+        .map_err(|e| err(ErrorCode::Validation, format!("invalid pool defaults: {e}")))?;
+    next.php_pool_defaults = Some(pool);
+    save(store, &next, opts)?;
+    Ok(applied(pool_defaults_get(store)?))
+}
+
+// --- Function exceptions ------------------------------------------------------------------------
+
+fn exceptions_of(settings: &ServerSettings) -> Vec<PhpFunctionException> {
+    settings.php_function_exceptions.clone().unwrap_or_default()
+}
+
+fn exceptions_revision(list: &[PhpFunctionException]) -> String {
+    panel_config_revision(EXCEPTIONS_NAMESPACE, &json!(list))
+}
+
+fn exceptions_reply(account: &str, list: &[PhpFunctionException]) -> Value {
+    let allowed = list
+        .iter()
+        .find(|e| e.account == account)
+        .map(|e| e.functions.clone())
+        .unwrap_or_default();
+    applied(json!({
+        "account": account,
+        "allowed": allowed,
+        "exceptions": list,
+        "exceptionsRevision": exceptions_revision(list),
+    }))
+}
+
+pub fn exception_grant(
+    store: &StateStore,
+    granted_by: &str,
+    body: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let obj = only(
+        body,
+        &["account", "functions", "reason", "expectedRevision"],
+    )?;
+    let mut next = settings(store)?;
+    let current = exceptions_of(&next);
+    check_revision(
+        obj,
+        &exceptions_revision(&current),
+        "the function exceptions changed since they were read; reload before saving",
+    )?;
+    let account = str_field(obj, "account")?;
+    if store.get_account(account)?.is_none() {
+        return Err(err(ErrorCode::NotFound, "account not found"));
+    }
+    let reason = str_field(obj, "reason")?;
+    if reason.chars().count() > 500 || reason.chars().any(char::is_control) {
+        return Err(err(
+            ErrorCode::Validation,
+            "reason must be one line of at most 500 characters",
+        ));
+    }
+    let mut functions = BTreeSet::new();
+    for f in obj
+        .get("functions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| err(ErrorCode::Validation, "functions must be a list"))?
+    {
+        let name = f.as_str().unwrap_or("");
+        if !PHP_EXCEPTION_FUNCTIONS.contains(&name) {
+            return Err(err(
+                ErrorCode::Validation,
+                format!("only {} can be allowed", PHP_EXCEPTION_FUNCTIONS.join(", ")),
+            ));
+        }
+        functions.insert(name.to_owned());
+    }
+    if functions.is_empty() {
+        return Err(err(ErrorCode::Validation, "choose at least one function"));
+    }
+    let mut list: Vec<PhpFunctionException> = current
+        .into_iter()
+        .filter(|e| e.account != account)
+        .collect();
+    list.push(PhpFunctionException {
+        account: account.to_owned(),
+        functions: functions.into_iter().collect(),
+        reason: reason.to_owned(),
+        granted_at: now_iso_utc(),
+        granted_by: granted_by.to_owned(),
+    });
+    list.sort_by(|a, b| a.account.cmp(&b.account));
+    next.php_function_exceptions = Some(list.clone());
+    save(store, &next, opts)?;
+    Ok(exceptions_reply(account, &list))
+}
+
+pub fn exception_revoke(
+    store: &StateStore,
+    account: &str,
+    body: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let obj = only(body, &["expectedRevision"])?;
+    let mut next = settings(store)?;
+    let current = exceptions_of(&next);
+    check_revision(
+        obj,
+        &exceptions_revision(&current),
+        "the function exceptions changed since they were read; reload before saving",
+    )?;
+    let list: Vec<PhpFunctionException> = current
+        .iter()
+        .filter(|e| e.account != account)
+        .cloned()
+        .collect();
+    if list.len() == current.len() {
+        return Err(err(
+            ErrorCode::NotFound,
+            "this account has no function exception",
+        ));
+    }
+    next.php_function_exceptions = Some(list.clone());
+    save(store, &next, opts)?;
+    Ok(exceptions_reply(account, &list))
+}
+
+// --- Server php.ini ----------------------------------------------------------------------------
+
+fn render_ini(version: &str, ini: &BTreeMap<String, String>) -> String {
+    let mut lines = vec![format!(
+        "; Managed by xPanel: server php.ini values for PHP {version}, inherited by every pool"
+    )];
+    lines.extend(ini.iter().map(|(k, v)| format!("{k} = {v}")));
+    lines.join("\n") + "\n"
+}
+
+fn ini_of(settings: Option<&ServerSettings>, version: &str) -> BTreeMap<String, String> {
+    settings
+        .and_then(|s| s.php_ini.as_ref())
+        .and_then(|m| m.get(version))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn ini_revision(version: &str, ini: &BTreeMap<String, String>) -> String {
+    panel_config_revision(INI_NAMESPACE, &json!({ "version": version, "ini": ini }))
+}
+
+fn ini_version(raw: Option<&str>, fallback: &str) -> Result<String> {
+    let version = raw
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(fallback);
+    Ok(assert_php_version(version)?.to_owned())
+}
+
+pub fn ini_get(store: &StateStore, version: Option<&str>) -> Result<Value> {
+    let stored = store.get_server_settings()?;
+    let srv = stored.as_ref().map(|s| &s.settings);
+    let version = ini_version(version, &default_version(srv))?;
+    let ini = ini_of(srv, &version);
+    Ok(json!({
+        "version": version,
+        "ini": ini,
+        "previewText": render_ini(&version, &ini),
+        "revision": ini_revision(&version, &ini),
+        "updatedAt": stored.filter(|_| !ini.is_empty()).map(|s| s.updated_at),
+    }))
+}
+
+/// The submitted values with blanks dropped, checked by the same rules as the pools use.
+fn requested_ini(obj: &Map<String, Value>) -> Result<BTreeMap<String, String>> {
+    let raw = obj
+        .get("ini")
+        .and_then(Value::as_object)
+        .ok_or_else(|| err(ErrorCode::Validation, "ini must be an object"))?;
+    let mut ini = BTreeMap::new();
+    for (k, v) in raw {
+        let value = v
+            .as_str()
+            .ok_or_else(|| err(ErrorCode::Validation, format!("{k} needs a text value")))?;
+        if !value.trim().is_empty() {
+            ini.insert(k.clone(), value.trim().to_owned());
+        }
+    }
+    sanitize_php_ini(&ini, None)
+}
+
+pub fn ini_preview(store: &StateStore, body: &Value) -> Result<Value> {
+    let obj = only(body, &["version", "ini"])?;
+    let srv = store.get_server_settings()?.map(|s| s.settings);
+    let version = ini_version(
+        obj.get("version").and_then(Value::as_str),
+        &default_version(srv.as_ref()),
+    )?;
+    let ini = requested_ini(obj)?;
+    Ok(json!({
+        "version": version,
+        "ini": ini,
+        "previewText": render_ini(&version, &ini),
+        "revision": ini_revision(&version, &ini_of(srv.as_ref(), &version)),
+        "updatedAt": Value::Null,
+    }))
+}
+
+pub fn ini_apply(store: &StateStore, body: &Value, opts: &MutationOptions) -> Result<Value> {
+    let obj = only(body, &["version", "ini", "expectedRevision"])?;
+    let mut next = settings(store)?;
+    let version = ini_version(
+        obj.get("version").and_then(Value::as_str),
+        &default_version(Some(&next)),
+    )?;
+    check_revision(
+        obj,
+        &ini_revision(&version, &ini_of(Some(&next), &version)),
+        "the php.ini values changed since they were read; reload before saving",
+    )?;
+    let ini = requested_ini(obj)?;
+    let mut by_version = next.php_ini.take().unwrap_or_default();
+    if ini.is_empty() {
+        by_version.remove(&version);
+    } else {
+        by_version.insert(version.clone(), ini);
+    }
+    next.php_ini = Some(by_version);
+    save(store, &next, opts)?;
+    Ok(applied(ini_get(store, Some(&version))?))
+}
+
+// --- Versions -----------------------------------------------------------------------------------
+
+/// The agent's host observation, merged with the saved default, assignments, php.ini values,
+/// exceptions and pool defaults.
+pub fn manage_view(store: &StateStore, observed: &Value) -> Result<Value> {
+    let srv = store.get_server_settings()?.map(|s| s.settings);
+    let domains = store.list_domains(None)?;
+    let owners: BTreeMap<String, String> = store
+        .list_stored_accounts(None)?
+        .into_iter()
+        .map(|a| (a.id, a.username))
+        .collect();
+    let built_in = built_in_pool();
+    let php_domains: Vec<_> = domains
+        .iter()
+        .filter(|d| d.site_type == SiteType::Php)
+        .collect();
+    let mut view = observed.clone();
+    if let Some(rows) = view["versions"].as_array_mut() {
+        for row in rows {
+            let version = row["version"].as_str().unwrap_or("").to_owned();
+            let users: Vec<_> = php_domains
+                .iter()
+                .filter(|d| d.php.version == version)
+                .collect();
+            let accounts: BTreeSet<&str> = users.iter().map(|d| d.account_id.as_str()).collect();
+            let ini = ini_of(srv.as_ref(), &version);
+            row["domainCount"] = json!(users.len());
+            row["accountCount"] = json!(accounts.len());
+            row["ini"] = if ini.is_empty() {
+                Value::Null
+            } else {
+                json!(ini)
+            };
+        }
+    }
+    let mut domain_rows: Vec<Value> = php_domains
+        .iter()
+        .map(|d| {
+            json!({
+                "name": d.name,
+                "account": owners.get(&d.account_id),
+                "version": d.php.version,
+                "handler": d.php.handler,
+                "inherited": d.php.fpm == built_in,
+                "fpm": d.php.fpm,
+            })
+        })
+        .collect();
+    domain_rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let exceptions = srv.as_ref().map(exceptions_of).unwrap_or_default();
+    view["defaultVersion"] = json!(default_version(srv.as_ref()));
+    view["domains"] = json!(domain_rows);
+    view["exceptionsRevision"] = json!(exceptions_revision(&exceptions));
+    view["exceptions"] = json!(exceptions);
+    view["poolDefaults"] = pool_defaults_view(store)?;
+    Ok(view)
+}
+
+pub fn default_version_put(
+    store: &StateStore,
+    body: &Value,
+    observed: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let obj = only(body, &["defaultPhpVersion", "expectedRevision"])?;
+    let version = assert_php_version(str_field(obj, "defaultPhpVersion")?)?;
+    if !fpm_installed(observed, version) {
+        return Err(err(
+            ErrorCode::PreconditionFailed,
+            "install PHP-FPM for this version before making it the default",
+        ));
+    }
+    let mut next = settings(store)?;
+    next.default_php_version = Some(version.to_owned());
+    save(store, &next, opts)?;
+    Ok(applied(json!({
+        "defaultVersion": version,
+        "scope": "new-domains-only",
+    })))
+}
+
+/// Moves every PHP domain of one account to a version the host has PHP-FPM for.
+pub fn assign(
+    store: &StateStore,
+    body: &Value,
+    observed: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let obj = only(body, &["account", "version", "expectedRevision"])?;
+    bound_to_host(obj, observed)?;
+    let version = assert_php_version(str_field(obj, "version")?)?;
+    if !fpm_installed(observed, version) {
+        return Err(err(
+            ErrorCode::PreconditionFailed,
+            "install PHP-FPM for this version before assigning it",
+        ));
+    }
+    let account = store
+        .get_account(str_field(obj, "account")?)?
+        .ok_or_else(|| err(ErrorCode::NotFound, "account not found"))?;
+    let mut changed = Vec::new();
+    for domain in store.list_domains(Some(&account.id))? {
+        if domain.site_type != SiteType::Php || domain.php.version == version {
+            continue;
+        }
+        let mut php = domain.php.clone();
+        php.version = version.to_owned();
+        store.update_domain(
+            &domain.id,
+            &DomainPatch {
+                php: Some(php),
+                ..Default::default()
+            },
+            opts,
+        )?;
+        changed.push(domain.name);
+    }
+    Ok(applied(json!({
+        "account": account.username,
+        "version": version,
+        "changed": changed,
+    })))
+}
+
+// --- Account php.ini ----------------------------------------------------------------------------
+
+/// The account's PHP domain the editor works on: `domainId`, or its first PHP domain.
+fn account_php_domain(
+    store: &StateStore,
+    account_id: &str,
+    domain_id: Option<&str>,
+) -> Result<xpanel_state::Domain> {
+    store
+        .list_domains(Some(account_id))?
+        .into_iter()
+        .filter(|d| d.site_type == SiteType::Php)
+        .find(|d| domain_id.is_none_or(|id| d.id == id))
+        .ok_or_else(|| err(ErrorCode::NotFound, "PHP domain not found for this account"))
+}
+
+fn account_ini_view(domain: &xpanel_state::Domain, shared: &[String]) -> Value {
+    json!({
+        "domainId": domain.id,
+        "domainName": domain.name,
+        "version": domain.php.version,
+        "ini": domain.php.ini,
+        "previewText": render_ini(&domain.php.version, &domain.php.ini),
+        "sharedWith": shared,
+    })
+}
+
+/// Domains of the account on the same PHP version share one pool, so they share its values.
+fn pool_siblings(
+    store: &StateStore,
+    domain: &xpanel_state::Domain,
+) -> Result<Vec<xpanel_state::Domain>> {
+    Ok(store
+        .list_domains(Some(&domain.account_id))?
+        .into_iter()
+        .filter(|d| d.site_type == SiteType::Php && d.php.version == domain.php.version)
+        .collect())
+}
+
+pub fn account_ini_get(
+    store: &StateStore,
+    account_id: &str,
+    domain_id: Option<&str>,
+) -> Result<Value> {
+    let domain = account_php_domain(store, account_id, domain_id)?;
+    let shared: Vec<String> = pool_siblings(store, &domain)?
+        .into_iter()
+        .filter(|d| d.id != domain.id)
+        .map(|d| d.name)
+        .collect();
+    Ok(account_ini_view(&domain, &shared))
+}
+
+/// The values checked against the directive rules and the account's memory limit.
+fn account_requested_ini(
+    store: &StateStore,
+    account_id: &str,
+    obj: &Map<String, Value>,
+) -> Result<BTreeMap<String, String>> {
+    let account = store
+        .get_account_by_id(account_id)?
+        .ok_or_else(|| err(ErrorCode::NotFound, "account not found"))?;
+    let plan = store
+        .get_plan(&account.plan_id)?
+        .ok_or_else(|| err(ErrorCode::NotFound, "plan not found"))?;
+    let memory = xpanel_state::validate::effective_plan(&plan, &account)
+        .resources
+        .memory_mb;
+    let raw = requested_ini(obj)?;
+    sanitize_php_ini(&raw, Some(memory))
+}
+
+pub fn account_ini_preview(store: &StateStore, account_id: &str, body: &Value) -> Result<Value> {
+    let obj = only(body, &["domainId", "ini"])?;
+    let mut domain = account_php_domain(
+        store,
+        account_id,
+        obj.get("domainId").and_then(Value::as_str),
+    )?;
+    domain.php.ini = account_requested_ini(store, account_id, obj)?;
+    Ok(account_ini_view(&domain, &[]))
+}
+
+pub fn account_ini_apply(
+    store: &StateStore,
+    account_id: &str,
+    body: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let obj = only(body, &["domainId", "ini"])?;
+    let domain = account_php_domain(
+        store,
+        account_id,
+        obj.get("domainId").and_then(Value::as_str),
+    )?;
+    let ini = account_requested_ini(store, account_id, obj)?;
+    let mut shared = Vec::new();
+    for sibling in pool_siblings(store, &domain)? {
+        let mut php = sibling.php.clone();
+        php.ini = ini.clone();
+        store.update_domain(
+            &sibling.id,
+            &DomainPatch {
+                php: Some(php),
+                ..Default::default()
+            },
+            opts,
+        )?;
+        if sibling.id != domain.id {
+            shared.push(sibling.name);
+        }
+    }
+    let saved = account_php_domain(store, account_id, Some(&domain.id))?;
+    Ok(applied(account_ini_view(&saved, &shared)))
+}

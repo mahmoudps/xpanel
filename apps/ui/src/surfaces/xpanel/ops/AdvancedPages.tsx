@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   Activity,
   Clock,
@@ -17,6 +17,8 @@ import {
 } from 'lucide-react'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { toAsciiDigits } from '../../../lib/formatters.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useToast } from '../../../components/Toast.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -28,6 +30,7 @@ import { Dialog } from '../../../components/Dialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -41,6 +44,7 @@ import {
   tr,
   useOpsPageMeta,
   useOwnedDomains,
+  type OwnedDomainItem,
   type WorkspacePageProps,
 } from './shared.tsx'
 
@@ -99,12 +103,20 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
   const { locale } = useOpsPageMeta(surface, section, page)
   const { pushToast } = useToast()
 
-  const [data, setData] = useState<CronWorkspaceResponse | null>(null)
-  const [mailtoData, setMailtoData] = useState<CronMailtoResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const { data: loaded, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
+    const [cronRes, mailRes] = await Promise.all([
+      apiGet<CronWorkspaceResponse>('/api/account/cron', { signal }),
+      apiGet<CronMailtoResponse>('/api/account/cron/mailto', { signal }).catch(() => null),
+    ])
+    return { cronRes, mailRes }
+  })
+  const error = loadError ? formatApiError(loadError, tr(locale, 'Could not load cron jobs', 'تعذر تحميل المهام المجدولة')) : null
+  const data = loaded?.cronRes ?? null
+  const mailtoData = loaded?.mailRes ?? null
 
   const [dialogOpen, setDialogOpen] = useState(false)
+  // The revision the dialog's edits are based on; a change saved meanwhile is refused, never overwritten.
+  const [dialogRevision, setDialogRevision] = useState<string | null>(null)
   const [editingJob, setEditingJob] = useState<CronJobRecord | null>(null)
   const [schedule, setSchedule] = useState('0 * * * *')
   const [command, setCommand] = useState('')
@@ -116,37 +128,22 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
   const [preview, setPreview] = useState<CronPreviewResponse | null>(null)
   const [previewing, setPreviewing] = useState(false)
 
-  const [mailtoAddress, setMailtoAddress] = useState('')
-  const [mailtoMode, setMailtoMode] = useState<'failures' | 'always' | 'never'>('failures')
+  const savedMailto = useMemo(
+    () => (mailtoData ? { mailtoAddress: mailtoData.mailto ?? '', mailtoMode: mailtoData.mode, revision: mailtoData.revision } : null),
+    [mailtoData],
+  )
+  const mailtoForm = useLiveForm(savedMailto, {
+    mailtoAddress: '',
+    mailtoMode: 'failures' as 'failures' | 'always' | 'never',
+    revision: '',
+  })
+  const { mailtoAddress, mailtoMode } = mailtoForm.values
+  const setMailtoAddress = (value: string) => mailtoForm.set('mailtoAddress', value)
+  const setMailtoMode = (value: 'failures' | 'always' | 'never') => mailtoForm.set('mailtoMode', value)
   const [savingMailto, setSavingMailto] = useState(false)
 
   const [confirmDelete, setConfirmDelete] = useState<CronJobRecord | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [cronRes, mailRes] = await Promise.all([
-        apiGet<CronWorkspaceResponse>('/api/account/cron'),
-        apiGet<CronMailtoResponse>('/api/account/cron/mailto').catch(() => null),
-      ])
-      setData(cronRes)
-      if (mailRes) {
-        setMailtoData(mailRes)
-        setMailtoAddress(mailRes.mailto ?? '')
-        setMailtoMode(mailRes.mode)
-      }
-    } catch (err) {
-      setError(formatApiError(err, tr(locale, 'Could not load cron jobs', 'تعذر تحميل المهام المجدولة')))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const openCreate = () => {
     setEditingJob(null)
@@ -156,6 +153,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     setEnabled(true)
     setMaxRuntimeSec('')
     setPreview(null)
+    setDialogRevision(data?.revision ?? null)
     setDialogOpen(true)
   }
 
@@ -167,6 +165,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     setEnabled(job.enabled)
     setMaxRuntimeSec(job.maxRuntimeSec ? String(job.maxRuntimeSec) : '')
     setPreview(null)
+    setDialogRevision(data?.revision ?? null)
     setDialogOpen(true)
   }
 
@@ -191,13 +190,13 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
   }, [schedule, locale, pushToast])
 
   const saveJob = async () => {
-    if (!data) return
+    if (!data || !dialogRevision) return
     setSavingJob(true)
     try {
       const parsedRuntime = maxRuntimeSec.trim() ? Number(maxRuntimeSec.trim()) : undefined
       if (editingJob) {
         await apiPatch(`/api/account/cron/${encodeURIComponent(editingJob.id)}`, {
-          expectedRevision: data.revision,
+          expectedRevision: dialogRevision,
           schedule: schedule.trim(),
           command: command.trim(),
           comment: comment.trim(),
@@ -206,7 +205,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
         })
       } else {
         await apiPost('/api/account/cron', {
-          expectedRevision: data.revision,
+          expectedRevision: dialogRevision,
           schedule: schedule.trim(),
           command: command.trim(),
           comment: comment.trim(),
@@ -311,12 +310,13 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     setSavingMailto(true)
     try {
       const cleaned = mailtoAddress.trim()
-      const res = await apiPut<CronMailtoResponse>('/api/account/cron/mailto', {
-        expectedRevision: mailtoData.revision,
+      await apiPut<CronMailtoResponse>('/api/account/cron/mailto', {
+        expectedRevision: mailtoForm.values.revision,
         mailto: cleaned.length > 0 ? cleaned : null,
         mode: cleaned.length > 0 ? mailtoMode : 'never',
       })
-      setMailtoData(res)
+      mailtoForm.markSaved()
+      await load()
       pushToast({
         tone: 'ok',
         title: tr(locale, 'Notification settings saved', 'تم حفظ إعدادات الإشعار'),
@@ -462,7 +462,6 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
     >
       {data && (
         <div className="space-y-6">
-          <StatStrip items={stats} />
 
           <DataTable
             columns={columns}
@@ -483,6 +482,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
               'أنشئ مهمة مجدولة باستخدام صيغة cron القياسية من 5 حقول.',
             )}
           />
+          <StatStrip items={stats} />
 
           {data.capabilities.outputEmail && mailtoData && (
             <Card>
@@ -496,7 +496,8 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
                   </Button>
                 }
               />
-              <CardBody>
+              <CardBody className="space-y-4">
+                <LiveFormNotice form={mailtoForm} />
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <Field
                     label={tr(locale, 'Recipient email', 'البريد المستلم')}
@@ -675,8 +676,8 @@ interface TracerouteHop {
 }
 
 interface NetworkToolResponse {
-  readonly tool: NetworkToolKind
-  readonly outcome?: string
+  readonly context: { readonly accountId: string; readonly tool: NetworkToolKind }
+  readonly outcome: 'completed' | 'refused' | 'unresolved'
   readonly target?: { readonly address: string; readonly family: number } | null
   readonly result?: {
     readonly status?: string
@@ -819,12 +820,26 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
             actions={
               <div className="flex items-center gap-2">
                 {response.target?.address && <TechnicalCode>{response.target.address}</TechnicalCode>}
-                {response.outcome && <StatusBadge tone="info" label={response.outcome} />}
+                <StatusBadge tone={response.outcome === 'completed' ? 'info' : 'warn'} label={response.outcome} />
               </div>
             }
           />
           <CardBody>
-            {response.tool === 'dns' && response.result && (
+            {response.outcome === 'refused' && (
+              <p className="text-sm text-muted">
+                {tr(
+                  locale,
+                  'The host resolves to a private, loopback or reserved address, so nothing was sent.',
+                  'يشير المضيف إلى عنوان خاص أو محلي أو محجوز، لذلك لم يُرسل أي شيء.',
+                )}
+              </p>
+            )}
+            {response.outcome === 'unresolved' && (
+              <p className="text-sm text-muted">
+                {tr(locale, 'The host name did not resolve to any address.', 'لم يُحل اسم المضيف إلى أي عنوان.')}
+              </p>
+            )}
+            {response.context.tool === 'dns' && response.result && (
               <div className="space-y-3">
                 <p className="text-xs text-muted">
                   {tr(locale, 'Status', 'الحالة')}: <TechnicalCode>{response.result.status ?? 'ok'}</TechnicalCode>
@@ -845,7 +860,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
               </div>
             )}
 
-            {response.tool === 'ping' && response.result && (
+            {response.context.tool === 'ping' && response.result && (
               <StatStrip
                 items={[
                   { id: 'tx', label: tr(locale, 'Transmitted', 'المرسل'), value: response.result.transmitted ?? 0 },
@@ -860,7 +875,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
               />
             )}
 
-            {response.tool === 'traceroute' && response.result && (
+            {response.context.tool === 'traceroute' && response.result && (
               <DataTable
                 columns={[
                   { id: 'hop', header: tr(locale, 'Hop', 'القفزة'), mobileRole: 'metric', cell: r => <Bdi>{r.hop}</Bdi> },
@@ -889,7 +904,7 @@ export function NetworkToolsPage({ surface, section, page }: WorkspacePageProps)
               />
             )}
 
-            {response.tool === 'port' && response.result && (
+            {response.context.tool === 'port' && response.result && (
               <StatStrip
                 items={[
                   {
@@ -961,41 +976,18 @@ interface DirectiveResponse<TModel> {
 
 function useDomainDirective<TModel>(kind: 'indexes' | 'error-pages' | 'handlers' | 'mime-types') {
   const { domains, loading: domainsLoading, error: domainsError, reload: reloadDomains } = useOwnedDomains()
-  const [selectedDomainId, setSelectedDomainId] = useState('')
-  const [data, setData] = useState<DirectiveResponse<TModel> | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const [chosenDomainId, setSelectedDomainId] = useState('')
+  // Derived, not set in an effect: an effect painted the empty form once before the first read started.
+  const selectedDomainId = chosenDomainId || domains[0]?.id || ''
 
-  useEffect(() => {
-    if (!selectedDomainId && domains.length > 0 && domains[0]) {
-      setSelectedDomainId(domains[0].id)
-    }
-  }, [domains, selectedDomainId])
-
-  const load = useCallback(
-    async (domainId = selectedDomainId) => {
-      if (!domainId) return
-      setLoading(true)
-      setError(null)
-      try {
-        const res = await apiGet<DirectiveResponse<TModel>>(
-          `/api/domains/${encodeURIComponent(domainId)}/web-directives/${kind}`,
-        )
-        setData(res)
-      } catch (err) {
-        setError(formatApiError(err, 'Could not load web directives'))
-      } finally {
-        setLoading(false)
-      }
-    },
-    [selectedDomainId, kind],
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) =>
+      selectedDomainId
+        ? apiGet<DirectiveResponse<TModel>>(`/api/domains/${encodeURIComponent(selectedDomainId)}/web-directives/${kind}`, { signal })
+        : null,
+    { deps: [selectedDomainId, kind] },
   )
-
-  useEffect(() => {
-    if (selectedDomainId) {
-      void load(selectedDomainId)
-    }
-  }, [selectedDomainId, load])
+  const error = loadError ? formatApiError(loadError, 'Could not load web directives') : null
 
   return {
     domains,
@@ -1005,10 +997,35 @@ function useDomainDirective<TModel>(kind: 'indexes' | 'error-pages' | 'handlers'
     selectedDomainId,
     setSelectedDomainId,
     data,
-    loading,
+    // The first read of a domain is still loading until it lands, so the skeleton stays up.
+    loading: loading || (selectedDomainId !== '' && !data && !loadError),
     error,
     load,
   }
+}
+
+/** The domain a directive page works on, picked in the table's attached toolbar. */
+function DomainScopeSelect({
+  locale,
+  domains,
+  value,
+  onValueChange,
+}: {
+  readonly locale: LocaleCode
+  readonly domains: readonly OwnedDomainItem[]
+  readonly value: string
+  readonly onValueChange: (id: string) => void
+}) {
+  return (
+    <div className="w-56">
+      <Select
+        ariaLabel={tr(locale, 'Domain', 'النطاق')}
+        value={value}
+        onValueChange={onValueChange}
+        options={domains.map(d => ({ value: d.id, label: d.name, technical: true }))}
+      />
+    </div>
+  )
 }
 
 // =============================================================================
@@ -1031,26 +1048,33 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
     load,
   } = useDomainDirective<{ readonly listing: 'inherit' | 'enabled' | 'disabled' }>('indexes')
 
-  const [listing, setListing] = useState<'inherit' | 'enabled' | 'disabled'>('inherit')
+  const savedListing = useMemo(
+    () => (data ? { listing: data.model.listing, revision: data.document.revision } : null),
+    [data],
+  )
+  const listingForm = useLiveForm(savedListing, { listing: 'inherit' as 'inherit' | 'enabled' | 'disabled', revision: '' })
+  const { listing } = listingForm.values
+  const setListing = (value: 'inherit' | 'enabled' | 'disabled') => listingForm.set('listing', value)
+  const selectDomain = (id: string) => {
+    listingForm.discard()
+    setSelectedDomainId(id)
+  }
   const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    if (data) setListing(data.model.listing)
-  }, [data])
 
   const save = async () => {
     if (!data || !selectedDomainId) return
     setSaving(true)
     try {
       await apiPut(`/api/domains/${encodeURIComponent(selectedDomainId)}/web-directives/indexes`, {
-        expectedRevision: data.document.revision,
+        expectedRevision: listingForm.values.revision,
         model: { listing },
       })
+      listingForm.markSaved()
       pushToast({
         tone: 'ok',
         title: tr(locale, 'Directory indexing updated', 'تم تحديث فهرسة المجلدات'),
       })
-      await load(selectedDomainId)
+      await load()
     } catch (err) {
       const formatted = formatApiError(err, tr(locale, 'Could not save index settings', 'تعذر حفظ إعدادات الفهرسة'))
       pushToast({ tone: 'bad', title: tr(locale, 'Save failed', 'فشل الحفظ'), description: formatted.message })
@@ -1067,16 +1091,13 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
       loading={domainsLoading || loading}
       error={domainsError ? { message: domainsError } : error}
       onRetry={() => (domainsError ? void reloadDomains() : void load())}
-      primaryAction={
-        data
-          ? {
-              label: tr(locale, 'Save policy', 'حفظ السياسة'),
-              icon: <Save className="size-4" />,
-              onClick: () => void save(),
-              disabled: saving || !data.capabilities.canSave,
-            }
-          : undefined
-      }
+      // Always rendered (disabled until the policy loads) so the header keeps its height on a phone.
+      primaryAction={{
+        label: tr(locale, 'Save policy', 'حفظ السياسة'),
+        icon: <Save className="size-4" />,
+        onClick: () => void save(),
+        disabled: saving || !data?.capabilities.canSave,
+      }}
     >
       {domains.length === 0 ? (
         <EmptyState
@@ -1100,7 +1121,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
                       id={fieldProps.id}
                       ariaDescribedBy={fieldProps.describedBy}
                       value={selectedDomainId}
-                      onValueChange={setSelectedDomainId}
+                      onValueChange={selectDomain}
                       options={domains.map(d => ({ value: d.id, label: d.name }))}
                     />
                   )}
@@ -1132,7 +1153,8 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
                   )
                 }
               />
-              <CardBody>
+              <CardBody className="space-y-4">
+                <LiveFormNotice form={listingForm} />
                 <Field label={tr(locale, 'Indexing mode', 'وضع الفهرسة')}>
                   {fieldProps => (
                     <Select
@@ -1170,7 +1192,7 @@ interface ErrorPageEntry {
 const ERROR_PAGE_CODES = [400, 401, 403, 404, 500, 502, 503] as const
 
 export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale } = useOpsPageMeta(surface, section, page)
+  const { locale, t } = useOpsPageMeta(surface, section, page)
   const { pushToast } = useToast()
   const {
     domains,
@@ -1185,17 +1207,14 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
     load,
   } = useDomainDirective<{ readonly entries: readonly ErrorPageEntry[] }>('error-pages')
 
-  const [entries, setEntries] = useState<ErrorPageEntry[]>([])
+  const entries = data?.model.entries ?? []
   const [newCode, setNewCode] = useState<string>('404')
   const [newPath, setNewPath] = useState('/404.html')
   const [saving, setSaving] = useState(false)
+  const [createOpen, setCreateOpen] = useState(false)
 
-  useEffect(() => {
-    if (data) setEntries([...data.model.entries])
-  }, [data])
-
-  const saveEntries = async (nextEntries: readonly ErrorPageEntry[]) => {
-    if (!data || !selectedDomainId) return
+  const saveEntries = async (nextEntries: readonly ErrorPageEntry[]): Promise<boolean> => {
+    if (!data || !selectedDomainId) return false
     setSaving(true)
     try {
       await apiPut(`/api/domains/${encodeURIComponent(selectedDomainId)}/web-directives/error-pages`, {
@@ -1206,16 +1225,18 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
         tone: 'ok',
         title: tr(locale, 'Error pages saved', 'تم حفظ صفحات الأخطاء'),
       })
-      await load(selectedDomainId)
+      await load()
+      return true
     } catch (err) {
       const formatted = formatApiError(err, tr(locale, 'Could not save error pages', 'تعذر حفظ صفحات الأخطاء'))
       pushToast({ tone: 'bad', title: tr(locale, 'Save failed', 'فشل الحفظ'), description: formatted.message })
+      return false
     } finally {
       setSaving(false)
     }
   }
 
-  const addEntry = () => {
+  const addEntry = async () => {
     const code = Number(newCode)
     const path = newPath.trim()
     if (!path.startsWith('/')) {
@@ -1226,7 +1247,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
       return
     }
     const filtered = entries.filter(e => e.code !== code)
-    void saveEntries([...filtered, { code, path }].sort((a, b) => a.code - b.code))
+    if (await saveEntries([...filtered, { code, path }].sort((a, b) => a.code - b.code))) setCreateOpen(false)
   }
 
   return (
@@ -1238,6 +1259,12 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
       skeletonMode="table"
       error={domainsError ? { message: domainsError } : error}
       onRetry={() => (domainsError ? void reloadDomains() : void load())}
+      primaryAction={{
+        label: tr(locale, 'Set error page', 'تعيين الصفحة'),
+        icon: <Plus className="size-4" />,
+        onClick: () => setCreateOpen(true),
+        disabled: !data?.capabilities.canSave,
+      }}
     >
       {domains.length === 0 ? (
         <EmptyState
@@ -1245,59 +1272,9 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
           title={tr(locale, 'No domains available', 'لا توجد نطاقات متاحة')}
         />
       ) : (
-        <div className="space-y-6">
-          <Card>
-            <CardHeader title={tr(locale, 'Target domain & add rule', 'النطاق وإضافة قاعدة خطأ')} />
-            <CardBody>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
-                <Field label={tr(locale, 'Domain', 'النطاق')}>
-                  {fieldProps => (
-                    <Select
-                      id={fieldProps.id}
-                      ariaDescribedBy={fieldProps.describedBy}
-                      value={selectedDomainId}
-                      onValueChange={setSelectedDomainId}
-                      options={domains.map(d => ({ value: d.id, label: d.name }))}
-                    />
-                  )}
-                </Field>
-                <Field label={tr(locale, 'HTTP code', 'رمز الحالة')}>
-                  {fieldProps => (
-                    <Select
-                      id={fieldProps.id}
-                      ariaDescribedBy={fieldProps.describedBy}
-                      value={newCode}
-                      onValueChange={setNewCode}
-                      options={ERROR_PAGE_CODES.map(code => ({ value: String(code), label: String(code) }))}
-                    />
-                  )}
-                </Field>
-                <Field label={tr(locale, 'Document path', 'مسار الصفحة')}>
-                  {fieldProps => (
-                    <Input
-                      id={fieldProps.id}
-                      aria-describedby={fieldProps.describedBy}
-                      technicalLtr
-                      value={newPath}
-                      onChange={e => setNewPath(e.target.value)}
-                      placeholder="/404.html"
-                    />
-                  )}
-                </Field>
-                <Button
-                  variant="primary"
-                  loading={saving}
-                  disabled={!data?.capabilities.canSave || !newPath.trim()}
-                  onClick={addEntry}
-                >
-                  <Plus className="size-4" />
-                  {tr(locale, 'Set error page', 'تعيين الصفحة')}
-                </Button>
-              </div>
-            </CardBody>
-          </Card>
-
+        <>
           <DataTable
+            toolbarExtra={<DomainScopeSelect locale={locale} domains={domains} value={selectedDomainId} onValueChange={setSelectedDomainId} />}
             columns={[
               {
                 id: 'code',
@@ -1332,9 +1309,49 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
             ]}
             rows={entries}
             getRowId={r => String(r.code)}
-            emptyTitle={tr(locale, 'No custom error pages', 'لا توجد صفحات أخطاء مخصصة')}
+            emptyTitle={error?.message ?? tr(locale, 'No custom error pages', 'لا توجد صفحات أخطاء مخصصة')}
           />
-        </div>
+          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={tr(locale, 'Set error page', 'تعيين الصفحة')}>
+            <form
+              className="ds-form"
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                void addEntry()
+              }}
+            >
+              <Field label={tr(locale, 'HTTP code', 'رمز الحالة')} required>
+                {fieldProps => (
+                  <Select
+                    id={fieldProps.id}
+                    ariaDescribedBy={fieldProps.describedBy}
+                    value={newCode}
+                    onValueChange={setNewCode}
+                    options={ERROR_PAGE_CODES.map(code => ({ value: String(code), label: String(code) }))}
+                  />
+                )}
+              </Field>
+              <Field label={tr(locale, 'Document path', 'مسار الصفحة')} required>
+                {fieldProps => (
+                  <Input
+                    id={fieldProps.id}
+                    aria-describedby={fieldProps.describedBy}
+                    technicalLtr
+                    required
+                    value={newPath}
+                    onChange={e => setNewPath(e.target.value)}
+                    placeholder="/404.html"
+                  />
+                )}
+              </Field>
+              <div className="flex justify-end gap-3 pt-2">
+                <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
+                <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave || !newPath.trim()}>
+                  {tr(locale, 'Set error page', 'تعيين الصفحة')}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
+        </>
       )}
     </OpsPageShell>
   )
@@ -1350,7 +1367,7 @@ interface HandlerEntry {
 }
 
 export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale } = useOpsPageMeta(surface, section, page)
+  const { locale, t } = useOpsPageMeta(surface, section, page)
   const { pushToast } = useToast()
   const {
     domains,
@@ -1368,11 +1385,12 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
   const [handler, setHandler] = useState<HandlerEntry['handler']>('server-parsed')
   const [extensionsInput, setExtensionsInput] = useState('.shtml')
   const [saving, setSaving] = useState(false)
+  const [createOpen, setCreateOpen] = useState(false)
 
   const entries = data?.model.entries ?? []
 
-  const saveEntries = async (nextEntries: readonly HandlerEntry[]) => {
-    if (!data || !selectedDomainId) return
+  const saveEntries = async (nextEntries: readonly HandlerEntry[]): Promise<boolean> => {
+    if (!data || !selectedDomainId) return false
     setSaving(true)
     try {
       await apiPut(`/api/domains/${encodeURIComponent(selectedDomainId)}/web-directives/handlers`, {
@@ -1380,16 +1398,18 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
         model: { entries: nextEntries },
       })
       pushToast({ tone: 'ok', title: tr(locale, 'Handlers updated', 'تم تحديث المعالجات') })
-      await load(selectedDomainId)
+      await load()
+      return true
     } catch (err) {
       const formatted = formatApiError(err, tr(locale, 'Could not save Apache handlers', 'تعذر حفظ معالجات Apache'))
       pushToast({ tone: 'bad', title: tr(locale, 'Save failed', 'فشل الحفظ'), description: formatted.message })
+      return false
     } finally {
       setSaving(false)
     }
   }
 
-  const addHandler = () => {
+  const addHandler = async () => {
     const exts = extensionsInput
       .split(/[\s,]+/)
       .map(s => s.trim())
@@ -1397,7 +1417,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
       .map(s => (s.startsWith('.') ? s : `.${s}`))
     if (exts.length === 0) return
     const filtered = entries.filter(e => e.handler !== handler)
-    void saveEntries([...filtered, { handler, extensions: exts }])
+    if (await saveEntries([...filtered, { handler, extensions: exts }])) setCreateOpen(false)
   }
 
   return (
@@ -1409,63 +1429,19 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
       skeletonMode="table"
       error={domainsError ? { message: domainsError } : error}
       onRetry={() => (domainsError ? void reloadDomains() : void load())}
+      primaryAction={{
+        label: tr(locale, 'Add handler', 'إضافة معالج'),
+        icon: <Plus className="size-4" />,
+        onClick: () => setCreateOpen(true),
+        disabled: !data?.capabilities.canSave,
+      }}
     >
       {domains.length === 0 ? (
         <EmptyState icon={<Code2 className="size-6" />} title={tr(locale, 'No domains available', 'لا توجد نطاقات متاحة')} />
       ) : (
         <div className="space-y-6">
-          <Card>
-            <CardHeader title={tr(locale, 'Configure handler', 'إعداد المعالج')} />
-            <CardBody>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
-                <Field label={tr(locale, 'Domain', 'النطاق')}>
-                  {fieldProps => (
-                    <Select
-                      id={fieldProps.id}
-                      ariaDescribedBy={fieldProps.describedBy}
-                      value={selectedDomainId}
-                      onValueChange={setSelectedDomainId}
-                      options={domains.map(d => ({ value: d.id, label: d.name }))}
-                    />
-                  )}
-                </Field>
-                <Field label={tr(locale, 'Handler', 'المعالج')}>
-                  {fieldProps => (
-                    <Select
-                      id={fieldProps.id}
-                      ariaDescribedBy={fieldProps.describedBy}
-                      value={handler}
-                      onValueChange={v => setHandler(v as HandlerEntry['handler'])}
-                      options={[
-                        { value: 'server-parsed', label: 'server-parsed' },
-                        { value: 'cgi-script', label: 'cgi-script' },
-                        { value: 'default-handler', label: 'default-handler' },
-                        { value: 'type-map', label: 'type-map' },
-                      ]}
-                    />
-                  )}
-                </Field>
-                <Field label={tr(locale, 'Extensions', 'الامتدادات')}>
-                  {fieldProps => (
-                    <Input
-                      id={fieldProps.id}
-                      aria-describedby={fieldProps.describedBy}
-                      technicalLtr
-                      value={extensionsInput}
-                      onChange={e => setExtensionsInput(e.target.value)}
-                      placeholder=".shtml .stm"
-                    />
-                  )}
-                </Field>
-                <Button variant="primary" loading={saving} disabled={!data?.capabilities.canSave} onClick={addHandler}>
-                  <Plus className="size-4" />
-                  {tr(locale, 'Add handler', 'إضافة معالج')}
-                </Button>
-              </div>
-            </CardBody>
-          </Card>
-
           <DataTable
+            toolbarExtra={<DomainScopeSelect locale={locale} domains={domains} value={selectedDomainId} onValueChange={setSelectedDomainId} />}
             columns={[
               {
                 id: 'handler',
@@ -1500,7 +1476,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
             ]}
             rows={[...entries]}
             getRowId={r => r.handler}
-            emptyTitle={tr(locale, 'No custom handlers configured', 'لا توجد معالجات مخصصة')}
+            emptyTitle={error?.message ?? tr(locale, 'No custom handlers configured', 'لا توجد معالجات مخصصة')}
           />
 
           {data?.system && data.system.length > 0 && (
@@ -1518,6 +1494,51 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
               </CardBody>
             </Card>
           )}
+          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={tr(locale, 'Add handler', 'إضافة معالج')}>
+            <form
+              className="ds-form"
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                void addHandler()
+              }}
+            >
+              <Field label={tr(locale, 'Handler', 'المعالج')} required>
+                {fieldProps => (
+                  <Select
+                    id={fieldProps.id}
+                    ariaDescribedBy={fieldProps.describedBy}
+                    value={handler}
+                    onValueChange={v => setHandler(v as HandlerEntry['handler'])}
+                    options={[
+                      { value: 'server-parsed', label: 'server-parsed', technical: true },
+                      { value: 'cgi-script', label: 'cgi-script', technical: true },
+                      { value: 'default-handler', label: 'default-handler', technical: true },
+                      { value: 'type-map', label: 'type-map', technical: true },
+                    ]}
+                  />
+                )}
+              </Field>
+              <Field label={tr(locale, 'Extensions', 'الامتدادات')} required>
+                {fieldProps => (
+                  <Input
+                    id={fieldProps.id}
+                    aria-describedby={fieldProps.describedBy}
+                    technicalLtr
+                    required
+                    value={extensionsInput}
+                    onChange={e => setExtensionsInput(e.target.value)}
+                    placeholder=".shtml .stm"
+                  />
+                )}
+              </Field>
+              <div className="flex justify-end gap-3 pt-2">
+                <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
+                <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave}>
+                  {tr(locale, 'Add handler', 'إضافة معالج')}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
         </div>
       )}
     </OpsPageShell>
@@ -1534,7 +1555,7 @@ interface MimeTypeEntry {
 }
 
 export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
-  const { locale } = useOpsPageMeta(surface, section, page)
+  const { locale, t } = useOpsPageMeta(surface, section, page)
   const { pushToast } = useToast()
   const {
     domains,
@@ -1552,11 +1573,12 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
   const [mimeType, setMimeType] = useState('image/webp')
   const [extensionsInput, setExtensionsInput] = useState('.webp')
   const [saving, setSaving] = useState(false)
+  const [createOpen, setCreateOpen] = useState(false)
 
   const entries = data?.model.entries ?? []
 
-  const saveEntries = async (nextEntries: readonly MimeTypeEntry[]) => {
-    if (!data || !selectedDomainId) return
+  const saveEntries = async (nextEntries: readonly MimeTypeEntry[]): Promise<boolean> => {
+    if (!data || !selectedDomainId) return false
     setSaving(true)
     try {
       await apiPut(`/api/domains/${encodeURIComponent(selectedDomainId)}/web-directives/mime-types`, {
@@ -1564,16 +1586,18 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
         model: { entries: nextEntries },
       })
       pushToast({ tone: 'ok', title: tr(locale, 'MIME types updated', 'تم تحديث أنواع MIME') })
-      await load(selectedDomainId)
+      await load()
+      return true
     } catch (err) {
       const formatted = formatApiError(err, tr(locale, 'Could not save MIME types', 'تعذر حفظ أنواع MIME'))
       pushToast({ tone: 'bad', title: tr(locale, 'Save failed', 'فشل الحفظ'), description: formatted.message })
+      return false
     } finally {
       setSaving(false)
     }
   }
 
-  const addMime = () => {
+  const addMime = async () => {
     const cleanType = mimeType.trim()
     const exts = extensionsInput
       .split(/[\s,]+/)
@@ -1582,7 +1606,7 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
       .map(s => (s.startsWith('.') ? s : `.${s}`))
     if (!cleanType || exts.length === 0) return
     const filtered = entries.filter(e => e.type !== cleanType)
-    void saveEntries([...filtered, { type: cleanType, extensions: exts }])
+    if (await saveEntries([...filtered, { type: cleanType, extensions: exts }])) setCreateOpen(false)
   }
 
   return (
@@ -1594,59 +1618,19 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
       skeletonMode="table"
       error={domainsError ? { message: domainsError } : error}
       onRetry={() => (domainsError ? void reloadDomains() : void load())}
+      primaryAction={{
+        label: tr(locale, 'Add MIME type', 'إضافة نوع'),
+        icon: <Plus className="size-4" />,
+        onClick: () => setCreateOpen(true),
+        disabled: !data?.capabilities.canSave,
+      }}
     >
       {domains.length === 0 ? (
         <EmptyState icon={<Globe className="size-6" />} title={tr(locale, 'No domains available', 'لا توجد نطاقات متاحة')} />
       ) : (
-        <div className="space-y-6">
-          <Card>
-            <CardHeader title={tr(locale, 'Add MIME mapping', 'إضافة تعيين MIME')} />
-            <CardBody>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
-                <Field label={tr(locale, 'Domain', 'النطاق')}>
-                  {fieldProps => (
-                    <Select
-                      id={fieldProps.id}
-                      ariaDescribedBy={fieldProps.describedBy}
-                      value={selectedDomainId}
-                      onValueChange={setSelectedDomainId}
-                      options={domains.map(d => ({ value: d.id, label: d.name }))}
-                    />
-                  )}
-                </Field>
-                <Field label={tr(locale, 'MIME type', 'نوع MIME')}>
-                  {fieldProps => (
-                    <Input
-                      id={fieldProps.id}
-                      aria-describedby={fieldProps.describedBy}
-                      technicalLtr
-                      value={mimeType}
-                      onChange={e => setMimeType(e.target.value)}
-                      placeholder="application/wasm"
-                    />
-                  )}
-                </Field>
-                <Field label={tr(locale, 'Extensions', 'الامتدادات')}>
-                  {fieldProps => (
-                    <Input
-                      id={fieldProps.id}
-                      aria-describedby={fieldProps.describedBy}
-                      technicalLtr
-                      value={extensionsInput}
-                      onChange={e => setExtensionsInput(e.target.value)}
-                      placeholder=".wasm"
-                    />
-                  )}
-                </Field>
-                <Button variant="primary" loading={saving} disabled={!data?.capabilities.canSave} onClick={addMime}>
-                  <Plus className="size-4" />
-                  {tr(locale, 'Add MIME type', 'إضافة نوع')}
-                </Button>
-              </div>
-            </CardBody>
-          </Card>
-
+        <>
           <DataTable
+            toolbarExtra={<DomainScopeSelect locale={locale} domains={domains} value={selectedDomainId} onValueChange={setSelectedDomainId} />}
             columns={[
               {
                 id: 'type',
@@ -1681,9 +1665,51 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
             ]}
             rows={[...entries]}
             getRowId={r => r.type}
-            emptyTitle={tr(locale, 'No custom MIME types configured', 'لا توجد أنواع MIME مخصصة')}
+            emptyTitle={error?.message ?? tr(locale, 'No custom MIME types configured', 'لا توجد أنواع MIME مخصصة')}
           />
-        </div>
+          <Dialog open={createOpen} onOpenChange={setCreateOpen} title={tr(locale, 'Add MIME type', 'إضافة نوع')}>
+            <form
+              className="ds-form"
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                void addMime()
+              }}
+            >
+              <Field label={tr(locale, 'MIME type', 'نوع MIME')} required>
+                {fieldProps => (
+                  <Input
+                    id={fieldProps.id}
+                    aria-describedby={fieldProps.describedBy}
+                    technicalLtr
+                    required
+                    value={mimeType}
+                    onChange={e => setMimeType(e.target.value)}
+                    placeholder="application/wasm"
+                  />
+                )}
+              </Field>
+              <Field label={tr(locale, 'Extensions', 'الامتدادات')} required>
+                {fieldProps => (
+                  <Input
+                    id={fieldProps.id}
+                    aria-describedby={fieldProps.describedBy}
+                    technicalLtr
+                    required
+                    value={extensionsInput}
+                    onChange={e => setExtensionsInput(e.target.value)}
+                    placeholder=".wasm"
+                  />
+                )}
+              </Field>
+              <div className="flex justify-end gap-3 pt-2">
+                <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={saving}>{t('common.cancel')}</Button>
+                <Button type="submit" variant="primary" loading={saving} disabled={!data?.capabilities.canSave}>
+                  {tr(locale, 'Add MIME type', 'إضافة نوع')}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
+        </>
       )}
     </OpsPageShell>
   )
@@ -1731,16 +1757,31 @@ interface FallbackDeveloperResponse {
   }[]
 }
 
+const NO_SHELL_FNS: readonly ApiShellFn[] = []
+const NO_FALLBACK_OPS: readonly { operation: string; method: string; path: string }[] = []
+
 export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
   const { locale } = useOpsPageMeta(surface, section, page)
   const { pushToast } = useToast()
 
-  const [functions, setFunctions] = useState<readonly ApiShellFn[]>([])
-  const [fallbackOps, setFallbackOps] = useState<readonly { operation: string; method: string; path: string }[]>([])
-  const [useFallback, setUseFallback] = useState(false)
-  const [available, setAvailable] = useState(true)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
+    try {
+      const res = await apiGet<ApiShellFunctionsResponse>('/api/account/developer/functions', { signal })
+      return { useFallback: false, available: res.available, functions: res.functions, fallbackOps: NO_FALLBACK_OPS }
+    } catch (err) {
+      try {
+        const fb = await apiGet<FallbackDeveloperResponse>('/api/account/developer', { signal })
+        return { useFallback: true, available: fb.available, functions: NO_SHELL_FNS, fallbackOps: fb.operations ?? NO_FALLBACK_OPS }
+      } catch {
+        throw err
+      }
+    }
+  })
+  const error = loadError ? formatApiError(loadError, tr(locale, 'Could not load API shell functions', 'تعذر تحميل وظائف واجهة API')) : null
+  const functions = data?.functions ?? NO_SHELL_FNS
+  const fallbackOps = data?.fallbackOps ?? NO_FALLBACK_OPS
+  const useFallback = data?.useFallback ?? false
+  const available = data?.available ?? true
 
   const [selectedKey, setSelectedKey] = useState('')
   const [paramValues, setParamValues] = useState<Record<string, string>>({})
@@ -1749,36 +1790,14 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
   const [callResult, setCallResult] = useState<ApiShellCallResponse | null>(null)
   const [fallbackResult, setFallbackResult] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<ApiShellFunctionsResponse>('/api/account/developer/functions')
-      setUseFallback(false)
-      setAvailable(res.available)
-      setFunctions(res.functions)
-      if (res.functions.length > 0 && res.functions[0]) {
-        setSelectedKey(`${res.functions[0].module}::${res.functions[0].fn}`)
-      }
-    } catch (err) {
-      try {
-        const fb = await apiGet<FallbackDeveloperResponse>('/api/account/developer')
-        setUseFallback(true)
-        setAvailable(fb.available)
-        const ops = fb.operations ?? []
-        setFallbackOps(ops)
-        if (ops[0]) setSelectedKey(ops[0].operation)
-      } catch {
-        setError(formatApiError(err, tr(locale, 'Could not load API shell functions', 'تعذر تحميل وظائف واجهة API')))
-      }
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
+  // The first function is preselected once; later reads keep the user's choice.
   useEffect(() => {
-    void load()
-  }, [load])
+    if (selectedKey || !data) return
+    const first = data.useFallback
+      ? data.fallbackOps[0]?.operation
+      : data.functions[0] && `${data.functions[0].module}::${data.functions[0].fn}`
+    if (first) setSelectedKey(first)
+  }, [data, selectedKey])
 
   const selectedFn = useMemo(
     () => functions.find(f => `${f.module}::${f.fn}` === selectedKey) ?? null,

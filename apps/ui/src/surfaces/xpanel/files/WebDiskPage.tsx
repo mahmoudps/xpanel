@@ -1,5 +1,5 @@
 import { Download, Globe, HardDrive, Lock, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -16,6 +16,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -129,10 +130,19 @@ export function WebDiskPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { pushToast } = useToast()
 
-  const [view, setView] = useState<WebDiskView | null>(null)
-  const [davProfileUrl, setDavProfileUrl] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const { data, loading, error: rawLoadError, reload: loadWebDisk } = useLiveResource(async (signal) => {
+    const [webDisk, dav] = await Promise.all([
+      apiGet<WebDiskView>('/api/account/web-disk', { signal }),
+      apiGet<DavConfigView>('/api/account/calendars-contacts/connection', { silentAuth: true, signal }).catch(() => null),
+    ])
+    return { view: webDisk, davProfileUrl: dav?.principals.find(p => p.kind === 'main')?.profile ?? null }
+  }, { topics: ['state', 'job'] })
+  const view = data?.view ?? null
+  const davProfileUrl = data?.davProfileUrl ?? null
+  const loadError = useMemo(
+    () => (rawLoadError ? formatApiError(rawLoadError, locale) : null),
+    [rawLoadError, locale],
+  )
 
   // Create / Edit Drawer
   const [formOpen, setFormOpen] = useState(false)
@@ -150,35 +160,6 @@ export function WebDiskPage(props: WorkspacePageProps) {
 
   // Delete Confirmation
   const [deleteTarget, setDeleteTarget] = useState<WebDiskLogin | null>(null)
-
-  const loadWebDisk = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const data = await apiGet<WebDiskView>('/api/account/web-disk')
-      setView(data)
-      if (!domainName) {
-        const firstDomain = data.addresses[0]?.domain ?? data.unsecuredDomains[0] ?? ''
-        if (firstDomain) setDomainName(firstDomain)
-      }
-      void apiGet<DavConfigView>('/api/account/calendars-contacts/connection', { silentAuth: true })
-        .then((dav) => {
-          const mainProfile = dav.principals.find(p => p.kind === 'main')?.profile ?? null
-          setDavProfileUrl(mainProfile)
-        })
-        .catch(() => {
-          setDavProfileUrl(null)
-        })
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [domainName, locale])
-
-  useEffect(() => {
-    void loadWebDisk()
-  }, [loadWebDisk])
 
   const domainOptions = useMemo(() => {
     if (!view) return []
@@ -538,14 +519,14 @@ export function WebDiskPage(props: WorkspacePageProps) {
                       <HardDrive className="size-4 text-accent" aria-hidden="true" />
                       <span>{bi(locale, 'Desktop connection steps', 'خطوات الاتصال من سطح المكتب')}</span>
                     </div>
-                    <p className="m-0">
+                    <p>
                       {bi(
                         locale,
                         'macOS Finder: Go -> Connect to Server (Cmd+K) -> enter the HTTPS WebDAV URL.',
                         'macOS Finder: انتقل إلى Connect to Server (Cmd+K) وأدخل رابط HTTPS WebDAV.',
                       )}
                     </p>
-                    <p className="m-0">
+                    <p>
                       {bi(
                         locale,
                         'Windows: Run the downloaded .vbs script or Map Network Drive with the HTTPS URL.',

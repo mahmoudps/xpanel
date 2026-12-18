@@ -11,8 +11,9 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { useNavigate } from 'react-router'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
@@ -23,7 +24,9 @@ import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
+import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -132,12 +135,26 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
   const navigate = useNavigate()
   const username = principal?.username ?? ''
 
-  const [data, setData] = useState<CertificateWorkspaceView | null>(null)
-  const [storeCerts, setStoreCerts] = useState<readonly SslCertificateItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const { data: loaded, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => {
+      if (!username) return null
+      const res = await apiGet<CertificateWorkspaceView>(`/api/accounts/${encodeURIComponent(username)}/certificates`, { signal })
+      let storeCerts: readonly SslCertificateItem[] = []
+      try {
+        storeCerts = (await apiGet<SslStoreView>(`/api/accounts/${encodeURIComponent(username)}/ssl`, { signal })).certificates
+      } catch {
+        storeCerts = []
+      }
+      return { res, storeCerts }
+    },
+    { deps: [username] },
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+  const data = loaded?.res ?? null
+  const storeCerts = useMemo(() => loaded?.storeCerts ?? [], [loaded])
 
   const [installOpen, setInstallOpen] = useState(false)
+  const [installRevision, setInstallRevision] = useState<number | null>(null)
   const [installMode, setInstallMode] = useState<'paste' | 'store'>('paste')
   const [installDomain, setInstallDomain] = useState('')
   const [storeCertId, setStoreCertId] = useState('')
@@ -147,35 +164,14 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
   const [submitting, setSubmitting] = useState(false)
   const [removeTarget, setRemoveTarget] = useState<CertificateRow | null>(null)
 
-  const load = useCallback(async () => {
-    if (!username) return
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<CertificateWorkspaceView>(`/api/accounts/${encodeURIComponent(username)}/certificates`)
-      setData(res)
-      if (!installDomain && res.domains.length > 0) {
-        setInstallDomain(res.domains[0]!.name)
-      }
-      try {
-        const store = await apiGet<SslStoreView>(`/api/accounts/${encodeURIComponent(username)}/ssl`)
-        setStoreCerts(store.certificates)
-        if (!storeCertId && store.certificates.length > 0) {
-          setStoreCertId(store.certificates[0]!.id)
-        }
-      } catch {
-        setStoreCerts([])
-      }
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [installDomain, storeCertId, t, username])
-
   useEffect(() => {
-    void load()
-  }, [load])
+    if (!installDomain && data && data.domains.length > 0) {
+      setInstallDomain(data.domains[0]!.name)
+    }
+    if (!storeCertId && storeCerts.length > 0) {
+      setStoreCertId(storeCerts[0]!.id)
+    }
+  }, [data, installDomain, storeCertId, storeCerts])
 
   const handleRenew = async (cert: CertificateRow) => {
     if (!data || !username) return
@@ -298,7 +294,10 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         label: tr(locale, 'Install certificate', 'تثبيت شهادة'),
         icon: <Plus className="size-4" />,
         disabled: !data?.capabilities.install,
-        onClick: () => setInstallOpen(true),
+        onClick: () => {
+          setInstallRevision(data?.revision ?? null)
+          setInstallOpen(true)
+        },
       }}
       secondaryActions={[
         {
@@ -340,19 +339,19 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
-            if (!data || !username || submitting) return
+            if (!data || !username || installRevision === null || submitting) return
             setSubmitting(true)
             try {
               const payload = installMode === 'store'
                 ? {
                     domain: installDomain,
-                    expectedRevision: data.revision,
+                    expectedRevision: installRevision,
                     storeCertificateId: storeCertId,
                     ...(caBundlePem.trim() ? { caBundlePem } : {}),
                   }
                 : {
                     domain: installDomain,
-                    expectedRevision: data.revision,
+                    expectedRevision: installRevision,
                     fullchainPem,
                     privateKeyPem,
                   }
@@ -497,32 +496,28 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
   const navigate = useNavigate()
   const username = principal?.username ?? ''
 
-  const [data, setData] = useState<CertificateWorkspaceView | null>(null)
   const [selectedDomain, setSelectedDomain] = useState('')
-  const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const [submitError, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  // The revision the wizard's choice is based on; reset after a retry so the next read applies.
+  const [targetRevision, setTargetRevision] = useState<number | null>(null)
 
-  const load = useCallback(async () => {
-    if (!username) return
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<CertificateWorkspaceView>(`/api/accounts/${encodeURIComponent(username)}/certificates`)
-      setData(res)
-      if (!selectedDomain && res.domains.length > 0) {
-        setSelectedDomain(res.domains[0]!.name)
-      }
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [selectedDomain, t, username])
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) =>
+      username ? apiGet<CertificateWorkspaceView>(`/api/accounts/${encodeURIComponent(username)}/certificates`, { signal }) : null,
+    { deps: [username] },
+  )
+  const error = submitError ?? (loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null)
 
   useEffect(() => {
-    void load()
-  }, [load])
+    if (!selectedDomain && data && data.domains.length > 0) {
+      setSelectedDomain(data.domains[0]!.name)
+    }
+  }, [data, selectedDomain])
+
+  useEffect(() => {
+    if (data && targetRevision === null) setTargetRevision(data.revision)
+  }, [data, targetRevision])
 
   const domainRecord = useMemo(() =>
     data?.domains.find(d => d.name === selectedDomain) ?? null,
@@ -541,7 +536,10 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
       capability={data && !data.capabilities.issue ? 'host-gated' : 'verified'}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={() => {
+        setError(null)
+        void load().then(() => setTargetRevision(null))
+      }}
     >
       {data && (
         <Wizard
@@ -558,7 +556,10 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
                       <Select
                         id={id}
                         value={selectedDomain}
-                        onValueChange={setSelectedDomain}
+                        onValueChange={(name) => {
+                          setSelectedDomain(name)
+                          setTargetRevision(data.revision)
+                        }}
                         options={data.domains.map(d => ({ value: d.name, label: d.name }))}
                       />
                     )}
@@ -578,7 +579,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
               description: tr(locale, 'Confirm ACME issuance details before submitting.', 'تأكيد تفاصيل إصدار ACME قبل الإرسال.'),
               content: (
                 <div className="space-y-2 text-[14px] leading-[22px] text-text-2">
-                  <p className="m-0">
+                  <p>
                     {tr(locale, 'Challenge method: HTTP-01 over port 80.', 'طريقة التحقق: HTTP-01 عبر المنفذ 80.')}
                   </p>
                   {!data.capabilities.issue && (
@@ -600,19 +601,19 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             { label: tr(locale, 'Challenge', 'التحقق'), value: <Bdi>HTTP-01</Bdi> },
             {
               label: tr(locale, 'Revision', 'المراجعة'),
-              value: formatNumber(data.revision, locale),
+              value: formatNumber(targetRevision ?? data.revision, locale),
             },
           ]}
           submitLabel={tr(locale, 'Issue certificate', 'إصدار شهادة')}
           submitting={submitting}
           onSubmit={async () => {
-            if (!selectedDomain || !username) return
+            if (!selectedDomain || !username || targetRevision === null) return
             setSubmitting(true)
             setError(null)
             try {
               await apiPost(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
                 domain: selectedDomain,
-                expectedRevision: data.revision,
+                expectedRevision: targetRevision,
                 ...(existingCert?.source === 'acme' ? { certificateId: existingCert.id } : {}),
               })
               pushToast({ title: tr(locale, 'Certificate issued', 'تم إصدار الشهادة'), description: selectedDomain, tone: 'ok' })
@@ -639,9 +640,11 @@ export function CertificateFilesPage({ surface, section, page }: WorkspacePagePr
   const { pushToast } = useToast()
   const username = principal?.username ?? ''
 
-  const [data, setData] = useState<SslStoreView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => (username ? apiGet<SslStoreView>(`/api/accounts/${encodeURIComponent(username)}/ssl`, { signal }) : null),
+    { deps: [username] },
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
   const [tab, setTab] = useState<'keys' | 'csrs' | 'certificates'>('keys')
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -653,24 +656,10 @@ export function CertificateFilesPage({ surface, section, page }: WorkspacePagePr
   const [pemView, setPemView] = useState<{ readonly id: string; readonly pem: string } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<{ readonly segment: 'keys' | 'csrs' | 'certificates'; readonly id: string; readonly modifiedAt: string } | null>(null)
 
-  const load = useCallback(async () => {
-    if (!username) return
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<SslStoreView>(`/api/accounts/${encodeURIComponent(username)}/ssl`)
-      setData(res)
-      if (res.defaultKeyType) setKeyType(res.defaultKeyType)
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t, username])
-
+  const defaultKeyType = data?.defaultKeyType
   useEffect(() => {
-    void load()
-  }, [load])
+    if (defaultKeyType) setKeyType(defaultKeyType)
+  }, [defaultKeyType])
 
   const viewPem = async (segment: 'keys' | 'csrs' | 'certificates', id: string) => {
     if (!username) return
@@ -953,7 +942,7 @@ export function CertificateFilesPage({ surface, section, page }: WorkspacePagePr
       >
         {pemView && (
           <div className="space-y-4">
-            <pre dir="ltr" className="m-0 rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto max-h-80">
+            <pre dir="ltr" className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto max-h-80">
               {pemView.pem}
             </pre>
             <div className="flex justify-end gap-2">
@@ -1072,11 +1061,22 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
-  const [summary, setSummary] = useState<AccountSecuritySummaryResponse | null>(null)
-  const [sessions, setSessions] = useState<readonly SessionItem[]>([])
-  const [tokens, setTokens] = useState<readonly ApiTokenItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
+  const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
+    const sum = await apiGet<AccountSecuritySummaryResponse>('/api/account/security/summary', { signal })
+    const [sessRes, tokRes] = await Promise.all([
+      sum.authPersonal.canReadSessions
+        ? apiGet<{ sessions: readonly SessionItem[] }>('/api/auth/sessions', { signal }).catch(() => ({ sessions: [] }))
+        : Promise.resolve({ sessions: [] }),
+      sum.authPersonal.canReadApiTokens
+        ? apiGet<{ tokens: readonly ApiTokenItem[] }>('/api/auth/api-tokens', { signal }).catch(() => ({ tokens: [] }))
+        : Promise.resolve({ tokens: [] }),
+    ])
+    return { summary: sum, sessions: sessRes.sessions, tokens: tokRes.tokens }
+  })
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+  const summary = data?.summary ?? null
+  const sessions = useMemo<readonly SessionItem[]>(() => data?.sessions ?? [], [data])
+  const tokens = useMemo<readonly ApiTokenItem[]>(() => data?.tokens ?? [], [data])
 
   // 2FA state
   const [mfaPassword, setMfaPassword] = useState('')
@@ -1100,33 +1100,6 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [pwBusy, setPwBusy] = useState(false)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const sum = await apiGet<AccountSecuritySummaryResponse>('/api/account/security/summary')
-      setSummary(sum)
-      const [sessRes, tokRes] = await Promise.all([
-        sum.authPersonal.canReadSessions
-          ? apiGet<{ sessions: readonly SessionItem[] }>('/api/auth/sessions').catch(() => ({ sessions: [] }))
-          : Promise.resolve({ sessions: [] }),
-        sum.authPersonal.canReadApiTokens
-          ? apiGet<{ tokens: readonly ApiTokenItem[] }>('/api/auth/api-tokens').catch(() => ({ tokens: [] }))
-          : Promise.resolve({ tokens: [] }),
-      ])
-      setSessions(sessRes.sessions)
-      setTokens(tokRes.tokens)
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const mfaMode = me?.mfaMode ?? 'disabled'
   const totpEnabled = summary?.accountSecuritySummary?.totpEnabled ?? me?.totpEnabled ?? false
@@ -1398,7 +1371,7 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
                               </div>
                               <div>
                                 <div className="text-[12px] text-muted">{tr(locale, 'Recovery codes (save securely)', 'رموز الاسترداد (احفظها بأمان)')}</div>
-                                <pre dir="ltr" className="m-0 mt-1 rounded-control bg-subtle border border-line p-3 font-mono text-[12px]">
+                                <pre dir="ltr" className="mt-1 rounded-control bg-subtle border border-line p-3 font-mono text-[12px]">
                                   {setupData.recoveryCodes.join('\n')}
                                 </pre>
                               </div>
@@ -1695,26 +1668,12 @@ interface AccountWafView {
 export function WafPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [data, setData] = useState<AccountWafView | null>(null)
-  const [loading, setLoading] = useState(true)
   const [busyDomain, setBusyDomain] = useState<string | null>(null)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setData(await apiGet<AccountWafView>('/api/account/sec/waf'))
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data, loading, error: loadError, reload: load } = useLiveResource((signal) =>
+    apiGet<AccountWafView>('/api/account/sec/waf', { signal }),
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
 
   const stats = useMemo<StatItem[]>(() => [
     {
@@ -1768,12 +1727,12 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
             if (!data) return
             setBusyDomain(r.domain)
             try {
-              const next = await apiPut<AccountWafView>('/api/account/sec/waf', {
+              await apiPut<AccountWafView>('/api/account/sec/waf', {
                 domain: r.domain,
                 modsecurity: checked,
                 expectedRevision: data.revision,
               })
-              setData(next)
+              await load()
               pushToast({ title: tr(locale, 'WAF setting updated', 'تم تحديث حماية WAF'), description: r.domain, tone: 'ok' })
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1802,13 +1761,13 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
     >
       {data && (
         <div className="space-y-6">
-          <StatStrip items={stats} />
           <DataTable
             rows={data.domains}
             columns={columns}
             getRowId={r => r.domain}
             getRowLabel={r => r.domain}
           />
+          <StatStrip items={stats} />
         </div>
       )}
     </OpsPageShell>
@@ -1829,29 +1788,16 @@ interface IpBlockerView {
 export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [data, setData] = useState<IpBlockerView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
   const [addOpen, setAddOpen] = useState(false)
+  const [addRevision, setAddRevision] = useState<string | null>(null)
   const [addressInput, setAddressInput] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [removeTarget, setRemoveTarget] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setData(await apiGet<IpBlockerView>('/api/account/ip-blocker'))
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data, loading, error: loadError, reload: load } = useLiveResource((signal) =>
+    apiGet<IpBlockerView>('/api/account/ip-blocker', { signal }),
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
 
   const columns = useMemo<DataTableColumn<IpBlockerView['entries'][number]>[]>(() => [
     {
@@ -1892,7 +1838,10 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
       primaryAction={{
         label: tr(locale, 'Block an address', 'حظر عنوان'),
         icon: <Plus className="size-4" />,
-        onClick: () => setAddOpen(true),
+        onClick: () => {
+          setAddRevision(data?.revision ?? null)
+          setAddOpen(true)
+        },
       }}
     >
       {data && (
@@ -1915,14 +1864,14 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
-            if (!data || submitting) return
+            if (!data || !addRevision || submitting) return
             setSubmitting(true)
             try {
-              const res = await apiPost<IpBlockerView>('/api/account/ip-blocker', {
-                expectedRevision: data.revision,
+              await apiPost<IpBlockerView>('/api/account/ip-blocker', {
+                expectedRevision: addRevision,
                 add: addressInput.trim(),
               })
-              setData(res)
+              await load()
               setAddressInput('')
               setAddOpen(false)
               pushToast({ title: tr(locale, 'Address blocked', 'تم حظر العنوان'), tone: 'ok' })
@@ -1959,11 +1908,11 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
         destructive
         onConfirm={async () => {
           if (!removeTarget || !data) return
-          const res = await apiPost<IpBlockerView>('/api/account/ip-blocker', {
+          await apiPost<IpBlockerView>('/api/account/ip-blocker', {
             expectedRevision: data.revision,
             remove: removeTarget,
           })
-          setData(res)
+          await load()
           pushToast({ title: tr(locale, 'Address unblocked', 'تم رفع الحظر'), tone: 'ok' })
         }}
       />
@@ -1994,42 +1943,50 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
   const { pushToast } = useToast()
   const { domains, loading: domainsLoading, error: domainsError, reload: reloadDomains } = useOwnedDomains()
   const [domainId, setDomainId] = useState('')
-  const [view, setView] = useState<HotlinkDirectiveView | null>(null)
-  const [enabled, setEnabled] = useState(false)
-  const [hostsText, setHostsText] = useState('')
-  const [extensionsText, setExtensionsText] = useState('')
-  const [allowEmpty, setAllowEmpty] = useState(true)
-  const [redirectUrl, setRedirectUrl] = useState('')
-  const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
 
   useEffect(() => {
     if (!domainId && domains.length > 0) setDomainId(domains[0]!.id)
   }, [domains, domainId])
 
-  const loadDirective = useCallback(async () => {
-    if (!domainId) return
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await apiGet<HotlinkDirectiveView>(`/api/domains/${domainId}/web-directives/hotlink`)
-      setView(res)
-      setEnabled(res.model.enabled)
-      setHostsText(res.model.allowedHosts.join('\n'))
-      setExtensionsText(res.model.extensions.join(', '))
-      setAllowEmpty(res.model.allowEmptyReferrer)
-      setRedirectUrl(res.model.redirectUrl ?? '')
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [domainId, t])
-
-  useEffect(() => {
-    void loadDirective()
-  }, [loadDirective])
+  const { data: view, loading, error: loadError, reload: loadDirective } = useLiveResource(
+    async (signal) =>
+      domainId ? apiGet<HotlinkDirectiveView>(`/api/domains/${domainId}/web-directives/hotlink`, { signal }) : null,
+    { deps: [domainId] },
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+  const savedPolicy = useMemo(
+    () =>
+      view
+        ? {
+            enabled: view.model.enabled,
+            hostsText: view.model.allowedHosts.join('\n'),
+            extensionsText: view.model.extensions.join(', '),
+            allowEmpty: view.model.allowEmptyReferrer,
+            redirectUrl: view.model.redirectUrl ?? '',
+            revision: view.document.revision,
+          }
+        : null,
+    [view],
+  )
+  const policyForm = useLiveForm(savedPolicy, {
+    enabled: false,
+    hostsText: '',
+    extensionsText: '',
+    allowEmpty: true,
+    redirectUrl: '',
+    revision: '',
+  })
+  const { enabled, hostsText, extensionsText, allowEmpty, redirectUrl } = policyForm.values
+  const setEnabled = (value: boolean) => policyForm.set('enabled', value)
+  const setHostsText = (value: string) => policyForm.set('hostsText', value)
+  const setExtensionsText = (value: string) => policyForm.set('extensionsText', value)
+  const setAllowEmpty = (value: boolean) => policyForm.set('allowEmpty', value)
+  const setRedirectUrl = (value: string) => policyForm.set('redirectUrl', value)
+  const selectDomain = (id: string) => {
+    policyForm.discard()
+    setDomainId(id)
+  }
 
   return (
     <OpsPageShell
@@ -2055,7 +2012,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                     value={domainId}
                     ariaLabel={tr(locale, 'Domain', 'النطاق')}
                     options={domains.map(d => ({ value: d.id, label: d.name }))}
-                    onValueChange={setDomainId}
+                    onValueChange={selectDomain}
                   />
                 </div>
               ) : null
@@ -2071,8 +2028,8 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                 try {
                   const allowedHosts = hostsText.split(/[\r\n,\s]+/).map(s => s.trim()).filter(Boolean)
                   const extensions = extensionsText.split(/[,\s]+/).map(s => s.trim().replace(/^\./, '')).filter(Boolean)
-                  const res = await apiPut<HotlinkDirectiveView>(`/api/domains/${domainId}/web-directives/hotlink`, {
-                    expectedRevision: view.document.revision,
+                  await apiPut<HotlinkDirectiveView>(`/api/domains/${domainId}/web-directives/hotlink`, {
+                    expectedRevision: policyForm.values.revision,
                     model: {
                       enabled,
                       allowedHosts,
@@ -2081,7 +2038,8 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                       redirectUrl: redirectUrl.trim() ? redirectUrl.trim() : null,
                     },
                   })
-                  setView(res)
+                  policyForm.markSaved()
+                  await loadDirective()
                   pushToast({ title: tr(locale, 'Hotlink protection saved', 'تم حفظ حماية الروابط'), tone: 'ok' })
                 } catch (err) {
                   pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -2090,6 +2048,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
                 }
               }}
             >
+              <LiveFormNotice form={policyForm} />
               <Switch
                 checked={enabled}
                 onCheckedChange={setEnabled}
@@ -2152,6 +2111,287 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
 }
 
 // ---------------------------------------------------------------------------
+// 7b. Leech protection (section of /files/directory-privacy)
+// ---------------------------------------------------------------------------
+
+interface LeechFolder {
+  readonly path: string
+  readonly maxLogins: number
+  readonly redirectUrl: string
+  readonly alertEmail: string | null
+  readonly disableUsers: boolean
+}
+
+interface LeechFolderStatus extends LeechFolder {
+  readonly state: 'applied' | 'not_protected' | 'conflict' | 'outside_document_root' | 'pending'
+  readonly flagged: readonly string[]
+  readonly disabled: readonly string[]
+}
+
+interface LeechProtectionView {
+  readonly context: { readonly accountId: string; readonly username: string }
+  readonly state: 'default' | 'saved' | 'invalid'
+  readonly revision: string
+  readonly limit: number
+  readonly updatedAt: string | null
+  readonly capabilities: { readonly canSave: boolean; readonly reason: string | null }
+  readonly folders: readonly LeechFolderStatus[]
+}
+
+const emptyLeechFolder: LeechFolder = { path: '', maxLogins: 4, redirectUrl: '', alertEmail: null, disableUsers: false }
+
+/** Leech protection of password-protected folders, shown on the Directory privacy page. */
+export function LeechProtectionSection() {
+  const { locale, t } = useI18n()
+  const { pushToast } = useToast()
+  // `revision` is the read the edit started from; a change saved meanwhile is refused, never overwritten.
+  const [editing, setEditing] = useState<{ readonly folder: LeechFolder; readonly isNew: boolean; readonly revision: string } | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [removeTarget, setRemoveTarget] = useState<string | null>(null)
+
+  const { data, loading, error: loadError, reload: load } = useLiveResource((signal) =>
+    apiGet<LeechProtectionView>('/api/account/leech-protection', { signal }),
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
+
+  const canSave = data?.capabilities.canSave === true && data.state !== 'invalid'
+  const stateLabel = useCallback((state: LeechFolderStatus['state']): { label: string; tone: 'ok' | 'warn' | 'bad' | 'info' } => {
+    switch (state) {
+      case 'applied': return { label: tr(locale, 'Active', 'مفعّلة'), tone: 'ok' }
+      case 'pending': return { label: tr(locale, 'Pending', 'قيد التطبيق'), tone: 'info' }
+      case 'not_protected': return { label: tr(locale, 'Folder not password-protected', 'المجلد غير محمي بكلمة مرور'), tone: 'warn' }
+      case 'outside_document_root': return { label: tr(locale, 'Outside the website folders', 'خارج مجلدات الموقع'), tone: 'warn' }
+      default: return { label: tr(locale, 'Conflicting .htaccess rules', 'قواعد ‎.htaccess‎ متعارضة'), tone: 'bad' }
+    }
+  }, [locale])
+
+  const columns = useMemo<DataTableColumn<LeechFolderStatus>[]>(() => [
+    {
+      id: 'path',
+      header: tr(locale, 'Folder', 'المجلد'),
+      cell: r => (
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <TechnicalCode>{r.path}</TechnicalCode>
+          <span className="text-[12px] text-muted">
+            {tr(locale, 'Up to {count} sign-in addresses in 2 hours', 'حتى {count} عناوين دخول خلال ساعتين').replace('{count}', toAsciiDigits(formatNumber(r.maxLogins, locale)))}
+          </span>
+        </div>
+      ),
+      sortValue: r => r.path,
+      mobileRole: 'primary',
+    },
+    {
+      id: 'flagged',
+      header: tr(locale, 'Users over the limit', 'مستخدمون تجاوزوا الحد'),
+      numeric: true,
+      cell: r => <span className="tabular-nums text-text-2">{toAsciiDigits(formatNumber(r.flagged.length, locale))}</span>,
+      sortValue: r => r.flagged.length,
+      mobileRole: 'metric',
+    },
+    {
+      id: 'state',
+      header: tr(locale, 'Status', 'الحالة'),
+      cell: r => {
+        const s = stateLabel(r.state)
+        return <StatusBadge tone={s.tone} label={s.label} />
+      },
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'actions',
+      header: t('common.actions'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: r => (
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!canSave}
+            aria-label={tr(locale, 'Edit {path}', 'تعديل {path}').replace('{path}', r.path)}
+            onClick={() => setEditing({ folder: { path: r.path, maxLogins: r.maxLogins, redirectUrl: r.redirectUrl, alertEmail: r.alertEmail, disableUsers: r.disableUsers }, isNew: false, revision: data?.revision ?? '' })}
+          >
+            {t('common.edit')}
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            disabled={!canSave}
+            aria-label={tr(locale, 'Remove protection from {path}', 'إزالة الحماية عن {path}').replace('{path}', r.path)}
+            onClick={() => setRemoveTarget(r.path)}
+          >
+            {tr(locale, 'Remove', 'إزالة')}
+          </Button>
+        </div>
+      ),
+    },
+  ], [locale, t, canSave, stateLabel])
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!data || !editing || !editing.revision || submitting) return
+    setSubmitting(true)
+    try {
+      const folder = {
+        ...editing.folder,
+        path: editing.folder.path.trim().replace(/^\/+|\/+$/g, ''),
+        redirectUrl: editing.folder.redirectUrl.trim(),
+        alertEmail: editing.folder.alertEmail?.trim() ? editing.folder.alertEmail.trim() : null,
+      }
+      await apiPost<LeechProtectionView>('/api/account/leech-protection', { expectedRevision: editing.revision, folder })
+      await load()
+      setEditing(null)
+      pushToast({ title: tr(locale, 'Leech protection saved', 'تم حفظ الحماية من مشاركة الحسابات'), tone: 'ok' })
+    } catch (err) {
+      pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const reason = data?.capabilities.reason
+  return (
+    <Card>
+      <CardHeader
+        title={tr(locale, 'Leech protection', 'الحماية من مشاركة الحسابات')}
+        subtitle={tr(locale, 'Redirect users of a protected folder who sign in from too many addresses in two hours.', 'تحويل مستخدمي المجلد المحمي الذين يسجّلون الدخول من عناوين كثيرة خلال ساعتين.')}
+        actions={
+          <Button
+            variant="secondary"
+            disabled={!canSave || (data !== null && data.folders.length >= data.limit)}
+            leadingIcon={<Plus className="size-4" aria-hidden="true" />}
+            onClick={() => setEditing({ folder: emptyLeechFolder, isNew: true, revision: data?.revision ?? '' })}
+          >
+            {tr(locale, 'Protect a folder', 'حماية مجلد')}
+          </Button>
+        }
+      />
+      <CardBody className="space-y-4">
+      {loading && !data && <TableSkeleton rows={3} columns={4} />}
+      {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => { void load() }} />}
+      {data && !data.capabilities.canSave && (
+        <EmptyState
+          title={tr(locale, 'Leech protection is unavailable on this server', 'الحماية من مشاركة الحسابات غير متاحة على هذا الخادم')}
+          description={reason === 'engine'
+            ? tr(locale, 'It needs the Apache web server, which reads the folder .htaccess files.', 'تتطلب خادم الويب Apache الذي يقرأ ملفات ‎.htaccess‎ في المجلدات.')
+            : tr(locale, 'The sign-in monitor is not running on this server.', 'مراقب تسجيل الدخول لا يعمل على هذا الخادم.')}
+        />
+      )}
+      {data?.state === 'invalid' && (
+        <ErrorState message={tr(locale, 'The saved leech protection settings need review by the server administrator before they can change.', 'تحتاج إعدادات الحماية المحفوظة إلى مراجعة مدير الخادم قبل تعديلها.')} />
+      )}
+      {data && (data.capabilities.canSave || data.folders.length > 0) && (
+        <DataTable
+          rows={data.folders}
+          columns={columns}
+          getRowId={r => r.path}
+          getRowLabel={r => r.path}
+          emptyTitle={tr(locale, 'No folders under leech protection', 'لا توجد مجلدات محمية من مشاركة الحسابات')}
+          emptyDescription={tr(locale, 'Protect a password-protected folder so that a user who signs in from too many addresses is redirected.', 'احمِ مجلدًا محميًا بكلمة مرور ليُحوَّل المستخدم الذي يدخل من عناوين كثيرة.')}
+        />
+      )}
+
+      <Dialog
+        open={editing !== null}
+        onOpenChange={(open) => { if (!open) setEditing(null) }}
+        title={editing?.isNew ? tr(locale, 'Protect a folder', 'حماية مجلد') : tr(locale, 'Edit leech protection', 'تعديل الحماية من مشاركة الحسابات')}
+        description={tr(locale, 'The folder must already be password-protected in Directory privacy.', 'يجب أن يكون المجلد محميًا بكلمة مرور في خصوصية المجلدات.')}
+      >
+        {editing && (
+          <form className="ds-form" onSubmit={(e) => { void save(e) }}>
+            <Field
+              label={tr(locale, 'Folder', 'المجلد')}
+              hint={tr(locale, 'Relative to your home folder, for example public_html/members', 'نسبةً إلى مجلدك الرئيسي، مثل public_html/members')}
+              required
+            >
+              {({ id }) => (
+                <Input
+                  id={id}
+                  value={editing.folder.path}
+                  onChange={(e) => setEditing({ ...editing, folder: { ...editing.folder, path: e.target.value } })}
+                  readOnly={!editing.isNew}
+                  technicalLtr
+                  required
+                />
+              )}
+            </Field>
+            <Field
+              label={tr(locale, 'Sign-in addresses allowed in 2 hours', 'عدد عناوين الدخول المسموح بها خلال ساعتين')}
+              hint={tr(locale, 'From 1 to 1000 different IP addresses per user', 'من 1 إلى 1000 عنوان IP مختلف لكل مستخدم')}
+              required
+            >
+              {({ id }) => (
+                <Input
+                  id={id}
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={1000}
+                  value={String(editing.folder.maxLogins)}
+                  onChange={(e) => setEditing({ ...editing, folder: { ...editing.folder, maxLogins: Number(e.target.value) } })}
+                  technicalLtr
+                  required
+                />
+              )}
+            </Field>
+            <Field label={tr(locale, 'Redirect URL', 'رابط التحويل')} required>
+              {({ id }) => (
+                <Input
+                  id={id}
+                  type="url"
+                  value={editing.folder.redirectUrl}
+                  onChange={(e) => setEditing({ ...editing, folder: { ...editing.folder, redirectUrl: e.target.value } })}
+                  placeholder="https://example.com/limit.html"
+                  technicalLtr
+                  required
+                />
+              )}
+            </Field>
+            <Field label={tr(locale, 'Alert email (optional)', 'بريد التنبيه (اختياري)')}>
+              {({ id }) => (
+                <Input
+                  id={id}
+                  type="email"
+                  value={editing.folder.alertEmail ?? ''}
+                  onChange={(e) => setEditing({ ...editing, folder: { ...editing.folder, alertEmail: e.target.value } })}
+                  technicalLtr
+                />
+              )}
+            </Field>
+            <Switch
+              checked={editing.folder.disableUsers}
+              onCheckedChange={(checked) => setEditing({ ...editing, folder: { ...editing.folder, disableUsers: checked } })}
+              label={tr(locale, 'Disable users who pass the limit', 'تعطيل المستخدمين الذين يتجاوزون الحد')}
+            />
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="secondary" onClick={() => setEditing(null)} disabled={submitting}>{t('common.cancel')}</Button>
+              <Button type="submit" variant="primary" loading={submitting}>{t('common.save')}</Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
+
+      <ConfirmDialog
+        open={removeTarget !== null}
+        onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
+        title={tr(locale, 'Remove leech protection', 'إزالة الحماية من مشاركة الحسابات')}
+        description={tr(locale, 'Users of this folder are no longer redirected for signing in from many addresses. The folder keeps its password.', 'لن يُحوَّل مستخدمو هذا المجلد عند الدخول من عناوين كثيرة. يبقى المجلد محميًا بكلمة المرور.')}
+        targetLabel={removeTarget ?? undefined}
+        confirmLabel={tr(locale, 'Remove', 'إزالة')}
+        destructive
+        onConfirm={async () => {
+          if (!removeTarget || !data) return
+          await apiPost<LeechProtectionView>('/api/account/leech-protection', { expectedRevision: data.revision, remove: removeTarget })
+          await load()
+          pushToast({ title: tr(locale, 'Leech protection removed', 'تمت إزالة الحماية من مشاركة الحسابات'), tone: 'ok' })
+        }}
+      />
+      </CardBody>
+    </Card>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // 8. SSH access (/security/ssh)
 // ---------------------------------------------------------------------------
 
@@ -2176,29 +2416,16 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
   const navigate = useNavigate()
-  const [data, setData] = useState<AccountSshView | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
   const [addOpen, setAddOpen] = useState(false)
+  const [addRevision, setAddRevision] = useState<string | null>(null)
   const [keyInput, setKeyInput] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [removeTarget, setRemoveTarget] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setData(await apiGet<AccountSshView>('/api/account/ssh/keys'))
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data, loading, error: loadError, reload: load } = useLiveResource((signal) =>
+    apiGet<AccountSshView>('/api/account/ssh/keys', { signal }),
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
 
   const stats = useMemo<StatItem[]>(() => [
     {
@@ -2278,7 +2505,10 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
         label: tr(locale, 'Add SSH key', 'إضافة مفتاح SSH'),
         icon: <KeyRound className="size-4" />,
         disabled: !data?.capabilities.canAdd,
-        onClick: () => setAddOpen(true),
+        onClick: () => {
+          setAddRevision(data?.file.revision ?? null)
+          setAddOpen(true)
+        },
       }}
       secondaryActions={[
         {
@@ -2290,7 +2520,6 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
     >
       {data && (
         <div className="space-y-6">
-          <StatStrip items={stats} />
           <DataTable
             rows={data.keys}
             columns={columns}
@@ -2299,6 +2528,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
             emptyTitle={tr(locale, 'No authorized SSH keys', 'لا توجد مفاتيح SSH مصرح بها')}
             emptyDescription={tr(locale, 'Add an Ed25519, ECDSA, or RSA (>= 3072-bit) public key.', 'أضف مفتاحًا عامًا من نوع Ed25519 أو ECDSA أو RSA (>= 3072 بت).')}
           />
+          <StatStrip items={stats} />
         </div>
       )}
 
@@ -2307,14 +2537,14 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
           className="ds-form"
           onSubmit={async (e: FormEvent) => {
             e.preventDefault()
-            if (!data || submitting) return
+            if (!data || addRevision === null || submitting) return
             setSubmitting(true)
             try {
-              const next = await apiPost<AccountSshView>('/api/account/ssh/keys', {
-                expectedRevision: data.file.revision,
+              await apiPost<AccountSshView>('/api/account/ssh/keys', {
+                expectedRevision: addRevision,
                 key: keyInput.trim(),
               })
-              setData(next)
+              await load()
               setKeyInput('')
               setAddOpen(false)
               pushToast({ title: tr(locale, 'SSH key added', 'تمت إضافة مفتاح SSH'), tone: 'ok' })
@@ -2360,11 +2590,11 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
         destructive
         onConfirm={async () => {
           if (!removeTarget || !data) return
-          const next = await apiDelete<AccountSshView>('/api/account/ssh/keys', {
+          await apiDelete<AccountSshView>('/api/account/ssh/keys', {
             expectedRevision: data.file.revision,
             fingerprint: removeTarget,
           })
-          setData(next)
+          await load()
           pushToast({ title: tr(locale, 'SSH key removed', 'تمت إزالة مفتاح SSH'), tone: 'ok' })
         }}
       />
@@ -2414,27 +2644,13 @@ interface AccountVirusScanView {
 export function VirusScannerPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const [data, setData] = useState<AccountVirusScanView | null>(null)
-  const [loading, setLoading] = useState(true)
   const [starting, setStarting] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome?: boolean } | null>(null)
   const [findingsTarget, setFindingsTarget] = useState<AccountScanRow | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setData(await apiGet<AccountVirusScanView>('/api/account/virus-scan'))
-    } catch (err) {
-      setError(formatApiError(err, t('states.errorDefaultBody')))
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data, loading, error: loadError, reload: load } = useLiveResource((signal) =>
+    apiGet<AccountVirusScanView>('/api/account/virus-scan', { signal }),
+  )
+  const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
 
   const stats = useMemo<StatItem[]>(() => {
     const eng = data?.engine
@@ -2443,7 +2659,12 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
         id: 'engine',
         label: tr(locale, 'ClamAV engine', 'محرك ClamAV'),
         value: eng?.state === 'read' ? (eng.version ? <Bdi>{toAsciiDigits(eng.version)}</Bdi> : t('common.active')) : t('common.unavailable'),
-        badge: { tone: eng?.state === 'read' ? 'ok' : 'warn', label: eng?.state ?? '—' },
+        badge: eng ? {
+          tone: eng.state === 'read' ? 'ok' : 'warn',
+          label: eng.state === 'read'
+            ? t('security.engineState.read')
+            : eng.state === 'not_installed' ? t('security.engineState.notInstalled') : t('security.engineState.unavailable'),
+        } : undefined,
       },
       {
         id: 'defs',
@@ -2454,7 +2675,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
       {
         id: 'cooldown',
         label: tr(locale, 'Cooldown window', 'فترة الانتظار'),
-        value: data ? `${formatNumber(data.limits.cooldownMinutes, locale)} m` : '—',
+        value: data ? formatDuration(data.limits.cooldownMinutes * 60, locale) : '—',
       },
       {
         id: 'scans',
@@ -2531,8 +2752,8 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
         onClick: async () => {
           setStarting(true)
           try {
-            const res = await apiPost<AccountVirusScanView>('/api/account/virus-scan', {})
-            setData(res)
+            await apiPost<AccountVirusScanView>('/api/account/virus-scan', {})
+            await load()
             pushToast({ title: tr(locale, 'Virus scan started', 'تم بدء الفحص الأمني'), tone: 'ok' })
           } catch (err) {
             pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -2544,7 +2765,6 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
     >
       {data && (
         <div className="space-y-6">
-          <StatStrip items={stats} />
           <DataTable
             rows={data.scans}
             columns={columns}
@@ -2558,6 +2778,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
             emptyTitle={tr(locale, 'No scan history yet', 'لا يوجد سجل فحص بعد')}
             emptyDescription={tr(locale, 'Run a scan of your home directory to inspect files with ClamAV.', 'شغّل فحصًا لمجلدك الرئيسي عبر ClamAV.')}
           />
+          <StatStrip items={stats} />
         </div>
       )}
 

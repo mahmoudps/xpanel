@@ -8,7 +8,7 @@ import {
   Share2,
   Trash2,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -28,6 +28,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import type { WorkspaceViewProps } from '../../WorkspaceView.tsx'
 import {
@@ -74,12 +75,26 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
   const sectionTitle = tSection(surface, section.id, section.name)
 
   const [activeTab, setActiveTab] = useState('calendars')
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ readonly message: string; readonly unknownOutcome: boolean } | null>(null)
-
-  const [calWorkspace, setCalWorkspace] = useState<PimCalendarWorkspace | null>(null)
-  const [groupsSnapshot, setGroupsSnapshot] = useState<PimContactGroupsSnapshot | null>(null)
-  const [davConfig, setDavConfig] = useState<PimDavConfig | null>(null)
+  const { data, loading, error, reload: loadAll } = useLiveResource(async () => {
+    const [cals, groups, dav] = await Promise.all([
+      fetchCalendarsWorkspace(),
+      fetchContactGroups().catch(() => null),
+      fetchWebmailDavConfig().catch(() => null),
+    ])
+    return { calWorkspace: cals, groupsSnapshot: groups, davConfig: dav }
+  })
+  const calWorkspace: PimCalendarWorkspace | null = data?.calWorkspace ?? null
+  const groupsSnapshot: PimContactGroupsSnapshot | null = data?.groupsSnapshot ?? null
+  const davConfig: PimDavConfig | null = data?.davConfig ?? null
+  const loadError: { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } | null = !error
+    ? null
+    : error instanceof ApiError
+      ? {
+          message: error.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : error.message,
+          unknownOutcome: error.unknownOutcome,
+          hostGated: error.hostGated,
+        }
+      : { message: t('states.errorDefaultBody'), unknownOutcome: false, hostGated: false }
 
   // Create / Edit Calendar Drawer
   const [calDrawerOpen, setCalDrawerOpen] = useState(false)
@@ -109,34 +124,6 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
 
   // Delete Group Confirm
   const [deleteGroupTarget, setDeleteGroupTarget] = useState<PimContactGroup | null>(null)
-
-  const loadAll = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const [cals, groups, dav] = await Promise.all([
-        fetchCalendarsWorkspace(),
-        fetchContactGroups().catch(() => null),
-        fetchWebmailDavConfig().catch(() => null),
-      ])
-      setCalWorkspace(cals)
-      setGroupsSnapshot(groups)
-      setDavConfig(dav)
-    } catch (err) {
-      if (err instanceof ApiError) {
-        const message = err.reason === 'dav_store_too_large' ? pt('pim.tooLargeError') : err.message
-        setLoadError({ message, unknownOutcome: err.unknownOutcome })
-      } else {
-        setLoadError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
-      }
-    } finally {
-      setLoading(false)
-    }
-  }, [pt, t])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
 
   const openCreateCalendar = () => {
     setEditingCalendar(null)
@@ -500,7 +487,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
       : []),
   ], [t, pt, loadAll, groupsSnapshot])
 
-  const capabilityState = loadError ? 'unavailable' : (page.disposition ?? 'verified')
+  const capabilityState = loadError ? (loadError.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
 
   const davEndpoints = useMemo(() => {
     if (!davConfig) return []
@@ -539,6 +526,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
           <ErrorState
             message={loadError.message}
             unknownOutcome={loadError.unknownOutcome}
+            hostGated={loadError.hostGated}
             onRetry={() => {
               void loadAll()
             }}
@@ -729,7 +717,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
 
                         {davConfig.profile && (
                           <div className="pt-4 border-t border-line flex flex-wrap items-center justify-between gap-4">
-                            <p className="m-0 text-[13px] leading-[20px] text-muted">
+                            <p className="text-[13px] leading-[20px] text-muted">
                               {pt('settings.syncDownloadProfileHint')}
                             </p>
                             <a
@@ -906,7 +894,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
 
             <div className="pt-4 border-t border-line space-y-3">
               {shareTarget.shares.length === 0 ? (
-                <p className="m-0 text-[13px] leading-[20px] text-muted">
+                <p className="text-[13px] leading-[20px] text-muted">
                   {pt('settings.calShareEmpty')}
                 </p>
               ) : (

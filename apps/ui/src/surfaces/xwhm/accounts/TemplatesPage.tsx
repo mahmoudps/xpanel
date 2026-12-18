@@ -1,5 +1,5 @@
 import { Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi,
   Button,
@@ -12,6 +12,7 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveFormNotice,
   LiveReadState,
   PageHeader,
   Tabs,
@@ -23,6 +24,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -85,15 +87,26 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const isRoot = principal?.kind === 'root'
 
   const [activeTab, setActiveTab] = useState<string>(isRoot ? 'account-templates' : 'web-templates')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-
-  const [acctTemplates, setAcctTemplates] = useState<AccountTemplatesView | null>(null)
-  const [webTemplates, setWebTemplates] = useState<WebTemplatesView | null>(null)
-  const [skeleton, setSkeleton] = useState<SkeletonView | null>(null)
+  const { data, loading, error: loadError, reload: load } = useLiveResource(
+    async (signal) => {
+      const [acctRes, webRes, skelRes] = await Promise.all([
+        isRoot ? apiGet<AccountTemplatesView>('/api/server/account-templates', { signal }) : Promise.resolve(null),
+        apiGet<WebTemplatesView>('/api/accounts/web-templates', { signal }),
+        apiGet<SkeletonView>('/api/accounts/skeleton', { signal }),
+      ])
+      return { acctTemplates: acctRes, webTemplates: webRes, skeleton: skelRes }
+    },
+    { deps: [isRoot] },
+  )
+  const acctTemplates = data?.acctTemplates ?? null
+  const webTemplates = data?.webTemplates ?? null
+  const skeleton = data?.skeleton ?? null
+  const error = useMemo(() => (loadError ? extractErrorMessage(loadError, locale) : null), [loadError, locale])
 
   const [tplDialogOpen, setTplDialogOpen] = useState(false)
   const [editingTplId, setEditingTplId] = useState<string | null>(null)
+  // The revision the open template dialog's values were based on, so a concurrent change is refused, not overwritten.
+  const [tplRevision, setTplRevision] = useState('')
   const [tplName, setTplName] = useState('')
   const [tplZone, setTplZone] = useState('')
   const [tplDefaultTitle, setTplDefaultTitle] = useState('')
@@ -104,8 +117,21 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const [savingTpl, setSavingTpl] = useState(false)
   const [deleteTplTarget, setDeleteTplTarget] = useState<AccountTemplateRecord | null>(null)
 
-  const [defaultHtml, setDefaultHtml] = useState('')
-  const [suspendedHtml, setSuspendedHtml] = useState('')
+  const savedWeb = useMemo(
+    () =>
+      webTemplates
+        ? {
+            defaultHtml: webTemplates.pages.default.html,
+            suspendedHtml: webTemplates.pages.suspended.html,
+            revision: webTemplates.revision,
+          }
+        : null,
+    [webTemplates],
+  )
+  const webForm = useLiveForm(savedWeb, { defaultHtml: '', suspendedHtml: '', revision: '' })
+  const { defaultHtml, suspendedHtml } = webForm.values
+  const setDefaultHtml = (value: string) => webForm.set('defaultHtml', value)
+  const setSuspendedHtml = (value: string) => webForm.set('suspendedHtml', value)
   const [savingWeb, setSavingWeb] = useState<'default' | 'suspended' | null>(null)
 
   const [skelPath, setSkelPath] = useState('public_html/index.html')
@@ -113,33 +139,9 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
   const [savingSkel, setSavingSkel] = useState(false)
   const [deleteSkelTarget, setDeleteSkelTarget] = useState<SkeletonFileEntry | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [acctRes, webRes, skelRes] = await Promise.all([
-        isRoot ? apiGet<AccountTemplatesView>('/api/server/account-templates') : Promise.resolve(null),
-        apiGet<WebTemplatesView>('/api/accounts/web-templates'),
-        apiGet<SkeletonView>('/api/accounts/skeleton'),
-      ])
-      setAcctTemplates(acctRes)
-      setWebTemplates(webRes)
-      setDefaultHtml(webRes.pages.default.html)
-      setSuspendedHtml(webRes.pages.suspended.html)
-      setSkeleton(skelRes)
-    } catch (err) {
-      setError(extractErrorMessage(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [isRoot, locale])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const openCreateTemplate = () => {
     setEditingTplId(null)
+    setTplRevision(acctTemplates?.revision ?? '')
     setTplName('')
     setTplZone('www 3600 A %ipv4%\n@ 3600 TXT "v=spf1 a mx ~all"')
     setTplDefaultTitle('Site ready')
@@ -152,6 +154,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
 
   const openEditTemplate = useCallback((tpl: AccountTemplateRecord) => {
     setEditingTplId(tpl.id)
+    setTplRevision(acctTemplates?.revision ?? '')
     setTplName(tpl.name)
     setTplZone(tpl.zone)
     setTplDefaultTitle(tpl.defaultPage.title)
@@ -160,7 +163,7 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
     setTplSuspendedBody(tpl.suspendedPage.body)
     setTplPlanIds(tpl.planIds)
     setTplDialogOpen(true)
-  }, [])
+  }, [acctTemplates])
 
   const handleSaveTemplate = async () => {
     if (!acctTemplates || savingTpl) return
@@ -172,13 +175,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         defaultPage: { title: tplDefaultTitle.trim(), body: tplDefaultBody.trim() },
         suspendedPage: { title: tplSuspendedTitle.trim(), body: tplSuspendedBody.trim() },
         planIds: tplPlanIds,
-        expectedRevision: acctTemplates.revision,
+        expectedRevision: tplRevision,
       }
-      const next = editingTplId
-        ? await apiPut<AccountTemplatesView>(`/api/server/account-templates/${editingTplId}`, payload)
-        : await apiPost<AccountTemplatesView>('/api/server/account-templates', payload)
-      setAcctTemplates(next)
+      if (editingTplId) await apiPut<AccountTemplatesView>(`/api/server/account-templates/${editingTplId}`, payload)
+      else await apiPost<AccountTemplatesView>('/api/server/account-templates', payload)
       setTplDialogOpen(false)
+      await load()
       pushToast({
         title: bi(locale, 'Account template saved', 'تم حفظ قالب الحساب'),
         description: tplName.trim(),
@@ -201,13 +203,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
     setSavingWeb(kind)
     try {
       const html = kind === 'default' ? defaultHtml : suspendedHtml
-      const next = await apiPut<WebTemplatesView>(`/api/accounts/web-templates/${kind}`, {
+      await apiPut<WebTemplatesView>(`/api/accounts/web-templates/${kind}`, {
         html,
-        expectedRevision: webTemplates.revision,
+        expectedRevision: webForm.values.revision,
       })
-      setWebTemplates(next)
-      setDefaultHtml(next.pages.default.html)
-      setSuspendedHtml(next.pages.suspended.html)
+      webForm.markSaved()
+      await load()
       pushToast({
         title: bi(locale, 'Web template published', 'تم نشر قالب الويب'),
         tone: 'ok',
@@ -228,12 +229,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
     if (!webTemplates || savingWeb) return
     setSavingWeb(kind)
     try {
-      const next = await apiDelete<WebTemplatesView>(`/api/accounts/web-templates/${kind}`, {
+      await apiDelete<WebTemplatesView>(`/api/accounts/web-templates/${kind}`, {
         expectedRevision: webTemplates.revision,
       })
-      setWebTemplates(next)
-      setDefaultHtml(next.pages.default.html)
-      setSuspendedHtml(next.pages.suspended.html)
+      // The restored page replaces the shown values, as before.
+      webForm.markSaved()
+      await load()
       pushToast({
         title: bi(locale, 'Restored shipped page', 'تمت استعادة الصفحة الافتراضية'),
         tone: 'ok',
@@ -258,12 +259,12 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       let bin = ''
       for (const b of bytes) bin += String.fromCharCode(b)
       const contentBase64 = btoa(bin)
-      const next = await apiPut<SkeletonView>('/api/accounts/skeleton/file', {
+      await apiPut<SkeletonView>('/api/accounts/skeleton/file', {
         path: skelPath.trim(),
         contentBase64,
         expectedRevision: skeleton.revision,
       })
-      setSkeleton(next)
+      await load()
       setSkelContent('')
       pushToast({
         title: bi(locale, 'Skeleton file saved', 'تم حفظ ملف القالب الأولي'),
@@ -388,6 +389,8 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
       />
 
       {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void load()} />}
+
+      {activeTab === 'web-templates' && <LiveFormNotice form={webForm} />}
 
       {loading ? (
         <TableSkeleton rows={5} columns={4} />
@@ -624,10 +627,10 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteTplTarget || !acctTemplates) return
-          const next = await apiDelete<AccountTemplatesView>(`/api/server/account-templates/${deleteTplTarget.id}`, {
+          await apiDelete<AccountTemplatesView>(`/api/server/account-templates/${deleteTplTarget.id}`, {
             expectedRevision: acctTemplates.revision,
           })
-          setAcctTemplates(next)
+          await load()
           pushToast({ title: bi(locale, 'Template deleted', 'تم حذف القالب'), tone: 'ok' })
         }}
       />
@@ -642,11 +645,11 @@ export default function TemplatesPage({ surface, section, page }: WorkspacePageP
         confirmLabel={t('common.delete')}
         onConfirm={async () => {
           if (!deleteSkelTarget || !skeleton) return
-          const next = await apiDelete<SkeletonView>('/api/accounts/skeleton/file', {
+          await apiDelete<SkeletonView>('/api/accounts/skeleton/file', {
             path: deleteSkelTarget.path,
             expectedRevision: skeleton.revision,
           })
-          setSkeleton(next)
+          await load()
           pushToast({ title: bi(locale, 'File removed', 'تمت إزالة الملف'), tone: 'ok' })
         }}
       />

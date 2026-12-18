@@ -1,15 +1,17 @@
 import { CalendarDays, Download, Mail, Send } from 'lucide-react'
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
+import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import {
   bi,
@@ -62,36 +64,23 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
   const { locale, pageTitle, breadcrumbs } = useXmailPageMeta(props)
   const { pushToast } = useToast()
 
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
-  const [mailSetup, setMailSetup] = useState<DeviceSetupView | null>(null)
-  const [davSetup, setDavSetup] = useState<WebmailDavConfigView | null>(null)
+  const { data, loading, error, reload: loadConfig } = useLiveResource(async (signal) => {
+    const [mailRes, davRes] = await Promise.all([
+      apiGet<DeviceSetupView>('/api/webmail/connect-devices', { signal }),
+      apiGet<WebmailDavConfigView>('/api/webmail/dav-config', { signal }).catch(() => null),
+    ])
+    return { mailSetup: mailRes, davSetup: davRes }
+  })
+  const mailSetup = data?.mailSetup ?? null
+  const davSetup = data?.davSetup ?? null
+  const loadError = error ? formatApiError(error, locale) : null
 
-  const [targetEmail, setTargetEmail] = useState('')
+  const savedTarget = useMemo(() => (mailSetup ? { targetEmail: mailSetup.mailbox } : null), [mailSetup])
+  const targetForm = useLiveForm(savedTarget, { targetEmail: '' })
+  const { targetEmail } = targetForm.values
+  const setTargetEmail = (value: string) => targetForm.set('targetEmail', value)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
-
-  const loadConfig = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const [mailRes, davRes] = await Promise.all([
-        apiGet<DeviceSetupView>('/api/webmail/connect-devices'),
-        apiGet<WebmailDavConfigView>('/api/webmail/dav-config').catch(() => null),
-      ])
-      setMailSetup(mailRes)
-      setDavSetup(davRes)
-      setTargetEmail(mailRes.mailbox)
-    } catch (err) {
-      setLoadError(formatApiError(err, locale))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
-
-  useEffect(() => {
-    void loadConfig()
-  }, [loadConfig])
 
   const notifyCopied = () => {
     pushToast({ title: bi(locale, 'Copied to clipboard', 'تم النسخ إلى الحافظة'), tone: 'ok' })
@@ -278,6 +267,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                     />
                     <CardBody>
                       <form className="ds-form" onSubmit={(e) => { void handleSendInstructions(e) }} noValidate>
+                        <LiveFormNotice form={targetForm} />
                         {sendError && <ErrorState message={sendError} />}
                         <div className="flex flex-wrap items-end gap-3">
                           <div className="flex-1 min-w-[220px]">
