@@ -49,6 +49,11 @@ interface BackupDestinationItem {
 interface BackupSchedule {
   readonly enabled: boolean
   readonly frequency: 'daily' | 'weekly' | 'monthly'
+  /** `incremental`: a full archive on `fullWeekday` (UTC, 0 Sunday), then differentials of what changed. */
+  readonly kind: 'compressed' | 'incremental'
+  readonly fullWeekday: number
+  /** Prune after every run, even one whose archive or upload failed. */
+  readonly strictRetention: boolean
   /** Five UTC cron fields; null when the frequency alone decides when the schedule runs. */
   readonly cron: string | null
   readonly retentionCount: number
@@ -76,6 +81,9 @@ interface BackupRestorePoint {
   readonly file: string
   readonly bytes: number
   readonly createdAt: string
+  readonly kind: 'standalone' | 'full' | 'differential'
+  /** The full archive a differential restores over. */
+  readonly base: string | null
 }
 
 interface BackupWorkspaceResponse {
@@ -110,6 +118,9 @@ interface BackupRunsResponse {
 const DEFAULT_SCHEDULE: BackupSchedule = {
   enabled: false,
   frequency: 'daily',
+  kind: 'compressed',
+  fullWeekday: 0,
+  strictRetention: false,
   cron: null,
   retentionCount: 7,
   retentionWeekly: 4,
@@ -168,6 +179,9 @@ export default function BackupsPage(props: WorkspacePageProps) {
         expectedRevision: draft.revision,
         enabled: draft.enabled,
         frequency: draft.frequency,
+        kind: draft.kind,
+        fullWeekday: draft.fullWeekday,
+        strictRetention: draft.strictRetention,
         cron: draft.cron,
         retentionCount: Number(draft.retentionCount),
         retentionWeekly: Number(draft.retentionWeekly),
@@ -306,6 +320,16 @@ export default function BackupsPage(props: WorkspacePageProps) {
     },
   ], [locale, t])
 
+  const weekdays = [
+    bi(locale, 'Sunday', 'الأحد'),
+    bi(locale, 'Monday', 'الاثنين'),
+    bi(locale, 'Tuesday', 'الثلاثاء'),
+    bi(locale, 'Wednesday', 'الأربعاء'),
+    bi(locale, 'Thursday', 'الخميس'),
+    bi(locale, 'Friday', 'الجمعة'),
+    bi(locale, 'Saturday', 'السبت'),
+  ]
+
   const archiveColumns = useMemo<DataTableColumn<BackupRestorePoint>[]>(() => [
     {
       id: 'username',
@@ -322,9 +346,22 @@ export default function BackupsPage(props: WorkspacePageProps) {
       id: 'file',
       header: bi(locale, 'Archive file', 'ملف الأرشيف'),
       cell: row => (
-        <span className="font-mono text-[13px] text-text-2">
-          <Bdi>{row.file}</Bdi>
-        </span>
+        <div className="min-w-0">
+          <span className="font-mono text-[13px] text-text-2">
+            <Bdi>{row.file}</Bdi>
+          </span>
+          {row.kind !== 'standalone' ? (
+            <span className="mt-1 block text-[12px] text-muted">
+              {stateLabel(locale, row.kind)}
+              {row.base ? (
+                <>
+                  {' · '}
+                  {bi(locale, 'restores over', 'تُستعاد فوق')} <Bdi className="font-mono">{row.base}</Bdi>
+                </>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
       ),
       sortValue: row => row.file,
       mobileRole: 'secondary',
@@ -417,6 +454,45 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           />
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <Field
+                              label={bi(locale, 'Backup type', 'نوع النسخ')}
+                              hint={draft.kind === 'incremental'
+                                ? bi(locale, 'One full archive a week, then each run saves only what changed since it. A restore reads at most two archives.', 'نسخة كاملة كل أسبوع، ثم يحفظ كل تشغيل ما تغيّر منذها فقط. تقرأ الاستعادة أرشيفين على الأكثر.')
+                                : bi(locale, 'Each run saves a whole compressed archive of every account.', 'يحفظ كل تشغيل أرشيفاً مضغوطاً كاملاً لكل حساب.')}
+                            >
+                              {({ id, describedBy }) => (
+                                <Select
+                                  id={id}
+                                  ariaDescribedBy={describedBy}
+                                  value={draft.kind}
+                                  onValueChange={(val) => setDraft(prev => ({ ...prev, kind: val as BackupSchedule['kind'] }))}
+                                  options={[
+                                    { value: 'compressed', label: bi(locale, 'Compressed', 'مضغوط') },
+                                    { value: 'incremental', label: bi(locale, 'Incremental', 'تزايدي') },
+                                  ]}
+                                />
+                              )}
+                            </Field>
+
+                            {draft.kind === 'incremental' ? (
+                              <Field
+                                label={bi(locale, 'Full archive day', 'يوم النسخة الكاملة')}
+                                hint={bi(locale, 'UTC. A missed day makes the full on the next run.', 'بتوقيت UTC. إذا فات اليوم تُنشأ النسخة الكاملة في التشغيل التالي.')}
+                              >
+                                {({ id, describedBy }) => (
+                                  <Select
+                                    id={id}
+                                    ariaDescribedBy={describedBy}
+                                    value={String(draft.fullWeekday)}
+                                    onValueChange={(val) => setDraft(prev => ({ ...prev, fullWeekday: Number(val) }))}
+                                    options={weekdays.map((label, day) => ({ value: String(day), label }))}
+                                  />
+                                )}
+                              </Field>
+                            ) : null}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <Field label={bi(locale, 'Frequency', 'التكرار')}>
                               {({ id }) => (
                                 <Select
@@ -502,6 +578,13 @@ export default function BackupsPage(props: WorkspacePageProps) {
                               )}
                             </Field>
                           </div>
+
+                          <Switch
+                            checked={draft.strictRetention}
+                            onCheckedChange={(v) => setDraft(prev => ({ ...prev, strictRetention: v }))}
+                            label={bi(locale, 'Strict retention', 'احتفاظ صارم')}
+                            description={bi(locale, 'Remove old archives after every run, even when a backup or upload failed. Off: only after the account was backed up and sent everywhere.', 'حذف الأرشيفات القديمة بعد كل تشغيل حتى إذا فشل النسخ أو الرفع. عند الإيقاف: فقط بعد نسخ الحساب وإرساله إلى كل الوجهات.')}
+                          />
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                             <Switch

@@ -203,6 +203,9 @@ impl ServerSettingsStore {
             BackupSchedule {
                 enabled: false,
                 frequency: "daily".to_owned(),
+                kind: "compressed".to_owned(),
+                full_weekday: 0,
+                strict_retention: false,
                 cron: None,
                 retention_count: 7,
                 retention_weekly: 4,

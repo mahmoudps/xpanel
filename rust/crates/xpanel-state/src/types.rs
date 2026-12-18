@@ -2138,6 +2138,17 @@ pub struct BackupDestination {
 pub struct BackupSchedule {
     pub enabled: bool,
     pub frequency: String,
+    /// `compressed`: one whole archive per account each run. `incremental`: a full archive on
+    /// `full_weekday`, then each run a differential archive of what changed since that full.
+    #[serde(default = "default_backup_kind")]
+    pub kind: String,
+    /// The UTC weekday of an incremental schedule's full archive, 0 Sunday to 6 Saturday.
+    #[serde(default)]
+    pub full_weekday: u8,
+    /// Applies retention after every run, even when the account's archive or an upload failed;
+    /// otherwise only after the account's archive was made and sent everywhere.
+    #[serde(default)]
+    pub strict_retention: bool,
     /// Five UTC cron fields; when set, they decide when the schedule runs.
     #[serde(default)]
     pub cron: Option<String>,
@@ -2163,6 +2174,10 @@ pub struct BackupSchedule {
     #[serde(default = "default_true")]
     pub include_control: bool,
     pub updated_at: String,
+}
+
+fn default_backup_kind() -> String {
+    "compressed".to_owned()
 }
 
 fn default_backup_compress() -> String {

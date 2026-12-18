@@ -7271,14 +7271,14 @@ async fn backups_snapshots_list(
     Ok(json_response(json!({ "snapshots": snapshots })))
 }
 
-/// The UTC time in an archive name (`...-YYYYMMDDTHHMMSSZ.tar.*`) as RFC 3339.
+/// The UTC time in an archive name (`...-YYYYMMDDTHHMMSSZ[-...].tar.*`) as RFC 3339: the first
+/// stamp, since a differential archive names its full's stamp after its own.
 pub(crate) fn archive_created_at(file: &str) -> Value {
     let stem = file
         .strip_suffix(".tar.gz")
         .or_else(|| file.strip_suffix(".tar.zst"))
         .unwrap_or(file);
     stem.split('-')
-        .rev()
         .find(|p| p.len() == 16 && p.as_bytes()[8] == b'T' && p.ends_with('Z'))
         .map_or(Value::Null, |t| {
             json!(format!(

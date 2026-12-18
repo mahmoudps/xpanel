@@ -936,6 +936,9 @@ fn backup_schedule_wire(
     Ok(json!({
         "enabled": schedule.enabled,
         "frequency": schedule.frequency,
+        "kind": schedule.kind,
+        "fullWeekday": schedule.full_weekday,
+        "strictRetention": schedule.strict_retention,
         "cron": schedule.cron,
         "retentionCount": schedule.retention_count,
         "retentionWeekly": schedule.retention_weekly,
@@ -970,6 +973,19 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
             "frequency must be hourly, daily, weekly or monthly",
         ));
     }
+    let kind = match body.get("kind") {
+        None | Some(Value::Null) => "compressed",
+        Some(Value::String(k)) if k == "compressed" || k == "incremental" => k.as_str(),
+        Some(_) => return Err(invalid("kind must be compressed or incremental")),
+    };
+    let full_weekday = match body.get("fullWeekday") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .filter(|d| *d <= 6)
+            .ok_or_else(|| invalid("fullWeekday must be 0 (Sunday) to 6 (Saturday)"))?
+            as u8,
+    };
     let cron = match body.get("cron") {
         None | Some(Value::Null) => None,
         Some(Value::String(c)) if c.trim().is_empty() => None,
@@ -1050,6 +1066,9 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
     let schedule = BackupSchedule {
         enabled: flag("enabled", false),
         frequency: frequency.to_owned(),
+        kind: kind.to_owned(),
+        full_weekday,
+        strict_retention: flag("strictRetention", false),
         cron,
         retention_count: retention_count as u32,
         retention_weekly,
@@ -1143,6 +1162,8 @@ pub(crate) fn build_backups_workspace(
                 "username": s["username"],
                 "file": s["file"],
                 "bytes": s["bytes"],
+                "kind": s["kind"],
+                "base": s["base"],
                 "createdAt": crate::routes::xwhm::archive_created_at(s["file"].as_str().unwrap_or("")),
             })
         })
@@ -1878,4 +1899,61 @@ pub(crate) fn build_server_ssh(store: &StateStore) -> xpanel_core::Result<Value>
         "ssh": srv.and_then(|s| s.ssh),
         "keys": keys_doc.get("keys").cloned().unwrap_or_else(|| json!([])),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_incremental_schedule_is_validated_and_stored_as_sent() {
+        let dir = std::env::temp_dir().join(format!("xpanel-schedule-{}", Uuid::new_v4()));
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.clone(),
+            state_gid: None,
+        });
+        let revision = |store: &StateStore| {
+            let s = store.server_settings();
+            backups_workspace_revision(
+                &s.list_backup_destinations().unwrap(),
+                &s.get_backup_schedule().unwrap(),
+            )
+        };
+        let body = |extra: Value| {
+            let mut b = json!({
+                "expectedRevision": revision(&store), "frequency": "daily", "retentionCount": 7,
+            });
+            b.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            b
+        };
+        for bad in [
+            json!({ "kind": "uncompressed" }),
+            json!({ "kind": 1 }),
+            json!({ "kind": "incremental", "fullWeekday": 7 }),
+            json!({ "kind": "incremental", "fullWeekday": "sunday" }),
+        ] {
+            let err = save_backup_schedule(&store, &body(bad.clone())).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Validation, "{bad}");
+        }
+        let saved = save_backup_schedule(
+            &store,
+            &body(json!({ "kind": "incremental", "fullWeekday": 6, "strictRetention": true })),
+        )
+        .unwrap();
+        assert_eq!(saved["schedule"]["kind"], json!("incremental"));
+        assert_eq!(saved["schedule"]["fullWeekday"], json!(6));
+        assert_eq!(saved["schedule"]["strictRetention"], json!(true));
+        let file = store.server_settings().get_backup_schedule().unwrap();
+        assert_eq!(
+            (file.kind.as_str(), file.full_weekday, file.strict_retention),
+            ("incremental", 6, true)
+        );
+        // Left out, a schedule makes whole archives and prunes only after a good run.
+        let saved = save_backup_schedule(&store, &body(json!({}))).unwrap();
+        assert_eq!(saved["schedule"]["kind"], json!("compressed"));
+        assert_eq!(saved["schedule"]["strictRetention"], json!(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -115,11 +115,27 @@ The backup tools are implemented in source and subject to native qualification (
 
 Each scheduled run writes one archive per account and a control-state snapshot (`xpanel-control-<timestamp>.tar.gz` or `.tar.zst`) holding a copy of the control database, under `/var/lib/xpanel/backups`. An archive is verified by a full read-back (gzip CRC or zstd frame checksum) before upload.
 
+### Backup types and retention
+
+The schedule's **backup type** decides what each run writes per account, under `/var/lib/xpanel/backups/<username>/`:
+
+- **Compressed:** a whole archive every run, `xpanel-backup-<user>-<stamp>.tar.gz` (or `.tar.zst`).
+- **Incremental:** a full archive `xpanel-backup-<user>-<stamp>-full.tar.*` on the *full archive day* (UTC weekday), then each run a differential `xpanel-backup-<user>-<stamp>-diff-<full stamp>.tar.*` holding only what changed since that full. A new full is also made when none exists in the schedule's compression, when its level file is missing, and when the newest full is seven days old (a missed full day).
+
+Every archive is built as the account with GNU tar `--listed-incremental` under `nice -n 19 ionice -c3`; the account's tar rewrites a copy of the level file staged in its root-owned folder under `/run/xpanel-account-restores`, and root keeps the full's level beside it as `<full>.level` (`0600`, never listed or uploaded). Database dumps and zones are written whole into every archive. A differential restores together with its full only: browse, file, mail, database and home restores read the files it holds from it, and the files its directory records name as unchanged from the full; files deleted before the differential was made are not restored. A differential whose full is gone is refused.
+
+**Retention** keeps, per account, the newest archive, the newest *daily copies*, the newest archive of each of the last *weekly* ISO weeks and *monthly* months, and the full of every kept differential (`chain_base`). It runs after each scheduled account backup:
+
+- Without **strict retention**, only after the account's archive was made and sent to every destination of the run; a failed run never removes older archives.
+- With **strict retention**, after every run, also when an archive or upload failed.
+
+A scheduled run then applies each destination's retention plan to the archives listed there, with the destination's *retention days* as a floor (archives newer than it are kept), under the same rule: a destination that missed an archive of the run is skipped unless retention is strict. The run record lists each destination's outcome. *Prune expired archives* on a destination shows the same plan and deletes exactly the reviewed one.
+
 ### Remote destinations
 
 A scheduled run sends each archive to every enabled destination of the schedule, under `<folder>/<username>/` (`<folder>/_control/` for the control snapshot). The local archive stays either way; a failed upload marks the run `partial`.
 
-- **Kinds:** S3-compatible storage (`s3`, `backblaze`; path-style `https://` requests signed with AWS Signature Version 4) and SFTP (OpenSSH `sftp` in batch mode). Remote retention and free space are not read from destinations.
+- **Kinds:** S3-compatible storage (`s3`, `backblaze`; path-style `https://` requests signed with AWS Signature Version 4) and SFTP (OpenSSH `sftp` in batch mode). Retention lists and deletes archives at the destination (see above); free space is read where the transport can tell.
 - **Credentials:** profiles live in `/etc/xpanel/backup-credentials.json` (mode `0600`, refused otherwise). An SFTP profile is an ed25519 key pair generated into `/etc/xpanel/backup-keys` (`0700`); install its public key on the remote account. An S3 profile holds an access key pair; the panel shows `secretSet`, never the secret. curl reads the signed headers from standard input, so no key or signature appears in a process list.
 - **Verification:** *Test* writes, reads back and deletes a random probe object. The first SFTP test pins the host keys the server offers into `/var/lib/xpanel/backup-known-hosts/<target digest>` and shows their SHA-256 fingerprints: compare them with the remote host before activating. Later connections use `StrictHostKeyChecking=yes` against that file only.
 - **Binding:** a passed test records a proof bound to the destination's target digest (endpoint, bucket, region, folder, user, credential) and the credential revision. Editing any of these, or rotating the key, makes the destination unverified; it is skipped until tested again. Only tested and activated destinations can be added to the schedule.
