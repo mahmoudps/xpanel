@@ -257,8 +257,22 @@ pub(crate) async fn remaining(
     let Limit::Bounded(mb) = disk else {
         return None;
     };
-    let used = bytes_of(executor, &acc.account.username, &acc.account.home).await?;
+    let used = home_bytes(executor, &acc.account.home).await?;
     Some(i64::try_from(mb.saturating_mul(1024 * 1024)).unwrap_or(i64::MAX) - used as i64)
+}
+
+/// The bytes a home holds, measured by root as the usage page does: the account cannot read every
+/// folder of its own home (rootless Podman makes its overlay work folders unreadable), so a
+/// measurement as the account fails. The panel sets the home path; `du` follows no symlink in it.
+async fn home_bytes(executor: &LinuxHostExecutor, home: &str) -> Option<u64> {
+    let argv = [
+        "/usr/bin/du".to_owned(),
+        "-sb".to_owned(),
+        "--".to_owned(),
+        home.to_owned(),
+    ];
+    let r = executor.run_command(&argv).await.ok()?;
+    r.ok.then(|| r.stdout.split_whitespace().next()?.parse().ok())?
 }
 
 /// A domain the account serves files from, with its document root relative to the home.
