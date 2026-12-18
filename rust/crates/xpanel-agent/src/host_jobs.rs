@@ -39,10 +39,10 @@ pub const PACKAGE_ENV: &[(&str, &str)] = &[
 ];
 
 /// One command of a plan. `stdin` carries secrets and is never persisted or logged.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct JobStep {
     pub id: String,
-    pub title: String,
+    pub title: StoredMessage,
     pub argv: Vec<String>,
     pub env: &'static [(&'static str, &'static str)],
     pub timeout: Duration,
@@ -55,10 +55,10 @@ pub struct JobStep {
 }
 
 impl JobStep {
-    pub fn new(id: &str, title: impl Into<String>, argv: Vec<String>, timeout_secs: u64) -> Self {
+    pub fn new(id: &str, title: StoredMessage, argv: Vec<String>, timeout_secs: u64) -> Self {
         Self {
             id: id.to_owned(),
-            title: title.into(),
+            title,
             argv,
             env: &[],
             timeout: Duration::from_secs(timeout_secs),
@@ -411,7 +411,7 @@ impl HostJobRunner {
         steps
             .iter()
             .map(|s| {
-                json!({ "id": s.id, "title": s.title, "state": "pending", "exitCode": Value::Null,
+                json!({ "id": s.id, "title": s.title.render(Locale::En), "titleMessage": s.title, "state": "pending", "exitCode": Value::Null,
                         "startedAt": Value::Null, "finishedAt": Value::Null })
             })
             .collect()
@@ -672,8 +672,13 @@ mod tests {
     }
 
     fn step(id: &str) -> JobStep {
-        JobStep::new(id, id, vec!["/usr/bin/true".to_owned(), id.to_owned()], 5)
-            .with_env(PACKAGE_ENV)
+        JobStep::new(
+            id,
+            StoredMessage::new("Run the test step", json!({})),
+            vec!["/usr/bin/true".to_owned(), id.to_owned()],
+            5,
+        )
+        .with_env(PACKAGE_ENV)
     }
 
     #[tokio::test]

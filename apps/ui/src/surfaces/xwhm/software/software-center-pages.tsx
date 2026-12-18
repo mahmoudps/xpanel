@@ -33,6 +33,29 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { bi, biTpl } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
+
+/** Catalog categories as the server codes them; runtimes keep their product names. */
+const CATEGORY_LABELS: Record<string, readonly [string, string]> = {
+  cache: ['Caching', 'التخزين المؤقت'],
+  developer: ['Developer tools', 'أدوات المطورين'],
+  go: ['Go', 'Go'],
+  java: ['Java', 'Java'],
+  media: ['Media', 'الوسائط'],
+  nodejs: ['Node.js', 'Node.js'],
+  perl: ['Perl', 'Perl'],
+  php: ['PHP', 'PHP'],
+  python: ['Python', 'Python'],
+  security: ['Security', 'الأمان'],
+  utilities: ['Utilities', 'أدوات مساعدة'],
+}
+
+function categoryLabel(locale: 'en' | 'ar', code: string): string {
+  const label = CATEGORY_LABELS[code]
+  return label ? bi(locale, label[0], label[1]) : stateLabel(locale, code)
+}
+
+const CATALOG_FILTER_CATEGORIES = ['cache', 'media', 'security', 'developer', 'utilities'] as const
 
 type CenterPageKind = 'catalog' | 'runtime' | 'module'
 
@@ -212,7 +235,7 @@ function ComponentTable({
     {
       id: 'category',
       header: bi(locale, 'Category', 'الفئة'),
-      cell: r => <Tech>{r.phpVersion ? `PHP ${r.phpVersion}` : r.category}</Tech>,
+      cell: r => (r.phpVersion ? <Tech>{`PHP ${r.phpVersion}`}</Tech> : categoryLabel(locale, r.category)),
       sortValue: r => r.category,
       mobileRole: 'secondary',
     },
@@ -502,11 +525,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
                       className="w-44"
                       options={[
                         { value: '', label: bi(locale, 'All categories', 'جميع الفئات') },
-                        { value: 'cache', label: bi(locale, 'Caching', 'التخزين المؤقت') },
-                        { value: 'media', label: bi(locale, 'Media', 'الوسائط') },
-                        { value: 'security', label: bi(locale, 'Security', 'الأمان') },
-                        { value: 'developer', label: bi(locale, 'Developer tools', 'أدوات المطورين') },
-                        { value: 'utilities', label: bi(locale, 'Utilities', 'أدوات مساعدة') },
+                        ...CATALOG_FILTER_CATEGORIES.map(value => ({ value, label: categoryLabel(locale, value) })),
                       ]}
                     />
                   }

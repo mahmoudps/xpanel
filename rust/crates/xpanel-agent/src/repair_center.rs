@@ -859,7 +859,7 @@ pub fn plan(preview: &Value, body: &Value) -> Result<JobPlan> {
         "dpkg-configure" => vec![
             JobStep::new(
                 "dpkg-configure",
-                "Complete interrupted package configuration",
+                StoredMessage::new("Complete interrupted package configuration", json!({})),
                 argv(&DPKG_CONFIGURE),
                 1800,
             )
@@ -873,7 +873,7 @@ pub fn plan(preview: &Value, body: &Value) -> Result<JobPlan> {
             vec![
                 JobStep::new(
                     "apt-fix-broken",
-                    "Correct broken package dependencies",
+                    StoredMessage::new("Correct broken package dependencies", json!({})),
                     a,
                     1800,
                 )
@@ -883,13 +883,13 @@ pub fn plan(preview: &Value, body: &Value) -> Result<JobPlan> {
         "dnf-cache-refresh" => vec![
             JobStep::new(
                 "dnf-cache-clean",
-                "Clean the DNF metadata cache",
+                StoredMessage::new("Clean the DNF metadata cache", json!({})),
                 argv(&DNF_CACHE_CLEAN),
                 300,
             ),
             JobStep::new(
                 "dnf-cache-refresh",
-                "Download the repository metadata",
+                StoredMessage::new("Download the repository metadata", json!({})),
                 argv(&DNF_CACHE_REFRESH),
                 1800,
             ),

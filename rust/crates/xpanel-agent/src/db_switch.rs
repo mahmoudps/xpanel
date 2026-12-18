@@ -256,47 +256,52 @@ pub async fn redis_version(state: &AgentAppState, actor: &str, body: &Value) -> 
         steps: vec![
             JobStep::new(
                 "check-backup",
-                "Check the backup file",
+                StoredMessage::new("Check the backup file", json!({})),
                 argv(&[checker, &format!("{REDIS_BACKUP_DIR}/{backup_name}")]),
                 SHORT,
             ),
             JobStep::new(
                 "fetch-target",
-                "Download the new version",
+                StoredMessage::new("Download the new version", json!({})),
                 fetch_argv(rhel, &specs(rhel, &names, &version), false),
                 LONG,
             )
             .with_env(env),
             JobStep::new(
                 "fetch-rollback",
-                "Download the current version for a rollback",
+                StoredMessage::new("Download the current version for a rollback", json!({})),
                 fetch_argv(rhel, &specs(rhel, &names, &current), true),
                 LONG,
             )
             .with_env(env),
-            JobStep::new("stop", "Stop the service", systemctl("stop", &unit), SHORT),
+            JobStep::new(
+                "stop",
+                StoredMessage::new("Stop the service", json!({})),
+                systemctl("stop", &unit),
+                SHORT,
+            ),
             JobStep::new(
                 "keep-data",
-                "Keep the final data file",
+                StoredMessage::new("Keep the final data file", json!({})),
                 copy_argv("0600", "root", &source, &final_path),
                 SHORT,
             ),
             JobStep::new(
                 "check-data",
-                "Check the final data file",
+                StoredMessage::new("Check the final data file", json!({})),
                 argv(&[checker, &final_path]),
                 SHORT,
             ),
             JobStep::new(
                 "install",
-                "Install the new version",
+                StoredMessage::new("Install the new version", json!({})),
                 install_argv(rhel, &specs(rhel, &names, &version)),
                 LONG,
             )
             .with_env(env),
             JobStep::new(
                 "start",
-                "Start the service",
+                StoredMessage::new("Start the service", json!({})),
                 systemctl("start", &unit),
                 SHORT,
             ),
@@ -304,14 +309,14 @@ pub async fn redis_version(state: &AgentAppState, actor: &str, body: &Value) -> 
         on_failure: vec![
             JobStep::new(
                 "rollback-stop",
-                "Stop the service",
+                StoredMessage::new("Stop the service", json!({})),
                 systemctl("stop", &unit),
                 SHORT,
             )
             .after("install"),
             JobStep::new(
                 "rollback-install",
-                "Install the previous version",
+                StoredMessage::new("Install the previous version", json!({})),
                 install_argv(rhel, &specs(rhel, &names, &current)),
                 LONG,
             )
@@ -319,14 +324,14 @@ pub async fn redis_version(state: &AgentAppState, actor: &str, body: &Value) -> 
             .after("install"),
             JobStep::new(
                 "rollback-data",
-                "Put the final data file back",
+                StoredMessage::new("Put the final data file back", json!({})),
                 copy_argv("0640", owner, &final_path, &source),
                 SHORT,
             )
             .after("install"),
             JobStep::new(
                 "rollback-start",
-                "Start the service",
+                StoredMessage::new("Start the service", json!({})),
                 systemctl("start", &unit),
                 SHORT,
             )
@@ -615,7 +620,7 @@ pub async fn postgresql_version(state: &AgentAppState, actor: &str, body: &Value
         steps: vec![
             JobStep::new(
                 "prepare-backup",
-                "Prepare the protected backup directory",
+                StoredMessage::new("Prepare the protected backup directory", json!({})),
                 argv(&[
                     "/usr/bin/install",
                     "-d",
@@ -632,7 +637,7 @@ pub async fn postgresql_version(state: &AgentAppState, actor: &str, body: &Value
             ),
             JobStep::new(
                 "backup",
-                "Back up all databases",
+                StoredMessage::new("Back up all databases", json!({})),
                 argv(&[
                     "/usr/sbin/runuser",
                     "-u",
@@ -646,7 +651,7 @@ pub async fn postgresql_version(state: &AgentAppState, actor: &str, body: &Value
             ),
             JobStep::new(
                 "check-backup",
-                "Check the backup file",
+                StoredMessage::new("Check the backup file", json!({})),
                 argv(&[
                     "/usr/bin/grep",
                     "-qF",
@@ -660,19 +665,19 @@ pub async fn postgresql_version(state: &AgentAppState, actor: &str, body: &Value
             // these copies take that back on a rollback.
             JobStep::new(
                 "keep-config",
-                "Keep the server settings",
+                StoredMessage::new("Keep the server settings", json!({})),
                 copy(&format!("{conf}/postgresql.conf"), &kept("postgresql.conf")),
                 SHORT,
             ),
             JobStep::new(
                 "keep-start",
-                "Keep the start setting",
+                StoredMessage::new("Keep the start setting", json!({})),
                 copy(&format!("{conf}/start.conf"), &kept("start.conf")),
                 SHORT,
             ),
             JobStep::new(
                 "install",
-                "Install the new version",
+                StoredMessage::new("Install the new version", json!({})),
                 install_argv(false, &packages),
                 LONG,
             )
@@ -681,55 +686,65 @@ pub async fn postgresql_version(state: &AgentAppState, actor: &str, body: &Value
             // set not to create one exits 1 here.
             JobStep::new(
                 "drop-empty",
-                "Remove the empty new cluster",
+                StoredMessage::new("Remove the empty new cluster", json!({})),
                 drop_new(),
                 SHORT,
             )
             .with_ok_codes(&[0, 1]),
             JobStep::new(
                 "upgrade",
-                "Upgrade the cluster",
+                StoredMessage::new("Upgrade the cluster", json!({})),
                 argv(&["/usr/bin/pg_upgradecluster", "-v", &n, &o_major, "main"]),
                 LONG,
             ),
             JobStep::new(
                 "start",
-                "Start the service",
+                StoredMessage::new("Start the service", json!({})),
                 systemctl("start", &format!("postgresql@{major}-main.service")),
                 SHORT,
             ),
         ],
         on_failure: vec![
-            JobStep::new("rollback-drop", "Remove the new cluster", drop_new(), SHORT)
-                .with_ok_codes(&[0, 1])
-                .after("install"),
+            JobStep::new(
+                "rollback-drop",
+                StoredMessage::new("Remove the new cluster", json!({})),
+                drop_new(),
+                SHORT,
+            )
+            .with_ok_codes(&[0, 1])
+            .after("install"),
             JobStep::new(
                 "rollback-config",
-                "Put the server settings back",
+                StoredMessage::new("Put the server settings back", json!({})),
                 copy(&kept("postgresql.conf"), &format!("{conf}/postgresql.conf")),
                 SHORT,
             )
             .after("upgrade"),
             JobStep::new(
                 "rollback-start-conf",
-                "Put the start setting back",
+                StoredMessage::new("Put the start setting back", json!({})),
                 copy(&kept("start.conf"), &format!("{conf}/start.conf")),
                 SHORT,
             )
             .after("upgrade"),
-            JobStep::new("rollback-remove", "Remove the new version", remove, LONG)
-                .with_env(PACKAGE_ENV)
-                .after("install"),
+            JobStep::new(
+                "rollback-remove",
+                StoredMessage::new("Remove the new version", json!({})),
+                remove,
+                LONG,
+            )
+            .with_env(PACKAGE_ENV)
+            .after("install"),
             JobStep::new(
                 "rollback-reload",
-                "Reload the service manager",
+                StoredMessage::new("Reload the service manager", json!({})),
                 argv(&["/usr/bin/systemctl", "daemon-reload"]),
                 SHORT,
             )
             .after("install"),
             JobStep::new(
                 "rollback-start",
-                "Start the service",
+                StoredMessage::new("Start the service", json!({})),
                 systemctl("start", &format!("postgresql@{old}-main.service")),
                 SHORT,
             )
@@ -764,7 +779,7 @@ fn point(rhel: bool, major: u32, data: &str, prefix: &str) -> Vec<JobStep> {
     if !rhel {
         return vec![JobStep::new(
             id("point"),
-            "Point the server at the data directory",
+            StoredMessage::new("Point the server at the data directory", json!({})),
             argv(&[
                 "/usr/bin/pg_conftool",
                 &major.to_string(),
@@ -779,20 +794,20 @@ fn point(rhel: bool, major: u32, data: &str, prefix: &str) -> Vec<JobStep> {
     vec![
         JobStep::new(
             id("point-dir"),
-            "Prepare the service setting",
+            StoredMessage::new("Prepare the service setting", json!({})),
             argv(&["/usr/bin/install", "-d", "-m", "0755", "--", DROP_IN_DIR]),
             SHORT,
         ),
         JobStep::new(
             id("point"),
-            "Point the server at the data directory",
+            StoredMessage::new("Point the server at the data directory", json!({})),
             argv(&["/usr/bin/tee", "--", DROP_IN]),
             SHORT,
         )
         .with_stdin(drop_in(data).into_bytes()),
         JobStep::new(
             id("point-reload"),
-            "Reload the service manager",
+            StoredMessage::new("Reload the service manager", json!({})),
             argv(&["/usr/bin/systemctl", "daemon-reload"]),
             SHORT,
         ),
@@ -856,16 +871,21 @@ pub async fn postgresql_data_directory(
         format!("postgresql@{}-main.service", c.major)
     };
     let mut steps = vec![
-        JobStep::new("stop", "Stop the service", systemctl("stop", &unit), SHORT),
+        JobStep::new(
+            "stop",
+            StoredMessage::new("Stop the service", json!({})),
+            systemctl("stop", &unit),
+            SHORT,
+        ),
         JobStep::new(
             "copy",
-            "Copy the data directory",
+            StoredMessage::new("Copy the data directory", json!({})),
             argv(&["/usr/bin/cp", "-a", "--", &data, &target]),
             LONG,
         ),
         JobStep::new(
             "compare",
-            "Compare every file",
+            StoredMessage::new("Compare every file", json!({})),
             argv(&[
                 "/usr/bin/diff",
                 "-r",
@@ -881,7 +901,7 @@ pub async fn postgresql_data_directory(
         steps.push(
             JobStep::new(
                 "context-rule",
-                "Label the new data directory",
+                StoredMessage::new("Label the new data directory", json!({})),
                 argv(&[
                     "/usr/sbin/semanage",
                     "fcontext",
@@ -896,7 +916,7 @@ pub async fn postgresql_data_directory(
         );
         steps.push(JobStep::new(
             "context",
-            "Label the new data directory",
+            StoredMessage::new("Label the new data directory", json!({})),
             argv(&["/usr/sbin/restorecon", "-R", "--", &target]),
             LONG,
         ));
@@ -904,14 +924,14 @@ pub async fn postgresql_data_directory(
     steps.extend(point(rhel, c.major, &target, ""));
     steps.push(JobStep::new(
         "start",
-        "Start the service",
+        StoredMessage::new("Start the service", json!({})),
         systemctl("start", &unit),
         SHORT,
     ));
     let mut on_failure = vec![
         JobStep::new(
             "rollback-stop",
-            "Stop the service",
+            StoredMessage::new("Stop the service", json!({})),
             systemctl("stop", &unit),
             SHORT,
         )
@@ -925,7 +945,7 @@ pub async fn postgresql_data_directory(
     on_failure.push(
         JobStep::new(
             "rollback-start",
-            "Start the service",
+            StoredMessage::new("Start the service", json!({})),
             systemctl("start", &unit),
             SHORT,
         )
@@ -935,7 +955,7 @@ pub async fn postgresql_data_directory(
     on_failure.push(
         JobStep::new(
             "rollback-discard",
-            "Remove the failed copy",
+            StoredMessage::new("Remove the failed copy", json!({})),
             argv(&["/usr/bin/rm", "-rf", "--", &target]),
             LONG,
         )

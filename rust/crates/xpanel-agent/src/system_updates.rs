@@ -273,7 +273,7 @@ pub async fn refresh(state: &AgentAppState, body: &Value, actor: &str) -> Result
         steps: vec![
             JobStep::new(
                 "refresh-lists",
-                "Refresh the package lists",
+                StoredMessage::new("Refresh the package lists", json!({})),
                 refresh_argv(family),
                 600,
             )
@@ -340,7 +340,7 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
         steps: vec![
             JobStep::new(
                 "upgrade-packages",
-                "Upgrade the reviewed packages",
+                StoredMessage::new("Upgrade the reviewed packages", json!({})),
                 upgrade_argv(family, &names),
                 1800,
             )

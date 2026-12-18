@@ -494,7 +494,7 @@ pub fn scan_plan(acc: &AccountRecord, target: &str, scope: Scope) -> Result<JobP
         steps: vec![
             JobStep::new(
                 "scan",
-                "Scan the account home with ClamAV",
+                StoredMessage::new("Scan the account home with ClamAV", json!({})),
                 scan_argv(acc, target, scope)?,
                 u64::from(SCAN_SECS) + 60,
             )
@@ -526,7 +526,7 @@ pub fn update_plan(executor: std::sync::Arc<crate::executor::LinuxHostExecutor>)
         steps: vec![
             JobStep::new(
                 "update",
-                "Download ClamAV signature updates",
+                StoredMessage::new("Download ClamAV signature updates", json!({})),
                 vec![FRESHCLAM.to_owned(), "--quiet".to_owned()],
                 900,
             )

@@ -1156,10 +1156,11 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
                 } else {
                     "remove-packages"
                 },
-                format!(
-                    "{} the packages",
-                    if want_installed { "Install" } else { "Remove" }
-                ),
+                if want_installed {
+                    StoredMessage::new("Install the packages", json!({}))
+                } else {
+                    StoredMessage::new("Remove the packages", json!({}))
+                },
                 argv,
                 1800,
             )
@@ -1635,7 +1636,10 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
     let mut steps = vec![if install {
         JobStep::new(
             "install-packages",
-            format!("Install the PHP {version} packages"),
+            StoredMessage::new(
+                "Install the PHP {version} packages",
+                json!({ "version": version }),
+            ),
             install_argv(family, &names),
             1800,
         )
@@ -1643,7 +1647,10 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
     } else {
         JobStep::new(
             "remove-packages",
-            format!("Remove the PHP {version} packages"),
+            StoredMessage::new(
+                "Remove the PHP {version} packages",
+                json!({ "version": version }),
+            ),
             remove_argv(family, &names),
             1800,
         )
@@ -1652,7 +1659,10 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
     if install {
         steps.push(JobStep::new(
             "test-config",
-            format!("Check the PHP {version} configuration with php-fpm -t"),
+            StoredMessage::new(
+                "Check the PHP {version} configuration with php-fpm -t",
+                json!({ "version": version }),
+            ),
             vec![fpm_binary.clone(), "-t".to_owned()],
             60,
         ));
@@ -1660,7 +1670,7 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
     let view = json!({
         "state": "ready", "reason": Value::Null, "operation": operation, "version": version,
         "revision": revision,
-        "steps": steps.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect::<Vec<_>>(),
+        "steps": steps.iter().map(|s| json!({ "id": s.id })).collect::<Vec<_>>(),
         "packages": {
             "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed),
             "remove": sim.remove.iter().map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null })).collect::<Vec<_>>(),
@@ -1736,13 +1746,19 @@ async fn extension_change(
     let fpm_binary = profile.php_fpm_binary(version)?;
     let test = JobStep::new(
         "test-config",
-        format!("Check the PHP {version} configuration with php-fpm -t"),
+        StoredMessage::new(
+            "Check the PHP {version} configuration with php-fpm -t",
+            json!({ "version": version }),
+        ),
         vec![fpm_binary.clone(), "-t".to_owned()],
         60,
     );
     let reload = JobStep::new(
         "reload-pools",
-        format!("Reload the account pools on PHP {version}"),
+        StoredMessage::new(
+            "Reload the account pools on PHP {version}",
+            json!({ "version": version }),
+        ),
         pool_reload_argv(version),
         300,
     );
@@ -1754,11 +1770,20 @@ async fn extension_change(
         ) else {
             return Ok(blocked("unknown-extension"));
         };
-        let title = if enable { "Enable" } else { "Disable" };
         (
             JobStep::new(
                 "switch-extension",
-                format!("{title} {module} for PHP {version}"),
+                if enable {
+                    StoredMessage::new(
+                        "Enable {module} for PHP {version}",
+                        json!({ "module": module, "version": version }),
+                    )
+                } else {
+                    StoredMessage::new(
+                        "Disable {module} for PHP {version}",
+                        json!({ "module": module, "version": version }),
+                    )
+                },
                 switch,
                 60,
             ),
@@ -1784,7 +1809,7 @@ async fn extension_change(
         (
             JobStep::new(
                 "install-extension",
-                format!("Install {}", names[0]),
+                StoredMessage::new("Install {name}", json!({ "name": names[0] })),
                 install_argv(family, &names),
                 1800,
             )
@@ -1797,13 +1822,19 @@ async fn extension_change(
             vec![
                 JobStep::new(
                     "undo-extension",
-                    format!("Restore {module} for PHP {version}"),
+                    StoredMessage::new(
+                        "Restore {module} for PHP {version}",
+                        json!({ "module": module, "version": version }),
+                    ),
                     argv,
                     60,
                 ),
                 JobStep::new(
                     "retest-config",
-                    format!("Check the PHP {version} configuration with php-fpm -t"),
+                    StoredMessage::new(
+                        "Check the PHP {version} configuration with php-fpm -t",
+                        json!({ "version": version }),
+                    ),
                     vec![fpm_binary.clone(), "-t".to_owned()],
                     60,
                 ),
@@ -1815,7 +1846,7 @@ async fn extension_change(
     let view = json!({
         "state": "ready", "reason": Value::Null, "operation": "set-extension", "version": version,
         "extension": module, "enabled": enable, "revision": revision,
-        "steps": steps.iter().map(|s| json!({ "id": s.id, "title": s.title })).collect::<Vec<_>>(),
+        "steps": steps.iter().map(|s| json!({ "id": s.id })).collect::<Vec<_>>(),
         "packages": package_rows, "reloads": reloads,
     });
     let (v, m, ini, own) = (

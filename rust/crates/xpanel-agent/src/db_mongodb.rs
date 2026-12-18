@@ -920,20 +920,20 @@ pub async fn backup(state: &AgentAppState, actor: &str, body: &Value) -> Result<
         steps: vec![
             JobStep::new(
                 "prepare-backup",
-                "Prepare the protected backup directory",
+                StoredMessage::new("Prepare the protected backup directory", json!({})),
                 backup_dir_argv(BACKUP_DIR),
                 30,
             ),
             JobStep::new(
                 "backup",
-                "Back up MongoDB",
+                StoredMessage::new("Back up MongoDB", json!({})),
                 dump_argv(&conn, &name, database),
                 3600,
             ),
         ],
         on_failure: vec![JobStep::new(
             "remove-partial",
-            "Remove the unfinished archive",
+            StoredMessage::new("Remove the unfinished archive", json!({})),
             remove_argv(&format!("{BACKUP_DIR}/{name}")),
             30,
         )],
@@ -979,7 +979,7 @@ pub async fn restore(state: &AgentAppState, actor: &str, body: &Value) -> Result
         detail: json!({ "archive": name }),
         steps: vec![JobStep::new(
             "restore",
-            "Restore MongoDB",
+            StoredMessage::new("Restore MongoDB", json!({})),
             restore_argv(&conn, &name),
             3600,
         )],

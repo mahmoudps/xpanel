@@ -657,13 +657,13 @@ pub async fn job(
         steps: vec![
             JobStep::new(
                 "composer-mirror",
-                "Set the package mirror",
+                StoredMessage::new("Set the package mirror", json!({})),
                 mirror_argv,
                 u64::from(MIRROR_SECS + 10),
             ),
             JobStep::new(
                 "composer-run",
-                "Run Composer as the account",
+                StoredMessage::new("Run Composer as the account", json!({})),
                 run_argv,
                 u64::from(RUN_SECS + 10),
             ),

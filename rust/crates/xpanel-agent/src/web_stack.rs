@@ -729,7 +729,7 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
         vec![
             JobStep::new(
                 "install-packages",
-                "Install the stack packages",
+                StoredMessage::new("Install the stack packages", json!({})),
                 install_argv(family, &preview.install),
                 1800,
             )

@@ -2980,7 +2980,10 @@ pub fn python_env_job(acc: &AccountRecord, name: &str, version: Option<&str>) ->
     let step = match version {
         Some(v) => JobStep::new(
             "create-environment",
-            format!("Create the Python {v} environment {name}"),
+            StoredMessage::new(
+                "Create the Python {v} environment {name}",
+                json!({ "v": v, "name": name }),
+            ),
             vec![
                 format!("/usr/bin/python{v}"),
                 "-m".to_owned(),
@@ -2991,7 +2994,10 @@ pub fn python_env_job(acc: &AccountRecord, name: &str, version: Option<&str>) ->
         ),
         None => JobStep::new(
             "remove-environment",
-            format!("Remove the Python environment {name}"),
+            StoredMessage::new(
+                "Remove the Python environment {name}",
+                json!({ "name": name }),
+            ),
             vec![
                 "/usr/bin/rm".to_owned(),
                 "-rf".to_owned(),

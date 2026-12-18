@@ -90,7 +90,7 @@ pub fn retry_steps(
         steps.push(
             JobStep::new(
                 "refresh-lists",
-                "Refresh the package lists",
+                StoredMessage::new("Refresh the package lists", json!({})),
                 crate::system_updates::refresh_argv(family),
                 600,
             )
@@ -120,7 +120,10 @@ pub fn retry_steps(
             steps.push(
                 JobStep::new(
                     &format!("install-{}", f.id.replace('.', "-")),
-                    format!("Install the missing packages of {}", f.id),
+                    StoredMessage::new(
+                        "Install the missing packages of {feature}",
+                        json!({ "feature": f.id }),
+                    ),
                     install_argv(family, &packages),
                     1800,
                 )
@@ -134,7 +137,10 @@ pub fn retry_steps(
             steps.push(
                 JobStep::new(
                     &format!("build-{}", b.id),
-                    format!("Build {} from its pinned source", b.id),
+                    StoredMessage::new(
+                        "Build {name} from its pinned source",
+                        json!({ "name": b.id }),
+                    ),
                     vec![
                         "/bin/bash".into(),
                         INSTALLER.into(),
@@ -154,8 +160,7 @@ pub fn retry_steps(
             for verb in ["stop", "disable"] {
                 steps.push(
                     JobStep::new(
-                        &format!("{verb}-{unit}"),
-                        format!("{verb} the distribution service {unit}"),
+                        &format!("{verb}-{unit}"),StoredMessage::new("{verb, select, stop {Stop the distribution service {unit}} other {Disable the distribution service {unit}}}", json!({ "verb": verb, "unit": unit })),
                         vec![profile.bin.systemctl.clone(), verb.into(), unit.clone()],
                         60,
                     )

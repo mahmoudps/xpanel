@@ -251,7 +251,10 @@ pub fn ownership_plan(
             .map(|(i, t)| {
                 JobStep::new(
                     &format!("owner-{}", i + 1),
-                    format!("Restore file ownership for {}", t.username),
+                    StoredMessage::new(
+                        "Restore file ownership for {user}",
+                        json!({ "user": t.username }),
+                    ),
                     owner_repair_argv(&t.home, t),
                     STEP_TIMEOUT_SECS,
                 )
@@ -289,20 +292,29 @@ pub fn mail_plans(
                     [
                         JobStep::new(
                             &format!("owner-{}", i + 1),
-                            format!("Restore mail ownership for {}", t.username),
+                            StoredMessage::new(
+                                "Restore mail ownership for {user}",
+                                json!({ "user": t.username }),
+                            ),
                             owner_repair_argv(&mail, t),
                             STEP_TIMEOUT_SECS,
                         ),
                         JobStep::new(
                             &format!("directories-{}", i + 1),
-                            format!("Repair mail directory modes for {}", t.username),
+                            StoredMessage::new(
+                                "Repair mail directory modes for {user}",
+                                json!({ "user": t.username }),
+                            ),
                             mail_mode_argv(t, 'd'),
                             STEP_TIMEOUT_SECS,
                         )
                         .as_user(&t.username),
                         JobStep::new(
                             &format!("files-{}", i + 1),
-                            format!("Repair mail file modes for {}", t.username),
+                            StoredMessage::new(
+                                "Repair mail file modes for {user}",
+                                json!({ "user": t.username }),
+                            ),
                             mail_mode_argv(t, 'f'),
                             STEP_TIMEOUT_SECS,
                         )

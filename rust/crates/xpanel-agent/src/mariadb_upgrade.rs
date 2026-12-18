@@ -241,7 +241,7 @@ pub fn plan(
     let backup = format!("{BACKUP_DIR}/pre-upgrade-{stamp}.sql");
     let restart = JobStep::new(
         "restart",
-        "Restart MariaDB",
+        StoredMessage::new("Restart MariaDB", json!({})),
         vec![
             "/usr/bin/systemctl".into(),
             "try-restart".into(),
@@ -253,7 +253,7 @@ pub fn plan(
     let steps = vec![
         JobStep::new(
             "prepare-backup",
-            "Prepare the protected backup directory",
+            StoredMessage::new("Prepare the protected backup directory", json!({})),
             [
                 "/usr/bin/install",
                 "-d",
@@ -272,7 +272,7 @@ pub fn plan(
         ),
         JobStep::new(
             "backup",
-            "Back up all databases",
+            StoredMessage::new("Back up all databases", json!({})),
             vec![
                 "/usr/bin/mariadb-dump".into(),
                 format!("--defaults-extra-file={ADMIN_DEFAULTS}"),
@@ -287,7 +287,7 @@ pub fn plan(
         ),
         JobStep::new(
             "upgrade-packages",
-            "Upgrade MariaDB packages",
+            StoredMessage::new("Upgrade MariaDB packages", json!({})),
             upgrade_argv(family, &names),
             1800,
         )
@@ -295,7 +295,7 @@ pub fn plan(
         restart.clone(),
         JobStep::new(
             "upgrade-tables",
-            "Upgrade MariaDB system tables",
+            StoredMessage::new("Upgrade MariaDB system tables", json!({})),
             vec![
                 "/usr/bin/mariadb-upgrade".into(),
                 format!("--defaults-extra-file={ADMIN_DEFAULTS}"),
@@ -306,7 +306,7 @@ pub fn plan(
     // A failed step must not leave the server stopped.
     let recover = JobStep {
         id: "recover-service".to_owned(),
-        title: "Start MariaDB again".to_owned(),
+        title: StoredMessage::new("Start MariaDB again", json!({})),
         ..restart
     };
     let recover = JobStep {

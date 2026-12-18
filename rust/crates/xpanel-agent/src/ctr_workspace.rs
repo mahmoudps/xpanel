@@ -1146,7 +1146,10 @@ pub async fn host_action(state: &AgentAppState, actor: &str, body: &Value) -> Re
             "stopSeconds": if action == "start" { Value::Null } else { json!(30) } }),
         steps: vec![JobStep::new(
             &format!("container-{action}"),
-            format!("{} container {}", capitalized(&action), container.name),
+            StoredMessage::new(
+                "{action, select, start {Start container {container}} stop {Stop container {container}} other {Restart container {container}}}",
+                json!({ "action": action, "container": container.name }),
+            ),
             argv,
             90,
         )],
@@ -1155,13 +1158,6 @@ pub async fn host_action(state: &AgentAppState, actor: &str, body: &Value) -> Re
     };
     let job = state.jobs.submit(plan, actor).await?;
     Ok(json!({ "job": job }))
-}
-
-fn capitalized(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_uppercase().chain(c).collect())
-        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- account scope
@@ -2250,8 +2246,9 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             |_| true,
         ))
     };
-    let step =
-        |id: &str, title: String, argv: Vec<String>, secs: u64| JobStep::new(id, title, argv, secs);
+    let step = |id: &str, title: StoredMessage, argv: Vec<String>, secs: u64| {
+        JobStep::new(id, title, argv, secs)
+    };
     let observed_image = |id: &str| {
         scope
             .images
@@ -2286,7 +2283,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "pull",
-                    format!("Pull image {image}"),
+                    StoredMessage::new("Pull the image {image}", json!({ "image": image })),
                     podman(acc, &["image", "pull", &image])?,
                     900,
                 )],
@@ -2323,9 +2320,9 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "remove",
-                    format!(
-                        "Remove image {}",
-                        tags.first().cloned().unwrap_or_else(|| id[..12].to_owned())
+                    StoredMessage::new(
+                        "Remove the image {image}",
+                        json!({ "image": tags.first().cloned().unwrap_or_else(|| id[..12].to_owned()) }),
                     ),
                     podman(acc, &["image", "rm", &id])?,
                     120,
@@ -2344,7 +2341,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             ),
             steps: vec![step(
                 "prune",
-                "Remove unused images".to_owned(),
+                StoredMessage::new("Remove unused images", json!({})),
                 podman(acc, &["image", "prune", "--all", "--force"])?,
                 600,
             )],
@@ -2370,7 +2367,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "push",
-                    format!("Push image to {destination}"),
+                    StoredMessage::new(
+                        "Push the image to {destination}",
+                        json!({ "destination": destination }),
+                    ),
                     podman(acc, &["image", "push", &id, &destination])?,
                     900,
                 )],
@@ -2398,7 +2398,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                     ),
                     steps: vec![step(
                         "export",
-                        format!("Export image to {path}"),
+                        StoredMessage::new("Export the image to {path}", json!({ "path": path })),
                         podman(acc, &["image", "save", "--output", &file, &id])?,
                         900,
                     )],
@@ -2413,7 +2413,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                     ),
                     steps: vec![step(
                         "import",
-                        format!("Import images from {path}"),
+                        StoredMessage::new("Import images from {path}", json!({ "path": path })),
                         podman(acc, &["image", "load", "--input", &file])?,
                         900,
                     )],
@@ -2450,7 +2450,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             tail.push(&dir);
             let mut build = step(
                 "build",
-                format!("Build image {tag}"),
+                StoredMessage::new("Build the image {tag}", json!({ "tag": tag })),
                 podman(acc, &tail)?,
                 1800,
             );
@@ -2499,7 +2499,10 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "commit",
-                    format!("Save container {} as an image", c.name),
+                    StoredMessage::new(
+                        "Save the container {container} as an image",
+                        json!({ "container": c.name }),
+                    ),
                     podman(acc, &["commit", &id, &tag])?,
                     600,
                 )],
@@ -2580,7 +2583,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "create",
-                    format!("Create network {name}"),
+                    StoredMessage::new("Create the network {name}", json!({ "name": name })),
                     podman_argv(acc, &tail)?,
                     120,
                 )],
@@ -2615,7 +2618,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "remove",
-                    format!("Remove network {name}"),
+                    StoredMessage::new("Remove the network {name}", json!({ "name": name })),
                     podman(acc, &["network", "rm", &name])?,
                     120,
                 )],
@@ -2646,7 +2649,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "prune",
-                    "Remove unused networks".to_owned(),
+                    StoredMessage::new("Remove unused networks", json!({})),
                     podman(acc, &["network", "prune", "--force"])?,
                     120,
                 )],
@@ -2691,7 +2694,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "create",
-                    format!("Create volume {name}"),
+                    StoredMessage::new("Create the volume {name}", json!({ "name": name })),
                     podman_argv(acc, &tail)?,
                     120,
                 )],
@@ -2727,7 +2730,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
                 ),
                 steps: vec![step(
                     "remove",
-                    format!("Remove volume {name}"),
+                    StoredMessage::new("Remove the volume {name}", json!({ "name": name })),
                     podman(acc, &["volume", "rm", &name])?,
                     120,
                 )],
@@ -2755,7 +2758,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             for (i, v) in targets.iter().enumerate() {
                 steps.push(step(
                     &format!("remove-{i}"),
-                    format!("Remove volume {v}"),
+                    StoredMessage::new("Remove the volume {name}", json!({ "name": v })),
                     podman(acc, &["volume", "rm", v])?,
                     120,
                 ));
@@ -2788,7 +2791,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             ),
             steps: vec![step(
                 "repair",
-                "Repair container storage".to_owned(),
+                StoredMessage::new("Repair container storage", json!({})),
                 podman(acc, &["system", "migrate"])?,
                 300,
             )],
@@ -2810,7 +2813,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             for (i, image) in images.iter().enumerate() {
                 steps.push(step(
                     &format!("pull-{i}"),
-                    format!("Pull image {image}"),
+                    StoredMessage::new("Pull the image {image}", json!({ "image": image })),
                     podman(acc, &["image", "pull", image])?,
                     900,
                 ));
@@ -2818,7 +2821,7 @@ pub async fn op(state: &AgentAppState, actor: &str, body: &Value) -> Result<Valu
             if st.enabled {
                 steps.push(step(
                     "restart",
-                    format!("Restart stack {}", st.name),
+                    StoredMessage::new("Restart the stack {name}", json!({ "name": st.name })),
                     strings(&[SYSTEMCTL, "restart", "--", &units[0]]),
                     300,
                 ));

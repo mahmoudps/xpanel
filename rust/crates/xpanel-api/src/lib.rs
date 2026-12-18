@@ -3704,7 +3704,17 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
     view["summary"] = json!(summary);
     view["summaryValues"] = json!(summary_values);
     let detail = &job.detail;
-    view["steps"] = detail.get("steps").cloned().unwrap_or_else(|| json!([]));
+    let mut steps = detail.get("steps").cloned().unwrap_or_else(|| json!([]));
+    // A step keeps the message behind its title; a record written before that keeps its title.
+    for step in steps.as_array_mut().into_iter().flatten() {
+        if let Some(message) = step
+            .get("titleMessage")
+            .and_then(|m| serde_json::from_value::<xpanel_core::StoredMessage>(m.clone()).ok())
+        {
+            step["title"] = json!(message.render(locale));
+        }
+    }
+    view["steps"] = steps;
     view["logBytes"] = detail.get("logBytes").cloned().unwrap_or_else(|| json!(0));
     view["failureClass"] = detail.get("failureClass").cloned().unwrap_or(Value::Null);
     view["verification"] = detail.get("verification").cloned().unwrap_or(Value::Null);
@@ -11630,5 +11640,27 @@ mod job_view_tests {
         let view = job_view(&job(BTreeMap::new()), Locale::Ar);
         assert_eq!(view["summary"], "Upgrade MariaDB from 10.11 to 11.4");
         assert_eq!(view["summaryValues"], json!([]));
+    }
+
+    #[test]
+    fn a_step_title_is_served_in_the_reader_language() {
+        let message = xpanel_core::StoredMessage::new(
+            "Install the PHP {version} packages",
+            json!({ "version": "8.4" }),
+        );
+        let record = job(BTreeMap::from([(
+            "steps".to_owned(),
+            json!([
+                { "id": "install-packages", "title": "Install the PHP 8.4 packages", "titleMessage": message },
+                { "id": "old", "title": "A title kept from before" },
+            ]),
+        )]));
+        let ar = job_view(&record, Locale::Ar);
+        assert_eq!(ar["steps"][0]["title"], "تثبيت حزم PHP 8.4");
+        assert_eq!(ar["steps"][1]["title"], "A title kept from before");
+        assert_eq!(
+            job_view(&record, Locale::En)["steps"][0]["title"],
+            "Install the PHP 8.4 packages"
+        );
     }
 }
