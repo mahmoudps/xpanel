@@ -35,12 +35,83 @@ pub const RESTORE_STAGING_DIR: &str = "/run/xpanel-account-restores";
 pub const BACKUP_RUN_LEDGER_PATH: &str = "/var/lib/xpanel/backup-runs.json";
 pub const MAX_BACKUP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_UPLOAD_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+/// The largest GNU tar level file kept or staged.
+pub const MAX_LEVEL_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountBackupArchive {
     pub file: String,
     pub bytes: u64,
+    /// `standalone`, `full` or `differential` (see [`ArchiveLink`]).
+    pub kind: String,
+    /// The full archive a differential restores over.
+    pub base: Option<String>,
+}
+
+impl AccountBackupArchive {
+    fn new(username: &str, file: String, bytes: u64) -> Self {
+        let link = archive_link(username, &file).unwrap_or_default();
+        Self {
+            kind: link.kind().to_owned(),
+            base: link.base().map(str::to_owned),
+            file,
+            bytes,
+        }
+    }
+}
+
+/// How an account archive stands to the others, read from its name. An incremental schedule
+/// makes a full archive, then differential archives of what changed since that full; a
+/// differential restores only together with its full.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ArchiveLink {
+    /// `xpanel-backup-<user>-<stamp>[-<nonce>]`: complete on its own.
+    #[default]
+    Standalone,
+    /// `xpanel-backup-<user>-<stamp>-full`: complete, and the base of later differentials.
+    Full,
+    /// `xpanel-backup-<user>-<stamp>-diff-<full stamp>`; `base` is the full's file name.
+    Differential { base: String },
+}
+
+impl ArchiveLink {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Standalone => "standalone",
+            Self::Full => "full",
+            Self::Differential { .. } => "differential",
+        }
+    }
+
+    pub fn base(&self) -> Option<&str> {
+        match self {
+            Self::Differential { base } => Some(base),
+            _ => None,
+        }
+    }
+}
+
+/// The link an account archive name spells, or `None` when it is no archive name of `username`.
+/// A differential's full has the same extension and an older stamp.
+pub fn archive_link(username: &str, file: &str) -> Option<ArchiveLink> {
+    let rest = file.strip_prefix(&format!("xpanel-backup-{username}-"))?;
+    let (stem, ext) = match rest.strip_suffix(".tar.gz") {
+        Some(s) => (s, "tar.gz"),
+        None => (rest.strip_suffix(".tar.zst")?, "tar.zst"),
+    };
+    if let Some(stamp) = stem.strip_suffix("-full") {
+        return crate::backup_restore::is_archive_stamp(stamp).then_some(ArchiveLink::Full);
+    }
+    if let Some((stamp, base)) = stem.split_once("-diff-") {
+        let ok = crate::backup_restore::is_archive_stamp(stamp)
+            && crate::backup_restore::is_archive_stamp(base)
+            && base < stamp;
+        return ok.then(|| ArchiveLink::Differential {
+            base: format!("xpanel-backup-{username}-{base}-full.{ext}"),
+        });
+    }
+    is_valid_stamp_with_optional_nonce(stem).then_some(ArchiveLink::Standalone)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,18 +174,7 @@ pub fn assert_backup_account_target(account: &AccountRecord) -> Result<()> {
 }
 
 pub fn is_valid_account_backup_name(username: &str, file: &str) -> bool {
-    let prefix = format!("xpanel-backup-{username}-");
-    let Some(rest) = file.strip_prefix(&prefix) else {
-        return false;
-    };
-    let stem = if let Some(s) = rest.strip_suffix(".tar.gz") {
-        s
-    } else if let Some(s) = rest.strip_suffix(".tar.zst") {
-        s
-    } else {
-        return false;
-    };
-    is_valid_stamp_with_optional_nonce(stem)
+    archive_link(username, file).is_some()
 }
 
 pub fn is_valid_control_snapshot_name(file: &str) -> bool {
@@ -136,13 +196,7 @@ fn is_valid_stamp_with_optional_nonce(stem: &str) -> bool {
         Some((s, n)) => (s, Some(n)),
         None => (stem, None),
     };
-    let sb = stamp.as_bytes();
-    let stamp_ok = sb.len() == 16
-        && sb[0..8].iter().all(|b| b.is_ascii_digit())
-        && sb[8] == b'T'
-        && sb[9..15].iter().all(|b| b.is_ascii_digit())
-        && sb[15] == b'Z';
-    if !stamp_ok {
+    if !crate::backup_restore::is_archive_stamp(stamp) {
         return false;
     }
     match nonce {
@@ -212,10 +266,11 @@ pub fn list_account_backups(
             && meta.is_file()
             && !meta.file_type().is_symlink()
         {
-            rows.push(AccountBackupArchive {
-                file: name,
-                bytes: meta.len(),
-            });
+            rows.push(AccountBackupArchive::new(
+                &account.account.username,
+                name,
+                meta.len(),
+            ));
         }
     }
     rows.sort_by(|a, b| a.file.cmp(&b.file));
@@ -247,8 +302,120 @@ pub struct ArchiveContent {
     /// Saved zones whose records are written to `.xpanel-backup-data/dns/<zone>.json`.
     pub zones: Vec<crate::ports::DnsZoneRecord>,
     /// A GNU tar level file the account can write: the home is archived against it (empty for a
-    /// level 0) and it records this archive, for the next level (a live transfer's final sync).
+    /// level 0) and it records this archive, for the next level (a live transfer's final sync, or
+    /// a scheduled differential).
     pub level: Option<String>,
+    /// What the archive is named as; a full or differential needs `level`.
+    pub link: ArchiveLink,
+}
+
+/// A level file the account's tar rewrites in place: a fresh name in the account's root-owned
+/// restore folder, which the account can enter but not write, holding a copy of the level at
+/// `from` (none for a level 0). Root never writes where the account can.
+pub(crate) async fn stage_level(
+    executor: &LinuxHostExecutor,
+    user: &str,
+    from: Option<&Path>,
+) -> Result<PathBuf> {
+    let dir = PathBuf::from(RESTORE_STAGING_DIR).join(user);
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: RESTORE_STAGING_DIR.to_owned(),
+            mode: 0o711,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        })
+        .await?;
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: dir.to_string_lossy().into_owned(),
+            mode: 0o710,
+            owner: "root".to_owned(),
+            group: user.to_owned(),
+        })
+        .await?;
+    let staged = dir.join(format!("{}.snar", uuid::Uuid::new_v4()));
+    let mut to = new_private_file(&staged)?;
+    if let Some(from) = from {
+        let mut from = open_nofollow_readonly(from)?;
+        std::io::copy(&mut from, &mut to).map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("failed staging the level file: {e}"),
+            )
+        })?;
+    }
+    let path = staged.to_string_lossy().into_owned();
+    executor
+        .run_action(&HostAction::Exec {
+            argv: vec![
+                "/bin/chown".to_owned(),
+                format!("{user}:{user}"),
+                "--".to_owned(),
+                path,
+            ],
+            run_as_user: None,
+        })
+        .await?;
+    Ok(staged)
+}
+
+/// Keeps the level file the account's tar wrote: read once without following a link, at most
+/// [`MAX_LEVEL_BYTES`], into a new root-only file `to`.
+pub(crate) fn keep_level(level: &Path, to: &Path) -> Result<()> {
+    let mut from = open_nofollow_readonly(level)?;
+    let mut out = new_private_file(to)?;
+    let copied = std::io::copy(&mut Read::take(&mut from, MAX_LEVEL_BYTES + 1), &mut out);
+    if !copied.is_ok_and(|n| n <= MAX_LEVEL_BYTES) {
+        let _ = fs::remove_file(to);
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the account's level file is unreadable or larger than 512 MiB",
+        ));
+    }
+    Ok(())
+}
+
+/// A new 0600 file; an existing name is refused, so nothing is followed or overwritten.
+pub(crate) fn new_private_file(path: &Path) -> Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("failed creating {}: {e}", path.display()),
+            )
+        })
+}
+
+/// Where the level of a full archive is kept: beside it, under a name no archive listing shows.
+pub fn level_path(root: &Path, username: &str, full: &str) -> PathBuf {
+    root.join(username).join(format!("{full}.level"))
+}
+
+/// The full a scheduled incremental run's differential follows, or `None` when the run makes a
+/// new full: when no full with a kept level has the run's extension, on `full_weekday` (once
+/// that UTC day), and when the newest full is a week old.
+pub fn incremental_base<'a>(
+    fulls: &'a [String],
+    ext: &str,
+    full_weekday: u8,
+    now: OffsetDateTime,
+) -> Option<&'a str> {
+    let newest = fulls
+        .iter()
+        .filter(|f| f.ends_with(&format!("-full.{ext}")))
+        .max()?;
+    let at = crate::backup_restore::archive_created_at(newest)
+        .and_then(|t| OffsetDateTime::parse(&t, &Rfc3339).ok())?;
+    let full_day = now.weekday().number_days_from_sunday() == full_weekday;
+    if now - at >= time::Duration::days(7) || (full_day && at.date() != now.date()) {
+        return None;
+    }
+    Some(newest)
 }
 
 /// The commands the account runs to build an archive, each at the lowest CPU and IO priority.
@@ -270,7 +437,7 @@ pub fn archive_argvs(
             .collect()
     };
     let name = staging.rsplit('/').next().unwrap_or(staging);
-    let plain = staging.strip_suffix(".gz").unwrap_or(staging);
+    let plain = plain_staging(staging);
     let mut create = vec!["/usr/bin/tar".to_string(), "--create".to_string()];
     match level {
         Some(level) => {
@@ -317,13 +484,31 @@ pub fn archive_argvs(
         data(&mut append, stage);
         steps.push(low(append));
     }
-    steps.push(low(vec![
-        "/usr/bin/gzip".to_string(),
-        "--no-name".to_string(),
-        "--".to_string(),
-        plain.to_string(),
-    ]));
+    steps.push(low(if codec == "--zstd" {
+        vec![
+            "/usr/bin/zstd".to_string(),
+            "--rm".to_string(),
+            "--quiet".to_string(),
+            "--".to_string(),
+            plain.to_string(),
+        ]
+    } else {
+        vec![
+            "/usr/bin/gzip".to_string(),
+            "--no-name".to_string(),
+            "--".to_string(),
+            plain.to_string(),
+        ]
+    }));
     steps
+}
+
+/// The uncompressed tar a level archive is built as before it is compressed to `staging`.
+fn plain_staging(staging: &str) -> &str {
+    staging
+        .strip_suffix(".gz")
+        .or_else(|| staging.strip_suffix(".zst"))
+        .unwrap_or(staging)
 }
 
 /// Archives the account home, plus a dump of each of `databases` the account owns under
@@ -350,7 +535,30 @@ pub async fn create_account_backup(
     } else {
         ("tar.gz", "--gzip")
     };
-    let file = format!("xpanel-backup-{}-{stamp}.{ext}", acc.username);
+    let tail = match &content.link {
+        ArchiveLink::Standalone => String::new(),
+        ArchiveLink::Full => "-full".to_owned(),
+        ArchiveLink::Differential { base } => {
+            let base_stamp = base
+                .strip_prefix(&format!("xpanel-backup-{}-", acc.username))
+                .filter(|_| base.ends_with(&format!("-full.{ext}")))
+                .and_then(|r| r.get(..16))
+                .ok_or_else(|| {
+                    xpanel_err(
+                        ErrorCode::Validation,
+                        "a differential follows a full archive of the account in the same format",
+                    )
+                })?;
+            format!("-diff-{base_stamp}")
+        }
+    };
+    if content.link != ArchiveLink::Standalone && content.level.is_none() {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "a full or differential archive is made against a level file",
+        ));
+    }
+    let file = format!("xpanel-backup-{}-{stamp}{tail}.{ext}", acc.username);
     let dest_dir = root.join(&acc.username);
     let destination = dest_dir.join(&file);
     let staging = format!("{}/.xpanel-backup-{stamp}.{ext}", acc.home);
@@ -375,12 +583,6 @@ pub async fn create_account_backup(
     let dumps =
         crate::backup_restore::stage_database_dumps(executor, account, databases, &content.zones)
             .await?;
-    if content.level.is_some() && content.zstd {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "a level archive is compressed with gzip",
-        ));
-    }
     let steps = archive_argvs(
         &acc.home,
         &staging,
@@ -392,8 +594,7 @@ pub async fn create_account_backup(
     let plain = content
         .level
         .as_ref()
-        .and_then(|_| staging.strip_suffix(".gz"))
-        .map(str::to_string);
+        .map(|_| plain_staging(&staging).to_string());
 
     let create_res: Result<u64> = async {
         if content.level.is_none() {
@@ -441,7 +642,7 @@ pub async fn create_account_backup(
         crate::backup_restore::remove_stage(executor, stage).await;
     }
     let bytes = create_res?;
-    Ok(AccountBackupArchive { file, bytes })
+    Ok(AccountBackupArchive::new(&acc.username, file, bytes))
 }
 
 /// Extracts an account archive over the home as the account, leaving mail and its settings.
@@ -695,6 +896,8 @@ pub async fn create_panel_backup(
     Ok(AccountBackupArchive {
         file,
         bytes: meta.len(),
+        kind: ArchiveLink::Standalone.kind().to_owned(),
+        base: None,
     })
 }
 
@@ -978,6 +1181,8 @@ impl BackupRunController {
                     "username": acc.account.username,
                     "file": a.file,
                     "bytes": a.bytes,
+                    "kind": a.kind,
+                    "base": a.base,
                 }));
             }
         }
@@ -1030,7 +1235,9 @@ impl BackupRunController {
             include_dns: true,
             include_control: false,
             zstd: false,
+            incremental: None,
             retention: None,
+            strict_retention: false,
             destinations: Vec::new(),
         };
         self.run(actor, &accounts, &snapshot, &options).await
@@ -1062,7 +1269,9 @@ impl BackupRunController {
             include_dns: schedule.include_dns,
             include_control: schedule.include_control,
             zstd: schedule.compress == "zstd",
+            incremental: (schedule.kind == "incremental").then_some(schedule.full_weekday),
             retention: Some(keep_of(&schedule)),
+            strict_retention: schedule.strict_retention,
             destinations: schedule
                 .destination_ids
                 .iter()
@@ -1091,31 +1300,59 @@ impl BackupRunController {
         let started_at = now_iso_utc();
         let mut rows = Vec::new();
         let mut failed = 0usize;
+        // Destinations that missed an archive of this run.
+        let mut unsent = BTreeSet::<String>::new();
         for acc in accounts {
             let dbs: &[DatabaseRecord] = if options.include_databases {
                 &snapshot.databases
             } else {
                 &[]
             };
-            let content = ArchiveContent {
+            let mut content = ArchiveContent {
                 zstd: options.zstd,
                 zones: if options.include_dns {
                     account_zones(&snapshot.domains, &snapshot.zones, &acc.account.id)
                 } else {
                     Vec::new()
                 },
-                level: None,
+                ..Default::default()
             };
-            let created = create_account_backup(
-                &self.executor,
-                &self.backup_root,
-                acc,
-                !options.include_mail,
-                dbs,
-                &content,
-            )
-            .await;
-            match created {
+            let created = match self.chain_link(acc, options).await {
+                Ok(staged) => {
+                    if let Some((link, level)) = &staged {
+                        content.link = link.clone();
+                        content.level = Some(level.to_string_lossy().into_owned());
+                    }
+                    let created = create_account_backup(
+                        &self.executor,
+                        &self.backup_root,
+                        acc,
+                        !options.include_mail,
+                        dbs,
+                        &content,
+                    )
+                    .await;
+                    if let Some((link, level)) = staged {
+                        if let (ArchiveLink::Full, Ok(made)) = (&link, &created) {
+                            // A full whose level is not kept is still whole; the next run makes
+                            // a new full instead of a differential.
+                            let _ = keep_level(
+                                &level,
+                                &level_path(&self.backup_root, &acc.account.username, &made.file),
+                            );
+                        }
+                        let _ = self
+                            .executor
+                            .run_action(&HostAction::RemovePath {
+                                path: level.to_string_lossy().into_owned(),
+                            })
+                            .await;
+                    }
+                    created
+                }
+                Err(e) => Err(e),
+            };
+            let succeeded = match created {
                 Ok(created) => {
                     let local = self
                         .backup_root
@@ -1124,26 +1361,38 @@ impl BackupRunController {
                     let (uploads, upload_failed) =
                         self.send(options, &acc.account.username, &local).await;
                     failed += usize::from(upload_failed);
-                    if let Some(keep) = options.retention {
-                        self.prune(acc, keep).await;
+                    for (dest, row) in options.destinations.iter().zip(&uploads) {
+                        if row["outcome"] != "sent" {
+                            unsent.insert(dest.id.clone());
+                        }
                     }
                     rows.push(serde_json::json!({
                         "username": acc.account.username,
                         "archive": created.file,
+                        "kind": created.kind,
+                        "base": created.base,
                         "bytes": created.bytes,
                         "outcome": if upload_failed { "upload_failed" } else { "created" },
                         "uploads": uploads,
                     }));
+                    !upload_failed
                 }
                 Err(e) => {
                     failed += 1;
+                    unsent.extend(options.destinations.iter().map(|d| d.id.clone()));
                     rows.push(serde_json::json!({
                         "username": acc.account.username,
                         "archive": null,
                         "outcome": "failed",
                         "error": e.message,
                     }));
+                    false
                 }
+            };
+            if let Some(keep) = options.retention
+                && (succeeded || options.strict_retention)
+            {
+                self.prune(acc, keep).await;
             }
         }
         let control = if options.include_control {
@@ -1156,6 +1405,11 @@ impl BackupRunController {
                         let (uploads, upload_failed) =
                             self.send(options, PANEL_BACKUP_SUBDIR, &local).await;
                         failed += usize::from(upload_failed);
+                        for (dest, row) in options.destinations.iter().zip(&uploads) {
+                            if row["outcome"] != "sent" {
+                                unsent.insert(dest.id.clone());
+                            }
+                        }
                         serde_json::json!({
                             "archive": a.file,
                             "bytes": a.bytes,
@@ -1165,6 +1419,7 @@ impl BackupRunController {
                     }
                     Err(e) => {
                         failed += 1;
+                        unsent.extend(options.destinations.iter().map(|d| d.id.clone()));
                         serde_json::json!({ "archive": null, "outcome": "failed", "error": e.message })
                     }
                 },
@@ -1172,6 +1427,28 @@ impl BackupRunController {
         } else {
             None
         };
+        // Each destination's retention after the run, as a local prune is: only when the
+        // destination received every archive of the run, unless retention is strict.
+        let mut retention = Vec::new();
+        if options.retention.is_some() {
+            for dest in &options.destinations {
+                if unsent.contains(&dest.id) && !options.strict_retention {
+                    retention.push(
+                        serde_json::json!({ "destinationId": dest.id, "outcome": "skipped" }),
+                    );
+                    continue;
+                }
+                let applied = self.prune_destination(actor, &dest.id, None).await;
+                retention.push(match applied {
+                    Ok(v) => serde_json::json!({
+                        "destinationId": dest.id,
+                        "outcome": v["outcome"],
+                        "deleted": v["deleted"].as_array().map_or(0, Vec::len),
+                    }),
+                    Err(e) => serde_json::json!({ "destinationId": dest.id, "outcome": "failed", "error": e.message }),
+                });
+            }
+        }
         let total = rows.len() + usize::from(control.is_some());
         let state = match (failed, total) {
             (0, _) => "succeeded",
@@ -1194,6 +1471,7 @@ impl BackupRunController {
                 "finishedAt": now_iso_utc(),
                 "accounts": rows,
                 "control": control,
+                "retention": retention,
             }),
         );
         ledger.runs.truncate(50);
@@ -1254,7 +1532,45 @@ impl BackupRunController {
         (rows, failed)
     }
 
+    /// For an incremental run, the link of the account's next archive and the level file staged
+    /// for its tar: a differential of the full [`incremental_base`] picks, or a new full.
+    async fn chain_link(
+        &self,
+        acc: &AccountRecord,
+        options: &RunOptions,
+    ) -> Result<Option<(ArchiveLink, PathBuf)>> {
+        let Some(full_weekday) = options.incremental else {
+            return Ok(None);
+        };
+        let user = &acc.account.username;
+        let fulls: Vec<String> = list_account_backups(&self.backup_root, acc)?
+            .into_iter()
+            .filter(|a| a.kind == "full" && level_path(&self.backup_root, user, &a.file).is_file())
+            .map(|a| a.file)
+            .collect();
+        let ext = if options.zstd { "tar.zst" } else { "tar.gz" };
+        let staged = match incremental_base(&fulls, ext, full_weekday, OffsetDateTime::now_utc()) {
+            Some(base) => (
+                ArchiveLink::Differential {
+                    base: base.to_owned(),
+                },
+                stage_level(
+                    &self.executor,
+                    user,
+                    Some(&level_path(&self.backup_root, user, base)),
+                )
+                .await?,
+            ),
+            None => (
+                ArchiveLink::Full,
+                stage_level(&self.executor, user, None).await?,
+            ),
+        };
+        Ok(Some(staged))
+    }
+
     /// Applies the schedule's keep counts to the account's local archives, with no day floor.
+    /// A deleted full takes its kept level file with it.
     async fn prune(&self, acc: &AccountRecord, keep: Retention) {
         let Ok(archives) = list_account_backups(&self.backup_root, acc) else {
             return;
@@ -1275,16 +1591,16 @@ impl BackupRunController {
             OffsetDateTime::now_utc(),
         );
         for row in rows.iter().filter(|r| r.action == "delete") {
-            let _ = self
-                .executor
-                .run_action(&HostAction::RemovePath {
-                    path: self
-                        .backup_root
-                        .join(&row.name)
-                        .to_string_lossy()
-                        .into_owned(),
-                })
-                .await;
+            let archive = self.backup_root.join(&row.name);
+            let level = PathBuf::from(format!("{}.level", archive.display()));
+            for path in [archive, level] {
+                let _ = self
+                    .executor
+                    .run_action(&HostAction::RemovePath {
+                        path: path.to_string_lossy().into_owned(),
+                    })
+                    .await;
+            }
         }
     }
 
@@ -1397,9 +1713,22 @@ impl BackupRunController {
         expected_digest: &str,
     ) -> Result<serde_json::Value> {
         let _guard = self.lock.lock().await;
+        self.prune_destination(actor, id, Some(expected_digest))
+            .await
+    }
+
+    /// Deletes the expired archives of the destination's retention plan, when given the digest
+    /// of the plan an operator reviewed only if it is still that plan; a scheduled run passes
+    /// none. Callers hold the run lock.
+    async fn prune_destination(
+        &self,
+        actor: &str,
+        id: &str,
+        expected_digest: Option<&str>,
+    ) -> Result<serde_json::Value> {
         let (dest, remote) = self.open_destination(id, true).await?;
         let (listed, rows, digest) = self.retention_plan(&dest, &remote).await?;
-        if digest != expected_digest {
+        if expected_digest.is_some_and(|d| d != digest) {
             return Err(xpanel_err_detail(
                 ErrorCode::Conflict,
                 "the remote archives or retention settings changed; review the plan again",
@@ -1478,7 +1807,11 @@ struct RunOptions {
     include_dns: bool,
     include_control: bool,
     zstd: bool,
+    /// The full weekday of an incremental schedule; `None` makes whole archives.
+    incremental: Option<u8>,
     retention: Option<Retention>,
+    /// Prune even after a failed archive or upload.
+    strict_retention: bool,
     /// Enabled destinations of the schedule; each archive is sent to all of them.
     destinations: Vec<xpanel_state::types::BackupDestination>,
 }
@@ -1508,8 +1841,9 @@ pub struct RetentionRow {
 
 /// Per folder, keeps the newest archive, every protected name, the newest `keep.daily`, and the
 /// newest archive of each of the last `keep.weekly` ISO weeks and `keep.monthly` months; deletes
-/// only archives that are also older than `retention_days`. Answers the rows and a digest the
-/// operator confirms, so an apply deletes exactly what was reviewed.
+/// only archives that are also older than `retention_days`. The full of every kept differential
+/// is kept (`chain_base`), so no kept archive loses what it restores over. Answers the rows and
+/// a digest the operator confirms, so an apply deletes exactly what was reviewed.
 pub fn plan_retention(
     archives: &[crate::backup_transport::RemoteArchive],
     retention_days: u32,
@@ -1556,9 +1890,10 @@ pub fn plan_retention(
         };
         let weekly = newest_of(&weeks, keep.weekly);
         let monthly = newest_of(&months, keep.monthly);
-        for (rank, (file, at, bytes)) in list.iter().enumerate() {
+        let mut reasons: Vec<&'static str> = Vec::with_capacity(list.len());
+        for (rank, (file, at, _)) in list.iter().enumerate() {
             let name = format!("{folder}/{file}");
-            let reason = if rank == 0 {
+            reasons.push(if rank == 0 {
                 "newest"
             } else if protected.contains(&name) {
                 "protected"
@@ -1572,7 +1907,22 @@ pub fn plan_retention(
                 "within_days"
             } else {
                 "expired"
-            };
+            });
+        }
+        // A kept differential restores only over its full, so its full is kept too.
+        let bases: BTreeSet<String> = list
+            .iter()
+            .zip(&reasons)
+            .filter(|(_, reason)| **reason != "expired")
+            .filter_map(|((file, _, _), _)| archive_link(folder, file)?.base().map(str::to_owned))
+            .collect();
+        for ((file, _, _), reason) in list.iter().zip(reasons.iter_mut()) {
+            if *reason == "expired" && bases.contains(*file) {
+                *reason = "chain_base";
+            }
+        }
+        for ((file, at, bytes), reason) in list.iter().zip(reasons) {
+            let name = format!("{folder}/{file}");
             rows.push(RetentionRow {
                 name,
                 username: folder.to_owned(),
@@ -1814,6 +2164,9 @@ mod schedule_tests {
         xpanel_state::BackupSchedule {
             enabled,
             frequency: frequency.to_owned(),
+            kind: "compressed".to_owned(),
+            full_weekday: 0,
+            strict_retention: false,
             cron: None,
             retention_count: 3,
             retention_weekly: 0,
@@ -1909,6 +2262,133 @@ mod schedule_tests {
         assert_eq!(deleted, ["2026-11-02"]);
         assert_eq!(rows.last().unwrap().reason, "protected");
         assert_ne!(digest, other);
+    }
+
+    #[test]
+    fn archive_names_spell_whole_full_and_differential_archives() {
+        use super::{ArchiveLink, archive_link, is_valid_account_backup_name};
+        let link = |f: &str| archive_link("alice", f);
+        assert_eq!(
+            link("xpanel-backup-alice-20261216T020000Z.tar.gz"),
+            Some(ArchiveLink::Standalone)
+        );
+        assert_eq!(
+            link("xpanel-backup-alice-20261216T020000Z-0123456789ab.tar.zst"),
+            Some(ArchiveLink::Standalone)
+        );
+        assert_eq!(
+            link("xpanel-backup-alice-20261213T020000Z-full.tar.zst"),
+            Some(ArchiveLink::Full)
+        );
+        assert_eq!(
+            link("xpanel-backup-alice-20261216T020000Z-diff-20261213T020000Z.tar.zst"),
+            Some(ArchiveLink::Differential {
+                base: "xpanel-backup-alice-20261213T020000Z-full.tar.zst".to_owned()
+            })
+        );
+        for bad in [
+            // A base newer than the differential, a base of another shape, another account.
+            "xpanel-backup-alice-20261216T020000Z-diff-20261217T020000Z.tar.gz",
+            "xpanel-backup-alice-20261216T020000Z-diff-full.tar.gz",
+            "xpanel-backup-alice-20261216T020000Z-diff-.tar.gz",
+            "xpanel-backup-bob-20261213T020000Z-full.tar.gz",
+            "xpanel-backup-alice-20261213T020000Z-full.tar",
+        ] {
+            assert!(!is_valid_account_backup_name("alice", bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_incremental_run_makes_a_full_on_its_day_or_after_a_week() {
+        use super::incremental_base;
+        let at = |t: &str| OffsetDateTime::parse(t, &Rfc3339).unwrap();
+        // 2026-12-13 is a Sunday (weekday 0).
+        let fulls = vec![
+            "xpanel-backup-alice-20261206T020000Z-full.tar.gz".to_owned(),
+            "xpanel-backup-alice-20261213T020000Z-full.tar.gz".to_owned(),
+        ];
+        let newest = Some("xpanel-backup-alice-20261213T020000Z-full.tar.gz");
+        assert_eq!(
+            incremental_base(&fulls, "tar.gz", 0, at("2026-12-16T02:00:00Z")),
+            newest
+        );
+        // The full day: a new full, but only once that day.
+        assert_eq!(
+            incremental_base(&fulls, "tar.gz", 0, at("2026-12-20T02:00:00Z")),
+            None
+        );
+        assert_eq!(
+            incremental_base(&fulls, "tar.gz", 0, at("2026-12-13T08:00:00Z")),
+            newest
+        );
+        // A missed full day: a new full once the newest is a week old.
+        assert_eq!(
+            incremental_base(&fulls, "tar.gz", 3, at("2026-12-19T02:00:00Z")),
+            newest
+        );
+        assert_eq!(
+            incremental_base(&fulls, "tar.gz", 3, at("2026-12-20T02:00:00Z")),
+            None
+        );
+        // No full in the run's format, or none at all.
+        assert_eq!(
+            incremental_base(&fulls, "tar.zst", 0, at("2026-12-16T02:00:00Z")),
+            None
+        );
+        assert_eq!(
+            incremental_base(&[], "tar.gz", 0, at("2026-12-16T02:00:00Z")),
+            None
+        );
+    }
+
+    #[test]
+    fn retention_never_deletes_the_full_a_kept_differential_needs() {
+        use super::{Retention, plan_retention};
+        let file = |f: &str| crate::backup_transport::RemoteArchive {
+            folder: "alice".to_owned(),
+            file: format!("xpanel-backup-alice-{f}.tar.gz"),
+            bytes: 1,
+        };
+        let archives = [
+            file("20261129T020000Z-full"),
+            file("20261130T020000Z-diff-20261129T020000Z"),
+            file("20261206T020000Z-full"),
+            file("20261207T020000Z-diff-20261206T020000Z"),
+            file("20261208T020000Z-diff-20261206T020000Z"),
+            file("20261209T020000Z-diff-20261206T020000Z"),
+        ];
+        let now = OffsetDateTime::parse("2026-12-09T03:00:00Z", &Rfc3339).unwrap();
+        let keep = Retention {
+            daily: 2,
+            weekly: 0,
+            monthly: 0,
+        };
+        let (rows, _) = plan_retention(&archives, 0, keep, &Default::default(), now);
+        let reason = |stem: &str| {
+            rows.iter()
+                .find(|r| r.name == format!("alice/xpanel-backup-alice-{stem}.tar.gz"))
+                .map(|r| (r.action, r.reason))
+                .unwrap()
+        };
+        assert_eq!(
+            reason("20261209T020000Z-diff-20261206T020000Z"),
+            ("keep", "newest")
+        );
+        assert_eq!(
+            reason("20261208T020000Z-diff-20261206T020000Z"),
+            ("keep", "within_count")
+        );
+        assert_eq!(reason("20261206T020000Z-full"), ("keep", "chain_base"));
+        assert_eq!(
+            reason("20261207T020000Z-diff-20261206T020000Z"),
+            ("delete", "expired")
+        );
+        // The previous chain has no kept differential, so its full goes with it.
+        assert_eq!(
+            reason("20261130T020000Z-diff-20261129T020000Z"),
+            ("delete", "expired")
+        );
+        assert_eq!(reason("20261129T020000Z-full"), ("delete", "expired"));
     }
 
     #[test]
@@ -2058,6 +2538,27 @@ mod archive_tests {
         );
         assert_eq!(plain.len(), 1);
         assert!(plain[0].contains(&"--exclude=./mail".to_owned()));
+        // A Zstandard level archive is compressed by zstd, which replaces the plain tar.
+        let zstd = archive_argvs(
+            "/home/carol",
+            "/home/carol/.xpanel-backup-1.tar.zst",
+            false,
+            None,
+            "--zstd",
+            Some("/run/level.snar"),
+        );
+        assert_eq!(zstd.len(), 2);
+        assert!(zstd[0].contains(&"--file=/home/carol/.xpanel-backup-1.tar".to_owned()));
+        assert_eq!(
+            zstd[1][5..],
+            [
+                "/usr/bin/zstd",
+                "--rm",
+                "--quiet",
+                "--",
+                "/home/carol/.xpanel-backup-1.tar"
+            ]
+        );
         assert_eq!(plain[0].last().unwrap(), ".xpanel-backup-data");
         assert!(
             !plain[0]

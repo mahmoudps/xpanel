@@ -4319,7 +4319,7 @@ async fn account_backup_files_handler(
         // Archives are listed by name and size; nothing re-reads them here.
         let rows: Vec<serde_json::Value> = archives
             .into_iter()
-            .map(|a| serde_json::json!({ "file": a.file, "bytes": a.bytes, "integrity": "unverified" }))
+            .map(|a| serde_json::json!({ "file": a.file, "bytes": a.bytes, "kind": a.kind, "base": a.base, "integrity": "unverified" }))
             .collect();
         return Ok(json_response(
             StatusCode::OK,
@@ -4370,9 +4370,11 @@ async fn account_file_restoration_handler(
         .rev()
         .map(|a| {
             serde_json::json!({
+                "createdAt": crate::backup_restore::archive_created_at(&a.file),
                 "file": a.file,
                 "bytes": a.bytes,
-                "createdAt": crate::backup_restore::archive_created_at(&a.file),
+                "kind": a.kind,
+                "base": a.base,
                 "integrity": "unverified",
                 "reason": null,
             })

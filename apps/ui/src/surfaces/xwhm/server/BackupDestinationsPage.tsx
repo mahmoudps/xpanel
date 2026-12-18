@@ -696,7 +696,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                         <Bdi>{formatTimestamp(item.createdAt, locale)}</Bdi> · {formatBytes(item.bytes, locale)}
                       </div>
                     </div>
-                    <StatusBadge tone={item.action === 'delete' ? 'bad' : 'ok'} label={`${item.action} (${item.reason})`} />
+                    <StatusBadge tone={item.action === 'delete' ? 'bad' : 'ok'} label={`${stateLabel(locale, item.action)} · ${stateLabel(locale, item.reason)}`} />
                   </div>
                 ))
               )}

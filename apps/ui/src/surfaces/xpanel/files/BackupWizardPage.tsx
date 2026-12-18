@@ -44,8 +44,15 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 
-interface AccountBackupArchive {
+/** `full` and `differential` come from an incremental schedule; a differential restores over its full. */
+interface ArchiveChain {
+  readonly kind?: 'standalone' | 'full' | 'differential'
+  readonly base?: string | null
+}
+
+interface AccountBackupArchive extends ArchiveChain {
   readonly file: string
   readonly bytes: number
 }
@@ -65,7 +72,7 @@ interface AccountBackupPreview {
   readonly counts: Readonly<Record<AccountBackupPreviewRow['state'], number>>
 }
 
-interface RestorationArchiveItem {
+interface RestorationArchiveItem extends ArchiveChain {
   readonly file: string
   readonly bytes: number
   readonly createdAt: string
@@ -153,6 +160,21 @@ interface CronListView {
     readonly comment: string
     readonly enabled: boolean
   }[]
+}
+
+function ArchiveChainNote({ archive, locale }: { readonly archive: ArchiveChain; readonly locale: LocaleCode }) {
+  if (archive.kind !== 'full' && archive.kind !== 'differential') return null
+  return (
+    <span className="block text-[12px] text-muted">
+      {stateLabel(locale, archive.kind)}
+      {archive.base ? (
+        <>
+          {' · '}
+          {bi(locale, 'restores over', 'تُستعاد فوق')} <Bdi className="font-mono">{archive.base}</Bdi>
+        </>
+      ) : null}
+    </span>
+  )
 }
 
 function parseArchiveTimestamp(file: string): string | null {
@@ -454,6 +476,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                       <Bdi className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
                         {formatDateTime(row.createdAt, locale)}
                       </Bdi>
+                      <ArchiveChainNote archive={row} locale={locale} />
                     </div>
                   ),
                 },
@@ -773,6 +796,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                 {formatDateTime(ts, locale)}
               </Bdi>
             )}
+            <ArchiveChainNote archive={row} locale={locale} />
           </div>
         )
       },

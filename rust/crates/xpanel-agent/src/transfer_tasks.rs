@@ -39,8 +39,6 @@ pub const DEFAULT_ROOT: &str = "/var/lib/xpanel/transfers";
 pub const ARCHIVE: &str = "account.tar.gz";
 /// A live package's GNU tar level file, kept in its root-only folder for the next level.
 const LEVEL: &str = "level.snar";
-/// The account writes the level file; root copies at most this much of it.
-const MAX_LEVEL_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 const MAX_TASKS: usize = 200;
 
@@ -225,33 +223,15 @@ pub async fn discard(root: &Path, id: &str) -> Result<()> {
 
 // ---- Source: package --------------------------------------------------------------------------
 
-/// A level file the account's tar can rewrite in place: a fresh name in a root-owned folder the
-/// account can only enter, holding `base`'s level (or nothing, for a level 0).
+/// A level file the account's tar can rewrite in place, holding `base`'s level (or nothing, for
+/// a level 0).
 async fn stage_level(
     executor: &LinuxHostExecutor,
     root: &Path,
     user: &str,
     base: Option<&str>,
 ) -> Result<PathBuf> {
-    let dir = PathBuf::from(crate::backups::RESTORE_STAGING_DIR).join(user);
-    executor
-        .run_action(&HostAction::EnsureDir {
-            path: crate::backups::RESTORE_STAGING_DIR.to_owned(),
-            mode: 0o711,
-            owner: "root".to_owned(),
-            group: "root".to_owned(),
-        })
-        .await?;
-    executor
-        .run_action(&HostAction::EnsureDir {
-            path: dir.to_string_lossy().into_owned(),
-            mode: 0o710,
-            owner: "root".to_owned(),
-            group: user.to_owned(),
-        })
-        .await?;
-    let staged = dir.join(format!("{}.snar", uuid::Uuid::new_v4()));
-    match base {
+    let from = match base {
         Some(base) => {
             let task = succeeded(root, base, "package").await?;
             if task.username != user || task.result["level"] != json!(true) {
@@ -259,40 +239,11 @@ async fn stage_level(
                     "the base package is not a live package of this account",
                 ));
             }
-            let mut from = crate::peer_auth::open_nofollow_readonly(
-                &root.join("source").join(base).join(LEVEL),
-            )?;
-            let mut to = new_private_file(&staged)?;
-            std::io::copy(&mut from, &mut to).map_err(io_err)?;
+            Some(root.join("source").join(base).join(LEVEL))
         }
-        None => {
-            new_private_file(&staged)?;
-        }
-    }
-    let path = staged.to_string_lossy().into_owned();
-    exec(
-        executor,
-        vec![
-            "/bin/chown".into(),
-            format!("{user}:{user}"),
-            "--".into(),
-            path,
-        ],
-        None,
-    )
-    .await?;
-    Ok(staged)
-}
-
-/// A new 0600 file; an existing name is refused, so nothing is followed or overwritten.
-fn new_private_file(path: &Path) -> Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(io_err)
+        None => None,
+    };
+    crate::backups::stage_level(executor, user, from.as_deref()).await
 }
 
 /// The account archive of a package, with its size and SHA-256. A `live` package also keeps the
@@ -337,20 +288,7 @@ pub async fn package(
         )
         .await?;
         if let Some(level) = &level {
-            // The account wrote the level file; it is read once, never followed.
-            let mut from = crate::peer_auth::open_nofollow_readonly(level)?;
-            let mut to = new_private_file(&dir.join(LEVEL))?;
-            let copied = std::io::copy(
-                &mut std::io::Read::take(&mut from, MAX_LEVEL_BYTES + 1),
-                &mut to,
-            )
-            .map_err(io_err)?;
-            if copied > MAX_LEVEL_BYTES {
-                return Err(xpanel_err(
-                    ErrorCode::PreconditionFailed,
-                    "the account's incremental level file is larger than a live transfer accepts",
-                ));
-            }
+            crate::backups::keep_level(level, &dir.join(LEVEL))?;
         }
         Ok::<_, xpanel_core::XpanelError>(made)
     }
