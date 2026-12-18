@@ -1150,6 +1150,7 @@ fn copy_dir(file: &str) -> String {
     let stem = file
         .strip_suffix(".tar.gz")
         .or_else(|| file.strip_suffix(".tar.zst"))
+        .or_else(|| file.strip_suffix(".tar"))
         .unwrap_or(file);
     format!("xpanel-restored/{stem}")
 }
@@ -2784,6 +2785,19 @@ drwxr-x--- 0/20003           0 2026-12-16 02:00 .xpanel-backup-data/
             ".",
         ]);
         let members = list_members(&exec, &good, "good.tar.gz").await.unwrap();
+        assert_eq!(
+            home_files(&members),
+            vec![("public_html/index.php".to_owned(), 5)]
+        );
+        // An uncompressed archive reads the same.
+        let plain = dir.join("plain.tar");
+        tar(&[
+            "--create",
+            &format!("--file={}", plain.display()),
+            &format!("--directory={}", dir.join("home").display()),
+            ".",
+        ]);
+        let members = list_members(&exec, &plain, "plain.tar").await.unwrap();
         assert_eq!(
             home_files(&members),
             vec![("public_html/index.php".to_owned(), 5)]

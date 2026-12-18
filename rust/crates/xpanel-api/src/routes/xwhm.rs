@@ -7277,6 +7277,7 @@ pub(crate) fn archive_created_at(file: &str) -> Value {
     let stem = file
         .strip_suffix(".tar.gz")
         .or_else(|| file.strip_suffix(".tar.zst"))
+        .or_else(|| file.strip_suffix(".tar"))
         .unwrap_or(file);
     stem.split('-')
         .find(|p| p.len() == 16 && p.as_bytes()[8] == b'T' && p.ends_with('Z'))

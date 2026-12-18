@@ -975,8 +975,16 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
     }
     let kind = match body.get("kind") {
         None | Some(Value::Null) => "compressed",
-        Some(Value::String(k)) if k == "compressed" || k == "incremental" => k.as_str(),
-        Some(_) => return Err(invalid("kind must be compressed or incremental")),
+        Some(Value::String(k))
+            if ["compressed", "uncompressed", "incremental"].contains(&k.as_str()) =>
+        {
+            k.as_str()
+        }
+        Some(_) => {
+            return Err(invalid(
+                "kind must be compressed, uncompressed or incremental",
+            ));
+        }
     };
     let full_weekday = match body.get("fullWeekday") {
         None | Some(Value::Null) => 0,
@@ -1929,7 +1937,7 @@ mod tests {
             b
         };
         for bad in [
-            json!({ "kind": "uncompressed" }),
+            json!({ "kind": "tarball" }),
             json!({ "kind": 1 }),
             json!({ "kind": "incremental", "fullWeekday": 7 }),
             json!({ "kind": "incremental", "fullWeekday": "sunday" }),
@@ -1950,6 +1958,8 @@ mod tests {
             (file.kind.as_str(), file.full_weekday, file.strict_retention),
             ("incremental", 6, true)
         );
+        let saved = save_backup_schedule(&store, &body(json!({ "kind": "uncompressed" }))).unwrap();
+        assert_eq!(saved["schedule"]["kind"], json!("uncompressed"));
         // Left out, a schedule makes whole archives and prunes only after a good run.
         let saved = save_backup_schedule(&store, &body(json!({}))).unwrap();
         assert_eq!(saved["schedule"]["kind"], json!("compressed"));
