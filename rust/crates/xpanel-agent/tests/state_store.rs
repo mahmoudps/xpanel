@@ -669,10 +669,7 @@ fn generation_snapshot_and_rollback_use_canonical_layout() {
     assert!(!dir.path().join("accounts/xpb2").exists());
     assert!(
         !dir.path()
-            .join(paths::zone(
-                Scope::Account("xpb2"),
-                "xpanel-b2.example.net"
-            ))
+            .join(paths::zone(Scope::Account("xpb2"), "xpanel-b2.example.net"))
             .exists()
     );
     assert!(ip_pool.is_file());
@@ -1538,9 +1535,11 @@ fn saved_proxy_projects_render_pinned_server_blocks_of_their_own_names() {
     let site = site_of()
         .expect("compile")
         .expect("site file without domains");
-    assert!(site.contains(
-        "server_name api.example.com xpanel-a1.example.net www.xpanel-a1.example.net;"
-    ));
+    assert!(
+        site.contains(
+            "server_name api.example.com xpanel-a1.example.net www.xpanel-a1.example.net;"
+        )
+    );
     assert!(!site.contains("# site "));
 
     // A record the renderer cannot trust stops the generation instead of dropping the projects.
