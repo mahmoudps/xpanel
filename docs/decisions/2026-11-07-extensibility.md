@@ -36,9 +36,10 @@ cPanel rule about required password-change templates has no meaning here; the eq
 Every signed-in principal chooses its interface theme in `PUT /api/auth/ui-preferences`; the answer names the
 package's stylesheet, `GET /api/auth/ui-themes/<id>/tokens.css`, which the interface links and marks the document with
 `data-ui-theme="<id>"`. Every rule of that stylesheet requires the attribute, so the built-in theme loads nothing and
-its output never changes. A deleted or altered package falls back to the built-in theme and the preference reads
-`invalid`. The release ships two built-in themes, `default` and `tools-grid` (a different layout, see
-`docs/TOOLS-GRID-THEME.md`); packages build on `default` only, and one preference holds whichever the principal chose.
+its output never changes. A deleted or altered package falls back to the default theme and the preference reads
+`invalid`. The release ships two built-in themes, `tools-grid` (the default since 2026-12-18, a different layout, see
+`docs/TOOLS-GRID-THEME.md`) and `standard`; packages build on `standard` only, and one preference holds whichever the
+principal chose.
 
 **Signed catalog.** The trust anchors are the release signing keys in `/etc/xpanel/release-keys.json`. The agent verifies
 a stored catalog on every read and before every install, and keeps the highest accepted sequence, so an older catalog is

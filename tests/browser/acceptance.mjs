@@ -73,7 +73,7 @@ export async function runBrowserAcceptance({ chromium, expect }) {
       await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})))
     })
     const results = await page.evaluate(() => window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } }))
-    const violations = results.violations.filter(item => item.impact === 'critical' || item.impact === 'serious').map(item => ({ id: item.id, impact: item.impact, count: item.nodes.length }))
+    const violations = results.violations.filter(item => item.impact === 'critical' || item.impact === 'serious').map(item => ({ id: item.id, impact: item.impact, count: item.nodes.length, targets: item.nodes.slice(0, 3).map(node => `${node.target.join(' ')}: ${node.failureSummary ?? ''}`) }))
     record('accessibility', { serious_or_critical: violations })
     expect(violations, 'Automated axe-core checks must find no serious or critical WCAG 2.2 AA violations').toEqual([])
   }

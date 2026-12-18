@@ -157,7 +157,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
                 label: density === 'compact' ? t('shell.densityComfortable') : t('shell.densityCompact'),
                 onSelect: () => setDensity(density === 'compact' ? 'comfortable' : 'compact'),
               },
-              { id: 'interface', label: t('toolsGrid.useStandardInterface'), onSelect: () => onSelectUiTheme('default') },
+              { id: 'interface', label: t('toolsGrid.useStandardInterface'), onSelect: () => onSelectUiTheme('standard') },
               {
                 id: 'logout',
                 label: t('shell.signOut'),

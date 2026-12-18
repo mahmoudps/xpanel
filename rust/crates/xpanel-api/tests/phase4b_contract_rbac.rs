@@ -11281,7 +11281,7 @@ async fn plugin_generator_returns_a_checked_package_and_root_clones_the_built_in
         &router,
         EntryPoint::Xwhm,
         Method::POST,
-        "/api/server/themes/default/clone",
+        "/api/server/themes/standard/clone",
         &cookie,
         Some(&csrf),
         Some(json!({ "id": "mine", "name": "Mine" })),
@@ -19767,10 +19767,10 @@ async fn ui_preferences_take_a_registered_theme_with_the_read_revision() {
     let (st, view) = req(Method::GET, None).await;
     assert_eq!(st, StatusCode::OK, "{view}");
     assert_eq!(view["state"], json!("default"));
-    assert_eq!(view["uiTheme"], json!("default"));
+    assert_eq!(view["uiTheme"], json!("tools-grid"));
     assert_eq!(
         view["choices"],
-        json!([{ "id": "default" }, { "id": "tools-grid" }])
+        json!([{ "id": "tools-grid" }, { "id": "standard" }])
     );
     let (st, refused) = req(
         Method::PUT,
@@ -19792,7 +19792,7 @@ async fn ui_preferences_take_a_registered_theme_with_the_read_revision() {
     assert_eq!(reread["uiTheme"], json!("tools-grid"));
     let (st, stale) = req(
         Method::PUT,
-        Some(json!({ "uiTheme": "default", "expectedRevision": view["revision"] })),
+        Some(json!({ "uiTheme": "standard", "expectedRevision": view["revision"] })),
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "{stale}");
@@ -22371,7 +22371,7 @@ async fn saved_state_change_publishes_a_scoped_live_event_only_its_account_recei
         "/api/auth/ui-preferences",
         &cookie,
         Some(&csrf),
-        Some(json!({ "uiTheme": "default", "expectedRevision": view["revision"] })),
+        Some(json!({ "uiTheme": "standard", "expectedRevision": view["revision"] })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{saved}");
@@ -24778,7 +24778,7 @@ async fn theme_packages_install_load_for_the_chooser_and_leave_the_built_in_them
         }
     };
     let pkg = json!({ "format": "xpanel-theme-package-v1", "id": "acme", "name": "Acme",
-        "version": "1.0.0", "base": "default",
+        "version": "1.0.0", "base": "standard",
         "tokens": { "light": { "--accent": "#0f766e", "--bg": "#f6f7f7", "--surface": "#ffffff", "--text": "#111827" },
             "dark": { "--accent": "#5eead4", "--bg": "#0b1414", "--surface": "#132020", "--text": "#e5f2f0" } } });
 
@@ -24789,13 +24789,13 @@ async fn theme_packages_install_load_for_the_chooser_and_leave_the_built_in_them
     assert_eq!(
         (&prefs["uiTheme"], &prefs["stylesheet"], &prefs["choices"]),
         (
-            &json!("default"),
+            &json!("tools-grid"),
             &Value::Null,
-            &json!([{ "id": "default" }, { "id": "tools-grid" }])
+            &json!([{ "id": "tools-grid" }, { "id": "standard" }])
         )
     );
     let (st, _, _) = css(
-        "/api/auth/ui-themes/default/tokens.css".to_owned(),
+        "/api/auth/ui-themes/standard/tokens.css".to_owned(),
         cookie.clone(),
     )
     .await;
@@ -24973,12 +24973,12 @@ async fn theme_packages_install_load_for_the_chooser_and_leave_the_built_in_them
     assert!(saved_json(&fix, "server/panel/themes/acme.json").is_object());
 
     // Built-in themes stay protected; deleting a package drops the user back to the built-in one.
-    let (st, res) = send(Method::DELETE, "/api/server/themes/default", None).await;
+    let (st, res) = send(Method::DELETE, "/api/server/themes/standard", None).await;
     assert_eq!(
         (st, &res["details"]["reason"]),
         (StatusCode::FORBIDDEN, &json!("built_in_theme"))
     );
-    let (st, res) = send(Method::GET, "/api/server/themes/default/package", None).await;
+    let (st, res) = send(Method::GET, "/api/server/themes/standard/package", None).await;
     assert_eq!(
         (st, &res["details"]["reason"]),
         (StatusCode::NOT_FOUND, &json!("built_in_theme"))
@@ -25002,7 +25002,7 @@ async fn theme_packages_install_load_for_the_chooser_and_leave_the_built_in_them
     let view = data(view);
     assert_eq!(
         (&view["state"], &view["uiTheme"], &view["stylesheet"]),
-        (&json!("invalid"), &json!("default"), &Value::Null)
+        (&json!("invalid"), &json!("tools-grid"), &Value::Null)
     );
     assert!(!agent_log(&fix).contains("themes"));
 }

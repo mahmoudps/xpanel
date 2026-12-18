@@ -18,12 +18,11 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_state::StateStore;
 
-/// The interface theme every release ships; it is the default, the base of every package and
-/// never a package.
-pub(crate) const BUILT_IN: &str = "default";
-/// Every theme the release ships, the default first. `tools-grid` changes the layout and takes no
-/// package. Matches `BUILT_IN_UI_THEMES` in `apps/ui/src/themes/registry.ts`.
-pub(crate) const BUILT_INS: [&str; 2] = [BUILT_IN, "tools-grid"];
+/// The standard interface theme: the layout every package colours, and never a package.
+pub(crate) const BUILT_IN: &str = "standard";
+/// Every theme the release ships, the default first: `tools-grid` changes the layout and takes no
+/// package. Matches `UI_THEME_IDS` in `apps/ui/src/themes/registry.ts`.
+pub(crate) const BUILT_INS: [&str; 2] = ["tools-grid", BUILT_IN];
 
 fn is_built_in(id: &str) -> bool {
     BUILT_INS.contains(&id)
@@ -603,7 +602,7 @@ mod tests {
 
     fn pkg() -> Value {
         json!({
-            "format": FORMAT, "id": "acme", "name": "Acme", "version": "1.0.0", "base": "default",
+            "format": FORMAT, "id": "acme", "name": "Acme", "version": "1.0.0", "base": "standard",
             "tokens": {
                 "light": { "--accent": "#0f766e", "--bg": "#f6f7f7", "--surface": "#ffffff", "--text": "#111827" },
                 "dark": { "--accent": "#5eead4", "--bg": "#0b1414", "--surface": "#132020", "--text": "#e5f2f0", "--radius-card-val": "4px" },
@@ -668,7 +667,7 @@ mod tests {
         base["base"] = json!("other");
         assert_eq!(reason(parse(&base).unwrap_err()), "package_base");
         let mut reserved = pkg();
-        reserved["id"] = json!("default");
+        reserved["id"] = json!("standard");
         assert_eq!(reason(parse(&reserved).unwrap_err()), "theme_id_reserved");
         let mut missing = pkg();
         missing["tokens"]["dark"] = json!({ "--accent": "#5eead4" });
@@ -798,12 +797,12 @@ mod tests {
             only.iter()
                 .map(|c| (c.id.as_str(), c.stylesheet.is_none()))
                 .collect::<Vec<_>>(),
-            [("default", true), ("tools-grid", true)]
+            [("tools-grid", true), ("standard", true)]
         );
         let id = "tools-grid";
         assert_eq!(reason(package(&store, id).unwrap_err()), "built_in_theme");
         assert_eq!(reason(delete(&store, id).unwrap_err()), "built_in_theme");
-        let named = json!({ "format": FORMAT, "id": id, "name": "X", "version": "1.0.0", "base": "default", "tokens": {} });
+        let named = json!({ "format": FORMAT, "id": id, "name": "X", "version": "1.0.0", "base": "standard", "tokens": {} });
         assert_eq!(reason(parse(&named).unwrap_err()), "theme_id_reserved");
         let copy = json!({ "id": "copy", "name": "Copy" });
         assert_eq!(
