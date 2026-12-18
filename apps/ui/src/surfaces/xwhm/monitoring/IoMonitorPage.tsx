@@ -16,6 +16,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { IoWorkspaceView, MonitoringHistoryRingResponse, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export default function IoMonitorPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -209,7 +210,7 @@ export default function IoMonitorPage(props: WorkspacePageProps) {
             <span className="inline-flex items-center gap-2">
               <StatusBadge
                 tone={view.state === 'read' ? 'ok' : view.state === 'partial' ? 'warn' : 'neutral'}
-                label={view.state}
+                label={stateLabel(locale, view.state)}
               />
               {view.observedAt && (
                 <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">

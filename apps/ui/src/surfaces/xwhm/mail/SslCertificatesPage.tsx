@@ -34,6 +34,7 @@ import {
   Textarea,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface CertWorkspaceCert {
   readonly id: string
@@ -652,7 +653,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               columns={[
                 { id: 'at', header: bi(locale, 'Time', 'الوقت'), cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.at, locale)}</Bdi>, mobileRole: 'secondary' },
                 { id: 'domain', header: bi(locale, 'Domain', 'النطاق'), cell: r => <Bdi className="font-mono">{r.domain}</Bdi>, mobileRole: 'primary' },
-                { id: 'result', header: t('common.status'), cell: r => <StatusBadge tone={r.result === 'issued' || r.result === 'renewed' ? 'ok' : r.result === 'failed' ? 'bad' : 'warn'} label={r.result} />, mobileRole: 'metric' },
+                { id: 'result', header: t('common.status'), cell: r => <StatusBadge tone={r.result === 'issued' || r.result === 'renewed' ? 'ok' : r.result === 'failed' ? 'bad' : 'warn'} label={stateLabel(locale, r.result)} />, mobileRole: 'metric' },
                 { id: 'message', header: t('common.details'), cell: r => <span className="text-[13px] text-text-2">{r.message}</span> },
               ]}
             />

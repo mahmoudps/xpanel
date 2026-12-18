@@ -19,6 +19,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { ProcessObservation, ProcessView, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export default function ProcessesPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -240,7 +241,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         statusPill={
           data?.observedAt ? (
             <span className="inline-flex items-center gap-2">
-              <StatusBadge tone={data.state === 'read' ? 'ok' : 'neutral'} label={data.state} />
+              <StatusBadge tone={data.state === 'read' ? 'ok' : 'neutral'} label={stateLabel(locale, data.state)} />
               <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
                 <Bdi>{formatDateTime(data.observedAt, locale)}</Bdi>
               </span>

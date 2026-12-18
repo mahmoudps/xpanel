@@ -19,6 +19,7 @@ import { formatBytes } from '../../../lib/formatters.ts'
 import { useLiveForm } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { bi, extractErrorInfo, formatCount } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export interface TransferAccountProgress {
   readonly targetUsername: string
@@ -568,7 +569,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
       steps={steps}
       dryRunPlan={dryRunPlan}
       summaryItems={[
-        { label: bi(locale, 'State', 'الحالة'), value: <StatusBadge tone="info" label={session.state} /> },
+        { label: bi(locale, 'State', 'الحالة'), value: <StatusBadge tone="info" label={stateLabel(locale, session.state)} /> },
         { label: bi(locale, 'Accounts found', 'الحسابات المكتشفة'), value: formatCount(summary.foundCount, locale) },
         { label: bi(locale, 'Selected', 'المحدد'), value: formatCount(summary.selectedCount, locale) },
         { label: bi(locale, 'Open conflicts', 'التعارضات المفتوحة'), value: formatCount(summary.unresolvedConflictCount, locale) },

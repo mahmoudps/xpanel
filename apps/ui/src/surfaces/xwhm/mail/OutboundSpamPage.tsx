@@ -34,6 +34,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 type OutboundScope = 'plan' | 'account' | 'domain' | 'mailbox';
 
@@ -620,7 +621,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                                   ? 'warn'
                                   : 'neutral'
                             }
-                            label={item.state}
+                            label={stateLabel(locale, item.state)}
                           />
                         </div>
                       ))}

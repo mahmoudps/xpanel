@@ -36,6 +36,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface WhmcsPlan {
   readonly id: string
@@ -200,7 +201,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         cell: (row) => (
           <StatusBadge
             tone={row.result === 'ok' || row.result === 'succeeded' ? 'ok' : 'bad'}
-            label={row.result}
+            label={stateLabel(locale, row.result)}
           />
         ),
       },

@@ -17,6 +17,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { jobStatusBadge, pick } from './i18n.ts'
 import type { BenchmarkResult, BenchmarkView, HostJobView, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -121,7 +122,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
       cell: (row) => (
         <StatusBadge
           tone={row.state === 'measured' ? 'ok' : row.state === 'partial' ? 'warn' : 'neutral'}
-          label={row.state}
+          label={stateLabel(locale, row.state)}
         />
       ),
       mobileRole: 'metric',

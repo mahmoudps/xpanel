@@ -34,6 +34,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 type DeliveryStatus = 'sent' | 'deferred' | 'bounced' | 'expired' | 'rejected' | 'queued';
 
@@ -211,7 +212,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
       id: 'status',
       header: bi(locale, 'Status', 'الحالة'),
       sortValue: (r) => r.status,
-      cell: (r) => <StatusBadge tone={statusTone(r.status)} label={r.status} />,
+      cell: (r) => <StatusBadge tone={statusTone(r.status)} label={stateLabel(locale, r.status)} />,
     },
     {
       id: 'dsn',
@@ -502,7 +503,7 @@ export function DeliveryReportsPage({ surface, section, page }: WorkspacePagePro
                 <div key={`${rec.address}-${idx}`} className="ds-card p-4 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <Bdi>{rec.address}</Bdi>
-                    <StatusBadge tone={statusTone(rec.status)} label={rec.status} />
+                    <StatusBadge tone={statusTone(rec.status)} label={stateLabel(locale, rec.status)} />
                   </div>
                   {rec.relay ? (
                     <span className="text-muted text-[12px]">

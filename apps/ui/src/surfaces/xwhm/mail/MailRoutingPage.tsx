@@ -29,6 +29,7 @@ import {
   type MailxSectionResponse,
   type WorkspacePageProps,
 } from './shared.tsx';
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 type RoutingMode = 'local' | 'backup' | 'remote';
 
@@ -201,7 +202,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
       header: bi(locale, 'MX records', 'سجلات MX'),
       cell: (r) =>
         r.mx.length === 0 ? (
-          <StatusBadge tone="warn" label={r.state} />
+          <StatusBadge tone="warn" label={stateLabel(locale, r.state)} />
         ) : (
           <div className="space-y-2">
             {r.mx.slice(0, 2).map((m, idx) => (

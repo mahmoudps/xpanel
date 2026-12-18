@@ -43,6 +43,7 @@ import {
   useOwnedDomains,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 // ---------------------------------------------------------------------------
 // Shared Certificate & SSL types
@@ -1208,7 +1209,7 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
       cell: r => (
         <StatusBadge
           tone={r.state === 'active' ? 'ok' : r.state === 'expired' ? 'warn' : 'bad'}
-          label={r.state}
+          label={stateLabel(locale, r.state)}
         />
       ),
       mobileRole: 'metric',
@@ -2698,7 +2699,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
       header: tr(locale, 'Result', 'النتيجة'),
       cell: r => {
         const tone = r.result === 'clean' ? 'ok' : r.result === 'infected' ? 'bad' : r.result === 'pending' ? 'info' : 'warn'
-        return <StatusBadge tone={tone} label={r.result} />
+        return <StatusBadge tone={tone} label={stateLabel(locale, r.result)} />
       },
       sortValue: r => r.result,
       mobileRole: 'metric',

@@ -24,6 +24,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ScanFinding {
   readonly path: string
@@ -323,7 +324,7 @@ export function AntivirusPage(props: WorkspacePageProps) {
                 : row.result === 'pending'
                   ? 'info'
                   : 'warn'
-          return <StatusBadge tone={tone} label={row.result} />
+          return <StatusBadge tone={tone} label={stateLabel(locale, row.result)} />
         },
       },
       {

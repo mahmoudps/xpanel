@@ -24,6 +24,7 @@ import { formatBytes } from '../../../lib/formatters.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface DnsZoneRow {
   readonly zone: string
@@ -453,7 +454,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
             <div className="flex flex-wrap items-center gap-3">
               <StatusBadge
                 tone={checkResult.state === 'passed' ? 'ok' : checkResult.state === 'failed' ? 'bad' : 'warn'}
-                label={checkResult.state}
+                label={stateLabel(locale, checkResult.state)}
                 icon={checkResult.state === 'passed' ? <CheckCircle2 className="size-3.5" aria-hidden="true" /> : undefined}
               />
               {checkResult.records !== null && (

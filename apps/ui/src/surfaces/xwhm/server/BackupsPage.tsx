@@ -37,6 +37,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface BackupDestinationItem {
   readonly id: string
@@ -301,7 +302,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={runStateTone(row.state)} label={row.state} />,
+      cell: row => <StatusBadge tone={runStateTone(row.state)} label={stateLabel(locale, row.state)} />,
     },
   ], [locale, t])
 

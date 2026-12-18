@@ -16,6 +16,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { MonitoringHistoryRingResponse, TrafficReport, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export default function TrafficMonitorPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -230,7 +231,7 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
             <span className="inline-flex items-center gap-2">
               <StatusBadge
                 tone={report.interfaces.state === 'read' ? 'ok' : report.interfaces.state === 'partial' ? 'warn' : 'neutral'}
-                label={report.interfaces.state}
+                label={stateLabel(locale, report.interfaces.state)}
               />
               <span className="text-[12px] text-muted tabular-nums" data-ds-ts="true">
                 <Bdi>{formatDateTime(report.observedAt, locale)}</Bdi>

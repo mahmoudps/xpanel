@@ -21,6 +21,7 @@ import {
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 type DeliveryStatus = 'sent' | 'deferred' | 'bounced' | 'expired' | 'rejected' | 'queued'
 
@@ -140,7 +141,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
       sortValue: row => row.status,
       cell: row => (
         <div className="inline-flex items-center gap-2">
-          <StatusBadge tone={statusTone(row.status)} label={row.status} />
+          <StatusBadge tone={statusTone(row.status)} label={stateLabel(locale, row.status)} />
           {row.dsn && <Bdi className="font-mono text-[12px] text-muted">{row.dsn}</Bdi>}
         </div>
       ),
@@ -281,7 +282,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
               <KeyValueRow label={bi(locale, 'Sender', 'المرسل')} value={<TechnicalValue value={selectedRow.sender} />} />
               <KeyValueRow
                 label={t('common.status')}
-                value={<StatusBadge tone={statusTone(selectedRow.status)} label={selectedRow.status} />}
+                value={<StatusBadge tone={statusTone(selectedRow.status)} label={stateLabel(locale, selectedRow.status)} />}
               />
               <KeyValueRow label="DSN" value={<TechnicalValue value={selectedRow.dsn} />} />
               <KeyValueRow
@@ -299,7 +300,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
                   <div key={idx} className="rounded-control border border-line bg-subtle p-3 space-y-1 text-[13px] leading-[20px]">
                     <div className="flex items-center justify-between gap-2">
                       <Bdi className="font-mono text-text">{rec.address}</Bdi>
-                      <StatusBadge tone={rec.status === 'sent' ? 'ok' : 'warn'} label={rec.status} />
+                      <StatusBadge tone={rec.status === 'sent' ? 'ok' : 'warn'} label={stateLabel(locale, rec.status)} />
                     </div>
                     {rec.relay && (
                       <div className="text-muted">

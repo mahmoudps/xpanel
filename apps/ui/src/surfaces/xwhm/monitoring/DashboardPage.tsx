@@ -21,6 +21,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { ServerOverviewPayload, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ResellerAccountsResponse {
   readonly accounts?: readonly {
@@ -572,7 +573,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                       </div>
                       <StatusBadge
                         tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
-                        label={entry.outcome}
+                        label={stateLabel(locale, entry.outcome)}
                       />
                     </div>
                   ))}

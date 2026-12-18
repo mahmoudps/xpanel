@@ -17,6 +17,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { AccountLimits, LimitResource, ServerLimitsReport, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export default function ResourceLimitsPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
@@ -85,7 +86,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
       {
         id: 'sample',
         label: pick(locale, 'Resource sampler', 'راصد الموارد'),
-        value: report ? report.sample.state : '—',
+        value: report ? stateLabel(locale, report.sample.state) : '—',
         helper: report?.observedAt ? (
           <span data-ds-ts="true">
             <Bdi>{formatDateTime(report.observedAt, locale)}</Bdi>

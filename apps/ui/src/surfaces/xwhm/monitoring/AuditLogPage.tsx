@@ -18,6 +18,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { AuditChainSummary, AuditEntry, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface AuditResponse {
   readonly entries: readonly AuditEntry[]
@@ -135,7 +136,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
       cell: (row) => (
         <StatusBadge
           tone={row.outcome === 'ok' ? 'ok' : row.outcome === 'denied' ? 'warn' : 'bad'}
-          label={row.outcome}
+          label={stateLabel(locale, row.outcome)}
         />
       ),
       sortValue: (row) => row.outcome,
@@ -355,7 +356,7 @@ export default function AuditLogPage(props: WorkspacePageProps) {
                 <div className="mt-1">
                   <StatusBadge
                     tone={selectedEntry.outcome === 'ok' ? 'ok' : selectedEntry.outcome === 'denied' ? 'warn' : 'bad'}
-                    label={selectedEntry.outcome}
+                    label={stateLabel(locale, selectedEntry.outcome)}
                   />
                 </div>
               </div>

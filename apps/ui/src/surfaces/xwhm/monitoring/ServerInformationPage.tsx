@@ -17,6 +17,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { HostInfoPayload, WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ServicesPayload {
   readonly services?: readonly {
@@ -209,7 +210,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
                     <span className="text-[13px] text-text-2">{pick(locale, 'Account limit verification', 'التحقق من حدود الحسابات')}</span>
                     <StatusBadge
                       tone={id.observedLimits.status === 'verified' ? 'ok' : id.observedLimits.status === 'gaps' ? 'warn' : 'neutral'}
-                      label={id.observedLimits.status}
+                      label={stateLabel(locale, id.observedLimits.status)}
                     />
                   </div>
                 )}
@@ -241,7 +242,7 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
                       <StatusBadge
                         key={svc.unit ?? svc.label}
                         tone={svc.state === 'active' ? 'ok' : svc.state === 'failed' ? 'bad' : 'neutral'}
-                        label={`${svc.label}: ${svc.state}`}
+                        label={`${svc.label}: ${stateLabel(locale, svc.state)}`}
                       />
                     ))}
                   </div>

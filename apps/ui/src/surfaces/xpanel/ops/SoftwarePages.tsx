@@ -44,6 +44,7 @@ import {
   useOwnedDomains,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 // ---------------------------------------------------------------------------
 // Shared Runtime View type (/api/account/runtime)
@@ -821,7 +822,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
     {
       id: 'state',
       header: t('common.status'),
-      cell: r => <StatusBadge tone={unitTone(r.state)} label={r.state} />,
+      cell: r => <StatusBadge tone={unitTone(r.state)} label={stateLabel(locale, r.state)} />,
       sortValue: r => r.state,
       mobileRole: 'metric',
     },
@@ -1084,7 +1085,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: r => <StatusBadge tone={unitTone(r.state)} label={r.state} />,
+      cell: r => <StatusBadge tone={unitTone(r.state)} label={stateLabel(locale, r.state)} />,
       sortValue: r => r.state,
       mobileRole: 'metric',
     },
@@ -1362,7 +1363,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
                   <CardHeader
                     title={item.service === 'redis' ? 'Redis' : 'Memcached'}
                     subtitle={hostInfo?.version ? `v${toAsciiDigits(hostInfo.version)}` : hostInfo?.reason ?? undefined}
-                    actions={<StatusBadge tone={unitTone(item.state)} label={item.state} />}
+                    actions={<StatusBadge tone={unitTone(item.state)} label={stateLabel(locale, item.state)} />}
                   />
                   <CardBody className="ds-form">
                     <div className="text-[13px] text-text-2">

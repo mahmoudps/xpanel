@@ -20,6 +20,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface SecFloodPolicy {
   readonly enabled: boolean
@@ -192,7 +193,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
                 value: obs.state,
                 badge: {
                   tone: obs.state === 'read' ? 'ok' : obs.state === 'not_applied' ? 'warn' : 'neutral',
-                  label: obs.reason ?? obs.state,
+                  label: obs.reason ?? stateLabel(locale, obs.state),
                 },
               },
               {

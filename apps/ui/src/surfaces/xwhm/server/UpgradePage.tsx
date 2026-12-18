@@ -34,6 +34,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 type UpdateTier = 'long-term' | 'stable' | 'release' | 'current' | 'edge'
 
@@ -361,7 +362,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
         cell: (row) => (
           <StatusBadge
             tone={row.status === 'active' || row.status === 'succeeded' ? 'ok' : row.status === 'failed' ? 'bad' : 'neutral'}
-            label={row.status}
+            label={stateLabel(locale, row.status)}
           />
         ),
       },

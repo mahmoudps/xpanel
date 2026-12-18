@@ -1,5 +1,6 @@
 import { Bell, KeyRound, RefreshCw, RotateCcw, Save, Send } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   Bdi,
   Button,
@@ -82,6 +83,30 @@ function templateFields(row: TemplateEventRow, revision: string) {
     tplArBody: row.ar.body,
     revision,
   }
+}
+
+// The server names events by their audit action; people read these words instead.
+const EVENT_LABELS: Record<string, readonly [string, string]> = {
+  'monitoring.alert': ['Monitoring alert', 'تنبيه مراقبة'],
+  'auth.lockout': ['Sign-in locked after failed attempts', 'قفل الدخول بعد محاولات فاشلة'],
+  'auth.login_failed': ['Failed sign-in', 'محاولة دخول فاشلة'],
+  'auth.2fa_disabled': ['Two-factor authentication turned off', 'إيقاف التحقق بخطوتين'],
+  'reconcile.failed': ['Applying configuration failed', 'فشل تطبيق الإعدادات'],
+  'reconcile.rolled_back': ['Configuration rolled back', 'التراجع عن الإعدادات'],
+  'upgrade.handoff_failed': ['Upgrade not confirmed', 'لم يُؤكَّد التحديث'],
+  'agent.internal_error': ['Server agent error', 'خطأ في وكيل الخادم'],
+  'api.internal_error': ['Panel internal error', 'خطأ داخلي في اللوحة'],
+  'account.provisioned': ['Account created', 'إنشاء حساب'],
+  'account.suspended': ['Account suspended', 'إيقاف حساب'],
+  'account.unsuspended': ['Account reactivated', 'إعادة تفعيل حساب'],
+  'quota.warning': ['Disk quota warning', 'تحذير مساحة القرص'],
+  'ssl.renewal': ['Certificate renewal report', 'تقرير تجديد الشهادات'],
+  'mail.outbound_hold': ['Outgoing mail held', 'حجز البريد الصادر'],
+}
+
+function eventLabel(locale: LocaleCode, event: string): string {
+  const pair = EVENT_LABELS[event]
+  return pair ? bi(locale, pair[0], pair[1]) : event
 }
 
 export default function NotificationsPage(props: WorkspacePageProps) {
@@ -402,7 +427,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                                 checked ? [...new Set([...prev, ev])] : prev.filter((item) => item !== ev),
                               )
                             }
-                            label={ev}
+                            label={eventLabel(locale, ev)}
                           />
                         ))}
                       </div>
@@ -483,7 +508,7 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                           }}
                           options={(templatesData?.events ?? []).map((e) => ({
                             value: e.event,
-                            label: e.label || e.event,
+                            label: eventLabel(locale, e.event),
                           }))}
                         />
                       )}
