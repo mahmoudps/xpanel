@@ -1101,7 +1101,7 @@ export function DatabaseProcessesPage(props: WorkspacePageProps) {
           <StatusBadge
             tone="info"
             icon={<ShieldAlert className="size-3.5" aria-hidden="true" />}
-            label={row.protectedReason ?? bi(locale, 'Protected', 'محمي')}
+            label={row.protectedReason ? bi(locale, 'System thread, protected', 'خيط نظام محمي') : bi(locale, 'Protected', 'محمي')}
           />
         ) : (
           <div className="flex flex-wrap justify-end gap-2">

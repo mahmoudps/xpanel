@@ -31,6 +31,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ServerIpEntry {
   readonly id: string
@@ -247,7 +248,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       header: bi(locale, 'Role', 'الدور'),
       cell: row => (
         <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge tone={row.isPrimary ? 'ok' : 'info'} label={row.isPrimary ? `${row.role} (primary)` : row.role} />
+          <StatusBadge tone={row.isPrimary ? 'ok' : 'info'} label={row.isPrimary ? `${stateLabel(locale, row.role)} (${bi(locale, 'primary', 'أساسي')})` : stateLabel(locale, row.role)} />
           {row.reserved && <StatusBadge tone="warn" label={bi(locale, 'Reserved', 'محجوز')} />}
         </div>
       ),

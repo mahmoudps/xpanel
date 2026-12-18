@@ -261,7 +261,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
             </Field>
             <div className="flex flex-wrap gap-2 pt-2">
               {profileDefinition.enabled.map((role) => (
-                <StatusBadge key={role} tone="ok" label={role} />
+                <StatusBadge key={role} tone="ok" label={stateLabel(locale, role)} />
               ))}
             </div>
           </div>

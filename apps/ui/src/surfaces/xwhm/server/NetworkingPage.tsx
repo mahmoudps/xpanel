@@ -33,6 +33,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface NetworkObservationResponse {
   readonly observedAt: string
@@ -165,7 +166,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={row.operstate === 'UP' ? 'ok' : 'neutral'} label={row.operstate} />,
+      cell: row => <StatusBadge tone={row.operstate === 'UP' ? 'ok' : 'neutral'} label={stateLabel(locale, row.operstate)} />,
     },
   ], [locale, t])
 

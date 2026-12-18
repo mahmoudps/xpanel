@@ -261,7 +261,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
       id: 'scope',
       header: bi(locale, 'Scope', 'النطاق'),
       sortValue: (r) => r.scope,
-      cell: (r) => <StatusBadge tone="info" label={r.scope} />,
+      cell: (r) => <StatusBadge tone="info" label={stateLabel(locale, r.scope)} />,
     },
     {
       id: 'target',
@@ -315,7 +315,7 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
     {
       id: 'scope',
       header: bi(locale, 'Scope', 'النطاق'),
-      cell: (r) => <StatusBadge tone="neutral" label={r.scope} />,
+      cell: (r) => <StatusBadge tone="neutral" label={stateLabel(locale, r.scope)} />,
     },
     {
       id: 'target',

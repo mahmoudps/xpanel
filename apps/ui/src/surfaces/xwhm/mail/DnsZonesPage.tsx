@@ -929,7 +929,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
                 searchable={false}
                 columns={[
                   { id: 'zone', header: bi(locale, 'Zone', 'المنطقة'), cell: r => <Bdi className="font-mono">{r.zone}</Bdi>, mobileRole: 'primary' },
-                  { id: 'soa', header: 'SOA', cell: r => <StatusBadge tone={r.soa === 'answered' ? 'ok' : 'warn'} label={r.soa} />, mobileRole: 'secondary' },
+                  { id: 'soa', header: 'SOA', cell: r => <StatusBadge tone={r.soa === 'answered' ? 'ok' : 'warn'} label={stateLabel(locale, r.soa)} />, mobileRole: 'secondary' },
                   { id: 'ns', header: bi(locale, 'Nameservers', 'خوادم الأسماء'), cell: r => <Bdi className="font-mono text-[12px]">{r.nameservers.map(n => `${n.host} (${n.result})`).join(', ')}</Bdi>, mobileRole: 'metric' },
                 ]}
               />
@@ -1153,7 +1153,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
               <ul className="ps-5 space-y-1 text-text-2 max-h-40 overflow-y-auto">
                 {zoneFilePreview.differences.map((d, idx) => (
                   <li key={idx}>
-                    <StatusBadge tone={d.action === 'add' ? 'ok' : d.action === 'remove' ? 'bad' : 'warn'} label={d.action} />{' '}
+                    <StatusBadge tone={d.action === 'add' ? 'ok' : d.action === 'remove' ? 'bad' : 'warn'} label={stateLabel(locale, d.action)} />{' '}
                     <Bdi className="font-mono">{d.name} {d.type}</Bdi>
                   </li>
                 ))}

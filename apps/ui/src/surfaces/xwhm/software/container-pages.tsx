@@ -36,6 +36,7 @@ import {
   useWhmPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface HostContainerRow {
   readonly id: string
@@ -786,7 +787,7 @@ export function ContainersPage(props: WorkspacePageProps) {
                           id: 'engines',
                           label: bi(locale, 'Engines detected', 'المحركات المكتشفة'),
                           value: formatNumber(hostData.engines.filter(e => e.state === 'read').length, locale),
-                          helper: hostData.engines.map(e => `${e.engine}: ${e.version ?? e.state}`).join(' · '),
+                          helper: hostData.engines.map(e => `${e.engine}: ${e.version ?? stateLabel(locale, e.state)}`).join(' · '),
                         },
                         {
                           id: 'total',

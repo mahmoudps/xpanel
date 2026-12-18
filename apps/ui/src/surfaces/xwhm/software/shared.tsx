@@ -7,6 +7,7 @@ import { ApiError } from '../../../lib/api-client.ts'
 import { formatDateTime, toAsciiDigits } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import type { CapabilityState, LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 export interface WorkspacePageProps {
   readonly surface: Surface
@@ -133,7 +134,8 @@ export function TimestampCell({
 }
 
 export function stateTone(state: string | null | undefined): StatusTone {
-  switch (state) {
+  // The API spells some codes with `_` (`saved_only`), others with `-`.
+  switch (state?.replace(/_/g, '-')) {
     case 'active':
     case 'running':
     case 'installed':
@@ -283,7 +285,7 @@ export function DriftBadge({
   readonly locale: LocaleCode
 }) {
   const label = (() => {
-    switch (drift) {
+    switch (drift.replace(/_/g, '-')) {
       case 'in-sync':
         return bi(locale, 'In sync', 'متزامن')
       case 'saved-only':
@@ -295,7 +297,7 @@ export function DriftBadge({
       case 'unverified':
         return bi(locale, 'Unverified', 'غير متحقق')
       default:
-        return drift
+        return stateLabel(locale, drift)
     }
   })()
 

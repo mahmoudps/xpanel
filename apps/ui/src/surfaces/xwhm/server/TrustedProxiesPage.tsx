@@ -28,6 +28,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface TrustedProxiesPolicy {
   readonly cidrs: readonly string[]
@@ -292,7 +293,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-text-2">{bi(locale, 'Application mode', 'وضع التطبيق')}</span>
-                  <span className="font-mono"><Bdi>{data?.application ?? 'saved_only'}</Bdi></span>
+                  <span>{stateLabel(locale, data?.application ?? 'saved_only')}</span>
                 </div>
                 {data?.observation.reason ? (
                   <p className="text-[13px] text-text-2 border-t border-border-1 pt-3">
