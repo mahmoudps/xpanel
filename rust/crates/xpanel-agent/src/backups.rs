@@ -1854,7 +1854,7 @@ fn schedule_options(
             _ => Compression::Gzip,
         },
         incremental: (schedule.kind == "incremental").then_some(schedule.full_weekday),
-        retention: Some(keep_of(&schedule)),
+        retention: Some(keep_of(schedule)),
         strict_retention: schedule.strict_retention,
         destinations: schedule
             .destination_ids
