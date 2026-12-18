@@ -23,6 +23,7 @@
     "test:ui": "pnpm --filter @xpanel/ui test",
     "test:scripts": "node --test scripts/test-*.test.mjs",
     "test:rust": "cargo test --workspace",
+    "test:rust:full": "cargo test --workspace -- --include-ignored",
     "test:browser": "node scripts/test-browser.mjs",
     "test:spa-smoke": "node tests/ui/playwright-spa-smoke.mjs --surface=xpanel --dist=apps/ui/dist && node tests/ui/playwright-spa-smoke.mjs --surface=xwhm --dist=apps/ui/dist && node tests/ui/playwright-spa-smoke.mjs --surface=xmail --dist=apps/ui/dist",
     "test:static": "node scripts/design-qa-gates.mjs --static",

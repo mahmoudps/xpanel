@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Code that may spell state paths: the path module and the move of the old layout.
 const ALLOWED: [&str; 2] = [
@@ -99,16 +100,73 @@ fn hand_written_account_path(line: &str) -> bool {
     })
 }
 
-/// `join("<folder>")` or a `"<folder>/{…}….json` file of a type-first folder.
-fn type_first_path(line: &str) -> bool {
-    TYPE_FIRST_DIRS.iter().any(|dir| {
-        line.contains(&format!("join(\"{dir}\")"))
-            || (line.contains(&format!("\"{dir}/{{")) && line.contains(".json"))
-    }) || OLD_SERVER_RECORDS.iter().any(|old| line.contains(old))
+/// What a line holding a needle must also show to be refused.
+enum Rule {
+    Always,
+    /// A `"<folder>/{…}` of a type-first folder is refused only as a `.json` file.
+    JsonFile,
+    /// `"accounts/{` is refused only as an account path written by hand.
+    AccountPath,
+}
+
+struct Check {
+    needle: String,
+    rule: Rule,
+    /// Type-first spellings are archive names in the configuration export.
+    type_first: bool,
+}
+
+/// Every refused spelling, built once for the whole scan.
+static CHECKS: LazyLock<Vec<Check>> = LazyLock::new(|| {
+    let check = |needle: String, rule, type_first| Check {
+        needle,
+        rule,
+        type_first,
+    };
+    let mut checks = vec![
+        check("/var/lib/xpanel/state".into(), Rule::Always, false),
+        check("\"accounts/{".into(), Rule::AccountPath, false),
+    ];
+    for dir in TYPE_FIRST_DIRS {
+        checks.push(check(format!("join(\"{dir}\")"), Rule::Always, true));
+        checks.push(check(format!("\"{dir}/{{"), Rule::JsonFile, true));
+    }
+    for old in OLD_SERVER_RECORDS {
+        checks.push(check(old.into(), Rule::Always, true));
+    }
+    for old in RETIRED {
+        checks.push(check(old.into(), Rule::Always, false));
+    }
+    checks
+});
+
+/// One search for every needle: a file without any match is not read line by line.
+static ANY_NEEDLE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    let alternatives: Vec<String> = CHECKS.iter().map(|c| regex::escape(&c.needle)).collect();
+    regex::Regex::new(&alternatives.join("|")).expect("needle pattern")
+});
+
+impl Check {
+    fn refuses(&self, line: &str) -> bool {
+        line.contains(self.needle.as_str())
+            && match self.rule {
+                Rule::Always => true,
+                Rule::JsonFile => line.contains(".json"),
+                Rule::AccountPath => hand_written_account_path(line),
+            }
+    }
 }
 
 fn findings(rel: &str, source: &str) -> Vec<String> {
     let mut out = Vec::new();
+    if !ANY_NEEDLE.is_match(source) {
+        return out;
+    }
+    // A line can only hold a needle its file holds: each line is read for those alone.
+    let checks: Vec<&Check> = CHECKS
+        .iter()
+        .filter(|c| !(c.type_first && rel == EXPORT_ARCHIVE) && source.contains(c.needle.as_str()))
+        .collect();
     for (no, line) in source.lines().enumerate() {
         let code = line.trim_start();
         if code.starts_with("#[cfg(test)]") {
@@ -117,11 +175,7 @@ fn findings(rel: &str, source: &str) -> Vec<String> {
         if code.starts_with("//") {
             continue;
         }
-        let refused = line.contains("/var/lib/xpanel/state")
-            || hand_written_account_path(line)
-            || (rel != EXPORT_ARCHIVE && type_first_path(line))
-            || RETIRED.iter().any(|old| line.contains(old));
-        if refused {
+        if checks.iter().any(|c| c.refuses(line)) {
             out.push(format!("{rel}:{}: {}", no + 1, line.trim()));
         }
     }

@@ -2,13 +2,30 @@
 
 Run commands from the repository root using the Rust toolchain in [rust-toolchain.toml](../rust-toolchain.toml) (`1.100.1`, Edition `2024`) and the Node/pnpm toolchain in [.node-version](../.node-version) and [package.json](../package.json) (`pnpm 12.15.0`) for `apps/ui/` builds and browser/QA gates. Production servers run compiled Rust binaries and static `apps/ui/dist/` assets with **zero** Node.js or TypeScript runtime.
 
+## Test lanes
+
+| Lane | When | Command | Budget |
+|---|---|---|---|
+| Fast | After every change | The tests the change touches (`cargo test -p <crate> <filter>`), then `cargo test --workspace` | Under 5 min wall |
+| Full | Once per release candidate, and in CI | `cargo test --workspace -- --include-ignored` | One run per source |
+| Release / visual | Only when shipping, alone on the machine, from a clean commit | The browser, visual and native checks below | — |
+
+- A Rust test that takes 2 s or more is tagged `slow` with `#[ignore = "slow"]` in the same change: the fast lane skips it, the full lane runs it with `--include-ignored`. No other `#[ignore]` is allowed.
+- Rebuild before tagging: move a slow test's checks one layer down (state built once, one journey per flow) and tag only what stays slow. A test signs in through the login route only when sign-in is its subject; the others mint their session directly (`sign_in` in `phase4b_contract_rbac.rs`), because the API derives one Argon2id password at a time.
+- `slow_tests_stay_within_the_recorded_budget` (`rust/crates/xpanel-core/tests/test_lanes.rs`) fails when the number of `slow` tests passes `SLOW_BUDGET`. Raising the budget needs the owner; lower it in the change that makes a slow test fast.
+- Report the lane that ran ("fast lane passed"). The full lane runs on SQLite, the production index engine.
+- A test's time is measured alone: run its binary from its crate folder with `RUSTC_BOOTSTRAP=1 <binary> --test-threads=1 -Zunstable-options --report-time`. Set the variable on the binary, never on `cargo`, which would rebuild the workspace. In a parallel run, tests that derive passwords also wait for each other's derivations.
+
 ## Rust workspace tests
 
 ```bash
-cargo test --workspace
+cargo test --workspace                          # fast lane
+cargo test --workspace -- --include-ignored     # full lane
 ```
 
-`cargo test --workspace` covers all 12 crates (`xpanel-core`, `xpanel-state`, `xpanel-db`, `xpanel-os`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-agent`, `xpanel-api`, `xpanel-host-programs`, `xpanel-cli`, `xpanel-lifecycle`), including domain validation, catalog manifest parity, `flock(2)` writer fencing, SQLite strict durability/migrations, loopback HTTP/WS/CLI-socket contracts, systemd unit rendering, release verification, and upgrade/rollback unit/temp-dir tests. Passing `cargo test --workspace` proves the asserted crate behavior in disposable directories; it does not prove real hosting services, live systemd isolation, or target-host capacity.
+`pnpm test:rust` and `pnpm test:rust:full` run the same two commands; `pnpm test:fast` includes the fast lane.
+
+The full lane covers all 12 crates (`xpanel-core`, `xpanel-state`, `xpanel-db`, `xpanel-os`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-agent`, `xpanel-api`, `xpanel-host-programs`, `xpanel-cli`, `xpanel-lifecycle`), including domain validation, catalog manifest parity, `flock(2)` writer fencing, SQLite strict durability/migrations, loopback HTTP/WS/CLI-socket contracts, systemd unit rendering, release verification, and upgrade/rollback unit/temp-dir tests. Passing it proves the asserted crate behavior in disposable directories; it does not prove real hosting services, live systemd isolation, or target-host capacity.
 
 ## UI build, typecheck, unit tests, and bundle budget (`@xpanel/ui`)
 

@@ -2265,8 +2265,10 @@ mod tests {
         (home, acc, d)
     }
 
-    /// Install, update, roll back and remove as the worker really runs, in a scratch home.
+    /// Install, update, roll back and remove as the worker really runs, in a scratch home: about
+    /// forty worker processes and host-wide syncs (`os.sync`), so it runs in the full lane.
     #[tokio::test]
+    #[ignore = "slow"]
     async fn the_worker_installs_updates_and_removes_a_verified_release() {
         if std::process::Command::new("python3")
             .arg("-V")
@@ -2499,7 +2501,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// Its snapshot syncs every filesystem of the host (`os.sync`): seconds on a busy host, so it
+    /// runs in the full lane.
     #[tokio::test]
+    #[ignore = "slow"]
     async fn an_interrupted_change_is_recovered_to_its_preimage() {
         if std::process::Command::new("python3")
             .arg("-V")

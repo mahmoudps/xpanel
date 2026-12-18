@@ -55,7 +55,7 @@ jobs:
       - name: Run Clippy across workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run Rust workspace tests
-        run: cargo test --workspace -- --test-threads=2
+        run: cargo test --workspace -- --include-ignored --test-threads=2
       - name: Build release workspace binaries
         run: cargo build --release --workspace
       - name: Stage release binaries in rust/bin
@@ -106,9 +106,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libsqlite3-dev
       - name: Run xpanel-api HTTP/RBAC/CSRF/WS tests
-        run: cargo test -p xpanel-api --tests -- --test-threads=2
+        run: cargo test -p xpanel-api --tests -- --include-ignored --test-threads=2
       - name: Run xpanel-cli integration tests
-        run: cargo test -p xpanel-cli --tests -- --test-threads=2
+        run: cargo test -p xpanel-cli --tests -- --include-ignored --test-threads=2
 
   typecheck:
     name: typecheck

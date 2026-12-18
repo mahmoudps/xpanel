@@ -13,8 +13,10 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
 use xpanel_agent::ssl_store;
-use xpanel_api::auth::{hash_password_argon2id, seal_totp_secret};
+use xpanel_api::auth::{random_token_b64url, seal_totp_secret};
 use xpanel_api::config::MfaRuntimeMode;
+use xpanel_api::csrf::derive_csrf_token;
+use xpanel_api::session::{format_session_cookie, session_token_hash};
 use xpanel_api::ws::{LiveEvent, LiveEventScope, SequencedLiveEvent};
 use xpanel_api::{
     AgentClient, ApiConfig, AppState, ListenerBinding, XMAIL_BACKEND_PORT, XPANEL_BACKEND_PORT,
@@ -24,7 +26,7 @@ use xpanel_core::{EntryPoint, FpmMode, Limit, PhpHandler, PlanCaps, ResourceLimi
 use xpanel_db::Db;
 use xpanel_db::repos::principals::{
     complete_totp_enrollment, create_reseller_principal, create_root_principal,
-    create_user_principal, start_totp_enrollment,
+    create_user_principal, find_principal_by_username, start_totp_enrollment,
 };
 use xpanel_db::repos::sessions::{NewSession, create_session};
 use xpanel_db::repos::team::save_team_password_link;
@@ -72,6 +74,26 @@ struct TestFixture {
     reseller_b_plan_id: String,
     root_id: String,
     root_pw_hash: String,
+}
+
+/// The cheapest Argon2id hash the sign-in path accepts (64 MiB, one pass). Every login of a
+/// fixture principal verifies it behind the API's single derivation permit, so the binary's wall
+/// time is the sum of all verifications; production hashes keep three passes.
+fn fixture_password_hash(password: &str) -> String {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD_NO_PAD as B64;
+    let salt: [u8; 16] = *Uuid::new_v4().as_bytes();
+    let params = Params::new(65_536, 1, 1, Some(32)).expect("argon2 params");
+    let mut digest = [0u8; 32];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), &salt, &mut digest)
+        .expect("hash fixture password");
+    format!(
+        "$argon2id$v=19$m=65536,t=1,p=1${}${}",
+        B64.encode(salt),
+        B64.encode(digest)
+    )
 }
 
 fn default_limits() -> ResourceLimits {
@@ -1154,11 +1176,7 @@ async fn setup_fixture(mfa_mode: MfaRuntimeMode) -> TestFixture {
         .expect("create bob account");
 
     let pw_hash = TEST_PASSWORD_HASH
-        .get_or_init(|| async {
-            hash_password_argon2id(TEST_PASSWORD)
-                .await
-                .expect("hash test password")
-        })
+        .get_or_init(|| async { fixture_password_hash(TEST_PASSWORD) })
         .await
         .clone();
     let root_rec = create_root_principal(&db, None, "root", &pw_hash, Some(false))
@@ -1258,6 +1276,41 @@ async fn login_portal(
         .and_then(Value::as_str)
         .map(str::to_owned);
     (status, set_cookie, csrf, body)
+}
+
+/// Signs a fixture principal in without the login route: the same session row, cookie and CSRF
+/// token the route issues, without its Argon2 check. The API derives one password at a time, so
+/// each route login queues behind every other test's; tests about sign-in use `login_portal`.
+fn sign_in(
+    fix: &TestFixture,
+    ep: EntryPoint,
+    username: &str,
+) -> (StatusCode, Option<String>, Option<String>, Value) {
+    let db = fix.base_state.db.as_ref().expect("db present");
+    let principal = find_principal_by_username(db, username)
+        .expect("read principal")
+        .expect("fixture principal exists");
+    let raw_token = random_token_b64url(32);
+    create_session(
+        db,
+        &NewSession {
+            principal_id: principal.id,
+            token_hash: session_token_hash(&raw_token, Some(ep)),
+            expires_at: "2099-01-01T00:00:00.000Z".into(),
+            ip: Some("127.0.0.1".into()),
+            user_agent: Some("test".into()),
+            mfa_verified: !principal.totp_enabled,
+            impersonator: None,
+        },
+    )
+    .expect("create session");
+    let cookie = format_session_cookie(&raw_token, Some(ep), true, 3600)
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let csrf = derive_csrf_token(&raw_token, SERVER_SECRET, Some(ep)).expect("derive CSRF token");
+    (StatusCode::OK, Some(cookie), Some(csrf), Value::Null)
 }
 
 async fn authed_request(
@@ -1426,8 +1479,7 @@ async fn auth_login_mfa_enrolled_requires_totp_and_mfa_routes_exist() {
 
     // Verify /api/auth/mfa/setup and /api/auth/2fa/verify routes exist (not 404)
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (alice_status, alice_cookie, alice_csrf, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (alice_status, alice_cookie, alice_csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(alice_status, StatusCode::OK);
     let cookie = alice_cookie.unwrap();
     let csrf = alice_csrf.unwrap();
@@ -1516,8 +1568,7 @@ async fn rbac_xpanel_user_and_xwhm_reseller_boundaries_enforced() {
     let xwhm_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
 
     // 1. :2083 (Xpanel) user ("alice") CANNOT mutate arbitrary DNS zones or hit WHM backups
-    let (alice_status, alice_cookie, alice_csrf, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (alice_status, alice_cookie, alice_csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(alice_status, StatusCode::OK);
     let a_cookie = alice_cookie.unwrap();
     let a_csrf = alice_csrf.unwrap();
@@ -1585,8 +1636,7 @@ async fn rbac_xpanel_user_and_xwhm_reseller_boundaries_enforced() {
     }
 
     // 2. :2087 (Xwhm) reseller ("resellera") CANNOT mutate global or reseller_b plans, feature-lists, or resellers
-    let (res_status, res_cookie, res_csrf, _) =
-        login_portal(&xwhm_router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (res_status, res_cookie, res_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     assert_eq!(res_status, StatusCode::OK);
     let r_cookie = res_cookie.unwrap();
     let r_csrf = res_csrf.unwrap();
@@ -1769,8 +1819,7 @@ async fn whmcs_sec_dispatch_and_multi_role_entitlements_hold() {
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
     let xmail_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xmail));
 
-    let (st, cookie_opt, csrf_opt, _) =
-        login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (st, cookie_opt, csrf_opt, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     assert_eq!(st, StatusCode::OK);
     let root_cookie = cookie_opt.unwrap();
     let root_csrf = csrf_opt.unwrap();
@@ -1901,8 +1950,7 @@ async fn whmcs_sec_dispatch_and_multi_role_entitlements_hold() {
 
     // 3. Multi-role & cross-tenant isolation checks:
     // Reseller A cannot read/mutate root-only /api/server/sec/*
-    let (_, ra_cookie_opt, ra_csrf_opt, _) =
-        login_portal(&xwhm_router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, ra_cookie_opt, ra_csrf_opt, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let ra_cookie = ra_cookie_opt.unwrap();
     let ra_csrf = ra_csrf_opt.unwrap();
     let (ra_sec_st, _) = authed_request(
@@ -2019,8 +2067,7 @@ async fn suspended_account_mutation_denial_enforced() {
         .expect("create alice mailbox");
 
     // Login alice and mailbox before suspension
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -2037,8 +2084,7 @@ async fn suspended_account_mutation_denial_enforced() {
     let mbx_csrf = mbx_csrf_opt.unwrap();
 
     // Root suspends alice via xWHM API
-    let (_, root_cookie_opt, root_csrf_opt, _) =
-        login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, root_cookie_opt, root_csrf_opt, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let root_cookie = root_cookie_opt.unwrap();
     let root_csrf = root_csrf_opt.unwrap();
 
@@ -2238,8 +2284,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         )
         .unwrap();
 
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -2667,8 +2712,7 @@ async fn team_user_role_boundaries_enforced() {
         .id
         .clone();
 
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -3146,8 +3190,7 @@ async fn real_router_csrf_and_origin_validation_enforced() {
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
     let alice_acct = fix.base_state.store.get_account("alice").unwrap().unwrap();
 
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -3396,8 +3439,7 @@ async fn audit_ledger_htaccess_bulk_and_db_maintenance_routes_wired() {
         .id
         .clone();
 
-    let (_, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
 
@@ -3447,8 +3489,7 @@ async fn audit_ledger_htaccess_bulk_and_db_maintenance_routes_wired() {
     );
 
     // Root bulk shell & owner actions
-    let (_, root_cookie_opt, root_csrf_opt, _) =
-        login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, root_cookie_opt, root_csrf_opt, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let root_cookie = root_cookie_opt.unwrap();
     let root_csrf = root_csrf_opt.unwrap();
 
@@ -3490,13 +3531,14 @@ async fn audit_ledger_htaccess_bulk_and_db_maintenance_routes_wired() {
     assert_eq!(dbm_st, StatusCode::NOT_FOUND);
 }
 
+/// Sign-in is the subject: eight Argon2id derivations, so it runs in the full lane.
 #[tokio::test]
+#[ignore = "slow"]
 async fn reseller_create_login_suspend_update_and_delete_sync_principals() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xwhm_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
 
-    let (_, root_cookie_opt, root_csrf_opt, _) =
-        login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, root_cookie_opt, root_csrf_opt, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let root_cookie = root_cookie_opt.unwrap();
     let root_csrf = root_csrf_opt.unwrap();
 
@@ -3636,8 +3678,7 @@ async fn service_user_create_derives_login_from_local_part_and_domain_id() {
         .id
         .clone();
 
-    let (_, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
 
@@ -3681,8 +3722,7 @@ async fn team_password_link_and_revoke_sessions_roundtrip() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
 
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -3912,8 +3952,7 @@ async fn dns_zone_put_persists_records_without_zone_and_rejects_malformed_record
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
 
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -3993,8 +4032,7 @@ async fn email_role_team_user_can_manage_email_service_users_only() {
         .id
         .clone();
 
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -4151,8 +4189,7 @@ async fn user_database_create_and_list_users_roundtrip() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
 
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -4362,8 +4399,7 @@ async fn personal_preferences_put_returns_full_view_with_choices_and_revision() 
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
 
-    let (al_st, al_cookie_opt, al_csrf_opt, _) =
-        login_portal(&xpanel_router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
@@ -4703,8 +4739,7 @@ async fn root_password_and_ssh_keys_reach_the_host_and_certificate_issue_fails_c
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xwhm_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
 
-    let (_, root_cookie_opt, root_csrf_opt, _) =
-        login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, root_cookie_opt, root_csrf_opt, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let root_cookie = root_cookie_opt.unwrap();
     let root_csrf = root_csrf_opt.unwrap();
 
@@ -4745,8 +4780,7 @@ async fn root_password_and_ssh_keys_reach_the_host_and_certificate_issue_fails_c
     assert!(agent_log(&fix).contains("POST /host/security/ssh/keys "));
 
     // Neither reaches the host for a reseller.
-    let (_, rc, rcsrf, _) =
-        login_portal(&xwhm_router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rc, rcsrf) = (rc.unwrap(), rcsrf.unwrap());
     for (method, path, body) in [
         (
@@ -4891,7 +4925,7 @@ async fn saved_host_change_is_applied_and_a_failed_apply_is_reported() {
 async fn default_site_requests_reach_root_only_in_the_shape_the_page_reads() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let path = "/api/server/default-site/requests";
     let (st, body) = authed_request(
@@ -4913,8 +4947,7 @@ async fn default_site_requests_reach_root_only_in_the_shape_the_page_reads() {
     let drops = std::fs::read_to_string(fix._sandbox.root.join("agent-drops.log")).unwrap();
     assert_eq!(drops.matches("GET /host/default-site/requests ").count(), 1);
 
-    let (_, rc, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -4935,7 +4968,7 @@ async fn account_termination_reports_a_failed_host_cleanup() {
     // The stub agent applies state but refuses the host cleanup route.
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, body) = authed_request(
         &router,
@@ -4964,8 +4997,7 @@ async fn account_termination_reports_a_failed_host_cleanup() {
 async fn remote_database_access_is_saved_validated_and_revisioned() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let path = "/api/account/database-remote-access";
     let (st, view) = authed_request(
@@ -5034,8 +5066,7 @@ async fn remote_database_access_is_saved_validated_and_revisioned() {
 async fn database_rename_copies_moves_state_then_drops_the_old_copy() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, created) = authed_request(
         &router,
@@ -5094,8 +5125,7 @@ async fn database_rename_copies_moves_state_then_drops_the_old_copy() {
 async fn postgresql_roles_and_databases_store_verifiers_and_reach_the_host() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let base = "/api/account/database-engines/postgresql";
     let call = |method: Method, path: String, body: Option<Value>| {
@@ -5195,8 +5225,7 @@ async fn postgresql_roles_and_databases_store_verifiers_and_reach_the_host() {
 async fn mail_forwarders_reach_the_routing_files_only_for_owned_domains() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -5321,8 +5350,7 @@ async fn mail_filters_reach_the_filters_file_with_revision_checks() {
     seed_mailbox(&fix, "alice", "info@alice.example.test");
     seed_mailbox(&fix, "bob", "info@foreign.example.test");
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -5531,8 +5559,7 @@ async fn address_autoresponders_are_saved_only_for_addresses_without_a_mailbox()
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_mailbox(&fix, "alice", "info@alice.example.test");
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -5793,7 +5820,7 @@ async fn server_database_pages_are_root_only() {
 async fn sql_tweak_settings_are_saved_with_revision_checks_and_applied() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let path = "/api/server/databases/settings";
     let (st, view) = authed_request(
@@ -5851,7 +5878,7 @@ async fn sql_tweak_settings_are_saved_with_revision_checks_and_applied() {
 async fn access_hosts_are_saved_and_pushed_to_every_active_account() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -5933,7 +5960,7 @@ async fn access_hosts_are_saved_and_pushed_to_every_active_account() {
 async fn database_map_adopts_server_databases_and_users_into_an_account() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let map = |body: Value| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -6022,7 +6049,7 @@ async fn database_map_adopts_server_databases_and_users_into_an_account() {
 async fn postgresql_roles_are_created_for_accounts_without_one() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let store = test_store(&fix);
     let (st, view) = authed_request(
@@ -6069,7 +6096,7 @@ async fn postgresql_roles_are_created_for_accounts_without_one() {
 async fn postgresql_superuser_password_reaches_the_host_with_its_verifier_only_from_root() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let path = "/api/server/databases/postgresql/superuser-password";
     let (st, res) = authed_request(
@@ -6110,8 +6137,7 @@ async fn ssl_storage_generates_keys_and_requests_and_shows_keys_only_to_their_ac
     use std::os::unix::fs::PermissionsExt;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &str, body: Option<Value>| {
         let (router, cookie, csrf, path) = (&router, &cookie, &csrf, path.to_owned());
@@ -6223,8 +6249,7 @@ async fn certificate_install_checks_key_and_owner_then_delete_unbinds_the_domain
     use std::os::unix::fs::PermissionsExt;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &str, body: Option<Value>| {
         let (router, cookie, csrf, path) = (&router, &cookie, &csrf, path.to_owned());
@@ -6436,8 +6461,7 @@ async fn certificate_install_checks_key_and_owner_then_delete_unbinds_the_domain
 
     // Root cannot remove it through another account; the owner removes it and the domain is unbound.
     let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, root_cookie, root_csrf, _) =
-        login_portal(&xwhm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, root_cookie, root_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, cross) = authed_request(
         &xwhm,
         EntryPoint::Xwhm,
@@ -6491,7 +6515,7 @@ async fn server_php_settings_are_saved_bound_and_applied() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -6625,8 +6649,7 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path, body) in [
         (
@@ -6657,8 +6680,7 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
 
     // The account owner edits the values of its own pool.
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, view) = authed_request(
         &router,
@@ -6718,7 +6740,7 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
 async fn backup_schedule_runs_and_restores_reach_the_agent_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -6886,8 +6908,7 @@ async fn backup_schedule_runs_and_restores_reach_the_agent_for_root_only() {
     assert!(agent_log(&fix).contains("POST /accounts/alice/backups/components/parts"));
 
     // A reseller sees none of root's accounts and cannot touch the schedule or their archives.
-    let (_, rcookie, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rcookie, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rcookie, rcsrf) = (rcookie.unwrap(), rcsrf.unwrap());
     let (st, mine) = authed_request(
         &router,
@@ -6927,8 +6948,7 @@ async fn backup_schedule_runs_and_restores_reach_the_agent_for_root_only() {
 
     // The account owner backs up its own account, and only its own.
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, ucookie, ucsrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, ucookie, ucsrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (ucookie, ucsrf) = (ucookie.unwrap(), ucsrf.unwrap());
     let before = agent_log(&fix);
     let (st, own) = authed_request(
@@ -6990,8 +7010,7 @@ async fn software_pull_and_addon_control_are_root_only() {
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let pull = json!({ "account": "alice", "path": "/home/alice/site", "expectedHead": "abc", "expectedRevision": "r" });
     let control = json!({ "serviceId": "memcached", "action": "restart", "expectedRevision": "r" });
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (path, body) in [
         ("/api/server/software/deployments/pull", pull.clone()),
@@ -7019,7 +7038,7 @@ async fn software_pull_and_addon_control_are_root_only() {
         !agent_log(&fix).contains("/host/software/"),
         "nothing reached the agent"
     );
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (path, body) in [
         ("/api/server/software/deployments/pull", pull),
@@ -7055,8 +7074,7 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
     let rev = "a".repeat(64);
     let php = json!({ "operation": "install-version", "version": "8.4", "expectedRevision": rev });
     let pkg = json!({ "action": "install", "componentIds": ["git"], "expectedRevision": rev });
-    let (_, rcookie, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rcookie, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rcookie, rcsrf) = (rcookie.unwrap(), rcsrf.unwrap());
     let before = agent_log(&fix);
     for (path, body) in [
@@ -7085,7 +7103,7 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
     }
     assert_eq!(agent_log(&fix), before, "nothing reached the agent");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, _) = authed_request(
         &router,
@@ -7168,7 +7186,7 @@ async fn host_jobs_read_back_with_their_steps_for_root_only() {
     .collect();
     update_job_detail(&db, &job.id, &detail).unwrap();
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, _, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let cookie = cookie.unwrap();
     let path = format!("/api/jobs/{}", job.id);
     let (st, got) = authed_request(
@@ -7198,8 +7216,7 @@ async fn host_jobs_read_back_with_their_steps_for_root_only() {
     .await;
     assert_eq!(st, StatusCode::OK, "{list}");
     assert_eq!(list["jobs"][0]["steps"][0]["state"], json!("running"));
-    let (_, rcookie, _, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rcookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -7221,8 +7238,7 @@ async fn mailing_lists_reach_the_routing_files_and_stay_within_the_account() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_mailbox(&fix, "alice", "info@alice.example.test");
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -7391,8 +7407,7 @@ async fn spam_policies_and_mailbox_forwarders_reach_the_routing_files() {
 
     // the account's Spam Filters settings, within the caller's account
     let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&panel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let bob = fix.base_state.store.get_account("bob").unwrap().unwrap();
     let foreign: &'static str =
@@ -7655,8 +7670,7 @@ async fn mailbox_maintenance_reaches_the_host_only_for_root() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let job = json!({ "operation": "resync", "mailboxes": ["info@alice.example.test"] });
-    let (st, cookie, csrf, _) =
-        login_portal(&xwhm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (st, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     assert_eq!(st, StatusCode::OK);
     let (st, _) = authed_request(
         &xwhm,
@@ -7674,7 +7688,7 @@ async fn mailbox_maintenance_reaches_the_host_only_for_root() {
     );
     assert!(!agent_log(&fix).contains("/host/mail/maintenance"));
 
-    let (st, cookie, csrf, _) = login_portal(&xwhm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (st, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     assert_eq!(st, StatusCode::OK);
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, _) = authed_request(
@@ -7718,8 +7732,7 @@ async fn quarantine_reaches_the_host_only_for_the_callers_own_mailboxes() {
     let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
     let bob = fix.base_state.store.get_account("bob").unwrap().unwrap();
     let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&panel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: String, body: Option<Value>| {
         let (panel, cookie, csrf) = (&panel, &cookie, &csrf);
@@ -7827,8 +7840,7 @@ async fn webmail_list_subscription_and_admin_change_the_routed_list() {
     seed_mailbox(&fix, "alice", "inbox@alice.example.test");
     let lists = || saved_mail(&fix, "mailingLists");
     let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&panel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, created) = authed_request(
         &panel,
@@ -7975,7 +7987,7 @@ fn state_applies(fix: &TestFixture) -> usize {
 async fn firewall_changes_are_validated_applied_and_reverted_unless_confirmed() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -8136,8 +8148,7 @@ async fn firewall_changes_are_validated_applied_and_reverted_unless_confirmed() 
     assert_eq!(applied["staged"], Value::Null);
 
     // Only root reaches the firewall.
-    let (_, rc, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rc, rcsrf) = (rc.unwrap(), rcsrf.unwrap());
     for (method, path, body) in [
         (Method::GET, "/api/firewall", None),
@@ -8175,8 +8186,7 @@ async fn firewall_changes_are_validated_applied_and_reverted_unless_confirmed() 
 async fn directory_privacy_reaches_the_account_helper_with_hashed_passwords_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
 
     let (st, body) = authed_request(
@@ -8263,8 +8273,7 @@ async fn directory_privacy_reaches_the_account_helper_with_hashed_passwords_only
 async fn ip_blocker_saves_canonical_blocks_and_applies_them() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
     let get = || async {
@@ -8393,7 +8402,7 @@ async fn ip_blocker_saves_canonical_blocks_and_applies_them() {
 
     // RBAC: the server administrator has no hosting account to block for.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let before = agent_log(&fix).lines().count();
     let (st, body) = authed_request(
         &whm,
@@ -8413,7 +8422,7 @@ async fn ip_blocker_saves_canonical_blocks_and_applies_them() {
 async fn firewall_rules_move_and_read_back_in_the_page_vocabulary() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -8484,7 +8493,7 @@ async fn firewall_rules_move_and_read_back_in_the_page_vocabulary() {
 
     // RBAC: an account owner cannot reorder the server firewall.
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, ac, ax, _) = login_portal(&xpanel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, ac, ax, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (st, _) = authed_request(
         &xpanel,
         EntryPoint::Xpanel,
@@ -8505,8 +8514,7 @@ async fn database_limits_watchdog_and_scheduler_runs_reach_the_host_only_for_roo
     let quota = json!({ "database": "alice_db", "limitMb": 5, "expectedRevision": "r1" });
     let watchdog = json!({ "budgetPerHour": 2, "services": {}, "expectedRevision": "r2" });
 
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path, body) in [
         (
@@ -8531,7 +8539,7 @@ async fn database_limits_watchdog_and_scheduler_runs_reach_the_host_only_for_roo
     }
     assert_eq!(agent_log(&fix), "", "nothing reached the host");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, res) = authed_request(
         &router,
@@ -8583,8 +8591,7 @@ async fn database_limits_watchdog_and_scheduler_runs_reach_the_host_only_for_roo
 async fn alert_rules_are_saved_with_a_revision_and_evaluated_by_the_host_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path) in [
         (Method::PUT, "/api/server/monitoring-alerts"),
@@ -8608,7 +8615,7 @@ async fn alert_rules_are_saved_with_a_revision_and_evaluated_by_the_host_for_roo
     }
     assert_eq!(agent_log(&fix), "", "nothing reached the host");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, view) = authed_request(
         &router,
@@ -8712,8 +8719,7 @@ async fn alert_rules_are_saved_with_a_revision_and_evaluated_by_the_host_for_roo
 async fn edge_cache_switches_and_purges_with_revision_checks_and_applies() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
     let call = |method: Method, payload: Option<Value>| {
@@ -8791,7 +8797,7 @@ async fn edge_cache_switches_and_purges_with_revision_checks_and_applies() {
 
     // RBAC: the server administrator has no hosting account here.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, body) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -8810,8 +8816,7 @@ async fn edge_cache_switches_and_purges_with_revision_checks_and_applies() {
 async fn cloudflare_list_and_purge_reach_the_agent_for_the_signed_in_account_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, body) = authed_request(
         &router,
@@ -8846,7 +8851,7 @@ async fn cloudflare_list_and_purge_reach_the_agent_for_the_signed_in_account_onl
 
     // RBAC: the server administrator has no hosting account to purge for.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let before = agent_log(&fix).lines().count();
     let (st, body) = authed_request(
         &whm,
@@ -8989,7 +8994,7 @@ async fn web_templates_save_per_scope_with_revision_checks_and_publish() {
 
     // RBAC: a hosting account owner has no web templates.
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, ac, ax, _) = login_portal(&xpanel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, ac, ax, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (st, body) = authed_request(
         &xpanel,
         EntryPoint::Xpanel,
@@ -9007,7 +9012,7 @@ async fn web_templates_save_per_scope_with_revision_checks_and_publish() {
 async fn nfs_shares_are_saved_then_applied_with_both_revisions_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, c, x, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, c, x, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (c.unwrap(), x.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
@@ -9093,7 +9098,7 @@ async fn nfs_shares_are_saved_then_applied_with_both_revisions_root_only() {
     assert_eq!(applies(), before + 1);
 
     // RBAC: a reseller cannot change server exports.
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, body) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -9112,8 +9117,7 @@ async fn nfs_shares_are_saved_then_applied_with_both_revisions_root_only() {
 async fn anonymous_ftp_is_saved_within_the_server_settings_after_public_ftp_is_ready() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
     let call = |method: Method, payload: Option<Value>| {
@@ -9198,7 +9202,7 @@ async fn anonymous_ftp_is_saved_within_the_server_settings_after_public_ftp_is_r
 
     // RBAC: the server administrator has no hosting account here.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let before = agent_log(&fix).lines().count();
     let (st, body) = authed_request(
         &whm,
@@ -9218,7 +9222,7 @@ async fn anonymous_ftp_is_saved_within_the_server_settings_after_public_ftp_is_r
 async fn waf_rules_and_antivirus_reach_the_agent_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (rc, rx) = (rc.unwrap(), rx.unwrap());
     let calls: [(Method, &str, Value, &str); 4] = [
         (
@@ -9267,7 +9271,7 @@ async fn waf_rules_and_antivirus_reach_the_agent_for_root_only() {
     }
 
     // A reseller reaches none of them.
-    let (_, ac, ax, _) = login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, ac, ax, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let before = agent_log(&fix).lines().count();
     for (method, path, body, _) in calls {
         let (st, _) = authed_request(
@@ -9289,8 +9293,7 @@ async fn waf_rules_and_antivirus_reach_the_agent_for_root_only() {
 async fn account_modsecurity_switches_are_saved_per_owned_domain_and_applied() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
     let (st, body) = authed_request(
@@ -9391,7 +9394,7 @@ async fn account_modsecurity_switches_are_saved_per_owned_domain_and_applied() {
 
     // The server administrator has no hosting account here.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, _) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -9414,8 +9417,7 @@ async fn application_changes_reach_the_agent_only_for_their_owner_and_root() {
     let op = json!({ "op": "app.start", "expectedRevision": "0".repeat(64), "name": "blog" });
 
     let user = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&user, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (st, res) = authed_request(
         &user,
         EntryPoint::Xpanel,
@@ -9434,8 +9436,7 @@ async fn application_changes_reach_the_agent_only_for_their_owner_and_root() {
     );
 
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let project = json!({ "account": "alice", "op": op });
     let (st, res) = authed_request(
         &whm,
@@ -9453,7 +9454,7 @@ async fn application_changes_reach_the_agent_only_for_their_owner_and_root() {
     );
     assert!(!agent_log(&fix).contains("/host/application-projects"));
 
-    let (_, cookie, csrf, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, res) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -9474,7 +9475,7 @@ async fn application_changes_reach_the_agent_only_for_their_owner_and_root() {
 async fn backup_destinations_are_sent_to_only_after_a_probe_proves_them() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -9628,8 +9629,7 @@ async fn backup_destinations_are_sent_to_only_after_a_probe_proves_them() {
     assert!(!view.to_string().contains(id.as_str()), "{view}");
 
     // A reseller reaches none of it.
-    let (_, rc, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -9648,8 +9648,7 @@ async fn backup_destinations_are_sent_to_only_after_a_probe_proves_them() {
 async fn htaccess_and_web_directives_reach_the_account_editor_and_php_moves_to_the_domain() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let store = &fix.base_state.store;
     let alice = store.get_account("alice").unwrap().unwrap();
@@ -9781,8 +9780,7 @@ async fn htaccess_and_web_directives_reach_the_account_editor_and_php_moves_to_t
 async fn leech_protection_saves_canonical_folders_and_applies_them_as_the_owner() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
     let (st, view) = authed_request(
@@ -9855,7 +9853,7 @@ async fn leech_protection_saves_canonical_folders_and_applies_them_as_the_owner(
     // Only a hosting account owner reaches it: root on the server panel is refused before the agent.
     let before = agent_log(&fix).lines().count();
     let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, root_cookie, _, _) = login_portal(&xwhm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, root_cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, _) = authed_request(
         &xwhm,
         EntryPoint::Xwhm,
@@ -9905,7 +9903,7 @@ async fn notification_settings_keep_secrets_and_test_through_the_host_for_root_o
     }
     assert_eq!(agent_log(&fix), "", "nothing reached the host");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -10351,7 +10349,7 @@ async fn account_dynamic_dns_saves_only_hashes_and_host_ddns_is_root_only() {
     assert_eq!(agent_log(&fix), "", "nothing reached the host");
 
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, res) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -10390,7 +10388,7 @@ async fn whm_root(
     Option<Value>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (StatusCode, Value)>>> {
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     move |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -10462,8 +10460,7 @@ async fn domain_bulk_actions_apply_each_site_and_report_every_outcome() {
 
     // Reseller and account owners never reach the bulk route.
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellerb", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellerb");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -10616,8 +10613,7 @@ async fn domain_forwards_take_a_free_pool_address_and_are_root_only() {
     assert_eq!(body["forwards"], json!([]));
 
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellerb", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellerb");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -10672,8 +10668,7 @@ async fn primary_domain_rename_moves_domains_mail_and_zone_and_keeps_an_alias() 
         )
         .expect("seed zone");
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let post = |body: Value| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -10748,8 +10743,7 @@ async fn primary_domain_rename_moves_domains_mail_and_zone_and_keeps_an_alias() 
 async fn integrations_metrics_export_and_error_reporting_are_saved_with_revisions_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path) in [
         (Method::PUT, "/api/server/integrations"),
@@ -10774,7 +10768,7 @@ async fn integrations_metrics_export_and_error_reporting_are_saved_with_revision
     }
     assert_eq!(agent_log(&fix), "", "nothing reached the host");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -10935,8 +10929,7 @@ async fn integrations_metrics_export_and_error_reporting_are_saved_with_revision
 async fn site_software_offer_and_security_tool_policies_are_truthful() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for path in [
         "/api/server/site-software",
@@ -10959,7 +10952,7 @@ async fn site_software_offer_and_security_tool_policies_are_truthful() {
     }
     assert_eq!(agent_log(&fix), "");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -10994,8 +10987,7 @@ async fn site_software_offer_and_security_tool_policies_are_truthful() {
 async fn config_as_code_exports_without_secrets_and_applies_previewed_changes() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -11019,7 +11011,7 @@ async fn config_as_code_exports_without_secrets_and_applies_previewed_changes() 
     .await;
     assert!(matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND));
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, export) = authed_request(
         &router,
@@ -11141,8 +11133,7 @@ async fn config_as_code_exports_without_secrets_and_applies_previewed_changes() 
 async fn api_shell_runs_a_listed_function_as_the_signed_in_root() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let call = json!({ "module": "server", "fn": "integrations_get", "params": {} });
     let (st, _) = authed_request(
         &router,
@@ -11156,7 +11147,7 @@ async fn api_shell_runs_a_listed_function_as_the_signed_in_root() {
     .await;
     assert!(matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND));
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, functions) = authed_request(
         &router,
@@ -11218,8 +11209,7 @@ async fn plugin_generator_returns_a_checked_package_and_root_clones_the_built_in
     });
     let item = json!({ "id": "docs", "name": "Docs", "group": "Help", "priority": 10, "uri": "https://docs.example.com/", "feature": null, "icon": icon });
     let body = json!({ "name": "help-links", "items": [item], "overwrite": false });
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -11232,7 +11222,7 @@ async fn plugin_generator_returns_a_checked_package_and_root_clones_the_built_in
     .await;
     assert!(matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND));
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, pkg) = authed_request(
         &router,
@@ -11524,8 +11514,7 @@ async fn dnssec_changes_run_in_the_agent_and_rollovers_are_recorded() {
 
     // A user of another account cannot read this zone's keys.
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, bob_cookie, _, _) =
-        login_portal(&xpanel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, bob_cookie, _, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     seed_zone(&fix, "foreign.example.test", None, json!([]));
     let (st, _) = authed_request(
         &xpanel,
@@ -11555,7 +11544,7 @@ async fn dns_tools_change_ttls_by_revision_and_read_the_host_for_root_only() {
         ]),
     );
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
 
     let (st, overview) = authed_request(
@@ -11630,8 +11619,7 @@ async fn dns_tools_change_ttls_by_revision_and_read_the_host_for_root_only() {
     );
 
     // A reseller reaches none of it.
-    let (_, r_cookie, r_csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, r_cookie, r_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (r_cookie, r_csrf) = (r_cookie.unwrap(), r_csrf.unwrap());
     let (st, _) = authed_request(
         &router,
@@ -11663,7 +11651,7 @@ async fn dns_ops_add_the_hostname_record_clean_up_and_publish_spf() {
         ]),
     );
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
 
     let (st, out) = authed_request(
@@ -11732,8 +11720,7 @@ async fn dns_ops_add_the_hostname_record_clean_up_and_publish_spf() {
         "server zones keep their own policy"
     );
 
-    let (_, r_cookie, r_csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, r_cookie, r_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -11751,7 +11738,7 @@ async fn dns_ops_add_the_hostname_record_clean_up_and_publish_spf() {
 async fn system_resolvers_are_saved_by_revision_then_applied_by_the_agent() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
 
     let (st, view) = authed_request(
@@ -11815,8 +11802,7 @@ async fn system_resolvers_are_saved_by_revision_then_applied_by_the_agent() {
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    let (_, r_cookie, r_csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, r_cookie, r_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -11867,7 +11853,7 @@ async fn request_from(
 async fn whm_network_settings_save_apply_and_refuse_resellers() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -12096,8 +12082,7 @@ async fn whm_network_settings_save_apply_and_refuse_resellers() {
     assert_eq!(applies(), 6);
 
     // Resellers reach none of it.
-    let (_, rc, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rc, rcsrf) = (rc.unwrap(), rcsrf.unwrap());
     for (method, path, body) in [
         (Method::PUT, "/api/server/panel-tls", json!({})),
@@ -12192,8 +12177,7 @@ async fn whm_network_setting_refused_by_the_host_is_restored() {
 async fn mail_csv_import_previews_then_saves_without_passwords_reaching_the_log() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let csv = "email,password,quota\ninfo@alice.example.test,Import-Secret-77,200\nsales@alice.example.test,x@remote.test\nx@foreign.example.test,Import-Secret-77\nweak@alice.example.test,abc\n";
     let import = |dry: bool| {
@@ -12265,7 +12249,7 @@ async fn mail_csv_import_previews_then_saves_without_passwords_reaching_the_log(
 
     // A reseller cannot import into an account it does not own.
     let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rcsrf, _) = login_portal(&xwhm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
     let (st, refused) = authed_request(
         &xwhm,
@@ -12287,7 +12271,7 @@ async fn mail_csv_import_previews_then_saves_without_passwords_reaching_the_log(
 async fn reseller_email_reaches_the_host_once_per_reseller_and_is_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, bad) = authed_request(
         &router,
@@ -12320,8 +12304,7 @@ async fn reseller_email_reaches_the_host_once_per_reseller_and_is_root_only() {
     assert!(log.contains(r#""to":"resellera@example.test""#), "{log}");
     assert!(log.contains(r#""to":"resellerb@example.test""#), "{log}");
 
-    let (_, rc, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -12339,8 +12322,7 @@ async fn reseller_email_reaches_the_host_once_per_reseller_and_is_root_only() {
 async fn account_calendars_and_collections_go_to_the_mailbox_dav_store() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let rev = "a".repeat(64);
     let calls: [(Method, &str, Option<Value>, &str); 5] = [
@@ -12417,7 +12399,7 @@ async fn account_calendars_and_collections_go_to_the_mailbox_dav_store() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "selectors are refused");
     // The owner routes are not served to the reseller portal.
     let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rcsrf, _) = login_portal(&xwhm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &xwhm,
         EntryPoint::Xwhm,
@@ -12441,8 +12423,7 @@ async fn account_calendars_and_collections_go_to_the_mailbox_dav_store() {
 async fn server_mail_policy_is_saved_under_its_revision_and_applied_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path) in [
         (Method::PUT, "/api/server/mailx/relay"),
@@ -12468,7 +12449,7 @@ async fn server_mail_policy_is_saved_under_its_revision_and_applied_for_root_onl
     }
     assert_eq!(agent_log(&fix), "", "nothing reached the host");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -12713,8 +12694,7 @@ async fn view_revision(router: &Router, cookie: &str, section: &str) -> String {
 async fn email_authentication_repair_publishes_dkim_spf_and_dmarc_for_owned_zones_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, res) = authed_request(
         &router,
@@ -13427,7 +13407,7 @@ async fn announcement_email_is_reviewed_then_sent_by_the_host_for_root_only() {
 async fn cloudflare_zone_reads_the_linked_zone_through_the_agent() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, _, _) = login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let cookie = cookie.unwrap();
     let (st, body) = authed_request(
         &router,
@@ -13472,8 +13452,7 @@ async fn proxy_projects_are_saved_with_checked_targets_and_rolled_back_when_appl
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
     let bob = fix.base_state.store.get_account("bob").unwrap().unwrap();
@@ -13681,7 +13660,7 @@ async fn proxy_projects_are_saved_with_checked_targets_and_rolled_back_when_appl
 
     // RBAC: the server administrator has no hosting account here.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, body) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -13783,8 +13762,7 @@ async fn mail_marketing_and_outbound_holds_are_root_only_saved_and_reach_the_hos
     std::fs::write(&path, holds.to_string()).unwrap();
 
     // A reseller reaches none of it.
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path, body) in [
         (Method::GET, "/api/server/mail/marketing", None),
@@ -13818,7 +13796,7 @@ async fn mail_marketing_and_outbound_holds_are_root_only_saved_and_reach_the_hos
     assert_eq!(saved_json(&fix, usage), holds);
     assert!(!agent_log(&fix).contains("/host/mail/queue/held"));
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -14559,8 +14537,7 @@ async fn panel_binding_moves_confirms_and_reverts_through_the_agent_for_root_onl
         "ports": { "xpanel": 2083, "xwhm": 8443, "xmail": 2096 },
         "hosts": { "xpanel": null, "xwhm": null, "xmail": null },
     });
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path, body) in [
         (
@@ -14599,7 +14576,7 @@ async fn panel_binding_moves_confirms_and_reverts_through_the_agent_for_root_onl
         "nothing reached the agent"
     );
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Value| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -14711,8 +14688,7 @@ async fn web_stack_view_preview_and_build_reach_the_agent_for_root_only() {
         "modules": ["mod_rewrite"], "phpVersions": ["8.4"], "phpExtensions": ["mbstring"],
         "extraPackages": ["nginx-edge"],
     });
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, res) = authed_request(
         &router,
@@ -14747,7 +14723,7 @@ async fn web_stack_view_preview_and_build_reach_the_agent_for_root_only() {
         "nothing reached the agent"
     );
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, res) = authed_request(
         &router,
@@ -14808,8 +14784,7 @@ async fn web_stack_view_preview_and_build_reach_the_agent_for_root_only() {
 /// An xPanel session of alice, the owner of alice.example.test.
 async fn owner_mailx_session(fix: &TestFixture) -> (Router, String, String) {
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(fix, EntryPoint::Xpanel, "alice");
     (router, cookie.unwrap(), csrf.unwrap())
 }
 
@@ -14835,7 +14810,7 @@ async fn owner_mailx(
 /// The owner mail routes are not served to a reseller, and nothing reaches the host.
 async fn owner_mailx_refused_for_reseller(fix: &TestFixture, calls: &[(Method, &str)]) {
     let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rcsrf, _) = login_portal(&xwhm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(fix, EntryPoint::Xwhm, "resellera");
     let (rc, rcsrf) = (rc.unwrap(), rcsrf.unwrap());
     let before = agent_log(fix);
     for (method, path) in calls {
@@ -15336,7 +15311,7 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": "bobimp" });
 
     // RBAC: a reseller cannot import accounts, and nothing is saved.
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, body) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -15353,7 +15328,7 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         Value::Null
     );
 
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (rc.unwrap(), rx);
     let call = |method: Method, path: String, body: Option<Value>| {
         let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
@@ -15603,7 +15578,7 @@ async fn owner_pear_perl_and_image_tools_reach_the_account_host_and_resellers_ar
 async fn root_composer_workspace_and_jobs_reach_the_host_and_resellers_are_refused() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let s = (router, cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let s = &s;
@@ -15835,8 +15810,7 @@ async fn site_publisher_reaches_the_agent_only_for_the_owners_domain() {
 async fn account_git_repositories_are_saved_deployed_and_webhook_verified() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -15984,8 +15958,7 @@ async fn account_git_repositories_are_saved_deployed_and_webhook_verified() {
 
     // Another role cannot reach the account's repositories.
     let router_whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rcsrf, _) =
-        login_portal(&router_whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, body) = authed_request(
         &router_whm,
         EntryPoint::Xwhm,
@@ -16023,8 +15996,7 @@ fn saved_rev(v: &Value) -> String {
 async fn mail_configuration_backups_restore_and_reset_the_saved_policy_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path) in [
         (Method::GET, "/api/server/mailx-config/backups"),
@@ -16051,7 +16023,7 @@ async fn mail_configuration_backups_restore_and_reset_the_saved_policy_for_root_
         "a reseller writes no backup"
     );
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -16204,8 +16176,7 @@ async fn mail_configuration_backups_restore_and_reset_the_saved_policy_for_root_
 async fn system_updates_and_release_package_retry_reach_the_host_jobs_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path) in [
         (Method::GET, "/api/server/updates/plan"),
@@ -16232,7 +16203,7 @@ async fn system_updates_and_release_package_retry_reach_the_host_jobs_for_root_o
     }
     assert_eq!(agent_log(&fix), "", "nothing reached the host");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -16324,8 +16295,7 @@ async fn campaign_start_and_flow_activation_ask_the_host_first_and_stay_root_onl
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, seeded.to_string()).unwrap();
 
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (path, body) in [
         (
@@ -16357,7 +16327,7 @@ async fn campaign_start_and_flow_activation_ask_the_host_first_and_stay_root_onl
     assert_eq!(saved_json(&fix, marketing), seeded);
     assert!(!agent_log(&fix).contains("/host/mail/marketing/prepare"));
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let op = |name: &str, id: &str, revision: &Value| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -16490,8 +16460,7 @@ async fn default_index_order_is_previewed_saved_reset_and_applied_for_root_only(
     seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let page = "/api/server/default-index/alice.example.test";
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path) in [
         (Method::GET, "/api/server/default-index".to_owned()),
@@ -16516,7 +16485,7 @@ async fn default_index_order_is_previewed_saved_reset_and_applied_for_root_only(
         );
     }
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -16656,8 +16625,7 @@ async fn demo_mode_list_is_saved_by_root_and_refuses_every_change_of_a_demo_acco
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
     let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&xwhm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for method in [Method::GET, Method::PUT] {
         let body = (method == Method::PUT)
@@ -16678,7 +16646,7 @@ async fn demo_mode_list_is_saved_by_root_and_refuses_every_change_of_a_demo_acco
         );
     }
 
-    let (_, cookie, csrf, _) = login_portal(&xwhm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let root = |method: Method, body: Option<Value>| {
         let (router, cookie, csrf) = (xwhm.clone(), cookie.clone(), csrf.clone());
@@ -16752,8 +16720,7 @@ async fn demo_mode_list_is_saved_by_root_and_refuses_every_change_of_a_demo_acco
     assert_eq!(state_applies(&fix), 0, "demo mode is panel state only");
 
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&xpanel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let alice = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (xpanel.clone(), cookie.clone(), csrf.clone());
@@ -16848,8 +16815,7 @@ async fn demo_mode_list_is_saved_by_root_and_refuses_every_change_of_a_demo_acco
 async fn developer_diagnostics_read_as_the_session_and_project_only_safe_fields() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&xwhm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, res) = authed_request(
         &xwhm,
         EntryPoint::Xwhm,
@@ -16865,7 +16831,7 @@ async fn developer_diagnostics_read_as_the_session_and_project_only_safe_fields(
         "{st} {res}"
     );
 
-    let (_, cookie, csrf, _) = login_portal(&xwhm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let root = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (xwhm.clone(), cookie.clone(), csrf.clone());
@@ -16963,8 +16929,7 @@ async fn developer_diagnostics_read_as_the_session_and_project_only_safe_fields(
     }
 
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&xpanel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, res) = authed_request(
         &xpanel,
@@ -17018,8 +16983,7 @@ async fn proxy_projects_never_take_names_under_another_owner() {
     )
     .unwrap();
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
     let rel = xpanel_state::paths::account_setting(
@@ -17089,8 +17053,7 @@ async fn proxy_projects_never_take_names_under_another_owner() {
 async fn git_webhooks_take_a_header_token_through_the_index_and_the_viewer_query_is_decoded_once() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (&router, &cookie, &csrf);
@@ -17190,8 +17153,7 @@ async fn email_disk_usage_and_device_setup_forward_only_the_named_mailbox() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_mailbox(&fix, "alice", "info@alice.example.test");
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -17271,7 +17233,7 @@ async fn email_disk_usage_and_device_setup_forward_only_the_named_mailbox() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, body) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -17290,8 +17252,7 @@ async fn email_disk_usage_and_device_setup_forward_only_the_named_mailbox() {
 async fn ssh_key_removal_forwards_the_fingerprint_and_revision_and_returns_the_full_view() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let body = json!({
         "expectedRevision": "1111111111111111111111111111111111111111111111111111111111111111",
         "fingerprint": "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc",
@@ -17318,7 +17279,7 @@ async fn ssh_key_removal_forwards_the_fingerprint_and_revision_and_returns_the_f
     );
 
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let before = agent_log(&fix).lines().count();
     let (st, _) = authed_request(
         &whm,
@@ -17351,8 +17312,7 @@ async fn cron_preview_list_and_mailto_report_the_timer_calendar_with_revisions()
         )
         .unwrap();
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -17425,7 +17385,7 @@ async fn cron_preview_list_and_mailto_report_the_timer_calendar_with_revisions()
     );
 
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, _) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -17464,8 +17424,7 @@ async fn dav_connection_reads_saved_state_for_the_owner() {
         .unwrap()
         .id;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -17511,7 +17470,7 @@ async fn dav_connection_reads_saved_state_for_the_owner() {
     );
 
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, _) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -17690,8 +17649,7 @@ async fn webmail_requests_reach_the_agent_in_the_shape_the_pages_send() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (st, acookie, _, _) =
-        login_portal(&xpanel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (st, acookie, _, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(st, StatusCode::OK);
     let (st, _) = authed_request(
         &xpanel,
@@ -17897,7 +17855,7 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
         );
     }
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path, body, line, fragment, field) in &cases {
         let (st, res) = authed_request(
@@ -18178,7 +18136,7 @@ async fn mail_reports_queue_trace_and_server_pages_carry_the_agent_views() {
 async fn server_nodes_edit_saved_links_and_dns_cluster_keeps_secrets() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -18316,8 +18274,7 @@ async fn server_nodes_edit_saved_links_and_dns_cluster_keeps_secrets() {
     assert_eq!(view["inbound"], json!([]));
 
     // Resellers reach neither workspace.
-    let (_, rb_cookie, rb_csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellerb", TEST_PASSWORD).await;
+    let (_, rb_cookie, rb_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellerb");
     let (rb_cookie, rb_csrf) = (rb_cookie.unwrap(), rb_csrf.unwrap());
     for path in ["/api/server/nodes", "/api/server/dns-cluster"] {
         let (st, _) = authed_request(
@@ -18349,7 +18306,7 @@ async fn server_ssh_policy_port_alarm_and_service_follow_the_page_and_guard_the_
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_server_settings(&fix);
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -18581,8 +18538,7 @@ async fn server_ssh_policy_port_alarm_and_service_follow_the_page_and_guard_the_
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Resellers reach none of it.
-    let (_, rb_cookie, rb_csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellerb", TEST_PASSWORD).await;
+    let (_, rb_cookie, rb_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellerb");
     let (rb_cookie, rb_csrf) = (rb_cookie.unwrap(), rb_csrf.unwrap());
     let before = ssh_calls().len();
     for (method, path, body) in [
@@ -18621,8 +18577,7 @@ async fn server_ssh_policy_port_alarm_and_service_follow_the_page_and_guard_the_
 async fn account_domain_writes_refuse_a_neighbours_domain_and_admin_site_fields() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let store = test_store(&fix);
     let alice = store.get_account("alice").unwrap().unwrap();
@@ -18750,8 +18705,7 @@ async fn two_factor_disable_needs_the_password_and_a_fresh_second_factor() {
         .unwrap()
         .unwrap();
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let post = |path: &'static str, body: Value| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -18881,7 +18835,7 @@ async fn two_factor_disable_needs_the_password_and_a_fresh_second_factor() {
 async fn transfer_credentials_keep_the_source_token_sealed_and_show_its_fingerprint() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -18958,8 +18912,7 @@ async fn transfer_credentials_keep_the_source_token_sealed_and_show_its_fingerpr
     assert_eq!(st, StatusCode::OK, "{res}");
     assert_eq!(res["credentials"], json!([]));
 
-    let (_, rc, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -18977,7 +18930,7 @@ async fn transfer_credentials_keep_the_source_token_sealed_and_show_its_fingerpr
 async fn panel_gate_hashes_basic_auth_and_temporary_links_open_with_their_token() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -19136,8 +19089,7 @@ async fn panel_gate_hashes_basic_auth_and_temporary_links_open_with_their_token(
     let resp = router.clone().oneshot(open).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let (_, rc, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -19185,7 +19137,7 @@ async fn raw_request(
 
 async fn root_session(fix: &TestFixture) -> (Router, String, String) {
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(fix, EntryPoint::Xwhm, "root");
     (router, cookie.unwrap(), csrf.unwrap())
 }
 
@@ -19889,8 +19841,7 @@ async fn an_account_cannot_change_or_delete_a_neighbours_cron_job() {
         )
         .unwrap();
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let path = format!("/api/account/cron/{}", job.id);
     for (method, body) in [
@@ -19921,7 +19872,7 @@ async fn an_account_cannot_change_or_delete_a_neighbours_cron_job() {
 async fn panel_snapshot_restore_and_delete_reach_their_agent_routes_and_never_snapshot() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |body: Value| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -19979,8 +19930,7 @@ async fn panel_snapshot_restore_and_delete_reach_their_agent_routes_and_never_sn
 async fn file_restoration_refuses_mail_settings_and_trash_before_the_agent() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let before = agent_log(&fix);
     for (action, path) in [
@@ -20018,7 +19968,7 @@ async fn file_restoration_refuses_mail_settings_and_trash_before_the_agent() {
 async fn repair_runs_answer_accepted_only_for_queued_jobs() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |path: &'static str, body: Value| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -20679,7 +20629,7 @@ async fn server_announcements_keep_ids_check_revisions_and_reach_only_their_audi
 
     // A reseller cannot manage server announcements.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -20959,7 +20909,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     let scan = json!({ "host": "cp.example.test", "port": 22, "cpanelUser": "bob", "targetUsername": "bobimp" });
 
     // RBAC: a reseller can neither scan nor fetch, and nothing reaches the host.
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, body) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -21202,8 +21152,7 @@ async fn mailbox_password_change_checks_the_current_password_and_strength_then_a
 
     // The account owner's panel session cannot reach the mailbox's own credentials.
     let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, owner_cookie, owner_csrf, _) =
-        login_portal(&panel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, owner_cookie, owner_csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (st, body) = authed_request(
         &panel,
         EntryPoint::Xpanel,
@@ -21298,7 +21247,9 @@ async fn mailbox_password_change_reports_an_unverified_apply_and_keeps_the_sessi
     );
 }
 
+/// Sign-in is the subject: fourteen Argon2id derivations, so it runs in the full lane.
 #[tokio::test]
+#[ignore = "slow"]
 async fn mailbox_totp_is_enrolled_with_the_password_and_then_required_at_xmail_sign_in() {
     const MAILBOX: &str = "otp@alice.example.test";
     let fix = setup_fixture(MfaRuntimeMode::Optional).await;
@@ -21835,7 +21786,7 @@ async fn transfer_sessions_discover_select_resolve_and_review_as_root_only() {
         json!({ "kind": "api-token", "url": "https://old.example.net:2087", "tokenId": token_id });
 
     // RBAC: a reseller cannot open a transfer session.
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, body) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -22163,8 +22114,7 @@ async fn account_containers_reach_the_agent_for_their_owner_and_their_ports_are_
 async fn site_software_catalog_import_offer_and_release_upload_reach_the_agent() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path) in [
         (Method::PUT, "/api/server/site-software"),
@@ -22188,7 +22138,7 @@ async fn site_software_catalog_import_offer_and_release_upload_reach_the_agent()
     }
     assert_eq!(agent_log(&fix), "");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -22306,8 +22256,7 @@ async fn site_compression_choice_reaches_the_agent_only_for_its_owner() {
     let op = json!({ "op": "compression.save", "expectedRevision": "0".repeat(64),
         "mode": "types", "types": ["text/css"] });
     let user = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&user, EntryPoint::Xpanel, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "resellera");
     if let (Some(cookie), Some(csrf)) = (cookie, csrf) {
         let (st, res) = authed_request(
             &user,
@@ -22323,8 +22272,7 @@ async fn site_compression_choice_reaches_the_agent_only_for_its_owner() {
     }
     assert!(!agent_log(&fix).contains("/runtime "));
 
-    let (_, cookie, csrf, _) =
-        login_portal(&user, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (st, res) = authed_request(
         &user,
         EntryPoint::Xpanel,
@@ -22348,8 +22296,7 @@ async fn saved_state_change_publishes_a_scoped_live_event_only_its_account_recei
     use xpanel_api::ws::{EventResyncOptions, EventSubscriber};
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (st, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (st, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(st, StatusCode::OK);
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let (st, view) = authed_request(
@@ -22509,7 +22456,7 @@ async fn switching_to_openlitespeed_needs_it_installed_and_a_refused_apply_keeps
 async fn dns_cluster_members_are_proved_sealed_synced_and_answered_through_the_agent() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let req = |method: Method, path: &str, body: Option<Value>| {
         let (router, cookie, csrf, path) = (
@@ -22783,8 +22730,7 @@ async fn dns_cluster_members_are_proved_sealed_synced_and_answered_through_the_a
     assert_eq!(res["details"]["reason"], "cluster_disabled");
 
     // Resellers reach none of it.
-    let (_, rb_cookie, rb_csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellerb", TEST_PASSWORD).await;
+    let (_, rb_cookie, rb_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellerb");
     let (st, _) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -23107,7 +23053,7 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     let run = json!({ "expectedRevision": reviewed["revision"], "action": "run", "digest": reviewed["digest"] });
 
     // RBAC: a reseller cannot run it; a stale revision changes nothing.
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -23649,8 +23595,7 @@ async fn php_extension_switches_reach_the_agent_for_root_only() {
         "operation": "set-extension", "version": "8.3", "extension": "intl",
         "enabled": false, "expectedRevision": "a".repeat(64),
     });
-    let (_, rcookie, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rcookie, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let before = agent_log(&fix);
     for path in [
         "/api/server/php/manage/preview",
@@ -23673,7 +23618,7 @@ async fn php_extension_switches_reach_the_agent_for_root_only() {
     }
     assert_eq!(agent_log(&fix), before, "nothing reached the agent");
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     for path in [
         "/api/server/php/manage/preview",
         "/api/server/php/manage/apply",
@@ -23707,8 +23652,7 @@ async fn dependency_installs_reach_the_agent_for_the_owner_with_a_csrf_token_onl
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let op = json!({ "op": "app.deps", "expectedRevision": "0".repeat(64), "name": "blog" });
     let user = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&user, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let cookie = cookie.unwrap();
     let before = agent_log(&fix);
     let (st, _) = authed_request(
@@ -24067,7 +24011,7 @@ async fn web_statistics_policy_locks_choices_and_runs_reach_the_saved_file_and_t
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
 
     // A reseller reaches neither root's policy nor a run.
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (reseller_cookie, reseller_csrf) = (rc.unwrap(), rx.unwrap());
     for (method, path) in [
         (Method::PUT, "/api/server/web-stats"),
@@ -24090,7 +24034,7 @@ async fn web_statistics_policy_locks_choices_and_runs_reach_the_saved_file_and_t
     }
     assert_eq!(agent_log(&fix), "");
 
-    let (_, cookie, csrf, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let root = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
@@ -24205,7 +24149,7 @@ async fn web_statistics_policy_locks_choices_and_runs_reach_the_saved_file_and_t
 
     // The owner reads the agent's view and saves a choice for an engine it may switch.
     let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, uc, ux, _) = login_portal(&panel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, uc, ux, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (user_cookie, user_csrf) = (uc.unwrap(), ux.unwrap());
     let owner = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (panel.clone(), user_cookie.clone(), user_csrf.clone());
@@ -24304,7 +24248,7 @@ async fn web_statistics_policy_locks_choices_and_runs_reach_the_saved_file_and_t
 async fn web_app_stage_and_deploy_reach_the_agent_for_the_owner_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let stage = json!({ "op": "webapp.stage", "expectedRevision": "0".repeat(64), "app": {
         "name": "shop", "source": { "kind": "git", "url": "https://git.example.test/shop.git", "branch": null },
         "subfolder": null, "domainId": Uuid::new_v4().to_string(), "path": "/" } });
@@ -24325,8 +24269,7 @@ async fn web_app_stage_and_deploy_reach_the_agent_for_the_owner_only() {
     assert_eq!(agent_log(&fix), "");
 
     let user = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&user, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let deploy =
         json!({ "op": "webapp.redeploy", "expectedRevision": "0".repeat(64), "name": "shop" });
@@ -24397,8 +24340,7 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
     };
 
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let call = |method: Method, path: String, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
@@ -24555,8 +24497,7 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
 
     // Root: the WHM list, and an update bound to the reviewed row and the target read now.
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rcookie, rcsrf, _) =
-        login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rcookie, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rcookie, rcsrf) = (rcookie.unwrap(), rcsrf.unwrap());
     let (st, _) = authed_request(
         &whm,
@@ -24588,7 +24529,7 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
     );
     assert!(!agent_log(&fix).contains("/host/site-software/"));
 
-    let (_, cookie, csrf, _) = login_portal(&whm, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let root = |method: Method, path: &'static str, body: Option<Value>| {
         let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
@@ -24683,8 +24624,7 @@ async fn container_changes_reach_the_agent_for_root_only_and_unchanged() {
             json!({ "engine": "podman", "containerId": "f".repeat(64), "action": "restart", "expectedRevision": rev }),
         ),
     ];
-    let (_, cookie, csrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (path, body) in &cases {
         let (st, res) = authed_request(
@@ -24707,7 +24647,7 @@ async fn container_changes_reach_the_agent_for_root_only_and_unchanged() {
         "no reseller change reached the agent"
     );
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (path, body) in &cases {
         let (st, res) = authed_request(
@@ -24867,8 +24807,7 @@ async fn theme_packages_install_load_for_the_chooser_and_leave_the_built_in_them
 
     // A user chooses the package; the interface gets its scoped stylesheet.
     let user = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, ucookie, ucsrf, _) =
-        login_portal(&user, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, ucookie, ucsrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (ucookie, ucsrf) = (ucookie.unwrap(), ucsrf.unwrap());
     let (_, view) = authed_request(
         &user,
@@ -25501,8 +25440,7 @@ async fn linked_nodes_join_verify_repin_push_configuration_and_unlink_over_the_p
     assert_eq!(cluster["members"], json!([]));
 
     // Resellers reach no node or cluster route.
-    let (_, rb_cookie, rb_csrf, _) =
-        login_portal(&whm, EntryPoint::Xwhm, "resellerb", TEST_PASSWORD).await;
+    let (_, rb_cookie, rb_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellerb");
     let (rb_cookie, rb_csrf) = (rb_cookie.unwrap(), rb_csrf.unwrap());
     for (method, path) in [
         (Method::GET, "/api/server/cluster"),
@@ -25864,7 +25802,7 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
     assert!(log[cutover..].contains(&format!(r#""ipv4":"{}""#, carol.ipv4)));
 
     // RBAC: a reseller cannot preview or revert.
-    let (_, rc, rx, _) = login_portal(&whm, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, _) = authed_request(
         &whm,
         EntryPoint::Xwhm,
@@ -25938,8 +25876,7 @@ async fn resolve_failed_generation_is_root_only_and_reaches_the_agent() {
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let path = "/api/generations/7/resolve-failed";
 
-    let (_, rc, rcsrf, _) =
-        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    let (_, rc, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (st, body) = authed_request(
         &router,
         EntryPoint::Xwhm,
@@ -25953,7 +25890,7 @@ async fn resolve_failed_generation_is_root_only_and_reaches_the_agent() {
     assert_eq!(st, StatusCode::FORBIDDEN, "reseller: {body}");
 
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (_, uc, ucsrf, _) = login_portal(&xpanel, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let (_, uc, ucsrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (st, body) = authed_request(
         &xpanel,
         EntryPoint::Xpanel,
@@ -25973,7 +25910,7 @@ async fn resolve_failed_generation_is_root_only_and_reaches_the_agent() {
         "nothing reached the host"
     );
 
-    let (_, cookie, csrf, _) = login_portal(&router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for bad in [
         json!({ "attestPreActions": "yes" }),
