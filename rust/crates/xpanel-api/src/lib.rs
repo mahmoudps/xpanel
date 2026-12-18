@@ -5863,10 +5863,10 @@ fn provision_default_zone(
     Ok(json!({ "state": "created" }))
 }
 
-/// `GET /api/auth/ui-preferences`: the caller's saved theme choice, the built-in theme and every
+/// `GET /api/auth/ui-preferences`: the caller's saved theme choice, the built-in themes and every
 /// valid installed theme package, and the stylesheet the interface loads for the choice (none for
-/// the built-in theme). A saved package that was deleted or no longer validates is `invalid` and
-/// falls back to the built-in theme.
+/// a built-in theme). No choice, or a saved package that was deleted or no longer validates
+/// (`invalid`), falls back to the default theme, `tools-grid`.
 fn ui_preferences_view(store: &StateStore, raw: Option<&Value>) -> xpanel_core::Result<Value> {
     let choices = theme_packages::choices(store)?;
     let saved = raw

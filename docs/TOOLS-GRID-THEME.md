@@ -1,6 +1,7 @@
 # tools-grid theme
 
-`tools-grid` is a selectable UI theme for xPanel (`:2083`), xWHM (`:2087`) and xMail (`:2096`). It gives users who
+`tools-grid` is the default UI theme for xPanel (`:2083`), xWHM (`:2087`) and xMail (`:2096`) (owner decision
+2026-12-18); the standard theme stays selectable. It gives users who
 move from another hosting control panel the layout they already know: a search-first tools home with collapsible
 tool groups and an information column for the account panel, a searchable menu tree for the server panel, and a
 tools home for webmail. It uses xPanel's own name, tokens, IBM Plex fonts and lucide icons; it copies no other
@@ -15,23 +16,25 @@ cPanel® and WHM® are trademarks of WebPros International, LLC. xPanel is not a
 
 | How | Effect |
 |---|---|
-| `?ui=tools-grid` on any panel URL | Switches to the theme and saves the choice in `localStorage` (`xpanel_interface`). |
-| `?ui=default` | Returns to the default theme and forgets the saved choice. |
-| Account menu → **Switch to the standard interface** (inside the theme) | Same as `?ui=default`, without a reload. |
+| No choice | The theme opens: it is the default. |
+| `?ui=standard` on any panel URL | Switches to the standard theme and saves the choice in `localStorage` (`xpanel_interface`). |
+| `?ui=tools-grid` | Returns to the default theme and forgets the saved choice. |
+| Account menu → **Switch to the standard interface** (inside the theme) | Same as `?ui=standard`, without a reload. |
 | Account menu → **Switch to the tools interface** (in the standard interface) | Same as `?ui=tools-grid`, without a reload. |
 
 The choice follows the account. It is saved to the account's UI preference (`GET`/`PUT /api/auth/ui-preferences`,
-whose `UI_THEMES` list in `rust/crates/xpanel-api/src/lib.rs` registers `default` and `tools-grid`) and mirrored in
+which offers the built-in themes `tools-grid` and `standard` and the installed packages) and mirrored in
 `localStorage`, which dresses the screens before sign-in. After sign-in a saved account choice wins over the
-browser's; a `?ui=` in the address and a browser choice the account has never saved are written to the account. The
-default theme gains one account-menu entry and nothing else: no attribute or style.
+browser's; a `?ui=` in the address and a browser choice the account has never saved are written to the account. An
+account with no saved choice, or a saved package that no longer validates, gets `tools-grid`. The standard theme gains
+one account-menu entry and nothing else: no attribute or style.
 
-`tools-grid` is the second built-in theme beside `default` (`BUILT_INS` in `rust/crates/xpanel-api/src/theme_packages.rs`,
-`UI_THEME_IDS` in `apps/ui/src/themes/registry.ts`). Installed theme packages are colour sets over the default layout:
+`tools-grid` is the first built-in theme, beside `standard` (`BUILT_INS` in `rust/crates/xpanel-api/src/theme_packages.rs`,
+`UI_THEME_IDS` in `apps/ui/src/themes/registry.ts`). Installed theme packages are colour sets over the standard layout:
 they list after the two built-in themes in My Preferences, and choosing one leaves the tools layout. The `tools-grid`
 id is reserved for packages, cannot be deleted or downloaded, and is not a clone source because it sets the layout,
 not colours (`package_base`). Only a built-in choice is kept in `localStorage`; a package needs its stylesheet from the
-server, so the screens before sign-in wear the default theme.
+server, so the screens before sign-in wear the default theme, `tools-grid`.
 
 ## Architecture
 
@@ -39,7 +42,7 @@ server, so the screens before sign-in wear the default theme.
   `data-ui-theme` attribute) and `apps/ui/src/themes/UiThemeShell.tsx`, which `router.tsx` renders in place of the
   shell. `main.tsx` applies the saved choice before the first paint, so the screens outside the shell (sign-in,
   team password, forced password change, offline, the boot screen) wear the theme too; the shell applies later
-  switches. The default theme is the existing `components/AppShell.tsx`, unchanged. `data-theme` stays light/dark;
+  switches. The standard theme is the existing `components/AppShell.tsx`, unchanged. `data-theme` stays light/dark;
   `data-ui-theme="tools-grid"` is set only while the theme is active.
 - **Package:** `apps/ui/src/themes/tools-grid/`, loaded on demand (one lazy chunk, about 8 KB gzip):
   `catalog.ts` (the information architecture below), `tools.ts` (resolves groups against the route manifests and the
@@ -49,11 +52,11 @@ server, so the screens before sign-in wear the default theme.
   header band) is scoped to `html[data-ui-theme="tools-grid"]`. Colours, type, spacing and radii are the xPanel
   tokens; there is no raw colour in the theme.
 - **Accent:** the theme uses one blue accent on all three surfaces, the xWHM palette (`#1A51C2` light, `#7EB0FF`
-  dark). It is set in `tokens/tokens.css` under `html[data-ui-theme="tools-grid"]`, so the default theme keeps its own
+  dark). It is set in `tokens/tokens.css` under `html[data-ui-theme="tools-grid"]`, so the standard theme keeps its own
   accents.
-- **Pages are not forked:** every tool page is the same page component the default theme renders, with the same API
+- **Pages are not forked:** every tool page is the same page component the standard theme renders, with the same API
   calls. The theme only changes the frame around it and where it is found.
-- **Data:** the account panel's information column reads `GET /api/account/home`, the endpoint the default home
+- **Data:** the account panel's information column reads `GET /api/account/home`, the endpoint the standard home
   already uses. A value the server does not report is shown as "Not measured yet", never as zero.
 - **Text:** English source strings live in `toolsGrid.*` of `apps/ui/src/lib/locales/en.json`, Arabic in `ar.json`.
   Page and group names reuse `nav.pages.*` and `nav.sections.*`.

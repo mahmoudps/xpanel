@@ -19,6 +19,7 @@ import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useAdoptUiTheme } from '../../../themes/UiThemeShell.tsx'
+import { DEFAULT_UI_THEME } from '../../../themes/registry.ts'
 import {
   bi,
   extractErrorInfo,
@@ -50,7 +51,7 @@ interface UiPreferencesResponse {
 
 /** A built-in theme has no package name; installed packages carry their own. */
 function builtInThemeLabel(id: string, locale: Parameters<typeof bi>[0]): string {
-  if (id === 'default') return bi(locale, 'Standard interface', 'الواجهة القياسية')
+  if (id === 'standard') return bi(locale, 'Standard interface', 'الواجهة القياسية')
   if (id === 'tools-grid') return bi(locale, 'Tools interface', 'واجهة الأدوات')
   return id
 }
@@ -91,7 +92,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
     () => (uiPrefsData ? { uiTheme: uiPrefsData.uiTheme, revision: uiPrefsData.revision } : null),
     [uiPrefsData],
   )
-  const uiThemeForm = useLiveForm(savedUiTheme, { uiTheme: 'default', revision: '' })
+  const uiThemeForm = useLiveForm(savedUiTheme, { uiTheme: DEFAULT_UI_THEME, revision: '' })
   const { uiTheme } = uiThemeForm.values
   const setUiTheme = (value: string) => uiThemeForm.set('uiTheme', value)
 

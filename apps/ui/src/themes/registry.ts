@@ -1,15 +1,18 @@
 // UI theme registry: the one seam between the theme-agnostic core and the theme packages.
 // `data-theme` stays the light/dark colour scheme; the UI theme is `data-ui-theme`, and the
-// default theme sets no attribute so its rendered output is unchanged. A UI theme is one built-in
-// theme (`tools-grid` changes the layout) or one installed package, a colour stylesheet over the
-// default layout that the server names.
+// standard theme sets no attribute so its rendered output is unchanged. A UI theme is one built-in
+// theme (`tools-grid`, the default, changes the layout) or one installed package, a colour
+// stylesheet over the standard layout that the server names.
 
 // Matches `BUILT_INS` in `rust/crates/xpanel-api/src/theme_packages.rs`.
-export const UI_THEME_IDS = ['default', 'tools-grid'] as const
+export const UI_THEME_IDS = ['tools-grid', 'standard'] as const
 
 export type UiThemeId = (typeof UI_THEME_IDS)[number]
 
-export const DEFAULT_UI_THEME: UiThemeId = 'default'
+export const DEFAULT_UI_THEME: UiThemeId = 'tools-grid'
+
+// The layout every theme package colours.
+export const STANDARD_UI_THEME: UiThemeId = 'standard'
 
 export const UI_THEME_STORAGE_KEY = 'xpanel_interface'
 
@@ -76,10 +79,10 @@ export function persistUiTheme(id: string): void {
 const STYLESHEET_LINK_ID = 'xpanel-ui-theme'
 
 // Marks the document with the theme and loads a package's stylesheet, whose rules need `data-ui-theme`; the
-// default theme keeps neither, so its output stays unchanged.
+// standard theme keeps neither, so its output stays unchanged.
 export function applyUiTheme(id: string, stylesheet: string | null): void {
   const root = document.documentElement
-  if (id === DEFAULT_UI_THEME) delete root.dataset.uiTheme
+  if (id === STANDARD_UI_THEME) delete root.dataset.uiTheme
   else root.dataset.uiTheme = id
   const current = document.getElementById(STYLESHEET_LINK_ID)
   if (!stylesheet) {

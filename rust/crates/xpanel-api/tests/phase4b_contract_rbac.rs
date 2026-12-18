@@ -19767,10 +19767,10 @@ async fn ui_preferences_take_a_registered_theme_with_the_read_revision() {
     let (st, view) = req(Method::GET, None).await;
     assert_eq!(st, StatusCode::OK, "{view}");
     assert_eq!(view["state"], json!("default"));
-    assert_eq!(view["uiTheme"], json!("default"));
+    assert_eq!(view["uiTheme"], json!("tools-grid"));
     assert_eq!(
         view["choices"],
-        json!([{ "id": "default" }, { "id": "tools-grid" }])
+        json!([{ "id": "tools-grid" }, { "id": "standard" }])
     );
     let (st, refused) = req(
         Method::PUT,
@@ -19792,7 +19792,7 @@ async fn ui_preferences_take_a_registered_theme_with_the_read_revision() {
     assert_eq!(reread["uiTheme"], json!("tools-grid"));
     let (st, stale) = req(
         Method::PUT,
-        Some(json!({ "uiTheme": "default", "expectedRevision": view["revision"] })),
+        Some(json!({ "uiTheme": "standard", "expectedRevision": view["revision"] })),
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "{stale}");
@@ -22371,7 +22371,7 @@ async fn saved_state_change_publishes_a_scoped_live_event_only_its_account_recei
         "/api/auth/ui-preferences",
         &cookie,
         Some(&csrf),
-        Some(json!({ "uiTheme": "default", "expectedRevision": view["revision"] })),
+        Some(json!({ "uiTheme": "standard", "expectedRevision": view["revision"] })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{saved}");

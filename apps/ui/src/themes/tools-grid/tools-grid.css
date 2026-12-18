@@ -14,9 +14,10 @@
   border: 0;
 }
 
+/* Shown below the header, so it never covers the header's own buttons while focused. */
 .tg-skip-link {
   position: absolute;
-  inset-block-start: var(--ds-space-8);
+  inset-block-start: calc(var(--ds-topbar-h) + var(--ds-space-8));
   inset-inline-start: var(--ds-space-8);
   z-index: 200;
   padding: var(--ds-space-8) var(--ds-space-16);
@@ -25,7 +26,7 @@
   color: var(--on-accent);
   font-weight: 600;
   text-decoration: none;
-  transform: translateY(-200%);
+  transform: translateY(calc(-100% - var(--ds-topbar-h) - var(--ds-space-16)));
 }
 
 .tg-skip-link:focus-visible {

@@ -574,14 +574,14 @@ export async function createSpaSmokeServer({ distDir = DEFAULT_DIST_DIR, surface
       if (pathname === '/api/auth/ui-preferences' && (req.method === 'GET' || req.method === 'PUT')) {
         if (req.method === 'PUT') {
           const body = await readJsonBody(req)
-          if (body.uiTheme === 'default' || body.uiTheme === 'tools-grid') state.uiTheme = body.uiTheme
+          if (body.uiTheme === 'tools-grid' || body.uiTheme === 'standard') state.uiTheme = body.uiTheme
         }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         res.end(JSON.stringify({
           state: state.uiTheme ? 'saved' : 'default',
-          uiTheme: state.uiTheme ?? 'default',
+          uiTheme: state.uiTheme ?? 'tools-grid',
           stylesheet: null,
-          choices: [{ id: 'default' }, { id: 'tools-grid' }],
+          choices: [{ id: 'tools-grid' }, { id: 'standard' }],
           revision: `ui-preferences-${state.uiTheme ?? 'default'}`,
           updatedAt: null,
         }))
@@ -940,6 +940,11 @@ export async function runSpaSmoke({
 
       const routes = SURFACE_ROUTES[surface] ?? SURFACE_ROUTES.xpanel
       await page.waitForURL(url => new URL(url).pathname === routes.loginHome, { timeout: 10_000 })
+      // Without a saved choice the account opens in the default theme, tools-grid.
+      await page.locator('.tg-shell .tg-header').waitFor({ state: 'visible', timeout: 10_000 })
+      report.checks.push({ step: 'default-theme-tools-grid', passed: true })
+      // The checks below measure the standard theme, chosen explicitly.
+      await page.goto(`${targetOrigin}${routes.loginHome}?ui=standard&lang=en&theme=light`, { waitUntil: 'networkidle' })
       await page.locator('header[data-topbar="true"]').waitFor({ state: 'visible', timeout: 10_000 })
       if (routes.dashboard !== routes.loginHome) {
         await page.goto(`${targetOrigin}${routes.dashboard}?lang=en&theme=light`, { waitUntil: 'networkidle' })
