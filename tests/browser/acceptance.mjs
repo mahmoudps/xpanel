@@ -156,9 +156,11 @@ export async function runBrowserAcceptance({ chromium, expect }) {
 
       await accessibility(page, record)
 
+      record('command_palette_open', {})
       await page.keyboard.press('Control+k')
       const palette = page.locator('[role="dialog"]')
       await palette.waitFor({ state: 'visible' })
+      record('command_palette_sign_out', {})
       await palette.locator('input[type="text"]').fill('Sign out')
       const [logout] = await Promise.all([
         page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/logout' && response.request().method() === 'POST'),
@@ -166,6 +168,7 @@ export async function runBrowserAcceptance({ chromium, expect }) {
       ])
       record('ui_logout', { status: logout.status() })
       expect(logout.status()).toBe(200)
+      record('signed_out_redirect', {})
       await page.waitForURL(url => url.pathname === '/login')
       expect(await page.evaluate(async () => (await fetch('/api/auth/me')).status)).toBe(401)
     })
