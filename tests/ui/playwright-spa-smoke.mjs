@@ -570,6 +570,19 @@ export async function createSpaSmokeServer({ distDir = DEFAULT_DIST_DIR, surface
         res.end(JSON.stringify({ ok: true }))
         return
       }
+      // The account's theme choice, as the API answers before one is saved.
+      if (pathname === '/api/auth/ui-preferences' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(JSON.stringify({
+          state: 'default',
+          uiTheme: 'default',
+          stylesheet: null,
+          choices: [{ id: 'default' }, { id: 'tools-grid' }],
+          revision: 'ui-preferences-default',
+          updatedAt: null,
+        }))
+        return
+      }
       if (
         pathname === '/api/auth/personal-preferences'
         || pathname === '/api/admin/preferences'
