@@ -745,9 +745,9 @@ mod tests {
     #[test]
     fn an_unknown_account_is_not_frozen_and_a_damaged_record_needs_inspection() {
         const AID: &str = "44444444-4444-4444-8444-444444444444";
-        let dir = std::env::temp_dir().join(format!("xpanel-live-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-live");
         let store = StateStore::new(xpanel_state::StateStoreConfig {
-            root: dir.clone(),
+            root: dir.to_path_buf(),
             state_gid: None,
         });
         let opts = MutationOptions::default();
@@ -771,6 +771,5 @@ mod tests {
             json!("live_record_invalid")
         );
         assert!(moved_rel(&store, "../x").is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -451,37 +451,16 @@ mod tests {
     use axum::routing::get;
     use serde_json::json;
 
-    struct TempSocketDir(PathBuf);
-
-    impl TempSocketDir {
-        fn new() -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("xp-cli-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&dir).expect("create temp socket dir");
-            Self(dir)
-        }
-
-        fn path(&self) -> &PathBuf {
-            &self.0
-        }
-    }
-
-    impl Drop for TempSocketDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[tokio::test]
     async fn cli_unix_socket_get_health_returns_200_without_timer_panic() {
-        let temp_dir = TempSocketDir::new();
+        let temp_dir = crate::test_dir::TestDir::new("xpanel-cli");
         let router =
             Router::new().route("/api/health", get(|| async { Json(json!({ "ok": true })) }));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         spawn_cli_socket_listener(
             EntryPoint::Xpanel,
-            temp_dir.path().clone(),
+            temp_dir.to_path_buf(),
             "http://127.0.0.1:12083".to_string(),
             router,
             shutdown_rx,
@@ -489,7 +468,7 @@ mod tests {
         .await
         .expect("spawn cli socket listener");
 
-        let socket_path = temp_dir.path().join("xuapi.sock");
+        let socket_path = temp_dir.join("xuapi.sock");
         let stream = UnixStream::connect(&socket_path)
             .await
             .expect("connect to cli unix socket");

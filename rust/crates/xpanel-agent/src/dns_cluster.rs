@@ -1375,11 +1375,10 @@ mod tests {
         )
     }
 
-    fn store() -> (std::path::PathBuf, StateStore) {
-        let dir = std::env::temp_dir().join(format!("xpanel-dnsc-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn store() -> (crate::test_dir::TestDir, StateStore) {
+        let dir = crate::test_dir::TestDir::new("xpanel-dnsc");
         let store = StateStore::new(xpanel_state::StateStoreConfig {
-            root: dir.clone(),
+            root: dir.to_path_buf(),
             state_gid: None,
         });
         (dir, store)
@@ -1447,7 +1446,7 @@ mod tests {
 
     #[test]
     fn copies_land_only_on_zones_the_member_holds_here() {
-        let (dir, store) = store();
+        let (_dir, store) = store();
         let copy = zone_copy_from_text("example.com", &text(5, "192.0.2.10")).unwrap();
         assert_eq!((copy.serial, copy.records.len()), (5, 4));
         let at = "2026-12-16T00:00:00.000Z";
@@ -1511,12 +1510,11 @@ mod tests {
         );
         assert!(serial_behind(u32::MAX, 1) && !serial_behind(1, u32::MAX) && serial_behind(4, 5));
         assert!(zone_copy_from_text("example.com", "@ IN A 192.0.2.1\n").is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_push_sends_source_zones_withholds_signed_ones_and_commits_once() {
-        let (dir, store) = store();
+        let (_dir, store) = store();
         local(&store, "example.com");
         local(&store, "signed.example");
         let mut fake = Fake {
@@ -1625,12 +1623,11 @@ mod tests {
         none["members"] = json!([]);
         sync(&store, &fake, &none).await.unwrap();
         assert!(read_runtime(&store).members.is_empty());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_pull_saves_copies_reconciles_and_answers_peers() {
-        let (dir, store) = store();
+        let (_dir, store) = store();
         local(&store, "mine.example");
         let fake = Fake {
             apply_ok: true,
@@ -1751,7 +1748,6 @@ mod tests {
         )
         .await;
         assert_eq!(st, 422);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

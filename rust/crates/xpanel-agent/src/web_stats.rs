@@ -1610,12 +1610,6 @@ mod tests {
         }
     }
 
-    fn temp() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("xpanel-stats-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     fn snapshot(status: &str) -> StateSnapshot {
         serde_json::from_value(json!({
             "accounts": [{ "id": "a1", "username": "alice", "uid": 2001, "gid": 2001, "home": "/home/alice",
@@ -1640,8 +1634,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_tee_spools_each_line_once_per_scheme_and_counts_what_it_cannot_keep() {
-        let root = temp();
-        let paths = StatsPaths { root: root.clone() };
+        let root = crate::test_dir::TestDir::new("xpanel-stats");
+        let paths = StatsPaths {
+            root: root.to_path_buf(),
+        };
         let log = Path::new("/var/log/nginx/xpanel/a.test.access.log");
         let lines = format!("{}{}", edge("http", "/x"), edge("https", "/y"));
         let mut tee = Tee::load(&paths, true);
@@ -1696,13 +1692,14 @@ mod tests {
         off.ingest(log, "a1", "1:2", 0, 1, lines.as_bytes());
         off.save().await.unwrap();
         assert!(!root.join("off").exists());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn a_run_feeds_each_engine_as_the_account_and_reads_its_report_back() {
-        let root = temp();
-        let paths = StatsPaths { root: root.clone() };
+        let root = crate::test_dir::TestDir::new("xpanel-stats");
+        let paths = StatsPaths {
+            root: root.to_path_buf(),
+        };
         let log = Path::new("/var/log/nginx/xpanel/a.test.access.log");
         let line = edge("http", "/x");
         let mut tee = Tee::load(&paths, true);
@@ -1790,7 +1787,6 @@ mod tests {
             !reports.sites["a.test"].contains_key("https"),
             "no https lines, no run"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     fn line_text(edge: &str) -> String {
@@ -1799,8 +1795,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_engine_keeps_its_batch_and_an_unselected_engine_never_sees_the_lines() {
-        let root = temp();
-        let paths = StatsPaths { root: root.clone() };
+        let root = crate::test_dir::TestDir::new("xpanel-stats");
+        let paths = StatsPaths {
+            root: root.to_path_buf(),
+        };
         let line = edge("https", "/x");
         let mut tee = Tee::load(&paths, true);
         tee.ingest(
@@ -1855,13 +1853,14 @@ mod tests {
         run_once(&paths, &host, &input).await.unwrap();
         assert!(host.calls.lock().unwrap().is_empty());
         assert!(load_state(&paths).batches.contains_key("a1/a.test/https"));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn the_country_database_is_installed_only_after_its_metadata_checks() {
-        let root = temp();
-        let paths = StatsPaths { root: root.clone() };
+        let root = crate::test_dir::TestDir::new("xpanel-stats");
+        let paths = StatsPaths {
+            root: root.to_path_buf(),
+        };
         let db = xpanel_os::geoip::fixtures::ipv4_database();
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&db).unwrap();
@@ -1892,6 +1891,5 @@ mod tests {
         };
         assert!(refresh_geoip(&paths, &host, now).await.is_err());
         assert_eq!(geoip_status(&paths).unwrap().month, previous);
-        fs::remove_dir_all(root).unwrap();
     }
 }

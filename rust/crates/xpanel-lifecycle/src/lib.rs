@@ -4,6 +4,8 @@
 pub mod error;
 pub mod kernel_quota;
 pub mod release;
+#[cfg(test)]
+pub(crate) mod test_dir;
 pub mod tls;
 pub mod transition;
 pub mod trust;

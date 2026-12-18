@@ -65,6 +65,8 @@ pub mod session;
 mod site_software;
 pub(crate) mod site_staging;
 pub mod terminal_ws;
+#[cfg(test)]
+pub(crate) mod test_dir;
 mod theme_packages;
 pub(crate) mod transfer_runs;
 pub(crate) mod transfer_sessions;

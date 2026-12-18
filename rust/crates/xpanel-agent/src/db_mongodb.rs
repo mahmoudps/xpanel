@@ -1474,7 +1474,8 @@ mod tests {
 
     #[test]
     fn a_copied_upload_starts_at_its_first_byte_and_is_complete() {
-        let tmp = std::env::temp_dir().join(format!("xpanel-mongo-copy-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-mongo-copy");
+        let tmp = dir.join("upload.archive.gz");
         let mut body = ARCHIVE_MAGIC.to_vec();
         body.extend_from_slice(&[7u8; 100_000]);
         std::fs::write(&tmp, gz(&body)).unwrap();
@@ -1490,7 +1491,6 @@ mod tests {
         );
         let err = copy_whole(&file, &mut Vec::new(), len + 1).unwrap_err();
         assert!(err.to_string().contains("copied"), "{err}");
-        std::fs::remove_file(&tmp).unwrap();
     }
 
     #[test]
@@ -1547,7 +1547,7 @@ mod tests {
 
     #[test]
     fn an_upload_is_adopted_only_when_it_is_a_mongodump_archive() {
-        let tmp = std::env::temp_dir().join(format!("xpanel-mongo-adopt-{}", std::process::id()));
+        let tmp = crate::test_dir::TestDir::new("xpanel-mongo-adopt");
         let (up, dir) = (tmp.join("up"), tmp.join("backups"));
         std::fs::create_dir_all(&up).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -1577,6 +1577,5 @@ mod tests {
         std::fs::hard_link(&linked, up.join("second")).unwrap();
         assert!(adopt(&linked, &dir, "upload-z.archive.gz").is_err());
         assert!(!dir.join("upload-z.archive.gz").exists());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

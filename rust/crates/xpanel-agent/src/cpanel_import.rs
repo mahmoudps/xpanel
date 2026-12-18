@@ -3163,10 +3163,7 @@ DROP DATABASE bob_wp;\n";
 
     #[test]
     fn restore_staging_keeps_only_sanitized_home_and_dumps() {
-        let dir = std::env::temp_dir().join(format!(
-            "xpanel-cpanel-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir = crate::test_dir::TestDir::new("xpanel-cpanel-test");
         std::fs::create_dir_all(dir.join("sql")).unwrap();
         let home = std::fs::File::create(dir.join("home.tar.gz")).unwrap();
         let mut sink = Sink::new(home, dir.join("sql"));
@@ -3216,7 +3213,6 @@ DROP DATABASE bob_wp;\n";
             std::fs::metadata(&sql).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -617,8 +617,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_copy_is_kept_only_with_the_announced_size_and_digest() {
-        let dir = std::env::temp_dir().join(format!("xpanel-fetch-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-fetch");
         let data = b"cpmove archive bytes".to_vec();
         let digest = crate::crypto_util::sha256_hex(&data);
         let good = dir.join("good.part");
@@ -651,6 +650,5 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read(&good).unwrap(), data);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

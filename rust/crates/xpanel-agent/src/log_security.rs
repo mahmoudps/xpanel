@@ -383,8 +383,7 @@ mod tests {
 
     #[test]
     fn a_log_tail_starts_at_a_whole_line_and_says_when_it_was_cut() {
-        let dir = std::env::temp_dir().join(format!("xpanel-tail-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-tail");
         let path = dir.join("a.test.error.log");
         assert!(!read_tail(&path, "a.test", 16).unwrap().exists);
         std::fs::write(&path, "first line\nsecond\nthird\n").unwrap();
@@ -397,7 +396,6 @@ mod tests {
         let link = dir.join("link.log");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(read_tail(&link, "a.test", 1024).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn line(ip: &str, uri: &str, agent: &str) -> String {
@@ -451,7 +449,8 @@ mod tests {
 
     #[test]
     fn a_missing_log_is_reported_not_clean() {
-        let path = std::env::temp_dir().join(format!("xpanel-ls-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-ls");
+        let path = dir.join("access.log");
         let r = report(&path, "a.test").unwrap();
         assert_eq!(r["scan"]["fileExists"], false);
         std::fs::write(

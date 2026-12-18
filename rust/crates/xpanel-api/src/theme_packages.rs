@@ -610,22 +610,13 @@ mod tests {
         })
     }
 
-    /// A fresh state root, removed when the guard drops.
-    struct Root(std::path::PathBuf);
-
-    impl Drop for Root {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn store() -> (Root, StateStore) {
-        let dir = std::env::temp_dir().join(format!("xpanel-themes-{}", uuid::Uuid::new_v4()));
+    fn store() -> (crate::test_dir::TestDir, StateStore) {
+        let dir = crate::test_dir::TestDir::new("xpanel-themes");
         let store = StateStore::new(xpanel_state::StateStoreConfig {
-            root: dir.clone(),
+            root: dir.to_path_buf(),
             state_gid: None,
         });
-        (Root(dir), store)
+        (dir, store)
     }
 
     fn reason(err: XpanelError) -> String {
@@ -741,7 +732,7 @@ mod tests {
             .server_settings()
             .resolve_rel("panel/themes/acme.json")
             .unwrap();
-        let outside = dir.0.join("outside.json");
+        let outside = dir.join("outside.json");
         std::fs::rename(&path, &outside).unwrap();
         std::os::unix::fs::symlink(&outside, &path).unwrap();
         assert_eq!(view(&store).unwrap()["themes"][2]["state"], "invalid");

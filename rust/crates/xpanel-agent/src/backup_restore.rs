@@ -1983,8 +1983,8 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
 -rw------- 20003/20003       1 2026-12-16 02:00 ./.trash/x
 ";
 
-    fn temp_home() -> (PathBuf, AccountRecord) {
-        let dir = std::env::temp_dir().join(format!("xpanel-plan-{}", uuid::Uuid::new_v4()));
+    fn temp_home() -> (crate::test_dir::TestDir, AccountRecord) {
+        let dir = crate::test_dir::TestDir::new("xpanel-plan");
         std::fs::create_dir_all(dir.join("public_html")).unwrap();
         std::fs::write(dir.join("public_html/index.php"), "<?php").unwrap();
         let mut acc = crate::staging::tests::account();
@@ -2087,7 +2087,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
 
     #[test]
     fn a_folder_selection_expands_and_mail_is_kept_in_place() {
-        let (dir, acc) = temp_home();
+        let (_dir, acc) = temp_home();
         let plan = plan_of(&acc, &["public_html"], Destination::InPlace, None).unwrap();
         let rows: Vec<_> = plan
             .rows
@@ -2132,7 +2132,6 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 "{bad}"
             );
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2154,7 +2153,6 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         // index.php still has its old size (5, not 120): the replace is not proven.
         assert_eq!(counts["failed"], json!(1));
         assert!(verify);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2295,7 +2293,6 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         );
         assert!(plan(&["info@alice.example.test"], Some(10)).unwrap().fits);
         assert_eq!(plan(&[], None).err().unwrap().code, ErrorCode::Validation);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn home(entries: &[(&str, u64, &str)]) -> Vec<HomeEntry> {
@@ -2440,7 +2437,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
     /// Builds real archives with the host `tar` and reads them through the agent's listing.
     #[tokio::test]
     async fn real_archive_listing_refuses_dot_dot_and_absolute_members() {
-        let dir = std::env::temp_dir().join(format!("xpanel-restore-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-restore");
         std::fs::create_dir_all(dir.join("home/public_html")).unwrap();
         std::fs::write(dir.join("home/public_html/index.php"), "<?php").unwrap();
         std::fs::write(dir.join("outside.txt"), "x").unwrap();
@@ -2492,7 +2489,6 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Validation);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

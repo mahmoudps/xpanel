@@ -626,8 +626,8 @@ mod tests {
         format!("ssh-ed25519 {} {comment}", base64_encode(&blob))
     }
 
-    fn sandbox() -> (PathBuf, RootKeyPaths) {
-        let dir = std::env::temp_dir().join(format!("xpanel-rootkeys-{}", uuid::Uuid::new_v4()));
+    fn sandbox() -> (crate::test_dir::TestDir, RootKeyPaths) {
+        let dir = crate::test_dir::TestDir::new("xpanel-rootkeys");
         let paths = RootKeyPaths {
             keys: dir.join("ssh").join("authorized_keys"),
             index: dir.join("state").join("root-managed-keys.json"),
@@ -637,7 +637,7 @@ mod tests {
 
     #[test]
     fn keys_are_added_backed_up_and_never_left_empty() {
-        let (dir, paths) = sandbox();
+        let (_dir, paths) = sandbox();
         fs::create_dir_all(paths.keys.parent().unwrap()).unwrap();
         let fleet = ed25519(1, "fleet");
         fs::write(&paths.keys, format!("{fleet}\n")).unwrap();
@@ -739,12 +739,11 @@ mod tests {
             format!("{fleet}\n")
         );
         assert_eq!(removed["keys"]["items"].as_array().unwrap().len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_last_key_is_never_removed() {
-        let (dir, paths) = sandbox();
+        let (_dir, paths) = sandbox();
         let rev = observe(&paths)["revision"].as_str().unwrap().to_owned();
         let added = add_key(
             &paths,
@@ -764,7 +763,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::SelfLockout);
         assert!(fs::read_to_string(&paths.keys).unwrap().contains("only"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

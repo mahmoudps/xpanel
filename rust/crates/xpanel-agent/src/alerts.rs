@@ -1392,7 +1392,7 @@ mod tests {
     #[tokio::test]
     async fn signing_key_is_root_only_shown_once_and_tests_reach_every_channel() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("xpanel-alerts-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-alerts");
         let now = datetime!(2026-12-16 10:00 UTC);
         assert_eq!(signing_key_view(&dir), json!({ "signingKey": null }));
         assert!(create_signing_key(&dir, "bad actor", now).is_err());
@@ -1458,7 +1458,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("test", "failed"), ("test", "sent")]
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

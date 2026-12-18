@@ -624,6 +624,10 @@ fn main() {
 }
 
 #[cfg(test)]
+#[path = "../test_dir.rs"]
+mod test_dir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -646,9 +650,7 @@ mod tests {
 
     #[test]
     fn cli_db_migrate_works_on_temp_db() {
-        let dir = std::env::temp_dir().join(format!("xpanel-ctl-db-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir::TestDir::new("xpanel-ctl-db");
         let db_path = dir.join("control.db");
         let (out, _, _) = dispatch(&[
             "db".to_string(),
@@ -670,6 +672,5 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(chk.code, "DB_MIGRATE_CURRENT");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

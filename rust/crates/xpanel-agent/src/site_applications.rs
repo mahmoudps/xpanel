@@ -2257,8 +2257,8 @@ mod tests {
         }
     }
 
-    fn sandbox_home() -> (PathBuf, AccountRecord, DomainRecord) {
-        let home = std::env::temp_dir().join(format!("xpanel-apps-{}", uuid::Uuid::new_v4()));
+    fn sandbox_home() -> (crate::test_dir::TestDir, AccountRecord, DomainRecord) {
+        let home = crate::test_dir::TestDir::new("xpanel-apps");
         std::fs::create_dir_all(home.join("public_html/.well-known")).unwrap();
         let acc = account_at(&home);
         let d = domain(&acc, &format!("{}/public_html", home.display()));
@@ -2277,7 +2277,7 @@ mod tests {
         }
         let (_keys, paths) = sandbox();
         let (home, acc, d) = sandbox_home();
-        let runner = Runner::Local(home.clone());
+        let runner = Runner::Local(home.to_path_buf());
         let old = release("1.0.0", b"<?php echo 1;\n", true);
         let new = release("1.1.0", b"<?php echo 2;\n", true);
         let catalog = publish(&paths, &[("1.1.0", &new), ("1.0.0", &old)]);
@@ -2435,7 +2435,6 @@ mod tests {
         );
         assert_eq!(std::fs::read(site.join("upload.jpg")).unwrap(), b"mine");
         assert!(read_instances(&home, std::fs::metadata(&home).unwrap().uid()).is_empty());
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]
@@ -2449,7 +2448,7 @@ mod tests {
         }
         let (_keys, paths) = sandbox();
         let (home, acc, d) = sandbox_home();
-        let runner = Runner::Local(home.clone());
+        let runner = Runner::Local(home.to_path_buf());
         let art = release("1.0.0", b"<?php echo 1;\n", false);
         let catalog = publish(&paths, &[("1.0.0", &art)]);
         let t = target(&acc, &d, "").unwrap();
@@ -2496,7 +2495,6 @@ mod tests {
         let e = runner.observe(&linked, None).await.unwrap_err();
         assert_eq!(e.detail["reason"], "application_path_conflict");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]
@@ -2509,7 +2507,7 @@ mod tests {
             return;
         }
         let (home, acc, d) = sandbox_home();
-        let runner = Runner::Local(home.clone());
+        let runner = Runner::Local(home.to_path_buf());
         let t = target(&acc, &d, "").unwrap();
         std::fs::write(home.join("public_html/index.php"), b"original").unwrap();
         let before = runner.observe(&t, None).await.unwrap();
@@ -2554,6 +2552,5 @@ mod tests {
             before["revision"]
         );
         let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755));
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

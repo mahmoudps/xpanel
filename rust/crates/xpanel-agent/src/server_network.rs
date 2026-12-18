@@ -327,13 +327,13 @@ mod tests {
         assert_eq!(timers[1]["last"], "2025-12-16T10:01:00.500Z");
         assert_eq!(timers[1]["activates"], "a.service, b.service");
 
-        let dir = std::env::temp_dir().join(format!("xpanel-crond-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_dir::TestDir::new("xpanel-crond");
+        let dir = root.join("cron.d");
         assert_eq!(cron_directory(&dir)["state"], "absent");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("xpanel"), "").unwrap();
         std::fs::write(dir.join(".placeholder"), "").unwrap();
         let listed = cron_directory(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             listed["items"],
             json!([{ "name": "sub", "kind": "other" }, { "name": "xpanel", "kind": "file" }])
