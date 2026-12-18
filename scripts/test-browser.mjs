@@ -141,7 +141,9 @@ if (state.status === 'blocked' || process.argv.includes('--preflight')) {
       const caseId = /^[A-Z0-9-]{1,64}$/.test(id) ? id : 'unknown'
       const step = /^(?:[a-z0-9_]{1,64}|\/api\/auth\/[a-z0-9/-]{1,48})$/.test(failure?.step ?? '') ? failure.step : null
       const assertion = /^to[A-Za-z0-9]{1,62}$/.test(failure?.assertion ?? '') ? failure.assertion : null
-      process.stdout.write(`XPANEL_BROWSER_FAILURE=${JSON.stringify({ id: caseId, step, assertion })}\n`)
+      // An error class name (`TimeoutError`) tells a wait from an exception; never its message.
+      const errorKind = /^[A-Z][A-Za-z]{0,63}$/.test(failure?.error_kind ?? '') ? failure.error_kind : null
+      process.stdout.write(`XPANEL_BROWSER_FAILURE=${JSON.stringify({ id: caseId, step, assertion, error_kind: errorKind })}\n`)
     }
     process.exitCode = failed ? 1 : 0
   } catch (error) {
