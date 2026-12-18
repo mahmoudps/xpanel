@@ -455,6 +455,18 @@ pub fn incremental_base<'a>(
     Some(newest)
 }
 
+/// The parts of rootless Podman storage a backup leaves out: layers, container state and caches.
+const PODMAN_REBUILT_STORAGE: &[&str] = &[
+    "overlay",
+    "overlay-containers",
+    "overlay-images",
+    "overlay-layers",
+    "libpod",
+    "db.sql",
+    "cache",
+    "tmp",
+];
+
 /// The commands the account runs to build an archive, each at the lowest CPU and IO priority.
 /// With a level file the home is one listed-incremental archive (GNU tar allows only one
 /// directory then), the dumps are appended to it, and it is compressed last.
@@ -497,6 +509,14 @@ pub fn archive_argvs(
         ));
     }
     create.push(format!("--exclude=./{BACKUP_DATA_DIR}"));
+    // Rootless Podman keeps image layers and container state under the account's own home; its
+    // overlay work folders are unreadable even to the account, and every part is rebuilt from the
+    // image. Named volumes hold the account's data and stay in the archive.
+    for part in PODMAN_REBUILT_STORAGE {
+        create.push(format!(
+            "--exclude=./.local/share/containers/storage/{part}"
+        ));
+    }
     if exclude_mail {
         create.push("--exclude=./mail".to_string());
         create.push("--exclude=./etc".to_string());
@@ -2524,6 +2544,55 @@ mod archive_tests {
     const LOW: [&str; 5] = ["/usr/bin/nice", "-n", "19", "/usr/bin/ionice", "-c3"];
 
     #[test]
+    fn a_home_with_rootless_podman_storage_archives_and_keeps_its_volumes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("xpanel-backup-podman-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        let storage = home.join(".local/share/containers/storage");
+        let work = storage.join("overlay/0123/work/work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(storage.join("volumes/data/_data")).unwrap();
+        std::fs::write(storage.join("volumes/data/_data/kept.txt"), "kept").unwrap();
+        std::fs::write(home.join("index.html"), "site").unwrap();
+        // Podman leaves the overlay work folder unreadable to the account itself.
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let staging = dir.join("out.tar");
+        let steps = archive_argvs(
+            home.to_str().unwrap(),
+            staging.to_str().unwrap(),
+            false,
+            None,
+            Compression::Uncompressed,
+            None,
+        );
+        let argv = &steps[0][5..];
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .unwrap();
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let list = std::process::Command::new("/usr/bin/tar")
+            .arg("--list")
+            .arg(format!("--file={}", staging.display()))
+            .output()
+            .unwrap();
+        let list = String::from_utf8_lossy(&list.stdout).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(list.contains("./index.html"), "{list}");
+        assert!(
+            list.contains("storage/volumes/data/_data/kept.txt"),
+            "{list}"
+        );
+        assert!(!list.contains("storage/overlay/"), "{list}");
+    }
+
+    #[test]
     fn a_level_archive_lists_the_home_appends_the_dumps_then_compresses() {
         let steps = archive_argvs(
             "/home/carol",
@@ -2546,6 +2615,14 @@ mod archive_tests {
                 "--exclude=.xpanel-backup-1.tar.gz",
                 "--exclude=.xpanel-backup-1.tar",
                 "--exclude=./.xpanel-backup-data",
+                "--exclude=./.local/share/containers/storage/overlay",
+                "--exclude=./.local/share/containers/storage/overlay-containers",
+                "--exclude=./.local/share/containers/storage/overlay-images",
+                "--exclude=./.local/share/containers/storage/overlay-layers",
+                "--exclude=./.local/share/containers/storage/libpod",
+                "--exclude=./.local/share/containers/storage/db.sql",
+                "--exclude=./.local/share/containers/storage/cache",
+                "--exclude=./.local/share/containers/storage/tmp",
                 ".",
             ]
         );
