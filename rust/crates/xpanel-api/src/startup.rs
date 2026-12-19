@@ -3,6 +3,13 @@
 use std::time::Duration;
 use xpanel_state::lifecycle_admission::{LifecycleAdmissionController, WriterAdmissionGuard};
 
+pub(super) fn requires_admission(
+    admission: &LifecycleAdmissionController,
+    systemd_unit: bool,
+) -> bool {
+    systemd_unit || admission.is_managed()
+}
+
 /// A managed process cannot treat a disappearing lock or an unreadable
 /// barrier as permission to initialize the control database.
 pub(super) async fn admit(
@@ -37,18 +44,41 @@ mod tests {
     use std::path::Path;
     use tower::ServiceExt;
 
+    fn private_dir() -> TestDir {
+        let dir = TestDir::new("xpanel-startup");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
     fn install(path: &Path, bytes: &[u8]) {
         fs::write(path, bytes).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
     }
 
+    #[test]
+    fn only_a_local_unmanaged_process_can_boot_without_a_writer_lock() {
+        let dir = private_dir();
+        let lock = dir.join("writer.lock");
+        let controller = LifecycleAdmissionController::new_with_paths(
+            dir.as_ref(),
+            dir.join("writer-barrier.json"),
+            &lock,
+        );
+        assert!(!requires_admission(&controller, false));
+        assert!(requires_admission(&controller, true));
+        install(&lock, b"");
+        assert!(requires_admission(&controller, false));
+        assert!(requires_admission(&controller, true));
+    }
+
     #[tokio::test]
     async fn startup_rechecks_the_barrier_and_holds_the_shared_lock_during_initialization() {
-        let dir = TestDir::new("xpanel-startup");
+        let dir = private_dir();
         let barrier = dir.join("writer-barrier.json");
         let lock = dir.join("writer.lock");
         install(&lock, b"");
-        let controller = LifecycleAdmissionController::new_with_paths(&*dir, &barrier, &lock);
+        let controller =
+            LifecycleAdmissionController::new_with_paths(dir.as_ref(), &barrier, &lock);
         let payload = serde_json::to_vec(&serde_json::json!({
             "schemaVersion": 1,
             "operationId": "11111111-2222-3333-4444-555555555555",
@@ -90,11 +120,12 @@ mod tests {
 
     #[tokio::test]
     async fn startup_does_not_accept_missing_locks_or_invalid_barriers() {
-        let dir = TestDir::new("xpanel-startup");
+        let dir = private_dir();
         let barrier = dir.join("writer-barrier.json");
         let lock = dir.join("writer.lock");
         install(&lock, b"");
-        let controller = LifecycleAdmissionController::new_with_paths(&*dir, &barrier, &lock);
+        let controller =
+            LifecycleAdmissionController::new_with_paths(dir.as_ref(), &barrier, &lock);
         assert!(controller.is_managed());
         install(&barrier, b"invalid");
         assert!(admit(&controller).await.is_none());

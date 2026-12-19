@@ -11537,8 +11537,8 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
                 .any(|l| l.trim() == "0::/system.slice/xpanel-api.service")
         })
         .unwrap_or(false);
-    let managed = admission.is_managed();
-    let participant_handle = if managed && is_systemd_api_unit {
+    let managed = startup::requires_admission(&admission, is_systemd_api_unit);
+    let participant_handle = if is_systemd_api_unit {
         Some(
             admission
                 .start_participant("api", None)
@@ -11556,6 +11556,20 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
     } else {
         None
     };
+    // Keep the signal receiver across the switch from maintenance to the API.
+    #[cfg(unix)]
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
+    let shutdown = async {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    tokio::pin!(shutdown);
     if managed && startup_guard.is_none() {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let mut seen_ports = HashSet::new();
@@ -11595,17 +11609,9 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
             }));
         }
 
-        #[cfg(unix)]
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
-        #[cfg(unix)]
-        let terminate = sigterm.recv();
-        #[cfg(not(unix))]
-        let terminate = std::future::pending::<()>();
         startup_guard = tokio::select! {
             biased;
-            _ = tokio::signal::ctrl_c() => None,
-            _ = terminate => None,
+            _ = &mut shutdown => None,
             guard = startup::wait_for_admission(&admission) => Some(guard),
         };
 
@@ -11811,20 +11817,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         }
     }));
 
-    #[cfg(unix)]
-    {
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = sigterm.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-
+    shutdown.await;
     let _ = shutdown_tx.send(true);
     for h in handles {
         let _ = h.await;

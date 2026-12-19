@@ -92,7 +92,8 @@ The upgrade checks the active release's signed inventory and schema, verifies an
 The lifecycle coordinator can start the API before it publishes the final journal entry and
 releases its writer barrier. During that interval the API can answer `GET /api/health` with
 HTTP 200, `lifecycle: "quarantined"` and `writable: false`. Other requests receive 503 and
-the local CLI sockets are not available. The managed API retries admission while serving
+the local CLI sockets are not available. The systemd API requires admission even if the writer lock is missing at startup.
+It retries admission while serving
 these maintenance responses. It waits for the barrier to clear and obtains the shared
 writer lock before initializing the database or starting the normal listeners. A missing
 lock after managed startup, a malformed barrier or an exclusive lock cannot grant access.
