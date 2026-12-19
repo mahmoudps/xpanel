@@ -122,3 +122,7 @@ Native host verification (`scripts/verify-isolation-linux.sh`, live `scripts/ins
 - Bind every report to the exact commit/tree, runtime versions, observed output, and cleanup confirmation. Never place real passwords, MFA material, tokens, private keys, session cookies, or customer data in logs, screenshots, or CI artifacts.
 
 See the [acceptance matrix](planning/ACCEPTANCE-MATRIX.md) and [scenario mapping](planning/acceptance-scenario-mapping.json) for observable release acceptance gates.
+
+## Mail privacy and deliverability
+
+After building the SPA, run `node tests/ui/mail-receipts.mjs` for the [display report](operations/read-receipts.md) journey and `node apps/ui/scripts/test-email-deliverability.mjs` for [domain checks](operations/email-deliverability.md). Both use synthetic, offline inputs. They exercise English and Arabic at 320, 390 and 1280 pixels in light and dark modes. No real mail is sent and no public DNS or inbox placement is measured.

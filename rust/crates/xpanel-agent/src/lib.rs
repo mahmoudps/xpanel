@@ -79,6 +79,7 @@ pub mod mail_policy;
 pub mod mail_quality;
 pub mod mail_quarantine;
 pub mod mail_queue;
+mod mail_receipts;
 pub mod mail_server;
 pub mod mail_trace;
 pub mod mariadb_grants;

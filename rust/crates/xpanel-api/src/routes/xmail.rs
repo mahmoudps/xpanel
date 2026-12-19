@@ -994,6 +994,7 @@ async fn webmail_messages_collection(
             "POST /api/webmail/messages accepts no query parameters",
         )?;
         let parsed = parse_json_value(&body)?;
+        validate_receipt_request(parsed.get("requestReadReceipt"))?;
         let result = state
             .mailbox_op(
                 Some(&caller),
@@ -1205,6 +1206,16 @@ async fn webmail_attachment_download(
         .await
 }
 
+fn validate_receipt_request(value: Option<&Value>) -> Result<(), ApiError> {
+    if value.is_some_and(|v| !v.is_boolean()) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "requestReadReceipt must be a boolean",
+        ));
+    }
+    Ok(())
+}
+
 async fn webmail_drafts(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1233,12 +1244,14 @@ async fn webmail_drafts(
             "text",
             "html",
             "identityId",
+            "requestReadReceipt",
             "expectedIdentityRevision",
             "attachments",
             "expectedDraft",
         ],
         "webmail draft",
     )?;
+    validate_receipt_request(map.get("requestReadReceipt"))?;
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -1281,11 +1294,13 @@ async fn webmail_send(
             "text",
             "html",
             "identityId",
+            "requestReadReceipt",
             "expectedIdentityRevision",
             "attachments",
         ],
         "webmail send",
     )?;
+    validate_receipt_request(map.get("requestReadReceipt"))?;
     let result = state
         .mailbox_op(
             Some(&caller),

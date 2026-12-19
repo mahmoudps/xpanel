@@ -1,0 +1,15 @@
+# Display reports in xMail
+
+In **Compose**, choose **Request a read receipt** for an individual message. The checkbox starts off. **Check before sending** reviews the draft locally. Check the recipients, visible copies and attachments before sending. A mail server accepting a message does not establish inbox placement or reading. See [Checking email delivery settings](email-deliverability.md) for SPF, DKIM, DMARC and reverse DNS. [Google's sender guidelines](https://support.google.com/a/answer/81126?hl=en) also cover TLS, sender reputation and subscriptions.
+
+## What the sender sees
+
+- A saved draft or Sent copy shows the request. Sending or saving a draft accepts an optional boolean `requestReadReceipt`. When true, the agent adds one `Disposition-Notification-To` for the authenticated mailbox. Reply-To remains independent. Bcc addresses stay outside the message headers. Replies and forwards start with the request off.
+- The recipient's mail app can decline or ignore the request. Some [mail accounts](https://support.google.com/mail/answer/9413651?hl=en) do not support it. Silence says nothing about whether a message was read.
+- A returned report arrives as regular mail. On loading or refreshing the first Inbox page, xMail checks up to four unread candidates of at most 64 KiB without marking them read. It shows a grouped in-app notification for parsed display reports. Repeat notifications are suppressed for the last 128 mailbox and UID pairs within the open view. Closing the page ends these notifications. The message stays in the mailbox.
+- **Display reports** filters loaded messages with report headers. Open one to check its contents. xMail accepts a bounded [RFC 8098](https://www.rfc-editor.org/rfc/rfc8098.html) multipart report with a machine-readable displayed disposition, unambiguous final recipient and original Message-ID. Missing identifiers, conflicting recipients, unsupported formats and reports over 1 MiB yield no positive result. Text in the subject or message body cannot produce a notification.
+- The reader shows the reported address and original identifier. A Sent match requires a unique xMail message identifier, the same sender and receipt destination, and that recipient in To or Cc. A Bcc-only address, a missing Sent copy or a forwarded message may prevent a match. If the check cannot run, the reader reports that it was not checked. A forged report is possible even with a match. The received date is the report arrival time. Neither identity nor reading time is proven.
+
+## Recipient privacy
+
+Opening an incoming request in xMail sends no receipt. xMail adds no tracking pixel or external callback. Remote images stay blocked until the recipient chooses to load them. A request for an image may expose an opening, and [Apple Mail Privacy Protection](https://www.apple.com/legal/privacy/data/en/mail-privacy-protection/) may fetch remote content in the background without any opening. [Gmail image controls](https://support.google.com/mail/answer/145919) also affect image downloads.

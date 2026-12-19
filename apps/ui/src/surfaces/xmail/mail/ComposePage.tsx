@@ -1,5 +1,8 @@
 import {
+  CheckCircle2,
+  CircleAlert,
   FileText,
+  ListChecks,
   Paperclip,
   RotateCcw,
   Save,
@@ -38,6 +41,7 @@ import {
   resolveIdentityRevision,
   saveMailDraft,
   sendMailMessage,
+  type SendMessagePayload,
 } from './mail-api.ts'
 import type {
   ComposeAttachmentPayload,
@@ -47,7 +51,7 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 
-const EMAIL_RE = /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i
+const EMAIL_RE = /^(?!-)[a-z0-9._+-]{1,64}@[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i
 const MAILBOX_OPTION_VALUE = '__mailbox__'
 
 interface RecipientChip {
@@ -55,6 +59,53 @@ interface RecipientChip {
   readonly name: string
   readonly address: string
   readonly valid: boolean
+}
+
+type Address = Pick<RecipientChip, 'address' | 'valid'>
+
+interface ComposeFields {
+  readonly to: readonly Address[]
+  readonly cc: readonly Address[]
+  readonly bcc: readonly Address[]
+  readonly subject: string
+  readonly text: string
+  readonly attachments: readonly ComposeAttachmentPayload[]
+  readonly identity: { readonly id: string; readonly computedRevision: string } | null
+  readonly requestReadReceipt: boolean
+}
+
+function requestBytes(payload: SendMessagePayload): number {
+  return new TextEncoder().encode(JSON.stringify(payload)).byteLength
+}
+
+// Use the same envelope and text for the checklist, size meter, draft and submission.
+export function prepareMessage(fields: ComposeFields, limit: number) {
+  const { to, cc, bcc, identity, attachments } = fields
+  const addresses = (items: readonly Address[]) => items.map(item => item.address).join(', ')
+  const payload: SendMessagePayload = {
+    to: addresses(to),
+    cc: addresses(cc),
+    bcc: addresses(bcc),
+    subject: fields.subject.trim(),
+    text: fields.text,
+    ...(identity ? { identityId: identity.id, expectedIdentityRevision: identity.computedRevision } : {}),
+    ...(attachments.length ? { attachments } : {}),
+    ...(fields.requestReadReceipt ? { requestReadReceipt: true } : {}),
+  }
+  const bytes = requestBytes(payload)
+  const recipients = [...to, ...cc, ...bcc]
+  const checks = [
+    { label: 'checkRecipients', error: !recipients.length ? 'validationNoRecipient'
+      : recipients.some(item => !item.valid) ? 'validationInvalidRecipient'
+        : recipients.length > 100 ? 'validationTooManyRecipients' : null },
+    { label: 'checkSubject', error: payload.subject ? null : 'validationNoSubject' },
+    { label: 'checkBody', error: payload.text.trim() ? null : 'validationNoBody' },
+    { label: 'checkSize', error: bytes <= limit ? null : 'attachmentRequestTooLarge' },
+  ] as const
+  const visible = new Set([...to, ...cc].map(item => item.address))
+  const privacy = bcc.some(item => visible.has(item.address)) ? 'checkDuplicate'
+    : visible.size > 1 || (visible.size === 1 && bcc.length > 0) ? 'checkVisibility' : null
+  return { payload, bytes, checks, privacy } as const
 }
 
 function parseAddressToken(raw: string): { name: string; address: string; valid: boolean } | null {
@@ -138,7 +189,7 @@ function RecipientField({
         {chips.map(chip => (
           <span
             key={chip.id}
-            className={`inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-[13px] leading-[20px] ${
+            className={`inline-flex flex-wrap max-w-full wrap-anywhere items-center gap-1.5 rounded-control border px-2.5 py-0.5 text-[13px] leading-[20px] ${
               chip.valid
                 ? 'border-line bg-subtle text-text'
                 : 'border-bad-line bg-bad-soft text-bad'
@@ -154,7 +205,7 @@ function RecipientField({
               disabled={disabled}
               onClick={() => onRemoveChip(chip.id)}
               aria-label={removeLabelFor(chip.address)}
-              className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[20px] sm:min-h-[20px] rounded-pill text-muted hover:text-text cursor-pointer"
+              className="inline-flex items-center justify-center size-11 sm:size-6 rounded-pill text-muted hover:text-text cursor-pointer"
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -202,7 +253,13 @@ function RecipientField({
   )
 }
 
-export function ComposePage({ surface, section, page }: WorkspacePageProps) {
+export function ComposePage(props: WorkspacePageProps) {
+  const location = useLocation()
+  // A new compose navigation must never inherit recipients or opt-in from another message.
+  return <MessageEditor key={location.key} {...props} />
+}
+
+function MessageEditor({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
   const { mailbox: authMailbox } = useAuth()
   const { pushToast } = useToast()
@@ -241,6 +298,9 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
 
   const [subject, setSubject] = useState('')
   const [bodyText, setBodyText] = useState('')
+  const [requestReadReceipt, setRequestReadReceipt] = useState(false)
+  const [showChecks, setShowChecks] = useState(false)
+  const [readingFiles, setReadingFiles] = useState(false)
   const [attachments, setAttachments] = useState<readonly ComposeAttachmentPayload[]>([])
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null)
 
@@ -251,6 +311,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   const [savedDraft, setSavedDraft] = useState<DraftIdentity | null>(null)
   const [draftNote, setDraftNote] = useState<string | null>(null)
   const [discardOpen, setDiscardOpen] = useState(false)
+  const busy = sending || savingDraft || readingFiles
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const activeMailbox = contextData?.mailbox || authMailbox || ''
@@ -327,36 +388,10 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
     })
   }
 
-  const collectAddressStrings = () => {
-    const merge = (chips: readonly RecipientChip[], pending: string) => {
-      const extra = pending.trim() ? splitRecipientString(pending) : []
-      return [...chips, ...extra]
-    }
-    const allTo = merge(toChips, toInput)
-    const allCc = merge(ccChips, ccInput)
-    const allBcc = merge(bccChips, bccInput)
-    return { allTo, allCc, allBcc }
-  }
-
   const attachmentDecodedBytes = useMemo(
     () => attachments.reduce((sum, item) => sum + Math.floor((item.contentBase64.length * 3) / 4), 0),
     [attachments],
   )
-
-  const estimatedPayloadBytes = useMemo(() => {
-    const { allTo, allCc, allBcc } = collectAddressStrings()
-    return new TextEncoder().encode(
-      JSON.stringify({
-        to: allTo.map(i => i.address).join(', '),
-        cc: allCc.map(i => i.address).join(', '),
-        bcc: allBcc.map(i => i.address).join(', '),
-        subject,
-        text: bodyText,
-        attachments,
-      }),
-    ).byteLength
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attachments, bccChips, bccInput, bodyText, ccChips, ccInput, subject, toChips, toInput])
 
   const effectiveRequestLimit = useMemo(() => {
     const serverBytes = contextData?.identitySizeBytes
@@ -366,10 +401,24 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
     return MAIL_ATTACHMENT_LIMITS.maxRequestBytes
   }, [contextData?.identitySizeBytes])
 
+  const { payload, bytes: estimatedPayloadBytes, checks, privacy } = useMemo(() => prepareMessage({
+    to: [...toChips, ...splitRecipientString(toInput)],
+    cc: [...ccChips, ...splitRecipientString(ccInput)],
+    bcc: [...bccChips, ...splitRecipientString(bccInput)],
+    subject,
+    text: bodyText,
+    attachments,
+    identity: selectedIdentity,
+    requestReadReceipt,
+  }, effectiveRequestLimit), [
+    toChips, toInput, ccChips, ccInput, bccChips, bccInput, subject, bodyText,
+    attachments, selectedIdentity, requestReadReceipt, effectiveRequestLimit,
+  ])
+
   const payloadPct = Math.min(100, Math.round((estimatedPayloadBytes / effectiveRequestLimit) * 100))
 
   const handleFilesSelected = async (files: FileList | null) => {
-    if (!files || files.length === 0) return
+    if (busy || !files || files.length === 0) return
     setAttachmentNotice(null)
     const list = Array.from(files)
     if (attachments.length + list.length > MAIL_ATTACHMENT_LIMITS.maxFiles) {
@@ -384,19 +433,11 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
         return
       }
     }
+    setReadingFiles(true)
     try {
       const encoded = await Promise.all(list.map(encodeAttachmentFile))
       const nextList = [...attachments, ...encoded]
-      const totalRequest = new TextEncoder().encode(
-        JSON.stringify({
-          to: toChips.map(c => c.address).join(', '),
-          cc: ccChips.map(c => c.address).join(', '),
-          bcc: bccChips.map(c => c.address).join(', '),
-          subject,
-          text: bodyText,
-          attachments: nextList,
-        }),
-      ).byteLength
+      const totalRequest = requestBytes({ ...payload, attachments: nextList })
       if (totalRequest > MAIL_ATTACHMENT_LIMITS.maxRequestBytes) {
         setAttachmentNotice(mailText(locale, 'attachmentRequestTooLarge'))
         return
@@ -404,6 +445,8 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
       setAttachments(nextList)
     } catch {
       setAttachmentNotice(mailText(locale, 'attachmentReadError'))
+    } finally {
+      setReadingFiles(false)
     }
   }
 
@@ -415,21 +458,9 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const handleSaveDraft = async () => {
-    if (savingDraft || sending) return
-    const { allTo, allCc, allBcc } = collectAddressStrings()
-    const payload = {
-      to: allTo.map(i => i.address).join(', '),
-      cc: allCc.map(i => i.address).join(', '),
-      bcc: allBcc.map(i => i.address).join(', '),
-      subject: subject.trim(),
-      text: bodyText,
-      ...(selectedIdentity
-        ? {
-            identityId: selectedIdentity.id,
-            expectedIdentityRevision: selectedIdentity.computedRevision,
-          }
-        : {}),
-      ...(attachments.length > 0 ? { attachments } : {}),
+    if (busy) return
+    const draft = {
+      ...payload,
       ...(savedDraft
         ? {
             expectedDraft: {
@@ -452,11 +483,15 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
       setValidationError(mailText(locale, 'validationNoBody'))
       return
     }
+    if (requestBytes(draft) > MAIL_ATTACHMENT_LIMITS.maxRequestBytes) {
+      setValidationError(mailText(locale, 'attachmentRequestTooLarge'))
+      return
+    }
 
     setValidationError(null)
     setSavingDraft(true)
     try {
-      const res = await saveMailDraft(payload)
+      const res = await saveMailDraft(draft)
       setSavedDraft(res.draft)
       const msg = res.reviewRequired
         ? mailText(locale, 'draftSavedPartial')
@@ -479,47 +514,22 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const handleSend = async () => {
-    if (sending || savingDraft || sendUncertain) return
-    const { allTo, allCc, allBcc } = collectAddressStrings()
-    const allRecips = [...allTo, ...allCc, ...allBcc]
-    if (allRecips.length === 0) {
-      setValidationError(mailText(locale, 'validationNoRecipient'))
-      return
-    }
-    if (allRecips.some(r => !r.valid)) {
-      setValidationError(mailText(locale, 'validationInvalidRecipient'))
-      return
-    }
-    if (!subject.trim()) {
-      setValidationError(mailText(locale, 'validationNoSubject'))
-      return
-    }
-    if (!bodyText.trim()) {
-      setValidationError(mailText(locale, 'validationNoBody'))
-      return
-    }
-    if (estimatedPayloadBytes > effectiveRequestLimit) {
-      setValidationError(mailText(locale, 'attachmentRequestTooLarge'))
+    if (busy || sendUncertain) return
+    const error = checks.find(check => check.error)?.error
+    if (error) {
+      setValidationError(mailText(locale, error))
       return
     }
 
     setValidationError(null)
     setSending(true)
     try {
-      const res = await sendMailMessage({
-        to: allTo.map(i => i.address).join(', '),
-        cc: allCc.map(i => i.address).join(', '),
-        bcc: allBcc.map(i => i.address).join(', '),
-        subject: subject.trim(),
-        text: bodyText,
-        ...(selectedIdentity
-          ? {
-              identityId: selectedIdentity.id,
-              expectedIdentityRevision: selectedIdentity.computedRevision,
-            }
-          : {}),
-        ...(attachments.length > 0 ? { attachments } : {}),
-      })
+      const res = await sendMailMessage(payload)
+      if (!res?.messageId || typeof res.savedToSent !== 'boolean') {
+        setSendUncertain(true)
+        setValidationError(mailText(locale, 'sendUncertainWarning'))
+        return
+      }
       pushToast({
         title: mailText(locale, 'sendAcceptedTitle'),
         description: res.savedToSent
@@ -535,6 +545,8 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
       setBccInput('')
       setSubject('')
       setBodyText('')
+      setRequestReadReceipt(false)
+      setShowChecks(false)
       setAttachments([])
       setSavedDraft(null)
       setDraftNote(null)
@@ -552,9 +564,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const hasUnsavedChanges =
-    toChips.length > 0 ||
-    ccChips.length > 0 ||
-    bccChips.length > 0 ||
+    Boolean(payload.to || payload.cc || payload.bcc) ||
     Boolean(subject.trim()) ||
     Boolean(bodyText.trim()) ||
     attachments.length > 0
@@ -585,7 +595,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
         primaryAction={{
           label: sending ? mailText(locale, 'sending') : mailText(locale, 'send'),
           icon: <Send className="size-4" />,
-          disabled: loadingInit || sending || savingDraft || sendUncertain,
+          disabled: loadingInit || busy || sendUncertain,
           onClick: () => void handleSend(),
         }}
         secondaryActions={[
@@ -593,7 +603,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
             id: 'save-draft',
             label: mailText(locale, 'saveDraft'),
             icon: <Save className="size-4" />,
-            disabled: loadingInit || sending || savingDraft,
+            disabled: loadingInit || busy,
             onSelect: () => void handleSaveDraft(),
           },
           {
@@ -672,6 +682,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                     {({ id, describedBy }) => (
                       <Select
                         id={id}
+                        disabled={busy}
                         ariaDescribedBy={describedBy}
                         value={selectedIdentityId}
                         onValueChange={setSelectedIdentityId}
@@ -695,6 +706,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       variant="secondary"
                       size="md"
                       leadingIcon={<FileText className="size-4" />}
+                      disabled={busy}
                       onClick={handleInsertSignature}
                     >
                       {mailText(locale, 'insertSignature')}
@@ -714,7 +726,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                   placeholder={mailText(locale, 'recipientPlaceholder')}
                   invalidMark={mailText(locale, 'invalidAddressMark')}
                   removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
-                  disabled={sending}
+                  disabled={busy}
                 />
 
                 {showCcBcc && (
@@ -731,7 +743,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       placeholder={mailText(locale, 'recipientPlaceholder')}
                       invalidMark={mailText(locale, 'invalidAddressMark')}
                       removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
-                      disabled={sending}
+                      disabled={busy}
                     />
                     <RecipientField
                       id="compose-bcc"
@@ -745,7 +757,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       placeholder={mailText(locale, 'recipientPlaceholder')}
                       invalidMark={mailText(locale, 'invalidAddressMark')}
                       removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
-                      disabled={sending}
+                      disabled={busy}
                     />
                   </div>
                 )}
@@ -760,7 +772,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       value={subject}
                       onChange={(e) => setSubject(e.target.value)}
                       placeholder={mailText(locale, 'subjectPlaceholder')}
-                      disabled={sending}
+                      disabled={busy}
                       maxLength={200}
                     />
                   )}
@@ -776,11 +788,79 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       value={bodyText}
                       onChange={(e) => setBodyText(e.target.value)}
                       placeholder={mailText(locale, 'bodyPlaceholder')}
-                      disabled={sending}
+                      disabled={busy}
                       className="ds-input min-h-[260px] py-3"
                     />
                   )}
                 </Field>
+
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+                    <div className="min-w-0 flex-1 basis-64">
+                      <label className="inline-flex min-h-11 items-center gap-2 text-[14px] font-medium">
+                        <input
+                          id="compose-request-read-receipt"
+                          type="checkbox"
+                          checked={requestReadReceipt}
+                          onChange={event => setRequestReadReceipt(event.target.checked)}
+                          disabled={busy}
+                          aria-describedby="compose-receipt-help"
+                          className="size-4 shrink-0 accent-accent"
+                        />
+                        {mailText(locale, 'requestReadReceipt')}
+                      </label>
+                      <p id="compose-receipt-help" className="text-[13px] leading-[20px] text-text-2">
+                        {mailText(locale, 'receiptExplanation')}
+                      </p>
+                    </div>
+                    <Button
+                      id="compose-check-message"
+                      type="button"
+                      leadingIcon={<ListChecks className="size-4" aria-hidden="true" />}
+                      aria-expanded={showChecks}
+                      aria-controls={showChecks ? 'compose-checks' : undefined}
+                      disabled={busy}
+                      onClick={() => setShowChecks(previous => !previous)}
+                    >
+                      {mailText(locale, 'checkMessage')}
+                    </Button>
+                  </div>
+                  {showChecks && (
+                    <section
+                      id="compose-checks"
+                      aria-labelledby="compose-check-message"
+                      className="rounded-control border border-line p-4 space-y-3 text-[13px] leading-[20px]"
+                    >
+                      <p className="text-text-2">{mailText(locale, 'checkScope')}</p>
+                      <ul className="grid gap-3 sm:grid-cols-2 list-none p-0">
+                        {checks.map(check => (
+                          <li key={check.label} className="flex items-start gap-2">
+                            {check.error
+                              ? <CircleAlert className="mt-0.5 size-4 shrink-0 text-bad" aria-hidden="true" />
+                              : <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />}
+                            <span>{mailText(locale, check.error ?? check.label)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {privacy && (
+                        <div className="flex flex-wrap items-center gap-3 border-t border-line pt-3">
+                          <p className="min-w-0 flex-1 basis-64">{mailText(locale, privacy)}</p>
+                          <Button
+                            id="compose-review-recipients"
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setShowCcBcc(true)
+                              window.requestAnimationFrame(() => document.getElementById('compose-bcc')?.focus())
+                            }}
+                          >
+                            {mailText(locale, 'reviewBcc')}
+                          </Button>
+                        </div>
+                      )}
+                    </section>
+                  )}
+                </div>
 
                 {/* Attachments section */}
                 <div className="rounded-card border border-line bg-subtle p-4 space-y-3">
@@ -801,7 +881,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       variant="secondary"
                       size="sm"
                       leadingIcon={<Paperclip className="size-4" />}
-                      disabled={sending || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
+                      disabled={busy || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
                       onClick={() => fileInputRef.current?.click()}
                     >
                       {mailText(locale, 'attachFiles')}
@@ -841,6 +921,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                             variant="ghost"
                             size="sm"
                             iconOnly
+                            disabled={busy}
                             aria-label={mailText(locale, 'removeAttachment', { filename: file.filename })}
                             onClick={() => {
                               setAttachments(prev => prev.filter((_, i) => i !== idx))
@@ -875,7 +956,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                     variant="ghost"
                     size="md"
                     leadingIcon={<Trash2 className="size-4" />}
-                    disabled={sending || savingDraft}
+                    disabled={busy}
                     onClick={() => {
                       if (hasUnsavedChanges) setDiscardOpen(true)
                       else void navigate('/mail/inbox')
@@ -888,7 +969,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       variant="secondary"
                       size="md"
                       loading={savingDraft}
-                      disabled={sending || savingDraft}
+                      disabled={busy}
                       leadingIcon={<Save className="size-4" />}
                       onClick={() => void handleSaveDraft()}
                     >
@@ -899,7 +980,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       variant="primary"
                       size="md"
                       loading={sending}
-                      disabled={sending || savingDraft || sendUncertain}
+                      disabled={busy || sendUncertain}
                       leadingIcon={<Send className="size-4" />}
                     >
                       {sending ? mailText(locale, 'sending') : mailText(locale, 'send')}
