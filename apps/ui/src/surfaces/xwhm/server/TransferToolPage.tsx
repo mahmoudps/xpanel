@@ -92,6 +92,8 @@ interface TransferWorkspaceResponse {
   }
 }
 
+const SOURCE_PLAN = 'from-archive'
+
 function importStateTone(state: CpanelImportRecord['state']): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
   if (state === 'imported') return 'ok'
   if (state === 'review') return 'info'
@@ -130,6 +132,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [selectedImportId, setSelectedImportId] = useState('')
   const [planChoice, setSelectedPlanId] = useState('')
   const selectedPlanId = planChoice || plans[0]?.id || ''
+  // The plan the archive names, made here from its limits when no plan has that name.
+  const planBody = () => selectedPlanId === SOURCE_PLAN ? { planFromSource: true } : { planId: selectedPlanId }
   const [importProgress, setImportProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
 
   // Remote xPanel transfer state
@@ -273,7 +277,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await apiPatch(`/api/transfers/cpanel-imports/${activeImport.id}`, {
         expectedRevision: activeImport.revision,
         action: 'import',
-        planId: selectedPlanId,
+        ...planBody(),
       })
       setImportProgress({ status: 'succeeded', message: bi(locale, 'Import queued', 'تم إدراج الاستيراد في قائمة الانتظار'), percent: 100 })
       pushToast({ title: bi(locale, 'Import started', 'بدأ الاستيراد'), tone: 'ok' })
@@ -296,7 +300,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     const refused: string[] = []
     for (const item of readyImports) {
       try {
-        await apiPatch(`/api/transfers/cpanel-imports/${item.id}`, { expectedRevision: item.revision, action: 'import', planId: selectedPlanId })
+        await apiPatch(`/api/transfers/cpanel-imports/${item.id}`, { expectedRevision: item.revision, action: 'import', ...planBody() })
         started += 1
       } catch (err) {
         refused.push(`${item.filename}: ${extractErrorInfo(err, locale).message}`)
@@ -609,7 +613,10 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 id={id}
                 value={selectedPlanId}
                 onValueChange={setSelectedPlanId}
-                options={plans.map(p => ({ value: p.id, label: p.name }))}
+                options={[
+                  { value: SOURCE_PLAN, label: bi(locale, 'The plan the archive names (made here if missing)', 'الخطة المذكورة في الأرشيف (تُنشأ هنا إن لم توجد)') },
+                  ...plans.map(p => ({ value: p.id, label: p.name })),
+                ]}
               />
             )}
           </Field>

@@ -155,6 +155,9 @@ sections listed in section 7 (plans and packages move with their accounts).
   restart is recorded as failed with the step it stopped at.
 - Every archive that is ready and has no conflict can be imported with one plan in one action; each import is its own
   request, and a refusal is reported without stopping the others.
+- The plan can be "the plan the archive names": the plan of that name here, or a new plan made from the archive's
+  disk, bandwidth and counts over this server's defaults (a value the archive does not state keeps the default). A plan
+  made for an import that does not happen is removed again.
 
 Not built yet: a queued fetch cannot be cancelled before its turn, cPanel packages and feature lists are not created
-here (the plan is chosen at import), WHM settings are not mapped, and other panels are not supported.
+here as such (a plan is made from each account's own limits instead), WHM settings are not mapped, and other panels are not supported.

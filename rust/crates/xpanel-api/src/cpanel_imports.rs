@@ -706,11 +706,20 @@ fn unknown_native_hash() -> xpanel_core::Result<String> {
 pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
     let id = params["id"].as_str().unwrap_or_default().to_owned();
     let body = &params["body"];
-    only_keys(body, &["expectedRevision", "action", "planId"])?;
-    let plan_id = body["planId"]
-        .as_str()
-        .ok_or_else(|| invalid("planId is required"))?;
-    if store.get_plan(plan_id)?.is_none() {
+    only_keys(
+        body,
+        &["expectedRevision", "action", "planId", "planFromSource"],
+    )?;
+    let from_source = body.get("planFromSource") == Some(&json!(true));
+    let chosen = body["planId"].as_str();
+    if from_source == chosen.is_some() {
+        return Err(invalid(
+            "give planId, or planFromSource true to use the plan the archive names",
+        ));
+    }
+    if let Some(p) = chosen
+        && store.get_plan(p)?.is_none()
+    {
         return Err(unchanged(ErrorCode::NotFound, "plan not found"));
     }
     let _guard = DOC_LOCK.lock().map_err(|_| {
@@ -743,7 +752,18 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let username = acc["username"].as_str().unwrap_or_default().to_owned();
     let primary = acc["primaryDomain"].as_str().unwrap_or_default().to_owned();
     let opts = MutationOptions::default();
-    let (account, _) = store.create_account(
+    let (plan_id, created_plan) = match chosen {
+        Some(p) => (p.to_owned(), None),
+        None => source_plan(store, acc, &opts)?,
+    };
+    let plan_id = plan_id.as_str();
+    // A plan made for this import goes again when the import does not happen.
+    let drop_created = || {
+        if let Some(p) = &created_plan {
+            let _ = store.delete_plan(p, &opts);
+        }
+    };
+    let made = store.create_account(
         &NewAccount {
             username: username.clone(),
             primary_domain: primary.clone(),
@@ -760,7 +780,8 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             php: default_php_settings(store),
         },
         &opts,
-    )?;
+    );
+    let (account, _) = made.inspect_err(|_| drop_created())?;
     let built = build(store, &account, &plan, params);
     let summary = match built {
         Ok(s) => s,
@@ -775,6 +796,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
                     .insert("verificationRequired".to_owned(), json!(true));
                 e.detail.insert("stateChanged".to_owned(), json!(true));
             } else {
+                drop_created();
                 e.detail.insert("stateChanged".to_owned(), json!(false));
             }
             return Err(e);
@@ -794,6 +816,76 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         "_initialPasswordHash": params["_initialPasswordHash"],
         "_forcePasswordChange": true,
     }))
+}
+
+/// The plan the archive names: the plan of that name here, or a new one with the archive's disk,
+/// bandwidth and counts over this server's defaults. Returns its id and whether it was made now.
+fn source_plan(
+    store: &StateStore,
+    acc: &Value,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<(String, Option<String>)> {
+    let name = acc["sourcePlan"].as_str().ok_or_else(|| {
+        unchanged(
+            ErrorCode::PreconditionFailed,
+            "the archive names no usable plan; choose a plan here",
+        )
+    })?;
+    if let Some(p) = store
+        .list_plans(Some(None))?
+        .into_iter()
+        .find(|p| p.name == name)
+    {
+        return Ok((p.id, None));
+    }
+    let features = store
+        .list_feature_lists(Some(None))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            unchanged(
+                ErrorCode::PreconditionFailed,
+                "this server has no feature list for a new plan",
+            )
+        })?;
+    // A value the archive does not state, or states in a form not read here, keeps the default.
+    let read = |v: Option<&Value>, default: Limit| {
+        v.and_then(|v| serde_json::from_value::<Limit>(v.clone()).ok())
+            .unwrap_or(default)
+    };
+    let mut resources = crate::default_resource_limits();
+    resources.disk_mb = read(acc.get("diskQuotaMb"), resources.disk_mb);
+    resources.bandwidth_mb_month = read(acc.get("bandwidthMbMonth"), resources.bandwidth_mb_month);
+    let base = crate::default_plan_caps();
+    let cap = |key: &str, default: Limit| read(acc["caps"].get(key), default);
+    let caps = xpanel_core::PlanCaps {
+        addon_domains: cap("addonDomains", base.addon_domains),
+        alias_domains: cap("aliasDomains", base.alias_domains),
+        subdomains: cap("subdomains", base.subdomains),
+        mailboxes: cap("mailboxes", base.mailboxes),
+        forwarders: base.forwarders,
+        mailing_lists: cap("mailingLists", base.mailing_lists),
+        ftp_accounts: cap("ftpAccounts", base.ftp_accounts),
+        databases: cap("databases", base.databases),
+        php_workers: base.php_workers,
+    };
+    let plan = store.create_plan(
+        &xpanel_state::NewPlan {
+            name: name.to_owned(),
+            owner_id: None,
+            feature_list_id: features.id,
+            resources,
+            caps,
+            dedicated_ip: false,
+            shell: xpanel_core::ShellAccess::None,
+            default_mailbox_quota_mb: Limit::Bounded(1024),
+            enforce_bandwidth: None,
+            updated_at: Some(crate::session::now_iso_utc()),
+            updated_by: Some("cpanel-import".to_owned()),
+        },
+        opts,
+    )?;
+    Ok((plan.id.clone(), Some(plan.id)))
 }
 
 fn build(

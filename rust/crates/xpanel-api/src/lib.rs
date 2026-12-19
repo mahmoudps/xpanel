@@ -4152,7 +4152,7 @@ fn default_php_settings(store: &StateStore) -> PhpSettings {
     }
 }
 
-fn default_resource_limits() -> ResourceLimits {
+pub(crate) fn default_resource_limits() -> ResourceLimits {
     ResourceLimits {
         disk_mb: Limit::Bounded(10_240),
         bandwidth_mb_month: Limit::Bounded(102_400),
@@ -4166,7 +4166,7 @@ fn default_resource_limits() -> ResourceLimits {
     }
 }
 
-fn default_plan_caps() -> PlanCaps {
+pub(crate) fn default_plan_caps() -> PlanCaps {
     PlanCaps {
         addon_domains: Limit::Bounded(5),
         alias_domains: Limit::Bounded(5),

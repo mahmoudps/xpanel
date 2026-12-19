@@ -15284,7 +15284,7 @@ async fn owner_mail_tools_apply_the_saved_policy_and_train_own_mailboxes_on_the_
 /// A cPanel account archive in the layout `pkgacct` writes.
 fn cpanel_archive() -> Vec<u8> {
     let files: &[(&str, &[u8])] = &[
-        ("cpmove-bob/cp/bob", b"USER=bob\nDNS=bobshop.example.test\nPLAN=basic\nCONTACTEMAIL=owner@bobshop.example.test\nIP=192.0.2.5\n"),
+        ("cpmove-bob/cp/bob", b"USER=bob\nDNS=bobshop.example.test\nPLAN=basic\nCONTACTEMAIL=owner@bobshop.example.test\nIP=192.0.2.5\nMAXSQL=3\n"),
         ("cpmove-bob/userdata/main", b"---\naddon_domains:\n  shop.example.test: shop.bobshop.example.test\nmain_domain: bobshop.example.test\nparked_domains: []\nsub_domains:\n  - shop.bobshop.example.test\n"),
         ("cpmove-bob/userdata/bobshop.example.test", b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\n"),
         ("cpmove-bob/mysql.sql", b"GRANT USAGE ON *.* TO 'bob'@'localhost';\nGRANT ALL PRIVILEGES ON `bob\\_wp`.* TO 'bob_wpuser'@'localhost';\n"),
@@ -15429,10 +15429,46 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let (st, started) = call(
         Method::PATCH,
         item.clone(),
-        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id })),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id, "planFromSource": true })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "a plan is chosen one way: {started}"
+    );
+    let store = &fix.base_state.store;
+    assert!(
+        !store
+            .list_plans(Some(None))
+            .unwrap()
+            .iter()
+            .any(|p| p.name == "basic")
+    );
+    // The plan the archive names is made here from its limits over this server's defaults.
+    let (st, started) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
+    let made: Vec<_> = store
+        .list_plans(Some(None))
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.name == "basic")
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(
+        made[0].caps.databases,
+        xpanel_core::Limit::Bounded(3),
+        "the archive's count is kept"
+    );
+    assert_eq!(
+        store.get_account("bobimp").unwrap().unwrap().plan_id,
+        made[0].id
+    );
     let done = wait_for("imported").await;
     assert_eq!(done["state"], json!("imported"), "{done}");
     assert_eq!(done["result"]["home"]["compared"], json!(true));
