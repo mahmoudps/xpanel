@@ -829,26 +829,20 @@
   list-style: none;
 }
 
-/* Opening fades the tools in from 4px above; closing fades them out before they leave the
-   layout. Durations are tokens, so reduced motion turns this off. Off on the first paint. */
-[data-motion="on"] :is(.tg-group__tools, .tg-tree__tools) {
-  transition-property: opacity, translate, display;
-  transition-duration: var(--dur-overlay);
-  transition-timing-function: var(--ease-out);
-  transition-behavior: allow-discrete;
+/* Only entering sections move. Closing removes links and their layout immediately,
+   including when the viewport switches between directory preferences. */
+[data-motion="on"] :is(.tg-group__tools, .tg-tree__tools):not([hidden]) {
+  transition: translate var(--dur-overlay) var(--ease-out);
 }
 
 @starting-style {
   [data-motion="on"] :is(.tg-group__tools, .tg-tree__tools):not([hidden]) {
-    opacity: 0;
     translate: 0 calc(var(--ds-space-4) * -1);
   }
 }
 
 :is(.tg-group__tools, .tg-tree__tools)[hidden] {
   display: none;
-  opacity: 0;
-  translate: 0 calc(var(--ds-space-4) * -1);
 }
 
 .tg-groups[data-layout="list"] .tg-group__tools {

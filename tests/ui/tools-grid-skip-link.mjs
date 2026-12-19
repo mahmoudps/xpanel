@@ -106,6 +106,9 @@ async function checkNavigation(browser, surface, language, theme) {
     for (const width of [1280, 390, 320]) {
       await page.setViewportSize({ width, height: 900 })
       await expect(expanded).toHaveCount(width < 960 && sectionCount > 4 ? 1 : sectionCount)
+      const stillVisible = await page.locator('.tg-group__tools[hidden]').evaluateAll(nodes =>
+        nodes.filter(node => node.getClientRects().length > 0).length)
+      assert.equal(stillVisible, 0, 'Collapsed links must leave the page immediately, including during resize')
       await page.evaluate(() => document.fonts.ready)
       const metrics = await page.evaluate(async () => {
         const { violations } = await window.axe.run(document, {
@@ -137,6 +140,7 @@ async function checkNavigation(browser, surface, language, theme) {
       await expect(page.locator('.tg-home .tg-tool:visible')).toHaveCount(initialTotal)
       await page.locator('.tg-home__sections').click()
       await expect(expanded).toHaveCount(0)
+      await expect(page.locator('.tg-home .tg-tool:visible')).toHaveCount(0)
     }
     const last = allTools.last()
     const label = (await last.locator('.tg-tool__label').textContent()).trim()

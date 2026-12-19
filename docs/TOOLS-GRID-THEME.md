@@ -115,8 +115,8 @@ follow the columns, as they read on screen.
 
 **Motion and detail.** Hover, focus and selection change colour and depth only, as interruptible transitions on the
 token durations (`--dur-menu`, `--dur-press`, `--dur-overlay`); buttons and tool icons scale to 0.96 while pressed.
-A group or menu section that opens fades its tools in from 4 px above, and one that closes fades them out before they
-leave the layout (`@starting-style` with `transition-behavior: allow-discrete`). Nothing animates on the first paint
+Opening a section moves its links in from 4 px above at full contrast. Collapsing a section
+removes its links immediately from layout and keyboard navigation. Nothing animates on the first paint
 (`useMotionAfterFirstPaint` sets `data-motion` one frame later), and the token file sets every duration to 0 under
 `prefers-reduced-motion`. The drawer slides with a fading backdrop. Every animated change also has a static cue:
 the chevron, the current-entry bar on the rail, the filled tool icon on hover.
