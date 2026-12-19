@@ -159,6 +159,7 @@ pub(crate) fn judge_records(
 }
 
 /// Runs every check of one account; `{ state, checks }` where `state` is the worst one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn account(
     state: &AppState,
     caller: &CallerContext,

@@ -1194,6 +1194,7 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
 /// source, copies what changed since and cuts it over. A failure after the account exists removes
 /// it, and after a freeze releases the source; the source packages and the copied files are
 /// removed either way.
+#[allow(clippy::too_many_arguments)]
 async fn run_account(
     state: &AppState,
     caller: &CallerContext,
