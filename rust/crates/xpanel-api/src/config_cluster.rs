@@ -304,6 +304,89 @@ pub fn view(store: &StateStore) -> Result<Value> {
     }))
 }
 
+// ---- Migration: a destination pulls the source's settings ------------------------------------
+
+/// `GET peer/config/export`: every portable section as this server holds it, for a node this
+/// server granted migration to.
+pub fn export(store: &StateStore, from: &Value) -> Api<Value> {
+    let id = from["id"].as_str().unwrap_or_default();
+    if !crate::migration_grants::view(store)
+        .map_err(xp)?
+        .contains_key(id)
+    {
+        return Err(api(
+            ErrorCode::Forbidden,
+            "this server has not granted migration to that node",
+            Some("migration_grant_missing"),
+        ));
+    }
+    let sections = SECTIONS
+        .iter()
+        .map(|s| {
+            Ok((
+                s.id.to_owned(),
+                read_section(store, s)?.unwrap_or(Value::Null),
+            ))
+        })
+        .collect::<Result<BTreeMap<String, Value>>>()
+        .map_err(xp)?;
+    Ok(json!({ "digest": digest_of(&sections), "sections": sections }))
+}
+
+/// The source's sections beside this server's, and what was last taken from that source.
+pub fn compare(store: &StateStore, source: &Value, export: &Value) -> Api<Value> {
+    let sections = export["sections"].as_object().cloned().unwrap_or_default();
+    let rows = SECTIONS
+        .iter()
+        .map(|s| {
+            let there = sections.get(s.id).filter(|v| !v.is_null());
+            let here = read_section(store, s)?;
+            Ok(json!({
+                "id": s.id,
+                "changed": content_revision(there) != content_revision(here.as_ref()),
+                "valid": there.is_none_or(|v| (s.valid)(v)),
+                "sourceDefault": there.is_none(),
+            }))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map_err(xp)?;
+    let id = source["id"].as_str().unwrap_or_default();
+    let last = read_received(store)
+        .map_err(xp)?
+        .applied
+        .last()
+        .filter(|l| l.master == id)
+        .map(|l| json!({ "version": l.version, "appliedAt": l.applied_at, "sections": l.sections.keys().collect::<Vec<_>>() }));
+    Ok(json!({ "digest": export["digest"], "sections": rows, "lastApplied": last }))
+}
+
+/// Applies the chosen sections of the source's export here, kept for an exact rollback.
+pub async fn take(
+    state: &AppState,
+    caller: &CallerContext,
+    source: &Value,
+    export: &Value,
+    chosen: &[String],
+) -> Api<Value> {
+    let all = export["sections"].as_object().cloned().unwrap_or_default();
+    let picked: BTreeMap<String, Value> = chosen
+        .iter()
+        .map(|id| {
+            all.get(id)
+                .map(|v| (id.clone(), v.clone()))
+                .ok_or_else(|| invalid("a chosen section is not in the source's export"))
+        })
+        .collect::<Api<_>>()?;
+    if picked.is_empty() {
+        return Err(invalid("choose at least one section"));
+    }
+    let version = u64::try_from(crate::session::now_ms()).unwrap_or(1).max(1);
+    let body = json!({ "version": version, "digest": digest_of(&picked), "sections": picked });
+    let mut out = apply(state, caller, source, &body).await?;
+    out["version"] = json!(version);
+    Ok(out)
+}
+
 /// `PUT /api/server/cluster/members`: every new member must answer under the link credential.
 pub async fn put_members(state: &AppState, caller: &CallerContext, body: &Value) -> Api<Value> {
     let store = &state.store;

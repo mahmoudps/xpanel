@@ -1365,6 +1365,10 @@ pub async fn peer(
             let from = peer_of(store, caller).map_err(ApiError::from_xpanel)?;
             crate::config_cluster::apply(state, caller, &from, body).await
         }
+        ("GET", "config/export") => {
+            let from = peer_of(store, caller).map_err(ApiError::from_xpanel)?;
+            crate::config_cluster::export(store, &from)
+        }
         ("POST", "config/rollback") => {
             let from = peer_of(store, caller).map_err(ApiError::from_xpanel)?;
             crate::config_cluster::rollback(state, caller, &from, body).await

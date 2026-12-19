@@ -461,7 +461,7 @@ const LIVE_STEP_TIMEOUT_SECS: u64 = 280;
 /// steps, and nothing else.
 pub fn is_node_peer_path(method: &str, path: &str) -> bool {
     match path.strip_prefix(NODE_PEER_PREFIX) {
-        Some("identity") => method == "GET",
+        Some("identity" | "config/export") => method == "GET",
         Some(
             "join" | "pin" | "unlink" | "config/apply" | "config/rollback" | "migration-grant"
             | "migration-grant/revoke",

@@ -468,6 +468,12 @@ pub fn router() -> Router<AppState> {
             patch(transfers_sessions_update).delete(transfers_sessions_delete),
         )
         .route(
+            "/api/transfers/server-settings/{id}",
+            get(transfers_server_settings_get)
+                .post(transfers_server_settings_post)
+                .delete(transfers_server_settings_delete),
+        )
+        .route(
             "/api/transfers/cpanel-imports",
             post(transfers_cpanel_imports_create),
         )
@@ -8588,6 +8594,110 @@ async fn transfers_sessions_update(
                 .await?
         }
     };
+    Ok(json_response(res))
+}
+
+/// The server settings of a node that granted migration, read over the pinned channel.
+async fn server_settings_export(state: &AppState, id: &str) -> Result<(Value, Value), ApiError> {
+    node_path_id(id)?;
+    let node = crate::server_nodes::node(&state.store, id).map_err(ApiError::from_xpanel)?;
+    let export = crate::server_nodes::call_node(
+        state,
+        &node,
+        "GET",
+        "/api/server/nodes/peer/config/export",
+        None,
+    )
+    .await?;
+    Ok((node, export))
+}
+
+/// What the source's server settings would change here.
+async fn transfers_server_settings_get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        &format!("/api/transfers/server-settings/{id}"),
+        "transfers.server_settings.read",
+    )
+    .await?;
+    let (node, export) = server_settings_export(&state, &id).await?;
+    Ok(json_response(crate::config_cluster::compare(
+        &state.store,
+        &node,
+        &export,
+    )?))
+}
+
+/// Takes the chosen server settings from the source, unchanged since the preview.
+async fn transfers_server_settings_post(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/transfers/server-settings/{id}"),
+        "transfers.server_settings.apply",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(&parsed, &["sections", "digest"], "taking server settings")?;
+    let chosen: Vec<String> = serde_json::from_value(
+        parsed.get("sections").cloned().unwrap_or_default(),
+    )
+    .map_err(|_| {
+        ApiError::unchanged(
+            ErrorCode::Validation,
+            "sections must be a list of section ids",
+        )
+    })?;
+    let (node, export) = server_settings_export(&state, &id).await?;
+    if parsed.get("digest") != Some(&export["digest"]) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Conflict,
+            "the source's settings changed since the preview; read them again",
+        ));
+    }
+    let res = crate::config_cluster::take(&state, &caller, &node, &export, &chosen).await?;
+    state.publish_state_change(&caller, "transfers.server_settings.apply", &[]);
+    Ok(json_response(res))
+}
+
+/// Puts back what the last settings taken from that source replaced.
+async fn transfers_server_settings_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        &format!("/api/transfers/server-settings/{id}"),
+        "transfers.server_settings.rollback",
+    )
+    .await?;
+    node_path_id(&id)?;
+    let node = crate::server_nodes::node(&state.store, &id).map_err(ApiError::from_xpanel)?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let res = crate::config_cluster::rollback(&state, &caller, &node, &parsed).await?;
+    state.publish_state_change(&caller, "transfers.server_settings.rollback", &[]);
     Ok(json_response(res))
 }
 

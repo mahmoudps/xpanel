@@ -25054,6 +25054,7 @@ fn node_peer_reply(sent: &Value, renewed: bool) -> Value {
         }
         ("POST", "/api/server/nodes/peer/config/rollback") => json!({ "rolledBack": true }),
         ("POST", "/api/server/nodes/peer/migration-grant") => json!({ "received": true }),
+        ("GET", "/api/server/nodes/peer/config/export") => node_settings_export(),
         ("POST", "/api/server/nodes/peer/migration-grant/revoke") => json!({ "removed": true }),
         ("POST", "/api/server/nodes/peer/live/carol/freeze") => {
             json!({ "frozen": true, "repeated": false })
@@ -25543,6 +25544,115 @@ async fn linked_node_token(fix: &TestFixture, whm: &Router, host: &str) -> Strin
     .await;
     assert_eq!(st, StatusCode::OK, "{joined}");
     joined["token"].as_str().unwrap().to_owned()
+}
+
+/// The portable settings a source exports: one schedule of its own, the rest on defaults.
+fn node_settings_export() -> Value {
+    let sections = json!({
+        "maintenance-schedule": { "updater": "*/30 4 * * 1" },
+        "sign-in-policy": null, "tweak-settings": null, "update-preferences": null,
+    });
+    let pairs: Vec<Value> = sections
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| json!([k, v]))
+        .collect();
+    let digest = hex::encode(Sha256::digest(Value::Array(pairs).to_string().as_bytes()));
+    json!({ "digest": digest, "sections": sections })
+}
+
+#[tokio::test]
+async fn server_settings_come_from_a_granting_source_and_roll_back_exactly() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let root = whm_root(&fix).await;
+    let link_token = linked_node_token(&fix, &whm, "edge.example.test").await;
+    let (_, view) = root(Method::GET, "/api/server/nodes".into(), None).await;
+    let id = view["config"]["nodes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/transfers/server-settings/{id}");
+    let before = fix
+        .base_state
+        .store
+        .server_settings()
+        .read_value_if_exists("maintenance-schedule.json")
+        .unwrap();
+
+    let (st, preview) = root(Method::GET, path.clone(), None).await;
+    assert_eq!(st, StatusCode::OK, "{preview}");
+    let row = |p: &Value, s: &str| {
+        p["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == s)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row(&preview, "maintenance-schedule")["changed"], true);
+    assert_eq!(row(&preview, "maintenance-schedule")["valid"], true);
+    assert_eq!(preview["lastApplied"], Value::Null);
+
+    let take = |digest: Value| json!({ "sections": ["maintenance-schedule"], "digest": digest });
+    let (st, res) = root(
+        Method::POST,
+        path.clone(),
+        Some(take(json!("0".repeat(64)))),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "a preview older than the source is refused: {res}"
+    );
+    let (st, taken) = root(
+        Method::POST,
+        path.clone(),
+        Some(take(preview["digest"].clone())),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{taken}");
+    assert_eq!(
+        saved_json(&fix, "server/maintenance-schedule.json"),
+        json!({ "updater": "*/30 4 * * 1" })
+    );
+    let (_, again) = root(Method::GET, path.clone(), None).await;
+    assert_eq!(row(&again, "maintenance-schedule")["changed"], false);
+    assert_eq!(again["lastApplied"]["version"], taken["version"]);
+
+    let (st, res) = root(
+        Method::DELETE,
+        path.clone(),
+        Some(json!({ "version": taken["version"], "overwrite": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(
+        fix.base_state
+            .store
+            .server_settings()
+            .read_value_if_exists("maintenance-schedule.json")
+            .unwrap(),
+        before
+    );
+
+    // As the source, this server exports its settings only to a node it granted migration.
+    let export = "/api/server/nodes/peer/config/export";
+    let (st, res, _) = bearer_request(&whm, Method::GET, export, &link_token, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{res}");
+    let (st, _) = root(
+        Method::POST,
+        format!("/api/server/nodes/{id}/migration-grant"),
+        Some(json!({ "hours": 1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, res, _) = bearer_request(&whm, Method::GET, export, &link_token, None).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["sections"].as_object().unwrap().len(), 4);
 }
 
 /// The migration token this server last handed a node over the pinned channel.
