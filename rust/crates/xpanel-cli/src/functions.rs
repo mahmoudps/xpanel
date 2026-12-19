@@ -4687,6 +4687,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     f("server", "sec_flood_update", PUT, "/api/server/sec/flood"),
     f(
         "server",
+        "sec_flood_reset",
+        POST,
+        "/api/server/sec/flood/reset",
+    ),
+    f(
+        "server",
         "panel_access_get",
         GET,
         "/api/server/panel-access",

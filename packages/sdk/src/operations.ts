@@ -325,7 +325,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (831). */
+/** Operations of the xWHM server API (832). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -982,6 +982,7 @@ export const serverOperations = {
   "server.sec_external_auth_unlink": {"method":"DELETE","path":"/api/server/sec/external-auth/links/{id}","scope":"server:write","effect":"destructive","idempotent":true,"roles":["root"],"summary":"Server: sec external auth unlink"},
   "server.sec_external_auth_update": {"method":"PUT","path":"/api/server/sec/external-auth","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: sec external auth update"},
   "server.sec_flood_get": {"method":"GET","path":"/api/server/sec/flood","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: sec flood get"},
+  "server.sec_flood_reset": {"method":"POST","path":"/api/server/sec/flood/reset","scope":"server:write","effect":"destructive","idempotent":false,"roles":["root"],"summary":"Server: sec flood reset"},
   "server.sec_flood_update": {"method":"PUT","path":"/api/server/sec/flood","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: sec flood update"},
   "server.sec_fork_bomb_get": {"method":"GET","path":"/api/server/sec/fork-bomb","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: sec fork bomb get"},
   "server.sec_fork_bomb_update": {"method":"PUT","path":"/api/server/sec/fork-bomb","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: sec fork bomb update"},
@@ -1034,7 +1035,7 @@ export const serverOperations = {
   "server.services_pear_search": {"method":"POST","path":"/api/server/services/pear/search","scope":"server:read","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: services pear search"},
   "server.services_process_log": {"method":"GET","path":"/api/server/services/process-log","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: services process log"},
   "server.services_source_builds": {"method":"GET","path":"/api/server/services/source-builds","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: services source builds"},
-  "server.services_web_status": {"method":"GET","path":"/api/server/services/web-status","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: services web status"},
+  "server.services_web_status": {"method":"GET","path":"/api/server/services/web-status","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Show Apache workers and nginx connection counters"},
   "server.settings_get": {"method":"GET","path":"/api/server/settings","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: settings get"},
   "server.settings_index": {"method":"GET","path":"/api/server/settings-index","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: settings index"},
   "server.settings_update": {"method":"PUT","path":"/api/server/settings","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: settings update"},
