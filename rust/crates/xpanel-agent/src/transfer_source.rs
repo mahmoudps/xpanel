@@ -367,18 +367,38 @@ pub async fn call(body: &Value) -> Result<Value> {
     Ok(json!({ "status": status, "contentType": content_type, "body": reply }))
 }
 
-/// What a site answers at `/`, for the check of a moved account: `local` asks this server
-/// (the name resolved to 127.0.0.1), otherwise the server the name points at now, the source
-/// before a cutover. Certificates are not checked: the probe compares content, and a moved site
-/// may not hold its certificate here yet. `{ status, title }`; no answer is `status: null`.
+/// What a site answers at `http://<domain>/`, redirects followed, for the check of a moved account. `via` is `here` (the name
+/// resolved to this server) or the source server's host name or address, which is asked
+/// directly, so the comparison holds wherever the name points now. Certificates are not checked:
+/// the probe compares content, and a moved site may not hold its certificate here yet.
+/// `{ status, title, bytes, finalUrl }`; no answer is `status: null`.
 pub async fn site_probe(body: &Value) -> Result<Value> {
     let domain = body["domain"]
         .as_str()
         .and_then(|d| xpanel_core::validation::validate_domain_name(d).ok())
         .ok_or_else(|| invalid("a domain name is required"))?;
-    let local = match &body["local"] {
-        Value::Bool(b) => *b,
-        _ => return Err(invalid("local is true or false")),
+    let via = body["via"]
+        .as_str()
+        .ok_or_else(|| invalid("via is here or the source host"))?;
+    let address = match via {
+        "here" => "127.0.0.1".to_owned(),
+        host => match host.parse::<std::net::IpAddr>() {
+            Ok(ip) => ip.to_string(),
+            Err(_) => {
+                let name = xpanel_core::validation::validate_domain_name(host)
+                    .map_err(|_| invalid("via is here or the source host"))?;
+                let found = tokio::net::lookup_host((name.as_str(), 443)).await;
+                match found.ok().and_then(|mut a| a.next()) {
+                    Some(a) => a.ip().to_string(),
+                    None => return Ok(no_answer()),
+                }
+            }
+        },
+    };
+    let pinned = if address.contains(':') {
+        format!("[{address}]")
+    } else {
+        address
     };
     let mut argv: Vec<String> = [
         CURL,
@@ -395,24 +415,36 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
         "-o",
         "-",
         "-w",
-        "\n%{http_code}",
+        "\n%{http_code} %{size_download} %{url_effective}",
     ]
     .map(str::to_owned)
     .to_vec();
-    if local {
-        for port in [80, 443] {
-            argv.extend(["--resolve".to_owned(), format!("{domain}:{port}:127.0.0.1")]);
-        }
+    for port in [80, 443] {
+        argv.extend(["--resolve".to_owned(), format!("{domain}:{port}:{pinned}")]);
     }
-    argv.push(format!("https://{domain}/"));
+    // Plain HTTP first, following the site's own redirects: a server without the site's
+    // certificate answers HTTPS with its default page, which two servers would share.
+    argv.push(format!("http://{domain}/"));
     let executor = LinuxHostExecutor::with_limits(20_000, 300_000);
     let out = executor.run_command(&argv).await;
-    let (page, status) = match &out {
+    let (page, tail) = match &out {
         Ok(o) if o.ok => o.stdout.rsplit_once('\n').unwrap_or(("", &o.stdout)),
-        _ => return Ok(json!({ "status": null, "title": null })),
+        _ => return Ok(no_answer()),
     };
-    let status = status.trim().parse::<u16>().ok().filter(|s| *s > 0);
-    Ok(json!({ "status": status, "title": page_title(page) }))
+    let mut parts = tail.trim().splitn(3, ' ');
+    let status = parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|s| *s > 0);
+    let bytes = parts.next().and_then(|s| s.parse::<u64>().ok());
+    let final_url = parts.next().map(str::to_owned);
+    Ok(
+        json!({ "status": status, "title": page_title(page), "bytes": bytes, "finalUrl": final_url }),
+    )
+}
+
+fn no_answer() -> Value {
+    json!({ "status": null, "title": null, "bytes": null, "finalUrl": null })
 }
 
 /// The page's `<title>`, whitespace collapsed, at most 200 characters.

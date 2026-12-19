@@ -1010,6 +1010,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(transfers_cpanel_accounts_handler),
         )
         .route(
+            "/transfers/cpanel-packages",
+            post(transfers_cpanel_packages_handler),
+        )
+        .route(
             "/transfers/source-call",
             post(transfers_source_call_handler),
         )
@@ -10492,7 +10496,9 @@ async fn nodes_call_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The API reaches a peer for itself, never for a signed-in caller; the service check is
+    // the boundary, as for the certificate read.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::transfer_source::node_call(&parsed)
         .await
@@ -10509,7 +10515,9 @@ async fn nodes_observe_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The API reaches a peer for itself, never for a signed-in caller; the service check is
+    // the boundary, as for the certificate read.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::transfer_source::observe(&parsed)
         .await
@@ -10524,7 +10532,9 @@ async fn nodes_certificate_handler(
     headers: HeaderMap,
     uri: Uri,
 ) -> RouteResult<Response> {
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The fingerprint is what port 2087 shows anyone; the API reads it with no caller when it
+    // names this server to a peer, so the service check is the boundary.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     Ok(json_response(
         StatusCode::OK,
         &crate::transfer_source::management_certificate().await,
@@ -10560,6 +10570,23 @@ async fn transfers_cpanel_accounts_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::cpanel_fetch::accounts(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Lists the packages of a cPanel source over the pinned SSH connection.
+async fn transfers_cpanel_packages_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::cpanel_fetch::packages(&parsed)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))

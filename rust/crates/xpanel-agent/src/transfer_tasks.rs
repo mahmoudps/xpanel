@@ -46,8 +46,19 @@ const MAX_TASKS: usize = 200;
 static OWNER: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 /// Serializes the ledger's read-modify-write.
 static LEDGER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-/// One transfer task runs at a time on this host.
+/// One task that writes here (restore, package, home changes) runs at a time on this host.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One download runs at a time, beside the writing queue, so the next account copies while
+/// the one before it is restored.
+static FETCH_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn lane(kind: &str) -> &'static tokio::sync::Mutex<()> {
+    if kind == "fetch" {
+        &FETCH_SERIAL
+    } else {
+        &SERIAL
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,9 +191,9 @@ where
         tasks.push(task.clone());
         save(root, &mut tasks)?;
     }
-    let (root, id) = (root.to_path_buf(), task.id.clone());
+    let (root, id, lane) = (root.to_path_buf(), task.id.clone(), lane(kind));
     tokio::spawn(async move {
-        let _serial = SERIAL.lock().await;
+        let _serial = lane.lock().await;
         let _ = update(&root, &id, |t| t.state = "running".to_owned()).await;
         let outcome = work(id.clone()).await;
         let _ = update(&root, &id, |t| match outcome {
@@ -1015,6 +1026,38 @@ mod tests {
         ] {
             assert!(parse_database_map(&bad, "carol2").is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_download_runs_while_a_restore_holds_the_writing_queue() {
+        let dir = std::env::temp_dir().join(format!("xpanel-lanes-{}", uuid::Uuid::new_v4()));
+        let root = dir.as_path();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let restore = submit(root, "restore", "carol2", |_| async move {
+            let _ = held.await;
+            Ok(json!({}))
+        })
+        .await
+        .unwrap();
+        let fetch = submit(root, "fetch", "dave2", |_| async { Ok(json!({})) })
+            .await
+            .unwrap();
+        let mut seen = get(root, &fetch.id).await.unwrap();
+        for _ in 0..200 {
+            if seen.state == "succeeded" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            seen = get(root, &fetch.id).await.unwrap();
+        }
+        assert_eq!(
+            seen.state, "succeeded",
+            "the download did not wait for the restore"
+        );
+        assert_eq!(get(root, &restore.id).await.unwrap().state, "running");
+        release.send(()).unwrap();
+        assert!(std::ptr::eq(lane("package"), lane("restore")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

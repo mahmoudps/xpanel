@@ -116,6 +116,14 @@ fn revision(rec: &Value) -> String {
 
 fn project(rec: &Value) -> Value {
     let mut out = rec.clone();
+    // A password hash stays in the record for the build and never reaches a page.
+    for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
+        for user in out["plan"][list].as_array_mut().into_iter().flatten() {
+            if let Some(u) = user.as_object_mut() {
+                u.remove("authString");
+            }
+        }
+    }
     out["revision"] = json!(revision(rec));
     out["running"] = json!(rec["id"].as_str().is_some_and(running));
     out
@@ -130,6 +138,13 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     let mut imports = read_all(store)?;
     let mut changed = false;
     for rec in &mut imports {
+        // A sync cut off by a restart leaves the imported site as it was; it can run again.
+        if rec["state"] == "syncing" && !rec["id"].as_str().is_some_and(running) {
+            rec["state"] = json!("imported");
+            rec["syncError"] = json!("the sync stopped when the panel restarted; sync again");
+            changed = true;
+            continue;
+        }
         let pending = matches!(
             rec["state"].as_str(),
             Some("queued" | "fetching" | "inspecting" | "importing")
@@ -359,6 +374,8 @@ pub(crate) fn fetch_create(
                 "id": Uuid::new_v4().to_string(), "origin": "ssh",
                 "filename": format!("cpmove-{}.tar.gz", source["cpanelUser"].as_str().unwrap_or_default()),
                 "source": source["host"], "hostKeyFingerprint": source["hostKeyFingerprint"],
+                // Kept so the account can be synced again before the cut-over.
+                "ssh": source, "sourceFetchedAt": null, "lastSync": null, "syncError": null,
                 "actor": caller.username(), "createdAt": now, "updatedAt": now,
                 "state": if n == 0 { "fetching" } else { "queued" },
                 "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
@@ -433,6 +450,7 @@ pub(crate) async fn fetch(state: AppState, caller: CallerContext, id: String, so
         Ok(got) => update(&store, &id_c, |rec| {
             rec["bytes"] = got["bytes"].clone();
             rec["sha256"] = got["sha256"].clone();
+            rec["sourceFetchedAt"] = got["sourceStartedAt"].clone();
             rec["state"] = json!("inspecting");
             Ok(())
         })
@@ -585,10 +603,22 @@ pub(crate) async fn inspect(state: AppState, caller: CallerContext, id: String) 
             Some(json!({ "targetUsername": target })),
         )
         .await;
+    // An unknown PHP state leaves the review without PHP warnings rather than guessing.
+    let observed = match &answer {
+        Ok(_) => state
+            .forward_agent_json(Some(&caller), Method::GET, "/host/php/manage", None)
+            .await
+            .unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
     let store = state.store.clone();
     let id_c = id.clone();
     let _ = tokio::task::spawn_blocking(move || match answer {
-        Ok(read) => {
+        Ok(mut read) => {
+            if observed["state"] == "read" {
+                let default = default_php_settings(&store).version;
+                php_warnings(&mut read, &observed, &default);
+            }
             let found = conflicts(&store, &read["plan"]);
             let saved = update(&store, &id_c, |rec| {
                 if read["sha256"] != rec["sha256"] || read["bytes"] != rec["bytes"] {
@@ -700,6 +730,15 @@ fn grant_privileges(list: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A `mysql_native_password` hash as MySQL stores it: `*` and 40 uppercase hex digits.
+fn is_native_hash(h: &str) -> bool {
+    h.len() == 41
+        && h.starts_with('*')
+        && h[1..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
+}
+
 fn unknown_native_hash() -> xpanel_core::Result<String> {
     xpanel_os::db::mysql_native_password_hash(&crate::auth::random_token_b64url(32))
 }
@@ -780,7 +819,13 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             extra_ips: None,
             shell: xpanel_core::ShellAccess::None,
             home_base: None,
-            php: default_php_settings(store),
+            php: php_for(
+                store,
+                &params["_observedPhp"],
+                list_ref(&plan["domains"])
+                    .find(|d| d["name"] == primary.as_str())
+                    .and_then(|d| d["phpVersion"].as_str()),
+            ),
         },
         &opts,
     );
@@ -834,6 +879,17 @@ fn source_plan(
             "the archive names no usable plan; choose a plan here",
         )
     })?;
+    plan_named(store, name, acc, opts)
+}
+
+/// The global plan called `name`, or a new one with the disk, bandwidth and counts `limits`
+/// states over this server's defaults. Returns its id and, when made now, the id again.
+fn plan_named(
+    store: &StateStore,
+    name: &str,
+    limits: &Value,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<(String, Option<String>)> {
     if let Some(p) = store
         .list_plans(Some(None))?
         .into_iter()
@@ -841,6 +897,7 @@ fn source_plan(
     {
         return Ok((p.id, None));
     }
+    let acc = limits;
     let features = store
         .list_feature_lists(Some(None))?
         .into_iter()
@@ -891,6 +948,75 @@ fn source_plan(
     Ok((plan.id.clone(), Some(plan.id)))
 }
 
+/// Makes a global plan for each cPanel package read from the source; a package whose name a
+/// plan here already has is left as that plan.
+pub(crate) fn import_packages(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let opts = MutationOptions::default();
+    let mut created = Vec::new();
+    let mut existing = Vec::new();
+    for package in params["packages"].as_array().into_iter().flatten() {
+        let name = package["name"]
+            .as_str()
+            .ok_or_else(|| unchanged(ErrorCode::Validation, "every package needs a name"))?;
+        match plan_named(store, name, package, &opts)? {
+            (_, Some(_)) => created.push(name.to_owned()),
+            (_, None) => existing.push(name.to_owned()),
+        }
+    }
+    Ok(json!({
+        "created": created,
+        "existing": existing,
+        "stateChanged": !created.is_empty(),
+    }))
+}
+
+fn list_ref(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+/// The source's PHP version for a domain when this host runs PHP-FPM for it, else the default.
+fn php_for(
+    store: &StateStore,
+    observed: &Value,
+    wanted: Option<&str>,
+) -> xpanel_state::PhpSettings {
+    let mut php = default_php_settings(store);
+    if let Some(v) = wanted.filter(|v| crate::server_php::fpm_installed(observed, v)) {
+        v.clone_into(&mut php.version);
+    }
+    php
+}
+
+/// Each PHP version the archive's domains use that this host does not run, with its domains.
+fn php_missing(domains: &Value, observed: &Value) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for d in list_ref(domains) {
+        if let (Some(v), Some(name)) = (d["phpVersion"].as_str(), d["name"].as_str())
+            && !crate::server_php::fpm_installed(observed, v)
+        {
+            out.entry(v.to_owned()).or_default().push(name.to_owned());
+        }
+    }
+    out
+}
+
+/// Review lines for the PHP versions the import would replace with this server's default.
+fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
+    for (v, names) in php_missing(&read["plan"]["domains"], observed) {
+        let message = format!(
+            "PHP {v} is not installed here, so {} would run on PHP {default}; install PHP {v} under Software, PHP before importing",
+            names.join(", ")
+        );
+        let code = "php-version-missing";
+        if let Some(a) = read["plan"]["warnings"].as_array_mut() {
+            a.push(json!({ "code": code, "message": message }));
+        }
+        if let Some(a) = read["unmapped"].as_array_mut() {
+            a.push(json!({ "tag": "partial", "code": code, "message": message }));
+        }
+    }
+}
+
 fn build(
     store: &StateStore,
     account: &xpanel_state::StoredAccount,
@@ -912,7 +1038,7 @@ fn build(
         parse_mail_auth_options(&json!({}))?,
         template.as_deref(),
     )?;
-    let php = default_php_settings(store);
+    let observed = &params["_observedPhp"];
     let doc_root = |d: &Value| -> xpanel_core::Result<String> {
         let rel = d["docRoot"].as_str().unwrap_or_default();
         xpanel_os::validate::validate_doc_root(&home, rel)
@@ -961,7 +1087,7 @@ fn build(
                 site_type: SiteType::Php,
                 upstream: None,
                 redirect: None,
-                php: php.clone(),
+                php: php_for(store, observed, d["phpVersion"].as_str()),
                 wildcard: d["wildcard"] == true,
                 certificate_id: None,
                 suspended: false,
@@ -992,7 +1118,10 @@ fn build(
             &NewDatabaseUser {
                 account_id: aid.clone(),
                 name: user["name"].as_str().unwrap_or_default().to_owned(),
-                auth_string: unknown_native_hash()?,
+                auth_string: match user["authString"].as_str().filter(|h| is_native_hash(h)) {
+                    Some(hash) => hash.to_owned(),
+                    None => unknown_native_hash()?,
+                },
                 auth_plugin: Some("mysql_native_password".to_owned()),
                 initial_grant: None,
             },
@@ -1023,21 +1152,50 @@ fn build(
             )
         })?
         .to_owned();
+    // A mailbox or FTP login keeps its source password when the archive holds its SHA-512 hash.
+    let hash_of = |m: &Value| {
+        m["authString"]
+            .as_str()
+            .filter(|h| h.starts_with("{SHA512-CRYPT}$6$"))
+            .map_or_else(|| mailbox_hash.clone(), str::to_owned)
+    };
     let mailboxes = list(&plan["mailboxes"]);
     for m in &mailboxes {
+        let ftp_dir = m["ftpDir"].as_str();
         store.create_service_user(
             &NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
-                password_hash: mailbox_hash.clone(),
+                password_hash: hash_of(m),
                 services: ServiceUserServices {
                     email: true,
-                    ftp: false,
+                    ftp: ftp_dir.is_some(),
                     webdisk: false,
                 },
                 mailbox_quota_mb: limit_of(&m["quotaMb"]),
-                ftp_dir: String::new(),
+                ftp_dir: ftp_dir.unwrap_or_default().to_owned(),
+                webdisk_read_only: None,
+            },
+            &opts,
+        )?;
+    }
+    let ftp_accounts = list(&plan["ftpAccounts"]);
+    for f in &ftp_accounts {
+        store.create_service_user(
+            &NewServiceUser {
+                id: None,
+                account_id: aid.clone(),
+                login: f["login"].as_str().unwrap_or_default().to_owned(),
+                password_hash: hash_of(f),
+                services: ServiceUserServices {
+                    email: false,
+                    ftp: true,
+                    webdisk: false,
+                },
+                // The panel's default; it limits nothing without mail.
+                mailbox_quota_mb: Limit::Bounded(512),
+                ftp_dir: f["ftpDir"].as_str().unwrap_or_default().to_owned(),
                 webdisk_read_only: None,
             },
             &opts,
@@ -1077,6 +1235,7 @@ fn build(
         "mailboxes": mailboxes.len(),
         "zones": zones,
         "cronJobsPaused": cron.len(),
+        "phpFallback": php_missing(&plan["domains"], observed),
         "leechProtection": leech.len(),
         "certificates": 0,
         "home": null,
@@ -1304,6 +1463,128 @@ async fn restore_steps(
     Ok(())
 }
 
+/// `transfers.cpanel_imports.sync`: marks an account imported over SSH for a sync of what
+/// changed on the source since its last fetch. The host work runs in [`sync`].
+pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default().to_owned();
+    only_keys(&params["body"], &["expectedRevision", "action"])?;
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    let rec = imports
+        .iter_mut()
+        .find(|r| r["id"] == id.as_str())
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    check_revision(rec, &params["body"])?;
+    if rec["state"] != "imported" || running(&id) {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "only an imported account that is not running can be synced",
+        ));
+    }
+    if !rec["ssh"].is_object() || !rec["sourceFetchedAt"].is_u64() {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "only an account fetched over SSH can be synced from its source",
+        ));
+    }
+    rec["state"] = json!("syncing");
+    rec["syncError"] = Value::Null;
+    rec["updatedAt"] = json!(crate::session::now_iso_utc());
+    let out = project(rec);
+    write_all(store, &imports)?;
+    set_running(&id, true);
+    Ok(json!({ "cpanelImport": out }))
+}
+
+/// Copies what changed on the source since the last fetch over the imported site: home files
+/// changed since then, and every database again. A failed sync leaves the site and its account
+/// in place and says why; nothing is removed.
+pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String) {
+    let outcome = sync_steps(&state, &caller, &id).await;
+    let store = state.store.clone();
+    let id_c = id.clone();
+    let settled = tokio::task::spawn_blocking(move || {
+        update(&store, &id_c, |rec| {
+            rec["state"] = json!("imported");
+            match outcome {
+                Ok(done) => rec["lastSync"] = done,
+                Err(e) => {
+                    rec["syncError"] = json!(e.message.chars().take(500).collect::<String>());
+                }
+            }
+            Ok(())
+        })
+    })
+    .await;
+    if !matches!(settled, Ok(Ok(()))) {
+        set_running(&id, false);
+    }
+}
+
+async fn sync_steps(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+) -> std::result::Result<Value, ApiError> {
+    let rec = read_all(&state.store)
+        .map_err(ApiError::from_xpanel)?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let mut source = rec["ssh"].clone();
+    source["changedSince"] = rec["sourceFetchedAt"].clone();
+    let got = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            &format!("/transfers/cpanel-imports/{id}/fetch"),
+            Some(source),
+        )
+        .await?;
+    let store = state.store.clone();
+    let (id_c, fetched) = (id.to_owned(), got.clone());
+    tokio::task::spawn_blocking(move || {
+        update(&store, &id_c, |rec| {
+            rec["bytes"] = fetched["bytes"].clone();
+            rec["sha256"] = fetched["sha256"].clone();
+            rec["sourceFetchedAt"] = fetched["sourceStartedAt"].clone();
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "the sync stopped"))?
+    .map_err(ApiError::from_xpanel)?;
+    let plan = &rec["plan"];
+    let databases: Vec<Value> = plan["databases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| json!({ "sourceName": d["sourceName"], "target": d["name"] }))
+        .collect();
+    // Certificates were placed by the import; a sync moves only files and data.
+    let restored = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            &format!("/transfers/cpanel-imports/{id}/restore"),
+            Some(json!({
+                "username": plan["account"]["username"],
+                "sha256": got["sha256"],
+                "databases": databases,
+                "certificates": [],
+            })),
+        )
+        .await?;
+    Ok(json!({
+        "at": crate::session::now_iso_utc(),
+        "changedSince": rec["sourceFetchedAt"],
+        "home": restored["home"],
+        "databases": restored["databases"],
+    }))
+}
+
 /// Removes the account an import created (by id) and records the failure honestly.
 pub(crate) async fn rollback(state: &AppState, caller: &CallerContext, id: &str, cause: String) {
     let created = read_all(&state.store)
@@ -1325,4 +1606,31 @@ pub(crate) async fn rollback(state: &AppState, caller: &CallerContext, id: &str,
         }
     };
     record_failure(&state.store, id, &message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_php_version_this_host_does_not_run_is_named_in_the_review() {
+        let observed = json!({ "state": "read", "versions": [
+            { "version": "8.1", "fpmInstalled": false }, { "version": "8.3", "fpmInstalled": true } ] });
+        let mut read = json!({ "unmapped": [], "plan": { "warnings": [], "domains": [
+            { "name": "a.example", "phpVersion": "8.1" }, { "name": "b.example", "phpVersion": "8.1" },
+            { "name": "c.example", "phpVersion": "8.3" }, { "name": "d.example" } ] } });
+        php_warnings(&mut read, &observed, "8.3");
+        assert_eq!(read["unmapped"][0]["tag"], "partial");
+        let plan = &read["plan"];
+        let w = plan["warnings"].as_array().unwrap();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(w[0]["code"], "php-version-missing");
+        assert!(
+            w[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("a.example, b.example would run on PHP 8.3")
+        );
+        assert_eq!(php_missing(&plan["domains"], &json!(null)).len(), 2);
+    }
 }

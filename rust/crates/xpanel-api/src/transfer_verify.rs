@@ -19,6 +19,9 @@ fn count(v: &Value) -> Option<usize> {
         .or_else(|| v.as_u64().and_then(|n| usize::try_from(n).ok()))
 }
 
+/// Sites of one account compared after a move; the rest are left to the reader.
+const MAX_PROBED_SITES: usize = 10;
+
 /// The site check: the page here against the page at the source.
 pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
     let status = |v: &Value| v["status"].as_u64();
@@ -50,11 +53,33 @@ pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
             format!("{domain} answers HTTP {h} here and HTTP {t} at the source"),
         );
     }
+    if here["finalUrl"] != there["finalUrl"] {
+        return check(
+            "web",
+            "differs",
+            format!(
+                "{domain} ends at {} here and at {} at the source",
+                here["finalUrl"].as_str().unwrap_or("?"),
+                there["finalUrl"].as_str().unwrap_or("?")
+            ),
+        );
+    }
     if here["title"] != there["title"] {
         return check(
             "web",
             "differs",
             format!("{domain} answers HTTP {h} in both places with a different page title"),
+        );
+    }
+    // A page made per request varies a little; one half or twice the size is another page.
+    if let (Some(a), Some(b)) = (here["bytes"].as_u64(), there["bytes"].as_u64())
+        && a.max(b) > 2 * a.min(b).max(1)
+        && a.max(b) > 512
+    {
+        return check(
+            "web",
+            "differs",
+            format!("{domain} sends {a} bytes here and {b} bytes at the source"),
         );
     }
     check(
@@ -134,11 +159,13 @@ pub(crate) fn judge_records(
 }
 
 /// Runs every check of one account; `{ state, checks }` where `state` is the worst one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn account(
     state: &AppState,
     caller: &CallerContext,
     account_id: &str,
     primary_domain: &str,
+    source_host: &str,
     imported: &Value,
     restored: &Value,
     databases_mapped: usize,
@@ -153,22 +180,33 @@ pub(crate) async fn account(
         len(store.list_zones(Some(account_id)).map(|z| z.len())),
         databases_mapped,
     );
-    let probe = |local: bool| {
+    // Each site of the account, the primary first, asked here and at the source server itself.
+    let mut sites = vec![primary_domain.to_owned()];
+    for d in store.list_domains(Some(account_id)).unwrap_or_default() {
+        if !sites.contains(&d.name) && sites.len() < MAX_PROBED_SITES {
+            sites.push(d.name);
+        }
+    }
+    let probe = |domain: &str, via: &str| {
         state.forward_agent_json(
             Some(caller),
             Method::POST,
             "/transfers/site-probe",
-            Some(json!({ "domain": primary_domain, "local": local })),
+            Some(json!({ "domain": domain, "via": via })),
         )
     };
-    checks.push(match (probe(true).await, probe(false).await) {
-        (Ok(here), Ok(there)) => judge_web(primary_domain, &here, &there),
-        _ => check(
-            "web",
-            "unverified",
-            "the site could not be probed from this server".to_owned(),
-        ),
-    });
+    for site in &sites {
+        checks.push(
+            match (probe(site, "here").await, probe(site, source_host).await) {
+                (Ok(here), Ok(there)) => judge_web(site, &here, &there),
+                _ => check(
+                    "web",
+                    "unverified",
+                    format!("{site} could not be probed from this server"),
+                ),
+            },
+        );
+    }
     let worst = ["failed", "unverified", "differs", "passed"]
         .into_iter()
         .find(|s| checks.iter().any(|c| c["state"] == *s))
@@ -193,6 +231,25 @@ mod tests {
         assert_eq!(state(&page(500, "Error"), &page(200, "Shop")), "failed");
         assert_eq!(state(&page(404, ""), &page(404, "")), "failed");
         assert_eq!(state(&none, &page(200, "Shop")), "failed");
+        let full = |s: u64, url: &str, bytes: u64| json!({ "status": s, "title": "Shop", "finalUrl": url, "bytes": bytes });
+        let at = "https://a.test/";
+        assert_eq!(
+            state(&full(200, at, 9000), &full(200, at, 11000)),
+            "passed",
+            "a small change is the same page"
+        );
+        assert_eq!(
+            state(&full(200, at, 900), &full(200, at, 12000)),
+            "differs",
+            "another size is another page"
+        );
+        assert_eq!(
+            state(
+                &full(200, at, 9000),
+                &full(200, "https://a.test/login", 9000)
+            ),
+            "differs"
+        );
     }
 
     #[test]

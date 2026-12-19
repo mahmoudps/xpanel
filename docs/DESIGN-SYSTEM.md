@@ -118,6 +118,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 - **Data:** `DataTable` (sticky header, sortable columns, attached single-row filter/search toolbar, `<= 25` rows pagination, responsive 2-column phone rows), `StatusBadge` (`ok`, `warn`, `bad`, `info`), `StatStrip`, `Sparkline`, `EmptyState` (actionable), `ErrorState` (with `Retry`), `Skeleton` (dimension-locked to prevent layout shift).
 - **Forms:** `Field` (label + control + inline error + help), `Input`, `Select`, `Combobox`, `Switch`, `CronBuilder` (human-readable EN/AR schedule summary + raw cron toggle).
 - **Overlays & Flows:** `Dialog` / `ConfirmDialog` (explicit target confirmation, Escape + focus return), `Drawer` (for `<= 5`-field edits), `Wizard` (single active step visible + summary rail, `300ms` debounced preflight, dry-run change plan, live WebSocket job progress), `CommandPalette` (`Ctrl+K` / `Cmd+K` executing authorized actions and navigation).
+- **Scrollbars:** one thin bar everywhere (`scrollbar-width: thin`, `::-webkit-scrollbar` for Safari), clear track, thumb from `--scrollbar-thumb` (`--line-strong` at 65 %, full on hover). A dark navigation sets its own thumb from `--nav-muted`; a theme does this in its own stylesheet.
 
 ### 5.2 Motion Tokens
 - `--dur-press: 120ms` (press feedback)

@@ -349,6 +349,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.starts_with("POST /accounts/alice/network-tools/")
                     || head.starts_with("POST /transfers/ssh-host-keys ")
                     || head.starts_with("POST /transfers/cpanel-accounts ")
+                    || head.starts_with("POST /transfers/cpanel-packages ")
                     || head.starts_with("GET /host/monitoring/disk ")
                     || head.contains(" /accounts/alice/database-engines/phpmyadmin")
                     || head.starts_with("GET /accounts/alice/runtime/log?")
@@ -520,7 +521,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         let archive = cpanel_archive();
                         fs::create_dir_all(&dir).unwrap();
                         fs::write(dir.join(format!("{id}.tar.gz")), &archive).unwrap();
-                        let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)) });
+                        let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": 1_766_140_000 });
                         Box::leak(got.to_string().into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
                         r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[]}"#
@@ -613,6 +614,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","tool":"port"},"query":{"host":"10.0.0.5","port":22},"outcome":"refused","target":null,"result":null,"observedAt":"2026-12-16T00:00:00.000Z"}"#
                     } else if head.starts_with("POST /accounts/alice/network-tools/") {
                         r#"{"context":{"accountId":"a","tool":"dns"},"query":{"name":"example.com","type":"A"},"outcome":"completed","target":null,"result":{"status":"answer","records":["93.184.215.14"],"truncated":false},"observedAt":"2026-12-16T00:00:00.000Z"}"#
+                    } else if head.starts_with("POST /transfers/cpanel-packages ") {
+                        r#"{"packages":[{"name":"StandardPlan","diskQuotaMb":1024,"bandwidthMbMonth":"unlimited","caps":{},"featureList":"default"},{"name":"silver","diskQuotaMb":2048,"bandwidthMbMonth":"unlimited","caps":{"databases":5},"featureList":"default"}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
                         r#"{"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
@@ -15286,13 +15289,18 @@ fn cpanel_archive() -> Vec<u8> {
     let files: &[(&str, &[u8])] = &[
         ("cpmove-bob/cp/bob", b"USER=bob\nDNS=bobshop.example.test\nPLAN=basic\nCONTACTEMAIL=owner@bobshop.example.test\nIP=192.0.2.5\nMAXSQL=3\n"),
         ("cpmove-bob/userdata/main", b"---\naddon_domains:\n  shop.example.test: shop.bobshop.example.test\nmain_domain: bobshop.example.test\nparked_domains: []\nsub_domains:\n  - shop.bobshop.example.test\n"),
-        ("cpmove-bob/userdata/bobshop.example.test", b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\n"),
+        ("cpmove-bob/userdata/bobshop.example.test", b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\nphpversion: ea-php82\n"),
         ("cpmove-bob/mysql.sql", b"GRANT USAGE ON *.* TO 'bob'@'localhost';\nGRANT ALL PRIVILEGES ON `bob\\_wp`.* TO 'bob_wpuser'@'localhost';\n"),
         ("cpmove-bob/mysql/bob_wp.sql", b"CREATE TABLE posts (id int);\n"),
+        // "*1A2B…" hex-encoded, as cPanel stores it.
+        ("cpmove-bob/mysql.sql-auth.json", br#"{"bob_wpuser":{"localhost":{"pass_hash":"2a31413242314132423141324231413242314132423141324231413242314132423141324231413242","auth_plugin":"mysql_native_password"}}}"#),
         ("cpmove-bob/dnszones/bobshop.example.test.db", b"$TTL 14400\n@ 86400 IN SOA ns1.old.example. admin.old.example. 2026010101 3600 1800 1209600 86400\n@ 86400 IN NS ns1.old.example.\n@ 14400 IN A 192.0.2.5\nwww 14400 IN CNAME bobshop.example.test.\n"),
         ("cpmove-bob/cron/bob", b"*/5 * * * * php /home/bob/public_html/cron.php\n"),
         ("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
-        ("cpmove-bob/homedir/etc/bobshop.example.test/passwd", b"info:x:1:1::/home/bob/mail/bobshop.example.test/info:/home/bob\n"),
+        ("cpmove-bob/homedir/etc/bobshop.example.test/passwd", b"info:x:1:1::/home/bob/mail/bobshop.example.test/info:/home/bob\nsales:x:1:1::/home/bob/mail/bobshop.example.test/sales:/home/bob\n"),
+        ("cpmove-bob/homedir/etc/bobshop.example.test/shadow", b"info:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:19000::::::\nsales:$1$md5$old:19000::::::\n"),
+        // The account's own login and the log login stay the account; one FTP user moves, one leaves the home.
+        ("cpmove-bob/proftpdpasswd", b"bob:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1001:1001:bob:/home/bob:/bin/ftpsh\nbob_logs:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1001:1001:bob:/usr/local/apache/domlogs/bob:/bin/ftpsh\ndev@bobshop.example.test:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1001:1001:bob:/home/bob/public_html/dev:/bin/ftpsh\nout@bobshop.example.test:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1001:1001:bob:/etc:/bin/ftpsh\n"),
         ("cpmove-bob/homedir/public_html/members/.htaccess", b"RewriteEngine on\nRewriteCond ${LeechProtect:/home/bob/public_html/members:%{REMOTE_USER}:%{REMOTE_ADDR}:4} leech\nRewriteRule .* https://bobshop.example.test/stop [R]\n"),
     ];
     let mut b = tar::Builder::new(flate2::write::GzEncoder::new(
@@ -15473,6 +15481,18 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(done["state"], json!("imported"), "{done}");
     assert_eq!(done["result"]["home"]["compared"], json!(true));
     assert_eq!(done["result"]["leechProtectionApplied"], json!(1));
+    assert_eq!(done["result"]["phpFallback"], json!({}), "{done}");
+    let (st, refused) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": done["revision"], "action": "sync" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::PRECONDITION_FAILED,
+        "an upload has no source to sync from: {refused}"
+    );
 
     // The saved account: domains, database and user, mailbox, zone, paused cron, leech folder.
     let store = &fix.base_state.store;
@@ -15481,6 +15501,16 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         .unwrap()
         .expect("imported account");
     assert_eq!(done["createdAccountId"], json!(acc.id));
+    let primary = store
+        .list_domains(Some(&acc.id))
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "bobshop.example.test")
+        .unwrap();
+    assert_eq!(
+        primary.php.version, "8.2",
+        "the site keeps the PHP version it ran on"
+    );
     let mut domains: Vec<(String, String)> = store
         .list_domains(Some(&acc.id))
         .unwrap()
@@ -15510,9 +15540,52 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(users[0].name, "bobimp_wpuser");
     assert_eq!(users[0].grants[0].database_id, dbs[0].id);
     assert_eq!(users[0].grants[0].privileges, ["ALL PRIVILEGES"]);
+    let snap = store.read_snapshot().unwrap();
+    let saved = snap
+        .database_users
+        .iter()
+        .find(|u| u.name == "bobimp_wpuser")
+        .unwrap();
+    assert_eq!(
+        saved.auth_string,
+        format!("*{}", "1A2B".repeat(10)),
+        "the site's own database password keeps working"
+    );
+    let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
+    assert!(
+        !ws.to_string().contains("1A2B1A2B") && !ws.to_string().contains("saltsalt"),
+        "a password hash never reaches a page"
+    );
     let boxes = store.list_service_users(Some(&acc.id)).unwrap();
-    assert_eq!(boxes[0].login, "info@bobshop.example.test");
-    assert_eq!(boxes[0].mailbox_quota_mb, Limit::Unlimited);
+    let info = boxes
+        .iter()
+        .find(|u| u.login == "info@bobshop.example.test")
+        .unwrap();
+    assert_eq!(info.mailbox_quota_mb, Limit::Unlimited);
+    // Mailboxes and FTP logins keep a SHA-512 password; another scheme gets a new one.
+    let stored = store.list_stored_service_users(Some(&acc.id)).unwrap();
+    let hash = |login: &str| {
+        stored
+            .iter()
+            .find(|u| u.login == login)
+            .map(|u| u.password_hash.clone())
+            .unwrap()
+    };
+    let kept = format!("{{SHA512-CRYPT}}$6$saltsalt${}", "a".repeat(86));
+    assert_eq!(hash("info@bobshop.example.test"), kept);
+    assert_ne!(hash("sales@bobshop.example.test"), kept);
+    assert_eq!(hash("dev@bobshop.example.test"), kept);
+    let dev = boxes
+        .iter()
+        .find(|u| u.login == "dev@bobshop.example.test")
+        .unwrap();
+    assert!(dev.services.ftp && !dev.services.email);
+    assert_eq!(dev.ftp_dir, "public_html/dev");
+    assert!(
+        !boxes
+            .iter()
+            .any(|u| u.login.starts_with("out@") || u.login.starts_with("bob"))
+    );
     let zone = store.get_zone("bobshop.example.test").unwrap().unwrap();
     assert!(
         zone.records
@@ -21036,6 +21109,77 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
         log.contains(&format!(
             r#"POST /transfers/cpanel-imports/{id}/inspect HTTP/1.1 {{"targetUsername":"bobimp"}}"#
         )),
+        "{log}"
+    );
+
+    // Imported, then synced before the cut-over: only what changed since the source's own clock
+    // read at the fetch, applied over the site without certificates; the account stays.
+    let settle = |want: &'static str| {
+        let root = &root;
+        async move {
+            let mut rec = Value::Null;
+            for _ in 0..200 {
+                let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
+                rec = ws["cpanelImports"][0].clone();
+                if rec["state"] == want && rec["running"] == false {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            rec
+        }
+    };
+    let path = format!("/api/transfers/cpanel-imports/{id}");
+    let (st, early) = root(
+        Method::PATCH,
+        path.clone(),
+        Some(json!({ "action": "sync", "expectedRevision": review["revision"] })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "only an imported account syncs: {early}"
+    );
+    let (st, body) = root(
+        Method::PATCH,
+        path.clone(),
+        Some(json!({ "action": "import", "planFromSource": true, "expectedRevision": review["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let imported = settle("imported").await;
+    assert_eq!(imported["state"], json!("imported"), "{imported}");
+    let (st, body) = root(
+        Method::PATCH,
+        path.clone(),
+        Some(json!({ "action": "sync", "expectedRevision": imported["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let synced = settle("imported").await;
+    assert_eq!(
+        synced["lastSync"]["changedSince"],
+        json!(1_766_140_000),
+        "{synced}"
+    );
+    assert_eq!(synced["lastSync"]["home"]["compared"], json!(true));
+    assert!(synced["syncError"].is_null(), "{synced}");
+    assert!(synced["createdAccountId"].is_string());
+    let log = agent_log(&fix);
+    assert!(log.contains(&format!(
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","port":22}}"#
+    )), "{log}");
+    assert_eq!(
+        log.matches(&format!("POST /transfers/cpanel-imports/{id}/restore "))
+            .count(),
+        2,
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            r#""certificates":[],"databases":[{"sourceName":"bob_wp","target":"bobimp_wp"}]"#
+        ),
         "{log}"
     );
 }
@@ -26602,4 +26746,76 @@ async fn account_and_reseller_lists_carry_measured_usage_from_the_host() {
     assert!(reseller["accounts"].is_u64(), "{body}");
     assert_eq!(reseller["disk"]["state"], json!("read"), "{body}");
     assert_eq!(reseller["traffic"]["unmeasured"], reseller["accounts"]);
+}
+
+#[tokio::test]
+async fn cpanel_packages_are_listed_over_ssh_and_imported_as_plans() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let source = json!({
+        "host": "cp.example.test",
+        "port": 22,
+        "hostKeyFingerprint": "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc",
+    });
+
+    let (st, listed) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/ssh/packages".into(),
+        Some(source.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    let exists: Vec<(&str, bool)> = listed["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["name"].as_str().unwrap(),
+                p["existsHere"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(exists, [("StandardPlan", true), ("silver", false)]);
+
+    let with = |names: Value| {
+        let mut b = source.clone();
+        b["names"] = names;
+        b
+    };
+    let path = "/api/transfers/cpanel-imports/ssh/packages/import";
+    for (bad, want) in [
+        (with(json!([])), StatusCode::BAD_REQUEST),
+        (with(json!(["silver", "silver"])), StatusCode::BAD_REQUEST),
+        (with(json!(["gone"])), StatusCode::NOT_FOUND),
+    ] {
+        let (st, body) = root(Method::POST, path.into(), Some(bad)).await;
+        assert_eq!(st, want, "{body}");
+    }
+    let (st, done) = root(
+        Method::POST,
+        path.into(),
+        Some(with(json!(["silver", "StandardPlan"]))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["created"], json!(["silver"]));
+    assert_eq!(done["existing"], json!(["StandardPlan"]));
+    let made: Vec<_> = fix
+        .base_state
+        .store
+        .list_plans(Some(None))
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.name == "silver")
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].caps.databases, xpanel_core::Limit::Bounded(5));
+    assert_eq!(made[0].resources.disk_mb, xpanel_core::Limit::Bounded(2048));
+
+    // A second import finds the plan made the first time and changes nothing.
+    let (st, again) = root(Method::POST, path.into(), Some(with(json!(["silver"])))).await;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(again["existing"], json!(["silver"]));
+    assert_eq!(again["stateChanged"], json!(false));
 }

@@ -182,7 +182,7 @@ tokio::task_local! {
     pub static LISTENER_ENTRY_POINT: EntryPoint;
 }
 
-const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogRegistry;
@@ -2592,6 +2592,13 @@ impl AppState {
                         Value::String(crate::auth::hash_service_password(&unknown)),
                     );
                     obj.insert("_initialPasswordHash".to_owned(), Value::String(hashed));
+                }
+                // Each domain keeps its PHP version when this host runs PHP-FPM for it.
+                let observed = self
+                    .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
+                    .await?;
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("_observedPhp".to_owned(), observed);
                 }
             }
             "service_users.create" | "service_users.update" => {
@@ -5999,6 +6006,7 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "transfers.cpanel_imports.fetch",
         "transfers.cpanel_imports.put",
         "transfers.cpanel_imports.discard",
+        "transfers.cpanel_imports.sync",
     ];
     !PANEL_ONLY_PREFIXES.iter().any(|p| op.starts_with(p)) && !PANEL_ONLY_OPS.contains(&op)
 }
@@ -6260,7 +6268,9 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.fetch" => cpanel_imports::fetch_create(store, caller, body),
         "transfers.cpanel_imports.put" => cpanel_imports::put(store, params),
         "transfers.cpanel_imports.discard" => cpanel_imports::discard(store, params),
+        "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
+        "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
         "transfers.accounts.import" => transfer_runs::import_account(store, params),
         "transfers.live.freeze" => live_transfer::freeze(store, params, &opts),
         "transfers.live.cutover" => live_transfer::cutover(store, params, &opts),
@@ -10783,14 +10793,10 @@ fn dispatch_db_op(
                     "authentication required",
                 ));
             };
-            if c.session_id.is_none()
-                || c.api_token_id.is_some()
-                || c.team.is_some()
-                || c.impersonator.is_some()
-            {
+            if !c.in_person() {
                 return Err(XpanelError::new(
                     ErrorCode::Forbidden,
-                    "API token issuance requires an interactive owner session",
+                    "API token issuance requires a signed-in owner session or the server's command line",
                 ));
             }
             let is_panel = op == "panel_api_tokens.create";

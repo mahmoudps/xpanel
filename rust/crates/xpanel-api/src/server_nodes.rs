@@ -550,9 +550,15 @@ pub(crate) fn exact(body: &Value, required: &[&str], optional: &[&str]) -> Resul
     let o = body
         .as_object()
         .ok_or_else(|| invalid("a JSON object is required"))?;
-    if required.iter().any(|k| !o.contains_key(*k))
-        || o.keys()
-            .any(|k| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
+    if let Some(k) = required.iter().find(|k| !o.contains_key(**k)) {
+        return Err(refuse(
+            ErrorCode::Validation,
+            &format!("{k} is required"),
+            None,
+        ));
+    }
+    if o.keys()
+        .any(|k| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
     {
         return Err(invalid("unsupported fields"));
     }
@@ -832,11 +838,10 @@ pub(crate) fn host_of(node: &Value) -> String {
 }
 
 pub(crate) fn interactive(caller: &CallerContext) -> Api<()> {
-    if caller.session_id.is_none() || caller.api_token_id.is_some() || caller.impersonator.is_some()
-    {
+    if !caller.in_person() {
         return Err(api(
             ErrorCode::Forbidden,
-            "linking requires an interactive root session",
+            "linking requires a signed-in root session or the server's command line",
             None,
         ));
     }

@@ -67,6 +67,30 @@ interface TweakSettingsResponse {
   readonly definitions?: readonly TweakSettingDef[] | Record<string, Omit<TweakSettingDef, 'key'>>
 }
 
+// Arabic for each tweak the server defines; English comes from the server's own definitions.
+const TWEAK_AR: Record<string, { readonly label: string; readonly description: string }> = {
+  'security.apiShell': {
+    label: 'مستكشف واجهة API',
+    description: 'عند الإيقاف يُرفض مستكشف واجهة API للمدير ولكل مالك حساب.',
+  },
+  'sql.autotuneLimits': {
+    label: 'ضبط open_files_limit و max_allowed_packet',
+    description: 'يكتب قيم الخادم لعدد الملفات المفتوحة وأكبر حزمة في ملف إعداد MariaDB الخاص بـ xPanel.',
+  },
+  'sql.innodbBufferPoolByRam': {
+    label: 'تحديد حجم InnoDB buffer pool من ذاكرة الخادم',
+    description: 'يضبط innodb_buffer_pool_size على ربع ذاكرة الخادم، وبحد أدنى 128 MiB. الإيقاف يُبقي القيمة الافتراضية لـ MariaDB.',
+  },
+  'sql.longQueryTime': {
+    label: 'حد الاستعلام البطيء (بالثواني)',
+    description: 'يُسجَّل كل استعلام يستغرق هذه المدة أو أكثر ما دام تسجيل الاستعلامات البطيئة مفعّلًا.',
+  },
+  'sql.slowQueryLog': {
+    label: 'تسجيل الاستعلامات البطيئة',
+    description: 'يكتب الاستعلامات التي تتجاوز الحد في سجل الاستعلامات البطيئة لـ MariaDB.',
+  },
+}
+
 const TLS_DEFAULTS = { tls12: true, tls13: true, ciphers: 'HIGH:!aNULL:!MD5' }
 
 export default function PanelSettingsPage(props: WorkspacePageProps) {
@@ -242,6 +266,17 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
   }
 
   const tweakEntries = Object.entries(tweakValues)
+  const tweakDefs = Array.isArray(tweakData?.definitions)
+    ? Object.fromEntries((tweakData.definitions as readonly TweakSettingDef[]).map((d) => [d.key, d]))
+    : ((tweakData?.definitions ?? {}) as Record<string, Omit<TweakSettingDef, 'key'>>)
+  const tweakText = (key: string) => {
+    const def = tweakDefs[key]
+    const ar = TWEAK_AR[key]
+    return {
+      label: (locale === 'ar' ? ar?.label : undefined) ?? def?.label ?? key,
+      description: (locale === 'ar' ? ar?.description : undefined) ?? def?.description,
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -442,12 +477,13 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                               onCheckedChange={(checked) =>
                                 setTweakValues((prev) => ({ ...prev, [key]: checked }))
                               }
-                              label={key}
+                              label={tweakText(key).label}
+                              description={tweakText(key).description}
                             />
                           )
                         }
                         return (
-                          <Field key={key} label={key}>
+                          <Field key={key} label={tweakText(key).label} hint={tweakText(key).description}>
                             {({ id }) => (
                               <Input
                                 id={id}

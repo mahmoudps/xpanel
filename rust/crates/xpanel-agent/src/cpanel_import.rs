@@ -13,7 +13,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -79,6 +79,15 @@ const IGNORED_TOP: &[&str] = &[
     "webcalls",
     "ftp_shell",
     "cpbandwidth",
+    "bandwidth_db.json",
+    "bandwidth_db_data.json",
+    "has_sslstorage",
+    "packaged_in_version",
+    "digestshadow",
+    "autossl.json",
+    "mysql_host_notes.json",
+    // Addon domains are read from userdata; this list repeats them.
+    "addons",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -765,9 +774,16 @@ struct ReadState {
     userdata: BTreeMap<String, UserdataDomain>,
     zones: BTreeMap<String, String>,
     grants: Option<String>,
+    db_auth: Option<String>,
     sql: BTreeMap<String, SqlRef>,
     mail_passwd: BTreeMap<String, Vec<String>>,
     mail_quota: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Mailbox password hashes by domain and local part, from `etc/<domain>/shadow`.
+    mail_shadow: BTreeMap<String, BTreeMap<String, String>>,
+    /// The `proftpdpasswd` file: the account's FTP logins.
+    ftp: Option<String>,
+    /// The source server's own name, from `meta/hostname`.
+    source_hostname: Option<String>,
     maildirs: BTreeSet<String>,
     valiases: BTreeMap<String, String>,
     vfilters: BTreeMap<String, usize>,
@@ -964,6 +980,15 @@ fn home_exclusion(rel: &str) -> Option<(&'static str, &'static str)> {
     if rel == ".cpanel" || rel.starts_with(".cpanel/") {
         return Some(("cpanel-internal", "cPanel internal data is not imported"));
     }
+    if rel == ".cagefs" || rel.starts_with(".cagefs/") {
+        return Some(("cagefs-internal", "CloudLinux CageFS data is not imported"));
+    }
+    if rel == "access-logs" {
+        return Some((
+            "access-logs-skipped",
+            "the access-logs link to the old server's web logs is not moved",
+        ));
+    }
     None
 }
 
@@ -1010,7 +1035,7 @@ fn on_home(
 ) -> Result<()> {
     static AUTH: OnceLock<Regex> = OnceLock::new();
     let rel = e.rel;
-    if let Some(c) = re(&AUTH, r"^etc/([^/]+)/(passwd|quota)$").captures(rel)
+    if let Some(c) = re(&AUTH, r"^etc/([^/]+)/(passwd|quota|shadow)$").captures(rel)
         && e.kind == Kind::File
     {
         s.unstored.insert(rel.to_owned());
@@ -1018,6 +1043,10 @@ fn on_home(
         let Some(t) = text_of(s, body, META_CAP, e.path)? else {
             return Ok(());
         };
+        if &c[2] == "shadow" {
+            s.mail_shadow.insert(domain, crypt_hashes(&t));
+            return Ok(());
+        }
         if &c[2] == "passwd" {
             let (locals, rejected) = parse_mail_passwd(&t);
             s.mail_passwd.insert(domain.clone(), locals);
@@ -1038,8 +1067,8 @@ fn on_home(
     }
     if let Some((code, message)) = home_exclusion(rel) {
         s.unstored.insert(rel.to_owned());
-        if rel == ".my.cnf" || rel == ".cpanel" {
-            s.warn(code, message, Some(e.path));
+        if matches!(rel, ".my.cnf" | ".cpanel" | ".cagefs" | "access-logs") {
+            s.warn_once(code, code, message, Some(e.path));
         }
         return Ok(());
     }
@@ -1150,6 +1179,10 @@ fn on_meta_file(
         s.grants = text_of(s, body, GRANTS_CAP, path)?;
         return Ok(());
     }
+    if rel == "mysql.sql-auth.json" {
+        s.db_auth = text_of(s, body, GRANTS_CAP, path)?;
+        return Ok(());
+    }
     if dir == "mysql" && flat {
         let Some(db) = name.strip_suffix(".sql") else {
             return Ok(());
@@ -1219,6 +1252,10 @@ fn on_meta_file(
         let Some(t) = text_of(s, body, META_CAP, path)? else {
             return Ok(());
         };
+        // cPanel's own cache of the files beside it.
+        if name == "cache.json" {
+            return Ok(());
+        }
         let parsed = if name == "main" {
             parse_userdata_main(&t).map(|m| s.main = Some(m))
         } else {
@@ -1329,7 +1366,11 @@ fn on_meta_file(
         );
         return Ok(());
     }
-    if rel == "proftpdpasswd" || dir == "ftp" {
+    if rel == "proftpdpasswd" {
+        s.ftp = text_of(s, body, META_CAP, path)?;
+        return Ok(());
+    }
+    if dir == "ftp" {
         s.warn_once(
             "ftp",
             "ftp-accounts-not-imported",
@@ -1345,6 +1386,11 @@ fn on_meta_file(
             "DKIM keys are regenerated; publish the new DKIM TXT records",
             None,
         );
+        return Ok(());
+    }
+    if rel == "meta/hostname" {
+        s.source_hostname =
+            text_of(s, body, META_CAP, path)?.map(|t| t.trim().to_ascii_lowercase());
         return Ok(());
     }
     if IGNORED_TOP.contains(&dir) {
@@ -1394,7 +1440,9 @@ pub fn read_archive(
         v::validate_username(t)?;
     }
     let mut s = ReadState::default();
-    let mut archive = tar::Archive::new(GzDecoder::new(std::io::BufReader::new(source)));
+    // A fetched account is pkgacct's archive followed by its home as a second gzip part.
+    let mut archive = tar::Archive::new(MultiGzDecoder::new(std::io::BufReader::new(source)));
+    archive.set_ignore_zeros(true);
     let (mut count, mut total) = (0u64, 0u64);
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
@@ -1491,6 +1539,13 @@ pub fn read_archive(
                 let resolved = (!target.starts_with('/') && !has_control(&target))
                     .then(|| resolve_link(&parent_dir(&path), &target))
                     .flatten();
+                let home_rel = &rel["homedir/".len().min(rel.len())..];
+                if let Some((code, message)) = home_exclusion(home_rel) {
+                    // Excluded anyway: its target does not matter.
+                    s.unstored.insert(home_rel.to_owned());
+                    s.warn_once(code, code, message, Some(&path));
+                    continue;
+                }
                 if !resolved
                     .is_some_and(|r| r == home_root || r.starts_with(&format!("{home_root}/")))
                 {
@@ -1521,7 +1576,11 @@ pub fn read_archive(
             on_home(&mut s, e, &mut entry, sink.as_deref_mut())?;
             continue;
         }
-        if rel == "psql" || rel.starts_with("psql/") {
+        if rel == "psql" || (rel.starts_with("psql/") && kind == Kind::Dir) {
+            // An empty psql folder is in every archive; only a dump in it is a database.
+            continue;
+        }
+        if rel.starts_with("psql/") {
             s.warn_once(
                 "psql",
                 "postgresql-unsupported",
@@ -1552,7 +1611,18 @@ pub fn read_archive(
 
 // --- Plan ---------------------------------------------------------------------------------------
 
-fn limit_of(raw: Option<&str>) -> Option<Value> {
+/// cPanel limit keys and the plan count each one sets here.
+pub(crate) const CAPS: &[(&str, &str)] = &[
+    ("MAXADDON", "addonDomains"),
+    ("MAXPARK", "aliasDomains"),
+    ("MAXSUB", "subdomains"),
+    ("MAXPOP", "mailboxes"),
+    ("MAXSQL", "databases"),
+    ("MAXFTP", "ftpAccounts"),
+    ("MAXLST", "mailingLists"),
+];
+
+pub(crate) fn limit_of(raw: Option<&str>) -> Option<Value> {
     let t = raw?.trim();
     if t.eq_ignore_ascii_case("unlimited") {
         return Some(json!("unlimited"));
@@ -1571,7 +1641,7 @@ fn mb_of(bytes: u64) -> Value {
     }
 }
 
-fn is_plan_name(p: &str) -> bool {
+pub(crate) fn is_plan_name(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 64
         && p.as_bytes()[0].is_ascii_alphanumeric()
@@ -1592,15 +1662,6 @@ fn primary_domain_of(s: &ReadState) -> Result<String> {
 }
 
 fn build_account(s: &mut ReadState, primary: &str) -> Value {
-    const CAPS: &[(&str, &str)] = &[
-        ("MAXADDON", "addonDomains"),
-        ("MAXPARK", "aliasDomains"),
-        ("MAXSUB", "subdomains"),
-        ("MAXPOP", "mailboxes"),
-        ("MAXSQL", "databases"),
-        ("MAXFTP", "ftpAccounts"),
-        ("MAXLST", "mailingLists"),
-    ];
     let cp = s.cp.clone().unwrap_or_default();
     let mut caps = serde_json::Map::new();
     for (key, cap) in CAPS {
@@ -1626,10 +1687,7 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
             None,
         );
     }
-    let ip = cp
-        .get("IP")
-        .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
-        .cloned();
+    let ip = source_ip(s);
     json!({
         "username": s.target,
         "primaryDomain": primary,
@@ -1849,18 +1907,23 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
             src.to_owned()
         }
     };
-    if rest.bytes().any(|b| b.is_ascii_uppercase() || b == b'-') {
-        s.warn(
-            &format!("{what}-renamed"),
-            format!(
-                "{} contains uppercase letters or hyphens; renamed",
-                clip(src, 80)
-            ),
-            None,
-        );
+    let folded = rest.bytes().any(|b| b.is_ascii_uppercase() || b == b'-');
+    if folded {
         rest = rest.to_ascii_lowercase().replace('-', "_");
     }
     let name = format!("{}_{rest}", s.target);
+    if folded {
+        // The site's own configuration names the old one; say what to write there instead.
+        s.warn(
+            &format!("{what}-renamed"),
+            format!(
+                "{} is {} here, since names here are lowercase; use the new name in the site's configuration",
+                clip(src, 80),
+                clip(&name, 80)
+            ),
+            None,
+        );
+    }
     match v::assert_db_name_owned(&s.target, &name) {
         Ok(n) if n.len() <= max => Some(n),
         Ok(_) => {
@@ -2013,7 +2076,19 @@ fn build_db_users(
         if privileges.is_empty() {
             continue;
         }
-        let host = match xpanel_os::db::assert_db_host(&g.host) {
+        // cPanel grants each user the server's own name and address beside localhost; here the
+        // database is local, so they mean localhost.
+        let own = [s.source_hostname.clone(), source_ip(s)];
+        let host_name = if own
+            .iter()
+            .flatten()
+            .any(|h| h.eq_ignore_ascii_case(&g.host))
+        {
+            "localhost"
+        } else {
+            g.host.as_str()
+        };
+        let host = match xpanel_os::db::assert_db_host(host_name) {
             Ok(h) => h,
             Err(e) => {
                 s.warn(
@@ -2062,6 +2137,7 @@ fn build_db_users(
             None,
         );
     }
+    let auth = s.db_auth.as_deref().map(db_user_hashes).unwrap_or_default();
     let out = users
         .into_iter()
         .map(|(name, source, hosts, grants)| {
@@ -2072,10 +2148,53 @@ fn build_db_users(
                     json!({ "database": database, "privileges": normalized })
                 })
                 .collect();
-            json!({ "sourceName": source, "name": name, "hosts": hosts, "grants": grants, "passwordResetRequired": true })
+            let mut user = json!({ "sourceName": source, "name": name, "hosts": hosts, "grants": grants, "passwordResetRequired": true });
+            // The site's own configuration holds this password, so the hash moves as it is.
+            if let Some(hash) = auth.get(&source) {
+                user["authPlugin"] = json!("mysql_native_password");
+                user["authString"] = json!(hash);
+                user["passwordResetRequired"] = json!(false);
+            }
+            user
         })
         .collect();
     (out, remote.into_iter().collect())
+}
+
+/// The stored password of each source database user, from `mysql.sql-auth.json`
+/// (`{ user: { host: { "pass_hash": hex, "auth_plugin": name } } }`). Only a
+/// `mysql_native_password` hash (`*` and 40 hex digits) is kept; the `localhost` entry is
+/// preferred, since a site connects from there.
+fn db_user_hashes(text: &str) -> BTreeMap<String, String> {
+    let Ok(doc) = serde_json::from_str::<Value>(text) else {
+        return BTreeMap::new();
+    };
+    let native = |entry: &Value| -> Option<String> {
+        if entry["auth_plugin"] != "mysql_native_password" {
+            return None;
+        }
+        let raw = entry["pass_hash"].as_str()?;
+        let text = if raw.starts_with('*') {
+            raw.to_owned()
+        } else {
+            String::from_utf8(hex::decode(raw).ok()?).ok()?
+        };
+        let ok = text.len() == 41
+            && text.starts_with('*')
+            && text[1..].bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then(|| text.to_ascii_uppercase())
+    };
+    let mut out = BTreeMap::new();
+    for (user, hosts) in doc.as_object().into_iter().flatten() {
+        let Some(hosts) = hosts.as_object() else {
+            continue;
+        };
+        let local = hosts.get("localhost").into_iter();
+        if let Some(hash) = local.chain(hosts.values()).find_map(native) {
+            out.insert(user.clone(), hash);
+        }
+    }
+    out
 }
 
 fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
@@ -2153,11 +2272,16 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 );
                 continue;
             }
-            out.push(json!({
+            let mut item = json!({
                 "address": address, "quotaMb": mb_of(quota.get(&local).copied().unwrap_or(0)),
                 "maildir": format!("mail/{domain}/{local}"), "hasMaildir": s.maildirs.contains(&address),
                 "passwordResetRequired": true,
-            }));
+            });
+            if let Some(h) = s.mail_shadow.get(&domain).and_then(|m| m.get(&local)) {
+                item["authString"] = json!(h);
+                item["passwordResetRequired"] = json!(false);
+            }
+            out.push(item);
             addresses.insert(address);
         }
     }
@@ -2172,6 +2296,105 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 None,
             );
         }
+    }
+    out
+}
+
+/// The source server's address from the `cp` file.
+fn source_ip(s: &ReadState) -> Option<String> {
+    s.cp.as_ref()?
+        .get("IP")
+        .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
+        .cloned()
+}
+
+/// A SHA-512-crypt hash as Dovecot and Pure-FTPd read it here, when `field` is one.
+fn sha512_crypt(field: &str) -> Option<String> {
+    static HASH: OnceLock<Regex> = OnceLock::new();
+    re(
+        &HASH,
+        r"^\$6\$(?:rounds=[0-9]{1,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$",
+    )
+    .is_match(field)
+    .then(|| format!("{{SHA512-CRYPT}}{field}"))
+}
+
+/// `name:hash:...` lines with a SHA-512-crypt hash; other schemes need a new password.
+fn crypt_hashes(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split(':');
+            let name = f.next()?.to_ascii_lowercase();
+            Some((name, sha512_crypt(f.next()?)?))
+        })
+        .collect()
+}
+
+/// The FTP logins of `proftpdpasswd` on this account's domains, each with its folder relative
+/// to the account home. The account's own login and cPanel's log login are the account itself.
+/// A login that is also a mailbox gets FTP on that mailbox when both have the same password.
+fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value]) -> Vec<Value> {
+    let Some(text) = s.ftp.clone() else {
+        return Vec::new();
+    };
+    let home = s
+        .userdata
+        .values()
+        .find_map(|d| d.homedir.clone())
+        .unwrap_or_else(|| format!("/home/{}", s.source_user));
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split(':').collect();
+        let login = f[0].to_ascii_lowercase();
+        let Some((_, domain)) = login.split_once('@') else {
+            continue;
+        };
+        let dir = f.get(5).copied().unwrap_or_default().trim_end_matches('/');
+        let rel = dir
+            .strip_prefix(home.as_str())
+            .filter(|r| r.is_empty() || r.starts_with('/'))
+            .map(|r| r.trim_start_matches('/').to_owned())
+            .filter(|r| {
+                r.split('/')
+                    .all(|seg| r.is_empty() || (!seg.is_empty() && seg != "." && seg != ".."))
+                    && !has_control(r)
+            });
+        let skip = |s: &mut ReadState, why: &str| {
+            s.warn(
+                "ftp-account-skipped",
+                format!("FTP account {} {why}", clip(&login, 100)),
+                None,
+            );
+        };
+        if !own.contains(domain) || !is_hosted_address(&login) {
+            skip(s, "is not on a domain of this account");
+            continue;
+        }
+        let Some(rel) = rel else {
+            skip(s, "has a folder outside the account home");
+            continue;
+        };
+        let hash = f.get(1).and_then(|h| sha512_crypt(h));
+        if let Some(m) = mailboxes
+            .iter_mut()
+            .find(|m| m["address"] == login.as_str())
+        {
+            if hash.is_some() && m["authString"].as_str() == hash.as_deref() {
+                m["ftpDir"] = json!(rel);
+            } else {
+                skip(
+                    s,
+                    "shares its address with a mailbox that has another password; give the mailbox FTP access after the import",
+                );
+            }
+            continue;
+        }
+        let mut item =
+            json!({ "login": login, "ftpDir": rel, "passwordResetRequired": hash.is_none() });
+        if let Some(h) = hash {
+            item["authString"] = json!(h);
+        }
+        out.push(item);
     }
     out
 }
@@ -2524,19 +2747,24 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let (databases, map) = build_databases(&mut s);
     let (db_users, remote) = build_db_users(&mut s, &map);
-    if !databases.is_empty() || !db_users.is_empty() {
+    if db_users.iter().any(|u| u["passwordResetRequired"] == true) {
         s.warn(
             "password-not-kept",
-            "database user passwords are not imported; set new ones",
+            "database users without a stored mysql_native_password hash need new passwords",
             None,
         );
     }
     let zones = build_zones(&mut s, &own);
-    let mailboxes = build_mailboxes(&mut s, &own);
-    if !mailboxes.is_empty() {
+    let mut mailboxes = build_mailboxes(&mut s, &own);
+    let ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
+    if mailboxes
+        .iter()
+        .chain(&ftp_accounts)
+        .any(|m| m["passwordResetRequired"] == true)
+    {
         s.warn(
             "password-not-kept",
-            "mailbox passwords are not imported; set new ones",
+            "mailboxes and FTP accounts without a stored SHA-512 password hash need new passwords",
             None,
         );
     }
@@ -2586,6 +2814,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         "remoteDbHosts": remote,
         "dnsZones": zones,
         "mailboxes": mailboxes,
+        "ftpAccounts": ftp_accounts,
         "mail": mail,
         "certificates": certificates.iter().map(|c| json!({ "names": c.names, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
         "cronJobs": cron,
@@ -3066,6 +3295,168 @@ DROP DATABASE bob_wp;\n";
     const NOW: &str = "2026-12-16T00:00:00.000Z";
 
     #[test]
+    fn an_ftp_login_on_a_mailbox_with_the_same_password_becomes_ftp_on_that_mailbox() {
+        let h = format!("$6$s${}", "b".repeat(86));
+        assert!(sha512_crypt(&h).is_some());
+        for bad in ["$1$md5$x", "*LOCKED*", "", "$6$s$short"] {
+            assert!(sha512_crypt(bad).is_none(), "{bad}");
+        }
+        let shadow = format!("info:{h}:19000::::::\n");
+        let ftp = format!(
+            "info@bob.example:{h}:1:1:bob:/home/bob/public_html:/bin/ftpsh\nnew@bob.example:$1$x$y:1:1:bob:/home/bob:/bin/ftpsh\n"
+        );
+        let read = read_archive(
+            sample(&[
+                Item::File(
+                    "cpmove-bob/homedir/etc/bob.example/shadow",
+                    shadow.as_bytes(),
+                ),
+                Item::File("cpmove-bob/proftpdpasswd", ftp.as_bytes()),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let info = plan["mailboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["address"] == "info@bob.example")
+            .unwrap();
+        assert_eq!(info["ftpDir"], json!("public_html"));
+        assert_eq!(info["passwordResetRequired"], json!(false));
+        assert_eq!(plan["ftpAccounts"][0]["login"], json!("new@bob.example"));
+        assert_eq!(plan["ftpAccounts"][0]["ftpDir"], json!(""));
+        assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], json!(true));
+        assert!(!codes(plan).iter().any(|c| c == "ftp-accounts-not-imported"));
+    }
+
+    #[test]
+    fn grants_on_the_source_servers_own_name_and_address_mean_localhost_here() {
+        let grants = b"GRANT USAGE ON *.* TO 'bob_ro'@'cp.old.example';\n\
+GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'cp.old.example';\n\
+GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/meta/hostname", b"CP.Old.Example\n"),
+                Item::File("cpmove-bob/mysql.sql", grants),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let ro = plan["dbUsers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["sourceName"] == "bob_ro")
+            .unwrap();
+        assert_eq!(ro["hosts"], json!(["localhost"]), "{ro}");
+        let warnings = plan["warnings"].to_string();
+        assert!(
+            !warnings.contains("cp.old.example") && !warnings.contains("192.0.2.5"),
+            "{warnings}"
+        );
+    }
+
+    #[test]
+    fn a_fetched_archive_reads_its_home_from_the_second_gzip_part() {
+        let mut both = archive(&[
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/userdata/main", MAIN),
+            Item::File("cpmove-bob/userdata/bob.example", UD),
+            Item::Dir("cpmove-bob/homedir"),
+        ]);
+        both.extend(archive(&[
+            Item::Dir("cpmove-bob/homedir"),
+            Item::File("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
+            Item::Symlink("cpmove-bob/homedir/www", "public_html"),
+        ]));
+        let read = read_archive(both.as_slice(), None, Limits::default(), None, NOW).unwrap();
+        assert_eq!(read.plan["account"]["primaryDomain"], "bob.example");
+        assert_eq!(
+            read.plan["home"]["files"],
+            json!(1),
+            "{}",
+            read.plan["home"]
+        );
+    }
+
+    #[test]
+    fn database_user_hashes_move_and_cpanel_internals_stay_quiet() {
+        // cPanel stores each hash hex-encoded per host; localhost is read first.
+        let local = hex::encode(format!("*{}", "ab12".repeat(10)));
+        let remote = hex::encode(format!("*{}", "CD34".repeat(10)));
+        let auth = format!(
+            r#"{{"bob_wpuser":{{"192.0.2.9":{{"pass_hash":"{remote}","auth_plugin":"mysql_native_password"}},"localhost":{{"pass_hash":"{local}","auth_plugin":"mysql_native_password"}}}},"bob_any":{{"localhost":{{"pass_hash":"$A$005$x","auth_plugin":"caching_sha2_password"}}}}}}"#
+        );
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/mysql.sql-auth.json", auth.as_bytes()),
+                Item::File("cpmove-bob/userdata/cache.json", b"[1]"),
+                Item::File("cpmove-bob/bandwidth_db.json", b"{}"),
+                Item::File("cpmove-bob/has_sslstorage", b"1"),
+                Item::Dir("cpmove-bob/psql"),
+                Item::Dir("cpmove-bob/homedir/.cagefs"),
+                Item::Symlink(
+                    "cpmove-bob/homedir/.cagefs/tmp/mysql.sock",
+                    "/var/lib/mysql/mysql.sock",
+                ),
+                Item::Symlink(
+                    "cpmove-bob/homedir/access-logs",
+                    "/usr/local/apache/domlogs/bob",
+                ),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let user = |name: &str| {
+            plan["dbUsers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|u| u["sourceName"] == name)
+                .unwrap()
+                .clone()
+        };
+        let wp = user("bob_wpuser");
+        assert_eq!(wp["authString"], json!(format!("*{}", "AB12".repeat(10))));
+        assert_eq!(wp["passwordResetRequired"], json!(false));
+        // Only a mysql_native_password hash moves; another plugin's user gets a new password.
+        let hashes = db_user_hashes(&auth);
+        assert_eq!(hashes.len(), 1, "{hashes:?}");
+        assert!(db_user_hashes("not json").is_empty());
+        let codes = codes(plan);
+        for quiet in [
+            "userdata-unreadable",
+            "unsupported-item",
+            "postgresql-unsupported",
+            "symlink-escape",
+        ] {
+            assert!(!codes.iter().any(|c| c == quiet), "{quiet} in {codes:?}");
+        }
+        assert_eq!(codes.iter().filter(|c| *c == "cagefs-internal").count(), 1);
+        assert_eq!(
+            codes.iter().filter(|c| *c == "access-logs-skipped").count(),
+            1
+        );
+    }
+
+    #[test]
     fn reads_a_cpmove_archive_into_a_plan() {
         let read = read_archive(
             sample(&[]).as_slice(),
@@ -3181,7 +3572,7 @@ DROP DATABASE bob_wp;\n";
         sink.finish().unwrap();
         let mut names = Vec::new();
         let mut htaccess = String::new();
-        let mut a = tar::Archive::new(GzDecoder::new(
+        let mut a = tar::Archive::new(flate2::read::GzDecoder::new(
             std::fs::File::open(dir.join("home.tar.gz")).unwrap(),
         ));
         for e in a.entries().unwrap() {

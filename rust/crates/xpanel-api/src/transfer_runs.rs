@@ -1085,6 +1085,19 @@ pub(crate) async fn audit(
         .await;
 }
 
+/// The host of the source's panel address, asked directly when a moved site is compared.
+fn source_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default().to_owned(),
+        None => authority.split(':').next().unwrap_or_default().to_owned(),
+    }
+}
+
+/// Accounts in flight at once in one run.
+const PIPELINE_DEPTH: usize = 2;
+
 async fn run(state: &AppState, caller: &CallerContext, id: &str) {
     let store = &state.store;
     let outcome: std::result::Result<(), ApiError> = async {
@@ -1107,20 +1120,37 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
                 .ok_or_else(|| api(precondition("the transfer source is not connected")))?,
         };
         let review = sessions::build_review(&session);
-        for account in &review.accounts {
-            let now = sessions::get(store, id).map_err(api)?;
-            if now.stop_requested_at.is_some() {
-                break;
-            }
-            if now
-                .progress
-                .get(&account.source)
-                .is_some_and(|p| p.phase == "done")
-            {
-                continue;
-            }
-            run_account(state, caller, id, &src, &review, account).await;
-        }
+        // Two accounts at a time: the next one is packaged and copied while one is built here.
+        // Building, restoring and cutting over stay one at a time, behind `build`.
+        let build = tokio::sync::Mutex::new(());
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        futures::StreamExt::for_each_concurrent(
+            futures::stream::iter(&review.accounts),
+            PIPELINE_DEPTH,
+            |account| {
+                let (src, review, build, stopped) = (&src, &review, &build, &stopped);
+                async move {
+                    let Ok(now) = sessions::get(store, id) else {
+                        return;
+                    };
+                    if now.stop_requested_at.is_some()
+                        || stopped.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    if now
+                        .progress
+                        .get(&account.source)
+                        .is_some_and(|p| p.phase == "done")
+                    {
+                        return;
+                    }
+                    run_account(state, caller, id, src, review, account, build).await;
+                }
+            },
+        )
+        .await;
         Ok(())
     }
     .await;
@@ -1164,6 +1194,7 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
 /// source, copies what changed since and cuts it over. A failure after the account exists removes
 /// it, and after a freeze releases the source; the source packages and the copied files are
 /// removed either way.
+#[allow(clippy::too_many_arguments)]
 async fn run_account(
     state: &AppState,
     caller: &CallerContext,
@@ -1171,15 +1202,18 @@ async fn run_account(
     src: &Source,
     review: &sessions::Review,
     account: &ReviewAccount,
+    build: &tokio::sync::Mutex<()>,
 ) {
     let store = &state.store;
     let source = account.source.as_str();
+    let mut turn = None;
     let mut packages: [Option<String>; 2] = [None, None];
     let mut fetches: Vec<String> = Vec::new();
     let mut created: Option<xpanel_state::StoredAccount> = None;
     let mut frozen: Option<Value> = None;
     let steps: std::result::Result<Value, ApiError> = async {
         if let Some(existing) = store.get_account(&account.target).map_err(api)? {
+            turn = Some(build.lock().await);
             let left = sessions::get(store, id).map_err(api)?.results.get(source).and_then(|r| r["leftoverAccountId"].as_str().map(str::to_owned));
             if left.as_deref() != Some(existing.id.as_str()) {
                 return Err(api(precondition(format!(
@@ -1215,6 +1249,9 @@ async fn run_account(
         let pid = manifest["package"].as_str().unwrap_or_default().to_owned();
         set_phase(state, caller, id, source, "copying", None, None).await;
         let fid = fetch_package(state, caller, src, account, &manifest, &mut fetches).await?;
+        if turn.is_none() {
+            turn = Some(build.lock().await);
+        }
         set_phase(state, caller, id, source, "importing", None, None).await;
         let create_plan = review.plans.iter().any(|p| p.target == account.plan && p.action != "map");
         let imported = state
@@ -1259,6 +1296,7 @@ async fn run_account(
                 caller,
                 &acc.id,
                 &acc.primary_domain,
+                &source_host(&src.url),
                 &imported["result"],
                 &restored,
                 map.len(),
@@ -1436,6 +1474,19 @@ async fn fetch_package(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_source_host_is_read_from_its_panel_address() {
+        assert_eq!(
+            super::source_host("https://old.example.net:2087"),
+            "old.example.net"
+        );
+        assert_eq!(
+            super::source_host("https://[2001:db8::5]:2087/x"),
+            "2001:db8::5"
+        );
+        assert_eq!(super::source_host("https://192.0.2.5"), "192.0.2.5");
+    }
+
     use super::*;
 
     const TOKEN: &str = "xp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

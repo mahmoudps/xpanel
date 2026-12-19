@@ -154,14 +154,60 @@ sections listed in section 7 (plans and packages move with their accounts).
   starts when the one before it was read, so the source runs one `pkgacct` at a time. A queue cut off by a panel
   restart is recorded as failed with the step it stopped at. A queued account can be removed before its turn; the
   queue skips it.
+- A fetch asks the source for little: `pkgacct --skiphomedir` writes the archive without the home folder, then the
+  home streams as `tar --gzip --one-file-system` over the same pinned connection and lands as a second gzip part of
+  the same file, so the source needs no disk space for the home. Both run under `nice -n 19` and `ionice -c 3`, so a
+  busy source keeps serving its sites. The archive part is checked against the source's SHA-256; the whole file is
+  digested here, read like an upload and compared file by file after the restore. A file that changed while it was
+  read (tar exit 1) does not fail the fetch. The home path comes from `getent passwd` and must be a plain path.
+- An account fetched over SSH can be synced before the cut-over ("Sync changes", action `sync` on its import
+  record): a new fetch takes only the home files changed since the last fetch (`tar --newer-mtime`, measured by the
+  source's own clock read when that fetch started, so the two clocks need not agree) and fresh dumps of every
+  database, and the same restore applies them over the site, extracted as the account and compared file by file.
+  Certificates stay as the import placed them. A file or table deleted on the source after the first copy stays
+  here. A failed sync keeps the site and the account and records why; a sync cut off by a panel restart can run
+  again. An uploaded archive has no source to sync from and is refused.
+- A PHP version keeps working: each domain runs the PHP version it ran on the source when this server has PHP-FPM
+  for it. A version this server does not run is named in the review with its domains ("install PHP 8.1 under
+  Software, PHP before importing"); an import that goes ahead runs those domains on the default version and lists
+  them under `phpFallback` in the result.
 - Every archive that is ready and has no conflict can be imported with one plan in one action; each import is its own
   request, and a refusal is reported without stopping the others.
 - The plan can be "the plan the archive names": the plan of that name here, or a new plan made from the archive's
   disk, bandwidth and counts over this server's defaults (a value the archive does not state keeps the default). A plan
   made for an import that does not happen is removed again.
+- A cPanel source's packages are listed over the same pinned SSH connection (`POST /api/transfers/cpanel-imports/ssh/packages`,
+  `whmapi1 listpkgs`), each with its disk, monthly bandwidth and counts and whether a global plan here already has its
+  name. Root picks packages and makes plans from them (`POST .../ssh/packages/import` with `names`, 1 to 200): the
+  limits are read again from the source, so a plan carries the package's own values; a name a plan here has stays that
+  plan. Values the source does not state, forwarders and PHP workers keep this server's defaults.
+- A database user keeps its password: the `mysql_native_password` hash in `mysql.sql-auth.json` moves as it is
+  (the `localhost` entry first), so the site's own configuration still connects. A user with another plugin or no hash
+  gets a new password and the review says so. The hash stays in the import record for the build and is removed from
+  every answer a page reads. A database renamed to lowercase names the new name to write in the site's configuration.
+  cPanel grants each user the source server's own name (`meta/hostname`) and address (`IP` in the `cp` file) beside
+  `localhost`; the database is local here, so those grants become `localhost` and the review does not list them.
+- Mailboxes and FTP accounts keep their passwords too: a SHA-512-crypt hash from `etc/<domain>/shadow` or
+  `proftpdpasswd` is what Dovecot and Pure-FTPd read here, so it moves as it is; another scheme gets a new password and
+  the review says so. FTP logins on the account's domains are created with their folder relative to the home; the
+  account's own login and its log login are the account itself, and a login with a folder outside the home is left out
+  with a line in the review. An FTP login that is also a mailbox becomes FTP access on that mailbox when both have the
+  same password; with another password the mailbox stays mail only and the review says to grant FTP after the import.
+  Hashes never reach a page.
+- cPanel and CloudLinux internals (`.cagefs`, the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the
+  empty `psql` folder, `addons`) are left out quietly or with one line each, so the review lists what needs a decision.
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
   move saved here, only when that account still has the id the run recorded, and moves the account again; an account
   of that name with another id is never touched and the retry refuses it.
+- After a move, up to ten sites of the account, the primary first, are asked for `http://<site>/`, their redirects followed, on this server and on the source
+  server itself (by its panel host, whatever the names point at now). Each is `passed` only with the same status,
+  the same final address after redirects, the same title and a size within half to twice the source's; otherwise it
+  `differs`, and an error here `fails`.
+- A run keeps two accounts in flight: the next account is packaged on the source and copied while the one before it
+  is built, restored, checked and cut over here. Building here stays one account at a time, so plans made for a run
+  are made once and the server restores one account at a time. The host keeps two queues for this: one download at
+  a time, and one write at a time (restore, package, home changes), so a large next account never holds up the
+  restore of the one before it.
 
 Not built yet: cPanel packages and feature lists are not created
 here as such (a plan is made from each account's own limits instead), WHM settings are not mapped, and other panels are not supported.

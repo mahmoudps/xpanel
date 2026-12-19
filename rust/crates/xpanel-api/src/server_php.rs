@@ -84,7 +84,7 @@ fn default_version(settings: Option<&ServerSettings>) -> String {
 }
 
 /// The host has PHP-FPM for this version, as the agent observed it.
-fn fpm_installed(observed: &Value, version: &str) -> bool {
+pub(crate) fn fpm_installed(observed: &Value, version: &str) -> bool {
     observed["state"] == json!("read")
         && observed["versions"].as_array().is_some_and(|rows| {
             rows.iter()
