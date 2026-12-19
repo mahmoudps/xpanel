@@ -98,6 +98,25 @@ All read-only, run on the destination before cutover:
 
 A check that cannot run is `unverified` with its reason, never `passed`.
 
+### What the destination can verify today
+
+The inventory includes the source IPv4 role only when the saved address pool identifies it.
+For accounts using dedicated IPv4, pre-flight checks the mapped plan and counts available root addresses
+with the same allocator used at creation. A shortage or unreadable destination pool blocks those moves.
+Creation selects a dedicated address again from current state. An unknown source role is a warning.
+A maximum TTL above one hour on the saved primary zone's A, AAAA or MX records also warns, as does a
+missing TTL. These are stored configuration checks. They do not prove external DNS authority or a host binding.
+
+Both copies are checked before a live switch. The initial web responses from the source stay in memory while it
+is suspended. After the final sync and host apply, the destination is probed again against those responses.
+A mismatch or incomplete check blocks cutover and uses the existing recovery path. The result retains
+the first verification and reports the final one separately. Archive comparison covers restored members,
+including changed members in the final archive. The database check compares the reported loaded names with
+the saved, non-trashed destination databases. The mail check compares expected logins with email-enabled
+service users. The DNS check compares imported zones and their A, AAAA and MX records after address mapping.
+Missing reads are unverified even for empty lists. These checks do not test database sign-in or table
+contents, count messages or query public DNS.
+
 ## 7. Server settings
 
 The source exposes its portable sections read-only to a granted node (`GET /api/server/nodes/peer/config/export`).
@@ -145,10 +164,8 @@ Each account of a run shows its package size once it is exported and when its cu
 the agent's fetch task reports the bytes written so far (`received`), the run records them as `copied`, and the page
 shows the copied share and the time left at the speed so far.
 
-Not built yet (the design above stands): the two-stage pipeline and its parallelism, resume of a run after an API
-restart (an account cut off mid-move needs review before a retry), the per-account log,
-DNS and dedicated-IP pre-flight checks, the source-versus-destination title comparison, and the further settings
-sections listed in section 7 (plans and packages move with their accounts).
+A transfer interrupted by an API restart still needs review before retry. The per-account log and further
+settings sections listed in section 7 remain open. The next batch added overlapping downloads and restores.
 
 ## 11. Delivered in batch 2, first part (2026-12-19)
 

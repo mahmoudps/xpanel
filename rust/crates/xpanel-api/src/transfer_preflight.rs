@@ -23,6 +23,9 @@ pub(crate) struct Facts {
     /// Installed PHP versions; `None` when they could not be read.
     pub php: Option<BTreeSet<String>>,
     pub local_version: String,
+    /// Available in the saved allocation pool. Host interface binding is not observed here.
+    pub dedicated_ipv4: Option<usize>,
+    pub shared_only_plans: BTreeSet<String>,
 }
 
 fn mount_of<'a>(filesystems: &'a [(String, u64)], path: &str) -> Option<&'a (String, u64)> {
@@ -63,7 +66,70 @@ pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Val
         .flat_map(|i| i.accounts.iter())
         .filter(|a| chosen.contains(a.username.as_str()))
         .collect();
-    let total: u64 = accounts.iter().map(|a| a.disk_bytes).sum();
+    let mut dedicated = 0;
+    for account in review
+        .accounts
+        .iter()
+        .filter(|a| chosen.contains(a.source.as_str()))
+    {
+        match account.dedicated_ipv4 {
+            Some(true) => {
+                dedicated += 1;
+                if facts.shared_only_plans.contains(&account.plan) {
+                    blocking.push(problem(
+                        "dedicated_plan",
+                        format!(
+                            "the plan for {} does not allow a dedicated IPv4 address",
+                            account.source
+                        ),
+                        "map the account to a plan that allows a dedicated IPv4 address",
+                    ));
+                }
+            }
+            None => warnings.push(problem(
+                "ip_unverified",
+                format!(
+                    "the source did not report the IPv4 role of {}",
+                    account.source
+                ),
+                "check whether the account needs a dedicated address before starting",
+            )),
+            Some(false) => {}
+        }
+        match account.primary_zone_ttl {
+            None => warnings.push(problem(
+                "dns_unverified",
+                format!(
+                    "the source reported no address or mail record TTL for {}",
+                    account.source
+                ),
+                "check the authoritative DNS service before switching traffic",
+            )),
+            Some(ttl) if ttl > 3600 => warnings.push(problem(
+                "dns_ttl",
+                format!(
+                    "the saved primary zone of {} has a TTL above one hour",
+                    account.source
+                ),
+                "lower the TTL in advance and allow cached records to expire",
+            )),
+            _ => {}
+        }
+    }
+    if dedicated > 0 && facts.dedicated_ipv4.is_none_or(|free| free < dedicated) {
+        blocking.push(problem(
+            "dedicated_ipv4",
+            if facts.dedicated_ipv4.is_some() {
+                "the destination pool has too few free dedicated IPv4 addresses".to_owned()
+            } else {
+                "the destination dedicated IPv4 pool could not be read".to_owned()
+            },
+            "check the address pool or select fewer accounts",
+        ));
+    }
+    let total = accounts
+        .iter()
+        .fold(0_u64, |total, a| total.saturating_add(a.disk_bytes));
     let largest = accounts.iter().map(|a| a.disk_bytes).max().unwrap_or(0);
     // A tenth more than the source uses, for logs and growth during the copy.
     let need = |b: u64| b.saturating_add(b / 10);
@@ -86,10 +152,10 @@ pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Val
                     None => wanted.push((s, need(largest))),
                 }
             }
-            if wanted.is_empty() {
+            if home.is_none() || staging.is_none() {
                 warnings.push(problem(
                     "disk_unverified",
-                    "the filesystem that holds /home could not be found".to_owned(),
+                    "a filesystem required for the transfer could not be found".to_owned(),
                     "check the free space under /home before starting",
                 ));
             }
@@ -196,16 +262,45 @@ pub(crate) async fn check(state: &AppState, caller: &CallerContext, session: &Se
                 .filter_map(|v| v["version"].as_str().map(str::to_owned))
                 .collect()
         });
+    let review = crate::transfer_sessions::build_review(session);
+    let mut shared_only_plans = BTreeSet::new();
+    let dedicated_ipv4 = if review
+        .accounts
+        .iter()
+        .any(|a| a.dedicated_ipv4 == Some(true))
+    {
+        state.store.read_snapshot().ok().map(|snap| {
+            shared_only_plans.extend(
+                snap.plans
+                    .iter()
+                    .filter(|p| !p.dedicated_ip)
+                    .map(|p| p.name.clone()),
+            );
+            let ctx = xpanel_state::account_moves::IpContext {
+                account_id: None,
+                owner_id: None,
+                plan_dedicated_ip: true,
+                reseller: None,
+                pool: snap.ip_pool.as_deref().unwrap_or_default(),
+                accounts: &snap.accounts,
+                domains: &snap.domains,
+                mail: snap.mail_ip_config.as_ref(),
+            };
+            ctx.unallocated_dedicated()
+                .filter(|e| e.version == 4)
+                .count()
+        })
+    } else {
+        None
+    };
     let facts = Facts {
         filesystems,
         php,
+        dedicated_ipv4,
+        shared_only_plans,
         local_version: env!("CARGO_PKG_VERSION").to_owned(),
     };
-    evaluate(
-        session,
-        &crate::transfer_sessions::build_review(session),
-        &facts,
-    )
+    evaluate(session, &review, &facts)
 }
 
 #[cfg(test)]
@@ -223,6 +318,48 @@ mod tests {
         assert_eq!(mount_of(&fs, "/home/alice").unwrap().1, 20);
         assert_eq!(mount_of(&fs, "/var/lib/xpanel/transfers").unwrap().1, 10);
         assert!(mount_of(&[("/data".to_owned(), 1)], "/home").is_none());
+    }
+
+    #[test]
+    fn preflight_counts_dedicated_addresses_and_flags_only_observed_high_ttls() {
+        let session: Session = serde_json::from_value(json!({
+            "id":"s","actor":"root","createdAt":"","updatedAt":"","state":"reviewed",
+            "auth":{"kind":"api-token","url":"https://source.test:2087","tokenId":"t","tlsFingerprint":null},
+            "source":null, "inventory":{"accounts":[
+                {"username":"bob","uid":20000,"primaryDomain":"bob.test","domains":["bob.test"],
+                 "plan":"Pro","diskBytes":5,"databases":[],"mailboxes":0,"phpVersions":[],
+                 "dedicatedIpv4":true,"primaryZoneTtl":7200},
+                {"username":"carol","uid":20001,"primaryDomain":"carol.test","domains":["carol.test"],
+                 "plan":"Pro","diskBytes":5,"databases":[],"mailboxes":0,"phpVersions":[],
+                 "dedicatedIpv4":true,"primaryZoneTtl":300}
+            ],"plans":[{"name":"Pro"}]},
+            "local":{"usernames":[],"domains":[],"uids":[],"plans":["Pro"]},
+            "selection":{"accounts":["bob","carol"],"plans":[]},
+            "conflicts":[],"resolutions":{},"reviewDigest":null,"log":[],"error":null
+        })).unwrap();
+        let mut review = crate::transfer_sessions::build_review(&session);
+        let mut facts = Facts {
+            filesystems: Some(vec![("/".to_owned(), 1000)]),
+            dedicated_ipv4: Some(1),
+            ..Facts::default()
+        };
+        let res = evaluate(&session, &review, &facts);
+        assert_eq!(res["blocking"][0]["code"], "dedicated_ipv4");
+        assert_eq!(res["warnings"][0]["code"], "dns_ttl");
+        assert_eq!(res["warnings"].as_array().unwrap().len(), 1);
+        facts.dedicated_ipv4 = Some(2);
+        assert_eq!(evaluate(&session, &review, &facts)["blocking"], json!([]));
+        facts.shared_only_plans.insert("Pro".to_owned());
+        assert_eq!(
+            evaluate(&session, &review, &facts)["blocking"][0]["code"],
+            "dedicated_plan"
+        );
+        facts.dedicated_ipv4 = None;
+        facts.shared_only_plans.clear();
+        review.accounts[0].primary_zone_ttl = None;
+        let unavailable = evaluate(&session, &review, &facts);
+        assert_eq!(unavailable["blocking"][0]["code"], "dedicated_ipv4");
+        assert_eq!(unavailable["warnings"][0]["code"], "dns_unverified");
     }
 
     #[test]
@@ -244,8 +381,8 @@ mod tests {
         .unwrap();
         let facts = Facts {
             filesystems: Some(vec![("/".to_owned(), 25 * gib)]),
-            php: None,
             local_version: env!("CARGO_PKG_VERSION").to_owned(),
+            ..Facts::default()
         };
         let blocked = |s: &Session| {
             evaluate(s, &crate::transfer_sessions::build_review(s), &facts)["blocking"]

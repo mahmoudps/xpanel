@@ -545,12 +545,14 @@ pub fn compare_problems(
         .map(|m| m.path.trim_end_matches('/'))
         .map(|p| if p.is_empty() { "." } else { p })
         .collect();
-    crate::cpanel_import::tar_compare_problems(stdout)
-        .into_iter()
+    stdout
+        .lines()
+        .flat_map(crate::cpanel_import::tar_compare_problems)
         .filter(|line| {
             line.strip_suffix(": Contents differ")
                 .is_none_or(|name| !folders.contains(&name))
         })
+        .take(20)
         .collect()
 }
 
@@ -697,24 +699,21 @@ pub async fn restore(
             Some(user),
         )
         .await?;
-        // An incremental archive holds only what changed; there is nothing whole to compare.
-        let compared = match incremental {
-            true => None,
-            false => Some(
-                executor
-                    .run_command_as(&compare_argv(&staged, &acc.home), Some(user))
-                    .await?,
-            ),
-        };
-        if compared.as_ref().is_some_and(|c| c.code > 1) {
+        // A final archive covers only the changed members. Compare those too, before
+        // releasing the archive, without claiming that the whole home was read again.
+        let compared = executor
+            .run_command_as(&compare_argv(&staged, &acc.home), Some(user))
+            .await?;
+        if !matches!(compared.code, 0 | 1)
+            || !compared.stderr.trim().is_empty()
+            || (compared.code == 1 && compared.stdout.trim().is_empty())
+        {
             return Err(xpanel_err(
                 ErrorCode::ConfigTestFailed,
                 "the restored home could not be compared with the archive",
             ));
         }
-        let problems = compared
-            .map(|c| compare_problems(&c.stdout, &members))
-            .unwrap_or_default();
+        let problems = compare_problems(&compared.stdout, &members);
         if !problems.is_empty() {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -757,7 +756,7 @@ pub async fn restore(
     }
     std::fs::remove_dir_all(&dir).map_err(io_err)?;
     Ok(json!({
-        "home": { "bytes": signed.bytes, "compared": !incremental },
+        "home": { "bytes": signed.bytes, "compared": true, "incremental": incremental },
         "databases": loaded,
     }))
 }
@@ -994,9 +993,10 @@ mod tests {
             regular,
         });
         // A directory that holds files the archive does not list is not a difference.
-        let out = ".: Contents differ\n./public_html: Contents differ\n./public_html/index.php: Contents differ\n";
+        let out = ".: Contents differ\n./public_html: Contents differ\n".repeat(12)
+            + "./public_html/index.php: Contents differ\n";
         assert_eq!(
-            compare_problems(out, &members),
+            compare_problems(&out, &members),
             ["./public_html/index.php: Contents differ"]
         );
     }

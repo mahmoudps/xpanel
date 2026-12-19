@@ -356,6 +356,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains(" /host/site-software")
                     || head.contains(" /host/dns-cluster")
                     || head.starts_with("POST /transfers/source-call ")
+                    || head.starts_with("POST /transfers/site-probe ")
                     || head.contains(" /transfers/tasks")
                     || head.starts_with("GET /transfers/packages/")
                     || head.contains(" /accounts/alice/database-engines/phppgadmin")
@@ -734,7 +735,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","username":"alice"},"sites":[],"report":null}"#
                     } else if head.starts_with("POST /transfers/site-probe ") {
                         // A moved site answers here as it does at the source.
-                        r#"{"status":200,"title":"Carol's shop"}"#
+                        r#"{"status":200,"title":"Carol's shop","bytes":1024,"finalUrl":"https://carol.example.org/"}"#
                     } else if head.starts_with("POST /host/nodes/call ") {
                         // The linked node as the pinned channel reached it.
                         let sent: Value =
@@ -23387,7 +23388,10 @@ fn transfer_carol_bundle() -> Value {
                             "grants": [{ "database": "carol_shop", "privileges": ["SELECT", "INSERT"] }] }],
         "mailboxes": [{ "login": "info@carol.example.org", "passwordHash": "{SHA512-CRYPT}$6$saltsalt$abcdefghijklmnop",
                         "services": { "email": true, "ftp": false, "webdisk": false },
-                        "mailboxQuotaMb": 1024, "ftpDir": "" }],
+                        "mailboxQuotaMb": 1024, "ftpDir": "" },
+                      { "login":"files@carol.example.org", "passwordHash":"{SHA512-CRYPT}$6$saltsalt$abcdefghijklmnop",
+                        "services": { "email": false, "ftp": true, "webdisk": false },
+                        "mailboxQuotaMb": 1024, "ftpDir": "public_html" }],
         "zones": [{ "name": "carol.example.org", "records": [
             { "name": "www", "type": "CNAME", "ttl": 3600, "content": "carol.example.org.", "priority": null },
         ] }],
@@ -23702,7 +23706,11 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
         json!(["carol.example.org", "shop.carol.example.org"])
     );
     assert_eq!(result["databases"], json!(["carol_shop"]));
-    assert_eq!(result["mailboxes"], json!(1));
+    assert_eq!(
+        result["mailboxes"],
+        json!(1),
+        "FTP-only users are not mailboxes"
+    );
     assert_eq!(result["cronJobs"], json!(1));
     assert_eq!(result["home"], json!({ "bytes": 2048, "compared": true }));
     assert_eq!(result["plan"], json!("StandardPlan"));
@@ -26794,6 +26802,20 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
         first < freeze && freeze < delta && delta < incremental && apply < cutover,
         "{log}"
     );
+    let after_apply = &log[apply..cutover];
+    assert_eq!(
+        after_apply.matches("POST /transfers/site-probe ").count(),
+        2
+    );
+    assert_eq!(
+        after_apply.matches(r#""via":"here""#).count(),
+        2,
+        "the source is frozen"
+    );
+    let result = &s["results"]["carol"];
+    assert_eq!(result["initialVerification"]["state"], "passed");
+    assert_eq!(result["verification"]["state"], "passed");
+    assert_eq!(result["syncedHome"]["compared"], true);
     assert!(log[cutover..].contains(&format!(r#""ipv4":"{}""#, carol.ipv4)));
 
     // RBAC: a reseller cannot preview or revert.

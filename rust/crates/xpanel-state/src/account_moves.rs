@@ -328,7 +328,8 @@ impl IpContext<'_> {
         }
     }
 
-    fn unallocated_dedicated(&self) -> impl Iterator<Item = &ServerIpEntry> {
+    /// Entries offered to this owner and unused by accounts, domains or mail.
+    pub fn unallocated_dedicated(&self) -> impl Iterator<Item = &ServerIpEntry> {
         self.pool.iter().filter(|e| {
             self.plan_dedicated_ip
                 && e.role == IpRole::Dedicated
