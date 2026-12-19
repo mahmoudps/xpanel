@@ -277,6 +277,8 @@ pub struct FirewallPendingChange {
     pub session_ip: String,
     pub applied_revision: String,
     pub previous: FirewallState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_flood: Option<SecFloodPolicy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1850,14 +1852,41 @@ impl Default for SecWafPolicy {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecFloodPolicy {
     pub enabled: bool,
+    #[serde(default)]
+    pub adaptive: bool,
+    pub udp_packets_per_second: Option<u32>,
+    pub web_requests_per_second: Option<u32>,
+    pub web_request_burst: Option<u32>,
     pub connections_per_address: Option<u32>,
     pub new_connections_per_second: Option<u32>,
     pub new_connections_burst: Option<u32>,
     pub ping_per_second: Option<u32>,
     pub web_connections_per_address: Option<u32>,
+}
+
+impl SecFloodPolicy {
+    /// Resolve controls once for the operator's preview and both packet and HTTP filters.
+    /// Keep explicit choices in saved state, including a zero-sized burst.
+    pub fn effective(&self) -> Self {
+        if !self.enabled {
+            return Self::default();
+        }
+        let mut policy = self.clone();
+        if self.adaptive {
+            policy.ping_per_second.get_or_insert(25);
+            policy.connections_per_address.get_or_insert(240);
+            policy.new_connections_per_second.get_or_insert(60);
+            policy.new_connections_burst.get_or_insert(120);
+            policy.udp_packets_per_second.get_or_insert(120);
+            policy.web_connections_per_address.get_or_insert(100);
+            policy.web_requests_per_second.get_or_insert(45);
+            policy.web_request_burst.get_or_insert(90);
+        }
+        policy
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
