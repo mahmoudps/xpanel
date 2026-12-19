@@ -16,6 +16,7 @@ import {
 import { apiPatch } from '../../../lib/api-client.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
+import { formatBytes } from '../../../lib/formatters.ts'
 import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 import type { TransferRevertLoss, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
 
@@ -157,9 +158,20 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
       cell: row => {
         const phase = row.progress?.phase ?? 'pending'
         const tone = row.progress?.error || row.result?.rollbackFailed ? 'bad' : row.result?.rolledBack ? 'warn' : phase === 'done' ? 'ok' : 'info'
+        const size = row.progress?.bytes !== undefined ? formatBytes(row.progress.bytes, locale) : null
+        const since = row.progress?.phaseStartedAt && phase !== 'done' && phase !== 'failed'
+          ? formatTimestamp(row.progress.phaseStartedAt, locale)
+          : null
         return (
           <div className="space-y-1">
             <StatusBadge tone={tone} label={stateLabel(locale, phase)} />
+            {(size || since) && (
+              <p className="text-[12px] text-muted">
+                {size && <Bdi>{size}</Bdi>}
+                {size && since && ' · '}
+                {since && <>{bi(locale, 'Since', 'منذ')} <Bdi>{since}</Bdi></>}
+              </p>
+            )}
             {row.progress?.error && <p className="text-[12px] text-bad">{row.progress.error}</p>}
             {row.result?.rolledBack && (
               <p className="text-[12px] text-muted">

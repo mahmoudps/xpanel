@@ -23424,6 +23424,11 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     let s = &session["session"];
     assert_eq!(s["state"], json!("completed"), "{session}");
     assert_eq!(s["progress"]["carol"]["phase"], json!("done"), "{session}");
+    assert_eq!(s["progress"]["carol"]["bytes"], json!(2048), "{session}");
+    assert!(
+        s["progress"]["carol"]["phaseStartedAt"].is_string(),
+        "{session}"
+    );
     let result = &s["results"]["carol"];
     assert_eq!(
         result["domains"],

@@ -141,8 +141,10 @@ Built and covered by feature tests in `rust/crates/xpanel-api/tests/phase4b_cont
   policy) compared section by section, taken only when the source is unchanged since the preview, through the
   configuration cluster validators, with an exact rollback of the last take.
 
+Each account of a run shows its package size once it is exported and when its current phase began.
+
 Not built yet (the design above stands): the two-stage pipeline and its parallelism, resume of a run after an API
-restart (an account cut off mid-move needs review before a retry), bytes and ETA per account, the per-account log,
+restart (an account cut off mid-move needs review before a retry), byte progress and an ETA within a copy, the per-account log,
 DNS and dedicated-IP pre-flight checks, the source-versus-destination title comparison, and the further settings
 sections listed in section 7 (plans and packages move with their accounts).
 

@@ -184,6 +184,12 @@ pub(crate) struct Progress {
     pub target_username: String,
     pub phase: String,
     pub error: Option<String>,
+    /// When the current phase began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_started_at: Option<String>,
+    /// The size of the account's package on the source, once it is exported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

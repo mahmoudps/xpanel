@@ -264,6 +264,8 @@ mod tests {
                 target_username: "bob".to_owned(),
                 phase: "done".to_owned(),
                 error: None,
+                phase_started_at: None,
+                bytes: None,
             },
         );
         assert_eq!(

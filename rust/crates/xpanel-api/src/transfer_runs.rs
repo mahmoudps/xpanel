@@ -787,6 +787,8 @@ pub(crate) async fn start(
                         target_username: a.target.clone(),
                         phase: "pending".to_owned(),
                         error: None,
+                        phase_started_at: None,
+                        bytes: None,
                     },
                 );
             }
@@ -1029,6 +1031,7 @@ async fn set_phase(
         if let Some(p) = s.progress.get_mut(source) {
             p.phase = phase.to_owned();
             p.error.clone_from(&error);
+            p.phase_started_at = Some(crate::session::now_iso_utc());
         }
         if let Some(r) = result {
             s.results.insert(source.to_owned(), r);
@@ -1247,6 +1250,18 @@ async fn run_account(
         )
         .await?;
         let pid = manifest["package"].as_str().unwrap_or_default().to_owned();
+        let bytes: u64 = manifest["artifacts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["bytes"].as_u64())
+            .sum();
+        let _ = change(&state.store, id, |s| {
+            if let Some(p) = s.progress.get_mut(source) {
+                p.bytes = Some(bytes);
+            }
+            Ok(())
+        });
         set_phase(state, caller, id, source, "copying", None, None).await;
         let fid = fetch_package(state, caller, src, account, &manifest, &mut fetches).await?;
         if turn.is_none() {

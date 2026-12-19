@@ -25,6 +25,8 @@ export interface TransferAccountProgress {
   readonly targetUsername: string
   readonly phase: string
   readonly error: string | null
+  readonly phaseStartedAt?: string
+  readonly bytes?: number
 }
 
 // A finished account carries the copy counts; a failed one only its rollback outcome.
