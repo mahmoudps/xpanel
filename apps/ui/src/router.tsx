@@ -7,11 +7,14 @@ import { RenderErrorBoundary } from './components/RenderErrorBoundary.tsx'
 import { Skeleton, TableSkeleton } from './components/Skeleton.tsx'
 import { StatusBadge } from './components/StatusBadge.tsx'
 import { useAuth } from './lib/auth-context.tsx'
+import { ACCOUNT_PASSWORD_ROUTE, passwordSettingsRoute } from './lib/password-settings.ts'
 import { useI18n } from './lib/i18n.tsx'
 import { getDefaultHomeRoute, getSurfaceManifest } from './surfaces/manifests.ts'
+import { opsAssistantRoute } from './surfaces/xwhm/monitoring/ops-assistant-route.ts'
 import { UiThemeShell } from './themes/UiThemeShell.tsx'
 
 const WorkspaceView = lazy(() => import('./surfaces/WorkspaceView.tsx'))
+const OpsAssistantPage = lazy(() => import('./surfaces/xwhm/monitoring/OpsAssistantPage.tsx'))
 const LoginPage = lazy(() => import('./surfaces/login/LoginPage.tsx'))
 const PasswordChangeForm = lazy(() => import('./surfaces/login/PasswordChangeForm.tsx'))
 const TeamPasswordForm = lazy(() => import('./surfaces/login/TeamPasswordForm.tsx'))
@@ -58,7 +61,7 @@ function ForbiddenView({ title }: { readonly title: string }) {
 export function AppRouter() {
   const { pathname, search } = useLocation()
   const { loading, offline, authenticated, me, surface, canAccessPage } = useAuth()
-  const { tPage } = useI18n()
+  const { t, tPage } = useI18n()
 
   if (loading) {
     return <BootFallback />
@@ -86,12 +89,15 @@ export function AppRouter() {
     )
   }
 
+  const passwordForm = passwordSettingsRoute(surface, me) === ACCOUNT_PASSWORD_ROUTE
+    ? <PasswordChangeForm />
+    : <ForbiddenView title={t('shell.changePassword')} />
   if (me?.passwordChangeRequired) {
     return (
       <Suspense fallback={<BootFallback />}>
         <Routes>
-          <Route path="/account/password" element={<PasswordChangeForm />} />
-          <Route path="*" element={<Navigate to="/account/password" replace />} />
+          <Route path={ACCOUNT_PASSWORD_ROUTE} element={passwordForm} />
+          <Route path="*" element={<Navigate to={ACCOUNT_PASSWORD_ROUTE} replace />} />
         </Routes>
       </Suspense>
     )
@@ -99,6 +105,7 @@ export function AppRouter() {
 
   const manifest = getSurfaceManifest(surface)
   const homeRoute = getDefaultHomeRoute(surface)
+  const assistantRoute = opsAssistantRoute(surface, me)
 
   return (
     <UiThemeShell>
@@ -109,7 +116,8 @@ export function AppRouter() {
             <Route path="/panel" element={<Navigate to={`${homeRoute}${search}`} replace />} />
             <Route path="/mail" element={<Navigate to={`${homeRoute}${search}`} replace />} />
             <Route path="/login" element={<Navigate to={`${homeRoute}${search}`} replace />} />
-            <Route path="/account/password" element={<PasswordChangeForm />} />
+            <Route path={ACCOUNT_PASSWORD_ROUTE} element={passwordForm} />
+            {assistantRoute && <Route path={assistantRoute} element={<OpsAssistantPage />} />}
 
             {manifest.sections.flatMap(section =>
               section.pages.map((page) => {

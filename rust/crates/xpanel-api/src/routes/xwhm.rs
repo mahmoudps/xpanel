@@ -26,6 +26,14 @@ pub fn router() -> Router<AppState> {
         .route("/api/server/assistant", get(assistant_get))
         .route("/api/server/assistant/{action}", post(assistant_post))
         .route("/api/server/overview", get(server_overview))
+        .route(
+            "/api/server/ops-assistant",
+            get(crate::ops_assistant::report),
+        )
+        .route(
+            "/api/server/ops-assistant/{command}",
+            post(crate::ops_assistant::command),
+        )
         .route("/api/resellers/usage", get(resellers_usage))
         .route(
             "/api/server/security/access-summary",
@@ -1126,7 +1134,7 @@ async fn assistant_post(
     Ok(json_response(result))
 }
 
-async fn require_root_admin(
+pub(crate) async fn require_root_admin(
     state: &AppState,
     headers: &HeaderMap,
     meta: Option<&RequestMeta>,
@@ -7631,6 +7639,9 @@ async fn backups_workspace_run_now(
         .await?;
     if body.get("expectedRevision") != workspace.get("revision")
         || body.get("expectedRunsRevision") != runs.get("revision")
+        || body.get("expectedScope").is_some_and(|scope| {
+            scope.as_str() != Some(crate::workspace_views::backup_run_scope(&workspace).as_str())
+        })
     {
         return Err(ApiError::unchanged(
             ErrorCode::Conflict,

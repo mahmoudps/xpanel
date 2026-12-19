@@ -23,7 +23,7 @@ use crate::ports::{
     AccountRecord, AgentDbPort, LiveEventScope, is_account_home, is_valid_username, is_valid_uuid,
     now_iso_millis_utc,
 };
-use crate::reconciler::HostReconciler;
+use crate::reconciler::{HostReconciler, MissingConfig};
 use crate::state_store::FileDesiredStateStore;
 
 const SSH_MAX_KEYS: usize = 100;
@@ -666,9 +666,11 @@ pub async fn host_configuration_health(
     }))
 }
 
-/// The checked request of a configuration repair: the target token and the generation the
-/// operator saw; `expectedRevision` and `confirmation`, when sent, must match too.
-pub fn configuration_repair_target(view: &Value, body: &Value) -> Result<(String, String)> {
+/// Bind the optional create-only request to a sole missing target in this generation.
+fn configuration_repair_target(
+    view: &Value,
+    body: &Value,
+) -> Result<(String, String, Option<MissingConfig>)> {
     let obj = body
         .as_object()
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a JSON object is required"))?;
@@ -684,18 +686,43 @@ pub fn configuration_repair_target(view: &Value, body: &Value) -> Result<(String
         .get("target")
         .and_then(Value::as_str)
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "target is required"))?;
+    let missing = match obj.get("expectedReason") {
+        None => false,
+        Some(reason) if reason == "missing" => true,
+        Some(_) => return Err(xpanel_err(ErrorCode::Validation, "operation unavailable")),
+    };
     let stale = obj.get("expectedGenerationId") != Some(&view["generation"]["id"])
         || obj.get("expectedGenerationChecksum") != Some(&view["generation"]["checksum"])
         || obj
             .get("expectedRevision")
             .is_some_and(|r| r != &view["revision"]);
-    if view["generation"].is_null() || stale {
-        return Err(xpanel_err_detail(
+    let conflict = || {
+        xpanel_err_detail(
             ErrorCode::Conflict,
             "the configuration changed since it was read; read it again",
             &[("reason", serde_json::json!("REVISION_MISMATCH"))],
-        ));
+        )
+    };
+    if view["generation"].is_null() || stale {
+        return Err(conflict());
     }
+    let guard = if missing {
+        if !matches!(view["targets"].as_array().map(Vec::as_slice), Some([entry])
+            if entry["token"] == target && entry["path"] == target && entry["reason"] == "missing")
+        {
+            return Err(conflict());
+        }
+        Some(MissingConfig {
+            generation: view["generation"]["id"].as_u64().ok_or_else(conflict)?,
+            revision: view["revision"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(conflict)?,
+        })
+    } else {
+        None
+    };
     if view["canRepair"] != true {
         return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
@@ -718,6 +745,7 @@ pub fn configuration_repair_target(view: &Value, body: &Value) -> Result<(String
             .as_str()
             .unwrap_or_default()
             .to_owned(),
+        guard,
     ))
 }
 
@@ -730,13 +758,18 @@ pub async fn repair_configuration_target(
     body: &Value,
 ) -> Result<Value> {
     let before = host_configuration_health(executor, store, reconciler).await?;
-    let (path, expected) = configuration_repair_target(&before, body)?;
-    reconciler.restore_managed_file(&path, &expected).await?;
+    let (path, expected, guard) = configuration_repair_target(&before, body)?;
+    reconciler
+        .restore_managed_file(&path, &expected, guard)
+        .await?;
     let view = host_configuration_health(executor, store, reconciler).await?;
     let still = view["targets"]
         .as_array()
         .is_some_and(|t| t.iter().any(|e| e["path"] == path.as_str()));
-    if still {
+    if still
+        || (guard.is_some()
+            && (view["drift"] != "clean" || view["generation"] != before["generation"]))
+    {
         return Err(xpanel_err_detail(
             ErrorCode::ServiceUnavailable,
             "the file was written but still differs from the active generation; review it on the server",
@@ -1077,7 +1110,7 @@ mod tests {
         let body = json!({ "target": "/etc/nginx/nginx.conf", "expectedGenerationId": 4, "expectedGenerationChecksum": "7" });
         assert_eq!(
             configuration_repair_target(&view(true), &body).unwrap(),
-            ("/etc/nginx/nginx.conf".to_owned(), "abc".to_owned())
+            ("/etc/nginx/nginx.conf".to_owned(), "abc".to_owned(), None)
         );
         let mut stale = body.clone();
         stale["expectedGenerationId"] = json!(3);
@@ -1112,5 +1145,52 @@ mod tests {
                 .code,
             ErrorCode::PreconditionFailed
         );
+    }
+
+    #[test]
+    fn missing_config_requires_the_sole_drift_to_still_be_missing() {
+        let mut view = view(true);
+        let mut body = json!({"target":"/etc/nginx/nginx.conf", "expectedGenerationId":4,
+            "expectedGenerationChecksum":"7","expectedRevision":"7","expectedReason":"missing"});
+        view["targets"][0]["reason"] = json!("missing");
+        assert_eq!(
+            configuration_repair_target(&view, &body).unwrap().2,
+            Some(MissingConfig {
+                generation: 4,
+                revision: 7
+            })
+        );
+        for reason in [
+            json!("content_mismatch"),
+            json!("metadata_mismatch"),
+            Value::Null,
+        ] {
+            view["targets"][0]["reason"] = reason;
+            assert_eq!(
+                configuration_repair_target(&view, &body).unwrap_err().code,
+                ErrorCode::Conflict
+            );
+        }
+        view["targets"][0]["reason"] = json!("missing");
+        view["targets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"/other"}));
+        assert_eq!(
+            configuration_repair_target(&view, &body).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        view["targets"] = json!([]);
+        assert_eq!(
+            configuration_repair_target(&view, &body).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        for reason in [Value::Null, json!("content_mismatch")] {
+            body["expectedReason"] = reason;
+            assert_eq!(
+                configuration_repair_target(&view, &body).unwrap_err().code,
+                ErrorCode::Validation
+            );
+        }
     }
 }

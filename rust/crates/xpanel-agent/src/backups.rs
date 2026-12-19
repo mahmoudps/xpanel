@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::Mutex;
@@ -282,6 +283,14 @@ pub fn list_account_backups(
     root: &Path,
     account: &AccountRecord,
 ) -> Result<Vec<AccountBackupArchive>> {
+    account_archives(root, account, usize::MAX)
+}
+
+fn account_archives(
+    root: &Path,
+    account: &AccountRecord,
+    scan_limit: usize,
+) -> Result<Vec<AccountBackupArchive>> {
     assert_backup_account_target(account)?;
     let dir = root.join(&account.account.username);
     let entries = match fs::read_dir(&dir) {
@@ -295,7 +304,15 @@ pub fn list_account_backups(
         }
     };
     let mut rows = Vec::new();
-    for entry in entries.flatten() {
+    for (index, entry) in entries.enumerate() {
+        if index >= scan_limit {
+            return Err(local_unavailable());
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) if scan_limit == usize::MAX => continue,
+            Err(_) => return Err(local_unavailable()),
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         if !is_valid_account_backup_name(&account.account.username, &name) {
             continue;
@@ -344,6 +361,50 @@ pub struct ArchiveContent {
     pub level: Option<String>,
     /// What the archive is named as; a full or differential needs `level`.
     pub link: ArchiveLink,
+    pub(crate) local: Option<LocalArchive>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LocalArchive {
+    limit: u64,
+    deadline: Instant,
+}
+
+pub(crate) fn local_unavailable() -> xpanel_core::XpanelError {
+    xpanel_err(
+        ErrorCode::PreconditionFailed,
+        "local backup scope or capacity is unavailable",
+    )
+}
+
+/// Bound the writer, including descendants such as gzip. For account archives
+/// the executor applies runuser outside this argv. No shell is involved.
+pub(crate) fn bounded_writer(
+    argv: Vec<String>,
+    bytes: u64,
+    deadline: Instant,
+    command_timeout: Duration,
+) -> Result<Vec<String>> {
+    let seconds = deadline
+        .saturating_duration_since(Instant::now())
+        .min(command_timeout)
+        .as_secs()
+        .saturating_sub(3);
+    if seconds == 0 || !(1..=MAX_BACKUP_BYTES).contains(&bytes) {
+        return Err(local_unavailable());
+    }
+    let mut command = vec![
+        "/usr/bin/timeout".to_owned(),
+        "--kill-after=2s".to_owned(),
+        "--".to_owned(),
+        format!("{seconds}s"),
+        "/usr/bin/prlimit".to_owned(),
+        format!("--fsize={bytes}:{bytes}"),
+        "--core=0:0".to_owned(),
+        "--".to_owned(),
+    ];
+    command.extend(argv);
+    Ok(command)
 }
 
 /// A level file the account's tar rewrites in place: a fresh name in the account's root-owned
@@ -617,7 +678,11 @@ pub async fn create_account_backup(
     let file = format!("xpanel-backup-{}-{stamp}{tail}.{ext}", acc.username);
     let dest_dir = root.join(&acc.username);
     let destination = dest_dir.join(&file);
-    let staging = format!("{}/.xpanel-backup-{stamp}.{ext}", acc.home);
+    let staging = format!(
+        "{}/.xpanel-backup-{stamp}-{}.{ext}",
+        acc.home,
+        uuid::Uuid::new_v4().simple()
+    );
 
     executor
         .run_action(&HostAction::EnsureDir {
@@ -636,9 +701,14 @@ pub async fn create_account_backup(
         })
         .await?;
 
-    let dumps =
-        crate::backup_restore::stage_database_dumps(executor, account, databases, &content.zones)
-            .await?;
+    let dumps = crate::backup_restore::stage_database_dumps(
+        executor,
+        account,
+        databases,
+        &content.zones,
+        content.local.map(|local| local.deadline),
+    )
+    .await?;
     let steps = archive_argvs(
         &acc.home,
         &staging,
@@ -666,6 +736,10 @@ pub async fn create_account_backup(
                 .await?;
         }
         for argv in steps {
+            let argv = match content.local {
+                Some(local) => bounded_writer(argv, local.limit, local.deadline, executor.timeout)?,
+                None => argv,
+            };
             executor
                 .run_action(&HostAction::Exec {
                     argv,
@@ -673,7 +747,16 @@ pub async fn create_account_backup(
                 })
                 .await?;
         }
-        let mut src = open_nofollow_readonly(Path::new(&staging))?;
+        let mut src = if content.local.is_some() {
+            // The account controls its home. A replacement FIFO must not stall this job.
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                .open(&staging)
+                .map_err(|_| local_unavailable())?
+        } else {
+            open_nofollow_readonly(Path::new(&staging))?
+        };
         let meta = src.metadata().map_err(|_| {
             xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -686,7 +769,18 @@ pub async fn create_account_backup(
                 "account backup size invalid or exceeds 2 GiB",
             ));
         }
-        stream_copy_atomic_file(&mut src, &destination, meta.len(), 0o600)?;
+        if let Some(local) = content.local
+            && (meta.len() > local.limit || meta.uid() != acc.uid || meta.nlink() != 1)
+        {
+            return Err(local_unavailable());
+        }
+        stream_copy_atomic_file(
+            &mut src,
+            &destination,
+            meta.len(),
+            0o600,
+            content.local.map(|l| l.deadline),
+        )?;
         Ok(meta.len())
     }
     .await;
@@ -1185,6 +1279,81 @@ pub struct BackupRunController {
     lock: Mutex<()>,
 }
 
+const LOCAL_ACCOUNTS: usize = 32;
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct LocalRun<'a> {
+    schedule: &'a xpanel_state::BackupSchedule,
+    limits: Vec<u64>,
+    deadline: Instant,
+}
+
+fn archive_limit(previous: &[AccountBackupArchive]) -> Result<u64> {
+    let largest = previous
+        .iter()
+        .filter(|row| row.kind != "differential")
+        .map(|row| row.bytes)
+        .max()
+        .filter(|n| (1..=MAX_BACKUP_BYTES).contains(n))
+        .ok_or_else(local_unavailable)?;
+    Ok((2 * largest).clamp(64 * 1024 * 1024, MAX_BACKUP_BYTES))
+}
+
+fn has_headroom(available: u64, total: u64, needed: u64) -> bool {
+    total > 0
+        && available <= total
+        && available
+            .checked_sub(needed)
+            .is_some_and(|left| left >= (total / 10).max(1024 * 1024 * 1024))
+}
+
+fn check_headroom(path: &Path, needed: u64) -> Result<()> {
+    let fs = nix::sys::statvfs::statvfs(path).map_err(|_| local_unavailable())?;
+    let bytes = |n: u64| {
+        n.checked_mul(fs.fragment_size())
+            .ok_or_else(local_unavailable)
+    };
+    if !has_headroom(bytes(fs.blocks_available())?, bytes(fs.blocks())?, needed) {
+        return Err(local_unavailable());
+    }
+    Ok(())
+}
+
+impl LocalRun<'_> {
+    /// Assume all output paths can share one filesystem. Archives accumulate,
+    /// while only one home staging archive and dump directory exist at a time.
+    fn check(&self, root: &Path, account: &AccountRecord, index: usize) -> Result<LocalArchive> {
+        let home = Path::new(&account.account.home);
+        let meta = fs::symlink_metadata(home).map_err(|_| local_unavailable())?;
+        if !meta.is_dir() || meta.uid() != account.account.uid || Instant::now() >= self.deadline {
+            return Err(local_unavailable());
+        }
+        let remaining = &self.limits[index..];
+        let staging = self.schedule.include_databases || self.schedule.include_dns;
+        // At most LOCAL_ACCOUNTS bounded archives, each at most MAX_BACKUP_BYTES.
+        let needed = remaining.iter().sum::<u64>()
+            + remaining.iter().max().copied().unwrap_or(0)
+            + if staging { MAX_BACKUP_BYTES } else { 0 };
+        check_headroom(root, needed)?;
+        check_headroom(home, needed)?;
+        if staging {
+            let dir = Path::new(crate::backup_restore::BACKUP_STAGING_DIR);
+            let path = match fs::symlink_metadata(dir) {
+                Ok(m) if m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0 => dir,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    dir.parent().ok_or_else(local_unavailable)?
+                }
+                _ => return Err(local_unavailable()),
+            };
+            check_headroom(path, needed)?;
+        }
+        Ok(LocalArchive {
+            limit: remaining[0],
+            deadline: self.deadline,
+        })
+    }
+}
+
 impl std::fmt::Debug for BackupRunController {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BackupRunController")
@@ -1260,6 +1429,95 @@ impl BackupRunController {
         }))
     }
 
+    /// One extra local account copy. Never opens a destination, applies retention,
+    /// advances the normal schedule or includes panel credentials.
+    pub(crate) async fn local_copy(
+        &self,
+        actor: &str,
+        expected: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        // Never queue a previously reviewed snapshot behind another backup.
+        let lease = self
+            .lock
+            .try_lock()
+            .map_err(|_| xpanel_err(ErrorCode::Conflict, "local backup scope changed"))?;
+        let deadline = Instant::now() + LOCAL_TIMEOUT;
+        let schedule = self
+            .store
+            .backup_schedule()?
+            .ok_or_else(local_unavailable)?;
+        let snapshot = self.store.read_snapshot()?;
+        let mut accounts: Vec<_> = snapshot
+            .accounts
+            .iter()
+            .filter(|a| {
+                schedule.selected_account_ids.is_empty()
+                    || schedule.selected_account_ids.contains(&a.account.id)
+            })
+            .take(LOCAL_ACCOUNTS + 1)
+            .cloned()
+            .collect();
+        accounts.sort_by(|a, b| a.account.id.cmp(&b.account.id));
+        if accounts.is_empty()
+            || accounts.len() > LOCAL_ACCOUNTS
+            || snapshot.revision == 0
+            || (!schedule.selected_account_ids.is_empty()
+                && accounts.len() != schedule.selected_account_ids.len())
+        {
+            return Err(local_unavailable());
+        }
+        let mut limits = Vec::new();
+        let mut selection = Vec::new();
+        let private = |path: &Path| {
+            if !fs::symlink_metadata(path)
+                .is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o077 == 0)
+            {
+                return Err(local_unavailable());
+            }
+            Ok(())
+        };
+        private(&self.backup_root)?;
+        for acc in &accounts {
+            assert_backup_account_target(acc)?;
+            private(&self.backup_root.join(&acc.account.username))?;
+            let previous = account_archives(&self.backup_root, acc, 4096)?;
+            limits.push(archive_limit(&previous)?);
+            selection.push((
+                &acc.account.id,
+                &acc.account.username,
+                acc.account.uid,
+                previous.last().map(|row| row.file.clone()),
+            ));
+        }
+        let local = LocalRun {
+            schedule: &schedule,
+            limits,
+            deadline,
+        };
+        for (index, account) in accounts.iter().enumerate() {
+            local.check(&self.backup_root, account, index)?;
+        }
+        let ledger: BackupRunLedger = read_json_if_exists(&self.ledger_path)?.unwrap_or_default();
+        let latest = ledger.runs.first().map(|r| &r["id"]);
+        let digest = sha256_hex(
+            serde_json::json!([schedule, selection, snapshot.revision, local.limits, latest])
+                .to_string()
+                .as_bytes(),
+        );
+        let Some(expected) = expected else {
+            return Ok(serde_json::json!({"accounts":accounts.len(),"revision":digest}));
+        };
+        if digest != expected {
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                "local backup scope changed",
+            ));
+        }
+        let options = local_options(&schedule);
+        self.run(lease, actor, &accounts, &snapshot, &options, Some(&local))
+            .await
+    }
+
     pub async fn start_accounts(
         &self,
         actor: &str,
@@ -1296,7 +1554,15 @@ impl BackupRunController {
                 destinations: Vec::new(),
             },
         };
-        self.run(actor, &accounts, &snapshot, &options).await
+        self.run(
+            self.lock.lock().await,
+            actor,
+            &accounts,
+            &snapshot,
+            &options,
+            None,
+        )
+        .await
     }
 
     /// Runs the saved schedule when it is due. Returns the run, or `None` when nothing was due.
@@ -1319,26 +1585,54 @@ impl BackupRunController {
             .cloned()
             .collect();
         let options = schedule_options(&schedule, "scheduled", self.store.root_dir());
-        self.run("system:scheduler", &accounts, &snapshot, &options)
-            .await
-            .map(Some)
+        self.run(
+            self.lock.lock().await,
+            "system:scheduler",
+            &accounts,
+            &snapshot,
+            &options,
+            None,
+        )
+        .await
+        .map(Some)
     }
 
     async fn run(
         &self,
+        _lease: tokio::sync::MutexGuard<'_, ()>,
         actor: &str,
         accounts: &[AccountRecord],
         snapshot: &crate::ports::StateSnapshot,
         options: &RunOptions,
+        local: Option<&LocalRun<'_>>,
     ) -> Result<serde_json::Value> {
-        let _guard = self.lock.lock().await;
         let run_id = uuid::Uuid::new_v4().to_string();
         let started_at = now_iso_utc();
         let mut rows = Vec::new();
         let mut failed = 0usize;
         // Destinations that missed an archive of this run.
         let mut unsent = BTreeSet::<String>::new();
-        for acc in accounts {
+        for (index, acc) in accounts.iter().enumerate() {
+            let budget = if let Some(local) = local {
+                let ready = failed == 0
+                    && self.store.get_revision().ok() == Some(snapshot.revision)
+                    && self.store.backup_schedule().ok().flatten().as_ref() == Some(local.schedule);
+                let Some(budget) = ready
+                    .then(|| local.check(&self.backup_root, acc, index).ok())
+                    .flatten()
+                else {
+                    // Report every skipped account, never an optimistic complete run.
+                    failed += 1;
+                    rows.push(
+                        serde_json::json!({"username":acc.account.username,"archive":null,
+                        "outcome":"failed","error":local_unavailable().message}),
+                    );
+                    continue;
+                };
+                Some(budget)
+            } else {
+                None
+            };
             let dbs: &[DatabaseRecord] = if options.include_databases {
                 &snapshot.databases
             } else {
@@ -1346,6 +1640,7 @@ impl BackupRunController {
             };
             let mut content = ArchiveContent {
                 compression: options.compression,
+                local: budget,
                 zones: if options.include_dns {
                     account_zones(&snapshot.domains, &snapshot.zones, &acc.account.id)
                 } else {
@@ -1523,7 +1818,12 @@ impl BackupRunController {
             .db
             .append_audit(NewAuditEntry {
                 actor: actor.to_string(),
-                action: "backups.run.completed".to_string(),
+                action: if options.trigger == "local" {
+                    "backups.local.completed"
+                } else {
+                    "backups.run.completed"
+                }
+                .to_string(),
                 target: "host:backups".to_string(),
                 detail: Default::default(),
                 outcome: if failed == 0 {
@@ -1869,6 +2169,21 @@ fn schedule_options(
     }
 }
 
+fn local_options(schedule: &xpanel_state::BackupSchedule) -> RunOptions {
+    RunOptions {
+        trigger: "local",
+        include_databases: schedule.include_databases,
+        include_mail: schedule.include_mail,
+        include_dns: schedule.include_dns,
+        include_control: false,
+        compression: Compression::Gzip,
+        incremental: None,
+        retention: None,
+        strict_retention: false,
+        destinations: Vec::new(),
+    }
+}
+
 struct RunOptions {
     trigger: &'static str,
     include_databases: bool,
@@ -2118,6 +2433,7 @@ fn stream_copy_atomic_file(
     destination: &Path,
     expected_max_bytes: u64,
     mode: u32,
+    deadline: Option<Instant>,
 ) -> Result<u64> {
     let parent = destination.parent().ok_or_else(|| {
         xpanel_err(
@@ -2147,6 +2463,10 @@ fn stream_copy_atomic_file(
         })?;
         let mut buf = vec![0u8; STREAM_COPY_CHUNK_BYTES];
         loop {
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                let _ = fs::remove_file(&tmp);
+                return Err(local_unavailable());
+            }
             let n = match src.read(&mut buf) {
                 Ok(n) => n,
                 Err(e) => {
@@ -2184,6 +2504,13 @@ fn stream_copy_atomic_file(
             ));
         }
     }
+    if written != expected_max_bytes || deadline.is_some_and(|end| Instant::now() >= end) {
+        let _ = fs::remove_file(&tmp);
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "backup changed while being copied",
+        ));
+    }
     if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) {
         let _ = fs::remove_file(&tmp);
         return Err(xpanel_err(
@@ -2191,13 +2518,15 @@ fn stream_copy_atomic_file(
             format!("failed setting permissions on backup archive: {e}"),
         ));
     }
-    if let Err(e) = fs::rename(&tmp, destination) {
+    // Publish without replacing a same-second archive from a concurrent run.
+    if let Err(e) = fs::hard_link(&tmp, destination) {
         let _ = fs::remove_file(&tmp);
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
             format!("failed finalizing backup archive: {e}"),
         ));
     }
+    let _ = fs::remove_file(&tmp);
     if let Ok(dir) = File::open(parent) {
         let _ = dir.sync_all();
     }
@@ -2249,6 +2578,111 @@ mod schedule_tests {
             include_control: true,
             updated_at: "2026-12-01T00:00:00Z".to_owned(),
         }
+    }
+
+    #[test]
+    fn local_backups_never_send_or_prune() {
+        let mut saved = schedule(true, "daily");
+        saved.kind = "incremental".into();
+        saved.strict_retention = true;
+        saved.include_control = true;
+        saved.destination_ids.push("remote".into());
+        let opts = super::local_options(&saved);
+        assert!(opts.destinations.is_empty() && opts.retention.is_none() && !opts.strict_retention);
+        assert!(opts.incremental.is_none() && !opts.include_control);
+        assert_eq!(opts.trigger, "local");
+    }
+
+    #[tokio::test]
+    async fn local_copy_refuses_a_busy_runner_before_reading_any_state() {
+        use super::{Arc, BackupRunController, FileDesiredStateStore, LinuxHostExecutor};
+        let root = std::env::temp_dir().join(format!("xpanel-local-{}", uuid::Uuid::new_v4()));
+        let controller = BackupRunController::new(
+            Arc::new(FileDesiredStateStore::new(&root)),
+            Arc::new(crate::state_store::LocalAgentDb::new(
+                std::path::Path::new(":memory:"),
+                &root,
+            )),
+            Arc::new(LinuxHostExecutor::default()),
+            root.join("archives"),
+        )
+        .with_ledger_path(root.join("runs.json"));
+        let _held = controller.lock.lock().await;
+        for expected in [None, Some("reviewed")] {
+            let err = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                controller.local_copy("system:ops", expected),
+            )
+            .await
+            .expect("must not wait on another backup")
+            .unwrap_err();
+            assert_eq!(err.code, xpanel_core::ErrorCode::Conflict);
+        }
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn local_copy_limits_use_whole_archives_and_reserve_real_free_space() {
+        use super::{AccountBackupArchive, MAX_BACKUP_BYTES, archive_limit, has_headroom};
+        const MIB: u64 = 1024 * 1024;
+        const GIB: u64 = 1024 * MIB;
+        let row = |kind: &str, bytes: u64| AccountBackupArchive {
+            file: String::new(),
+            kind: kind.into(),
+            base: None,
+            bytes,
+        };
+        assert!(archive_limit(&[]).is_err());
+        assert!(archive_limit(&[row("differential", GIB)]).is_err());
+        assert!(archive_limit(&[row("standalone", 0)]).is_err());
+        assert!(archive_limit(&[row("full", u64::MAX)]).is_err());
+        assert_eq!(archive_limit(&[row("standalone", 1)]).unwrap(), 64 * MIB);
+        assert_eq!(
+            archive_limit(&[row("full", 100 * MIB), row("differential", GIB)]).unwrap(),
+            200 * MIB
+        );
+        assert_eq!(
+            archive_limit(&[row("full", MAX_BACKUP_BYTES)]).unwrap(),
+            MAX_BACKUP_BYTES
+        );
+        assert!(has_headroom(3 * GIB, 8 * GIB, 2 * GIB));
+        assert!(!has_headroom(3 * GIB - 1, 8 * GIB, 2 * GIB));
+        assert!(!has_headroom(11 * GIB, 100 * GIB, 2 * GIB));
+        assert!(!has_headroom(GIB, 8 * GIB, u64::MAX));
+        assert!(!has_headroom(8 * GIB, 0, 1));
+    }
+
+    #[test]
+    fn local_copy_bounds_the_actual_writer_as_the_original_user() {
+        use super::{Duration, Instant, LinuxHostExecutor, MAX_BACKUP_BYTES, bounded_writer};
+        let command = vec!["/usr/bin/tar".to_owned(), "--create".to_owned()];
+        let timeout = Duration::from_secs(30);
+        let end = Instant::now() + Duration::from_secs(90);
+        for bytes in [0, MAX_BACKUP_BYTES + 1] {
+            assert!(bounded_writer(command.clone(), bytes, end, timeout).is_err());
+        }
+        assert!(bounded_writer(command.clone(), 123, Instant::now(), timeout).is_err());
+        let args = bounded_writer(command, 123, end, timeout).unwrap();
+        let account = LinuxHostExecutor::user_argv(&args, Some("example")).unwrap();
+        assert_eq!(
+            account,
+            [
+                "/usr/sbin/runuser",
+                "-u",
+                "example",
+                "--",
+                "/usr/bin/timeout",
+                "--kill-after=2s",
+                "--",
+                "27s",
+                "/usr/bin/prlimit",
+                "--fsize=123:123",
+                "--core=0:0",
+                "--",
+                "/usr/bin/tar",
+                "--create"
+            ]
+        );
     }
 
     #[test]
@@ -2536,9 +2970,32 @@ mod tests {
         let payload = vec![b'A'; 200 * 1024 + 13];
         fs::write(&src_path, &payload).unwrap();
         let mut src = File::open(&src_path).unwrap();
+        assert!(
+            stream_copy_atomic_file(
+                &mut src,
+                &dst_path,
+                payload.len() as u64,
+                0o600,
+                Some(std::time::Instant::now())
+            )
+            .is_err()
+        );
+        assert!(
+            dst_path
+                .parent()
+                .unwrap()
+                .read_dir()
+                .unwrap()
+                .next()
+                .is_none()
+        );
         let copied =
-            stream_copy_atomic_file(&mut src, &dst_path, payload.len() as u64, 0o600).unwrap();
+            stream_copy_atomic_file(&mut src, &dst_path, payload.len() as u64, 0o600, None)
+                .unwrap();
         assert_eq!(copied, payload.len() as u64);
+        fs::write(&src_path, b"replacement").unwrap();
+        let mut next = File::open(&src_path).unwrap();
+        assert!(stream_copy_atomic_file(&mut next, &dst_path, 11, 0o600, None).is_err());
         assert_eq!(fs::read(&dst_path).unwrap(), payload);
         assert_eq!(
             fs::metadata(&dst_path).unwrap().permissions().mode() & 0o777,

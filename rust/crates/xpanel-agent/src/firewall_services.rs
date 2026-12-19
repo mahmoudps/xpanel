@@ -264,7 +264,7 @@ pub struct ServiceManagerView {
     pub manage: bool,
 }
 
-const SERVICE_RESTART_ALLOWLIST: &[&str] = &[
+const MANAGED_SERVICES: &[&str] = &[
     "nginx.service",
     "apache2.service",
     "httpd.service",
@@ -284,6 +284,40 @@ const SERVICE_RESTART_ALLOWLIST: &[&str] = &[
     "ssh.service",
     "sshd.service",
 ];
+
+// Recovery may only restart a failed service the operator already enabled.
+// It must never activate a disabled daemon or change its boot configuration.
+const RECOVERY_SERVICES: &[&str] = &[
+    "crond.service",
+    "chrony.service",
+    "chronyd.service",
+    "systemd-timesyncd.service",
+    "rsyslog.service",
+    "syslog-ng.service",
+    "prometheus-node-exporter.service",
+    "node_exporter.service",
+];
+
+impl ServiceManagerRow {
+    fn allows(&self, action: &str) -> bool {
+        if self.load.as_deref() != Some("loaded") || self.boot.is_none() {
+            return false;
+        }
+        let managed = MANAGED_SERVICES.contains(&self.unit.as_str());
+        match action {
+            "restart" => {
+                managed
+                    || (RECOVERY_SERVICES.contains(&self.unit.as_str())
+                        && self.active.as_deref() == Some("failed")
+                        && self.boot.as_deref() == Some("enabled"))
+            }
+            "enable" | "disable" => {
+                managed && matches!(self.boot.as_deref(), Some("enabled" | "disabled"))
+            }
+            _ => false,
+        }
+    }
+}
 
 fn is_valid_unit_name(unit: &str) -> bool {
     !unit.is_empty()
@@ -343,7 +377,11 @@ pub async fn read_service_manager(executor: &LinuxHostExecutor) -> ServiceManage
             manage: false,
         };
     };
-    if !u.ok || !f.ok {
+    if !u.ok
+        || !f.ok
+        || u.stdout.len() >= executor.max_output_bytes
+        || f.stdout.len() >= executor.max_output_bytes
+    {
         return ServiceManagerView {
             state: "unavailable".to_string(),
             observed_at,
@@ -386,13 +424,9 @@ pub async fn read_service_manager(executor: &LinuxHostExecutor) -> ServiceManage
                     restart: false,
                     boot_editable: false,
                 });
-            let boot = parts[1].to_string();
-            let loaded = entry.load.as_deref() == Some("loaded");
-            entry.restart = loaded && SERVICE_RESTART_ALLOWLIST.contains(&entry.unit.as_str());
-            entry.boot_editable = loaded
-                && SERVICE_RESTART_ALLOWLIST.contains(&entry.unit.as_str())
-                && (boot == "enabled" || boot == "disabled");
-            entry.boot = Some(boot);
+            entry.boot = Some(parts[1].to_owned());
+            entry.restart = entry.allows("restart");
+            entry.boot_editable = entry.allows("enable");
         }
     }
 
@@ -459,18 +493,19 @@ pub async fn execute_service_manager_action(
                 "unit is required for service action",
             ));
         };
-        if !matches!(action, "enable" | "disable" | "restart")
-            || !SERVICE_RESTART_ALLOWLIST.contains(&u)
-        {
+        let Some(row) = observed
+            .units
+            .iter()
+            .find(|row| row.unit == u && row.allows(action))
+        else {
             return Err(xpanel_err_detail(
                 ErrorCode::Forbidden,
                 "this service action is not in the reviewed allowlist",
                 &[("stateChanged", serde_json::json!(false))],
             ));
-        }
-        if let Some(row) = observed.units.iter().find(|r| r.unit == u)
-            && ((action == "enable" && row.boot.as_deref() == Some("enabled"))
-                || (action == "disable" && row.boot.as_deref() == Some("disabled")))
+        };
+        if (action == "enable" && row.boot.as_deref() == Some("enabled"))
+            || (action == "disable" && row.boot.as_deref() == Some("disabled"))
         {
             return Err(xpanel_err_detail(
                 ErrorCode::Conflict,
@@ -483,17 +518,16 @@ pub async fn execute_service_manager_action(
     let mut detail = BTreeMap::new();
     detail.insert("action".into(), serde_json::json!(action));
     detail.insert("verificationRequired".into(), serde_json::json!(true));
-    let _ = db
-        .append_audit(NewAuditEntry {
-            actor: actor.to_string(),
-            action: "services.manager.requested".to_string(),
-            target: unit.unwrap_or("server").to_string(),
-            detail,
-            outcome: AuditOutcome::Ok,
-            principal_id: None,
-            ip: None,
-        })
-        .await;
+    db.append_audit(NewAuditEntry {
+        actor: actor.to_string(),
+        action: "services.manager.requested".to_string(),
+        target: unit.unwrap_or("server").to_string(),
+        detail,
+        outcome: AuditOutcome::Ok,
+        principal_id: None,
+        ip: None,
+    })
+    .await?;
 
     let job_id = uuid::Uuid::new_v4().to_string();
     let kind = format!("services.manager.{action}");
@@ -580,4 +614,73 @@ pub async fn execute_service_manager_action(
             "status": saved.status,
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(unit: &str) -> ServiceManagerRow {
+        ServiceManagerRow {
+            unit: unit.to_owned(),
+            load: Some("loaded".to_owned()),
+            active: Some("failed".to_owned()),
+            sub: Some("failed".to_owned()),
+            boot: Some("enabled".to_owned()),
+            // A cached capability must never authorize a changed service.
+            restart: true,
+            boot_editable: true,
+        }
+    }
+
+    #[test]
+    fn recovery_services_require_a_current_loaded_enabled_failure() {
+        for unit in RECOVERY_SERVICES {
+            let row = failed(unit);
+            assert!(row.allows("restart"));
+            for action in [
+                "enable",
+                "disable",
+                "stop",
+                "start",
+                "reboot",
+                "restart --force",
+            ] {
+                assert!(!row.allows(action));
+            }
+            for active in [Some("active"), Some("inactive"), Some("activating"), None] {
+                let mut changed = row.clone();
+                changed.active = active.map(str::to_owned);
+                assert!(!changed.allows("restart"));
+            }
+            for boot in [Some("disabled"), Some("masked"), Some("static"), None] {
+                let mut changed = row.clone();
+                changed.boot = boot.map(str::to_owned);
+                assert!(!changed.allows("restart"));
+            }
+            let mut unloaded = row;
+            unloaded.load = Some("not-found".into());
+            assert!(!unloaded.allows("restart"));
+        }
+    }
+
+    #[test]
+    fn service_recovery_does_not_authorize_other_units_or_expand_boot_edits() {
+        assert!(failed("crond.service").allows("restart"));
+        for unit in [
+            "xpanel-agent.service",
+            "systemd-networkd.service",
+            "NetworkManager.service",
+            "crond@user.service",
+            "crond.service --now",
+            "worker.service",
+        ] {
+            assert!(!failed(unit).allows("restart"));
+        }
+        let mut managed = failed("nginx.service");
+        managed.active = Some("active".into());
+        assert!(managed.allows("restart"));
+        assert!(managed.allows("disable"));
+        assert!(!managed.allows("reboot"));
+    }
 }

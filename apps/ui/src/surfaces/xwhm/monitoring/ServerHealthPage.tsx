@@ -1,5 +1,6 @@
 import { Eye, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -10,16 +11,20 @@ import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { ApiError, apiGet } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { healthCheckLabel, healthStateBadge, pick } from './i18n.ts'
+import { opsAssistantRoute } from './ops-assistant-route.ts'
 import type { ServerHealthCheck, ServerHealthReport, WorkspacePageProps } from './types.ts'
 
 export default function ServerHealthPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
   const { locale, t } = useI18n()
+  const { surface, me } = useAuth()
+  const assistantRoute = opsAssistantRoute(surface, me)
 
   const [selectedCheck, setSelectedCheck] = useState<ServerHealthCheck | null>(null)
 
@@ -133,6 +138,11 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
       <PageHeader
         title={title}
         breadcrumbs={breadcrumbs}
+        subtitle={assistantRoute && (
+          <Link to={assistantRoute} className="inline-flex min-h-6 items-center font-medium text-accent underline underline-offset-2">
+            {pick(locale, 'Open Ops Assistant', 'فتح مساعد العمليات')}
+          </Link>
+        )}
         statusPill={overallBadge}
         primaryAction={{
           label: pick(locale, 'Check again', 'فحص مجددًا'),

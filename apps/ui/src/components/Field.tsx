@@ -32,8 +32,8 @@ export function Field({
   const describedBy = hasError ? errorId : hint ? hintId : undefined
 
   return (
-    <div className={`ds-field ${className}`.trim()}>
-      <label htmlFor={id} className="text-[14px] leading-[22px] font-medium text-text flex items-center gap-1">
+    <div className={`ds-field min-w-0 wrap-anywhere ${className}`.trim()}>
+      <label htmlFor={id} className="text-[14px] leading-(--ds-lh-14) font-medium text-text flex items-baseline gap-1">
         <span>{label}</span>
         {required && (
           <span className="text-bad font-semibold" aria-hidden="true">
@@ -45,12 +45,12 @@ export function Field({
       {children({ id, describedBy, invalid: hasError })}
 
       {hasError ? (
-        <p id={errorId} className="text-[13px] leading-[20px] text-bad flex items-center gap-1.5" role="alert">
-          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+        <p id={errorId} className="text-[13px] leading-(--ds-lh-13) text-bad flex items-start gap-2" role="alert">
+          <AlertCircle className="size-4 mt-0.5 shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </p>
       ) : hint ? (
-        <p id={hintId} className="text-[13px] leading-[20px] text-muted">
+        <p id={hintId} className="text-[13px] leading-(--ds-lh-13) text-muted">
           {hint}
         </p>
       ) : null}

@@ -1,12 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { Button } from '../../components/Button.tsx'
-import { ErrorState } from '../../components/ErrorState.tsx'
-import { Field } from '../../components/Field.tsx'
-import { Input } from '../../components/Input.tsx'
 import { ApiError, apiPost } from '../../lib/api-client.ts'
-import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { LoginSuccessResponse } from '../../lib/types.ts'
+import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
 import { AuthLayout } from './AuthLayout.tsx'
 
 export interface MfaChallengeProps {
@@ -27,20 +24,21 @@ export function MfaChallenge({
   onSuccess,
 }: MfaChallengeProps) {
   const { t } = useI18n()
-  const { surface } = useAuth()
   const [useRecovery, setUseRecovery] = useState(false)
   const [code, setCode] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
-  const handleSubmit = async (e: FormEvent) => {
+  const codeName = useRecovery ? 'recoveryCode' : 'totpCode'
+  const fields = useAuthFields({
+    [codeName]: code.trim() ? null : useRecovery ? t('auth.recoveryPlaceholder') : t('auth.totpRequired'),
+  })
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (submitting) return
     const trimmed = code.trim()
-    if (!trimmed) {
-      setError({ message: useRecovery ? t('auth.recoveryPlaceholder') : t('auth.totpPlaceholder'), unknownOutcome: false })
-      return
-    }
+    if (!fields.validate(e.currentTarget)) return
     setSubmitting(true)
     setError(null)
     try {
@@ -72,32 +70,22 @@ export function MfaChallenge({
   return (
     <AuthLayout
       title={t('auth.mfaTitle')}
-      subtitle={`${t('auth.mfaSubtitle')} (${surface.toUpperCase()})`}
+      subtitle={useRecovery ? t('auth.recoveryHint') : t('auth.mfaSubtitle')}
     >
-      <form className="ds-form" onSubmit={(e) => { void handleSubmit(e) }} noValidate>
-        {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
-
-        <Field label={useRecovery ? t('auth.recoveryLabel') : t('auth.totpLabel')} required>
-          {({ id, describedBy, invalid }) => (
-            <Input
-              id={id}
-              name={useRecovery ? 'recoveryCode' : 'totpCode'}
-              type="text"
-              inputMode={useRecovery ? 'text' : 'numeric'}
-              autoComplete={useRecovery ? 'off' : 'one-time-code'}
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              placeholder={useRecovery ? t('auth.recoveryPlaceholder') : t('auth.totpPlaceholder')}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              disabled={submitting}
-              authSize
-              technicalLtr
-              required
-              autoFocus
-            />
-          )}
-        </Field>
+      <form className="ds-form" aria-busy={submitting} onSubmit={(e) => { void handleSubmit(e) }} noValidate>
+        <AuthFailure title={t('auth.verificationFailed')} error={error} />
+        <AuthField
+          key={codeName}
+          {...fields.field(codeName)}
+          label={useRecovery ? t('auth.recoveryLabel') : t('auth.totpLabel')}
+          inputMode={useRecovery ? 'text' : 'numeric'}
+          autoComplete={useRecovery ? 'off' : 'one-time-code'}
+          value={code}
+          onChange={event => setCode(event.target.value)}
+          disabled={submitting}
+          technicalLtr
+          autoFocus
+        />
 
         <Button
           type="submit"
@@ -107,15 +95,16 @@ export function MfaChallenge({
           disabled={submitting}
           className="w-full"
         >
-          {t('auth.verifyButton')}
+          {submitting ? t('auth.verifying') : t('auth.verifyButton')}
         </Button>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+        <div className="flex flex-col gap-2 pt-2 border-t border-line">
           <Button
             type="button"
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={() => {
+              fields.reset()
               setUseRecovery(prev => !prev)
               setCode('')
               setError(null)

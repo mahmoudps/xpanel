@@ -480,6 +480,18 @@ impl AgentDbPort for SqliteAgentDb {
         at: &str,
         sample: &serde_json::Value,
     ) -> BoxFuture<'_, Result<()>> {
+        // AccountSliceMetrics holds instantaneous cgroup counters, not rates.
+        let Some((bytes, processes)) = sample["memoryCurrentBytes"]
+            .as_u64()
+            .zip(sample["pidsCurrent"].as_i64().filter(|n| *n >= 0))
+        else {
+            return Box::pin(async {
+                Err(xpanel_err(
+                    ErrorCode::Validation,
+                    "invalid account usage sample",
+                ))
+            });
+        };
         let db = self.db.clone();
         let input = metrics::NewMetricsSample {
             at: Some(at.to_string()),
@@ -489,10 +501,7 @@ impl AgentDbPort for SqliteAgentDb {
                 .get("cpuPercent")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0),
-            memory_mb: sample
-                .get("memoryMb")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0),
+            memory_mb: bytes as f64 / 1_048_576.0,
             disk_mb: sample.get("diskMb").and_then(|v| v.as_f64()).unwrap_or(0.0),
             bandwidth_bytes: sample
                 .get("bandwidthBytes")
@@ -506,10 +515,7 @@ impl AgentDbPort for SqliteAgentDb {
                 .get("ioWriteBps")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0),
-            processes: sample
-                .get("processes")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
+            processes,
             load1: sample.get("load1").and_then(|v| v.as_f64()).unwrap_or(0.0),
         };
         self.run_write(move || {
@@ -811,6 +817,44 @@ mod tests {
     use super::SqliteAgentDb;
     use crate::error::xpanel_err;
     use xpanel_core::ErrorCode;
+
+    #[tokio::test]
+    async fn account_usage_persists_the_slice_counters_in_history_units() {
+        use crate::{executor::AccountSliceMetrics, ports::AgentDbPort};
+        use xpanel_db::repos::metrics::{MetricsScope, list_metrics_history};
+
+        let db = xpanel_db::Db::open_test().unwrap();
+        let adapter = SqliteAgentDb::from_db(db.clone(), None);
+        let id = uuid::Uuid::new_v4().to_string();
+        let at = "2026-12-01T10:00:00.000Z";
+        let sample = serde_json::to_value(AccountSliceMetrics {
+            uid: 20000,
+            cpu_usage_usec: 12,
+            memory_current_bytes: 1_572_864,
+            io_read_bytes: 20,
+            io_write_bytes: 7,
+            pids_current: 3,
+            io_max: None,
+            memory_max: None,
+            pids_max: None,
+            cpu_max: None,
+        })
+        .unwrap();
+        adapter
+            .record_account_metrics(&id, at, &sample)
+            .await
+            .unwrap();
+        assert!(
+            adapter
+                .record_account_metrics(&id, at, &serde_json::json!({}))
+                .await
+                .is_err()
+        );
+        let rows = list_metrics_history(&db, MetricsScope::Account, Some(&id), None, Some(2), None)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].memory_mb, rows[0].processes), (1.5, 3));
+    }
 
     #[test]
     fn sqlite_memory_pragmas_bound_cache_and_disable_mmap() {

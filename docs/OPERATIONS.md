@@ -268,3 +268,194 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - Disk full: check `df -h` and `df -i` for `/`, `/var/lib/xpanel` and `/home` before cleaning anything; keep current and rollback generations, the database with its WAL, backups and audit.
 - Agent unreachable: compare `systemctl status xpanel-agent.service`, `journalctl -u xpanel-agent.service`, and `stat -c '%a %U:%G %n' /run/xpanel /run/xpanel/agent.sock`. Never widen the socket permissions.
 - Every step-by-step procedure is in the [operational runbooks](operations/runbooks.md).
+
+## xPanel Ops Assistant
+
+Open **Server health → xPanel Ops Assistant** in xWHM at
+`/whm/monitoring/health/ops-assistant`. Use the existing xWHM installation and release procedure.
+The assistant is built into the SPA and Rust API. There is no separate plugin runtime.
+
+### Enable, delegate and revoke
+
+1. In an isolated Stage configuration, set `XPANEL_OPS_ASSISTANT=1` for the API at startup.
+   The default is off. Sign in directly as root with the usual MFA policy satisfied.
+   Verify the link, the current measurements and the disabled actions.
+2. Grant only the actions needed, for example
+   `XPANEL_OPS_ACTIONS=audit-changes,analyze-logs,rebuild-index`. Restart the API through
+   the managed release path and refresh xWHM. The comma-separated list accepts at most
+   64 exact names. A wildcard, empty element or unknown action disables the whole list.
+3. In **Modules and policies**, choose **Approval**, **Automatic** or **Denied** independently.
+   Review the effect and type the action ID. A new grant starts with approval required.
+   A policy change invalidates related reviews. A stale policy revision cannot overwrite a
+   later choice. A denied action cannot run or be used as an inverse.
+4. To suspend activity, choose **Denied**. Removing grants at startup blocks those actions
+   even if the journal still has an automatic policy. Remove both variables and reload
+   through the managed procedure to hide the page, reject its requests and stop scheduling.
+   Recorded policies survive restart and may resume when grants return. Set them to denied
+   before a temporary shutdown if this would be unsafe. Revocation cannot recall a dispatched job.
+
+The API checks the xWHM listener and interactive root session on every request. It excludes
+resellers, customers, mailboxes, teams, impersonation, CLI peers and tokens. Mutations require
+the usual CSRF and Origin checks. A policy limits the assistant only. Root's independent
+access to native administration pages remains subject to their own controls.
+
+### When actions run
+
+- **On request** runs only when a root operator requests it. Automatic mode skips the
+  approval queue for that request. It never schedules a recurring change. Repeated automatic
+  runs under the same policy within 60 seconds are refused.
+- **Scheduled** checks run unattended in automatic mode. In approval mode, request a check
+  when needed. The API evaluates eligible rules every minute while online. The usual minimum
+  interval is 15 minutes, 4 minutes for Linux health and the panel certificate, and one day for archive checks.
+- **Conditional** actions require current evidence for unattended execution. In approval
+  mode a cycle can instead queue a proposal. A timed evaluation needs a saved policy with
+  a granting operator. The initial approval default has no such operator. A root operator
+  can also request one evaluation from the page. A cycle may dispatch at most one conditional
+  change. The minimum interval is an hour for mail and service recovery and a day for the
+  other conditional changes. A direct operator review is separate from the timed trigger.
+
+The worker rechecks that the granting principal is an enabled root without a required
+password change. It never stores a session credential. No user-supplied command, shell,
+script, network target, file path or model response becomes an operation.
+
+### Action catalogue
+
+| Module | Operations and boundaries |
+|---|---|
+| Infrastructure | Scheduled `linux-health` reads up to 19 numeric Linux observations covering CPU count and load, memory, swap, disk and inode consumption, pressure stalls, uptime and failed system services. Missing counters are counted separately. |
+| Infrastructure | Scheduled `drift-check` observes managed configuration. Conditional `restore-missing-config` recreates one missing linked target without overwriting an existing file. Conditional `quarantine-temp` requires disk usage of at least 90% and moves one private, root-owned backup staging file at least 7 days old to same-directory trash. This frees **no** disk space. |
+| Infrastructure services | Grant `restart:<unit>.service`, `enable:<unit>.service` and `disable:<unit>.service` separately. Service Manager must permit the exact unit and verb. A timed restart requires an enabled, loaded, failed unit. Manual restarts can interrupt clients. Boot activation changes are on request only. |
+| Infrastructure packages | On request, `repair:dpkg-configure`, `repair:apt-fix-broken` and `repair:dnf-cache-refresh` require a current Repair Center diagnosis and ready preview. Package removal is refused. Installation and service interruptions remain possible. Check the job. |
+| Performance | Scheduled `assess-performance` summarizes CPU samples. On request, `performance-check` reads current monitoring and `cache-purge` advances the cache epoch for the reviewed enabled proxies. Expect cold caches. |
+| Security | Scheduled `review-security` summarizes login outcomes. On request, `flood-check` reads effective limits, `flood-protect` sets the nginx per-address connection ceiling to 100 without weakening a tighter limit, and `network-protect` or `network-disable` changes the network limits in the same flood policy. |
+| Logs | Scheduled `analyze-logs` counts audit failures, repeated failures and denials. Scheduled `log-rotation-check` inspects rotation. On request, `archive-logs` enables future default site log archiving and disables automatic expiry. Monitor disk use. Restoring the previous defaults may resume expiry. |
+| Backups | On request, `backup-check` reviews workspace and runs. `backup` uses the saved plan including eligible destinations, retention and optional control backup. Transfers can leave the host and retention may remove archives. Conditional `local-backup` and scheduled `verify-archive` have narrower limits below. |
+| Mail | Scheduled `mail-check` reads queue counts. Conditional `mail-retry` attempts delivery of one deferred message from a complete queue snapshot. An attempt does not establish delivery. |
+| TLS and DNS | Scheduled `panel-certificate` reads configured listeners. Conditional `renew-panel-tls` submits the existing management renewal unit for a matching certificate expiring within 14 days on all three listeners. Verify issuance independently. On request, `tls-check` and `dns-check` review the native workspaces. `autossl` starts a run only under an enabled policy and active scheduler. |
+| Accounts | Scheduled `review-accounts` aggregates the latest resource sweep. On request, `accounts-check` reads account health counts. Neither grants authority to suspend tenants. |
+| Predictive | Scheduled `hermes-review` invokes the optional local model. Its selection can request approval or execute one eligible action under that action's own policy. |
+| Predictive | Scheduled `forecast-capacity` projects disk usage one hour ahead by linear regression. It requires six or more observations spanning at least five minutes and rejects gaps over five minutes. Treat the result as an estimate. |
+| Changes | Scheduled `audit-changes` counts recognized changes, failures and approvals. On request, `rebuild-index` rebuilds local search from saved state. |
+
+Login and audit analysis examine at most the latest 256 records within 24 hours.
+The dashboard retains aggregate numbers, never raw log text. The assistant does not
+install Fail2ban or infer an attack from a count.
+
+For host recovery, Service Manager recognizes `crond.service`, `chrony.service`,
+`chronyd.service`, `systemd-timesyncd.service`, `rsyslog.service`, `syslog-ng.service`,
+`prometheus-node-exporter.service` and `node_exporter.service` as additional restart
+targets only when loaded, enabled and failed. A grant such as `restart:chronyd.service`
+authorizes exactly that service. The root agent carries out privileged host work and
+validates the live revision. A submitted restart still requires verification.
+
+### Network and recovery safeguards
+
+The network actions require an active firewall. `network-protect` limits IPv4 and
+IPv6 echo requests to 25 per second per source when ping is allowed. It limits new
+TCP SYNs on eligible hosting ports to 60 per second with a burst of 120 per source.
+SSH and panel ports are excluded. Shared addresses can be affected. `network-disable`
+removes these fixed limits and preserves the web settings. Use **Flood Protection**
+to review custom network limits, adaptive policies and inactive saved values.
+
+All three changes and a reversal of `flood-protect` share the flood policy and the
+firewall confirmation window. Check access to xWHM and hosted sites. Open
+**Flood Protection** in the initiating xWHM session and select **Confirm connectivity**
+within 120 seconds of the change. Without confirmation the server attempts to restore
+the previous policy. The assistant cannot confirm it. After confirmation or expiry,
+check the effective limits and pending state before acknowledging the outcome in
+**History**. Acknowledgement does not confirm a change. A failed host apply or a
+revoked original principal can prevent recovery. Resolve outstanding firewall
+trials before upgrading.
+
+A timed local copy requires an enabled hourly or daily plan without a custom cron,
+a successful regular run over 24 hours old, a fresh disk
+reading below 90%, a saved account selection and prior local archives for estimating
+capacity. A successful extra copy suppresses repeats for that same missed run.
+The local job admits up to 32 accounts, requires a free margin of at least 10% and
+1 GiB on each checked filesystem, and budgets 120 seconds. It uses `timeout` and
+`prlimit` to cap each archive at twice its previous size, with a 64 MiB minimum
+allowance and 2 GiB maximum. DNS and database staging share 2 GiB per account.
+It uses the plan's database, mail and DNS choices, excludes control data and external
+destinations, and runs no retention. It cannot satisfy the normal schedule.
+Archive verification reads one supported local archive without extraction. Limits are
+64 MiB compressed, 128 MiB expanded, 10,000 members and 10 seconds. Perform a separate
+restore drill to establish recoverability.
+
+### Approvals, history and rollback
+
+`GET /api/server/ops-assistant` returns the measurements, assessment, action policies,
+pending reviews and history. The following POST operations are relative to that path.
+
+| Operation | Operator contract |
+|---|---|
+| `policy` | Send the action, mode, current revision and exact action ID in `confirm`. Restore an earlier mode with a new revision-checked change. |
+| `preview`, `reject` | Queue by action or reject a preview ID. A new review replaces that session's earlier review of the same action. At most 64 reviews can wait. |
+| `execute` | Submit a preview ID and type the action ID in `confirm`. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
+| `run`, `cycle` | Run an automatic action at its current policy revision or evaluate eligible policies once with an empty object. |
+| `rollback` | Request a reviewed inverse using the history ID. Confirm it through `execute` even in automatic mode. |
+| `acknowledge` | After independent verification, submit the history ID and exact action ID. This records the operator's review without asserting success or confirming a firewall change. |
+
+The journal binds policy changes and single-use approvals to a server-authenticated
+record under the state writer lease. An unreadable or invalid record blocks processing.
+Plan recovery before rotating the server secret. The latest 200 entries retain unresolved
+changes and active rollback reviews. Check the separate `ops.*` audit events for attribution.
+The API records a claim before dispatch. **Running**, **unconfirmed** and **verification
+required** block another attempt until a root operator checks the actual outcome.
+**Accepted** only indicates submission. Inspect the native job or service for completion.
+
+Rollback is available for a current policy change, log defaults, a quarantined file, a
+web connection ceiling and eligible service boot changes with the inverse grant. A
+changed target or newer action can invalidate it. Other operations have no general
+inverse. Reverting policy never restores a deleted archive or undoes a sent message.
+
+### Measurement and interpretation
+
+Timestamps use UTC epoch seconds. The current request proves API responsiveness.
+Trusted ingress proves HTTPS only for the current xWHM connection. Configured certificate
+expiry is separate from public reachability. No health-page network probe runs.
+Missing, future or stale readings cannot pass. Host samples expire after five minutes.
+Disk or memory at 90% calls for attention. Disk at 98%, a confirmed outage or an expired
+certificate is critical. Agent readiness uses the listening Unix socket independently
+of an on-demand process. Only successful regular backup audit events count for backup age.
+
+### Optional local Hermes Agent
+
+Follow the [add-on guide](../addons/hermes/README.md) for private local inference.
+The add-on is off unless explicitly granted and provisioned. One possible test grant
+set is `XPANEL_OPS_ACTIONS=linux-health,hermes-review,analyze-logs,restart:chronyd.service`.
+Review Linux health first. Choose **Approval** for a trial and read the proposed effect
+before invoking Hermes. An automatic policy on `hermes-review` permits periodic inference.
+Permission to run an operation always comes from its own policy.
+
+A review sends the health summary, the latest authorized Linux sample if at most five
+minutes old, the language and permitted action names. It sends no raw logs, credentials,
+customer records, addresses or command parameters. A policy change after preview
+invalidates the original scope. The model may return no action. The service accepts only
+an index into the supplied list. Text is inert. Each chosen operation still checks
+its own revision, cooldown, outstanding approvals, authorization and applicable trigger.
+
+A background review cannot borrow an interactive session for a request-only action.
+Use xWHM to review such a choice. An operator-initiated Hermes review can delegate
+one session-bound action. Consider the effects of every automatic grant before enabling
+it. Model advice may be incorrect. The history distinguishes the review from the
+separate child outcome. The action may still need independent verification.
+
+If the add-on is absent, invalid or times out, the review reports unavailable and the
+local health results and other rules remain available. Deny `hermes-review` to stop
+future use, then remove its startup grant and stop the optional service through normal
+management procedures. Disabling an action separately blocks it for both the model
+and manual assistant requests.
+
+### Local verification
+
+Build with `pnpm --filter @xpanel/ui build`. Run `node tests/ui/ops-assistant.mjs` for
+a labelled offline fixture, or add `--preview` on a graphical test machine. Use
+`cargo test --locked -p xpanel-api ops_assistant` for rules and authorization and
+`cargo test --locked -p xpanel-agent --lib -- backup_verification ops_maintenance`
+for archive and maintenance tests. With matching local binaries as described in
+[Testing](TESTING.md), `node tests/ui/ops-assistant.mjs --rust` uses temporary state
+to exercise approvals, rejection, index rebuild, policy changes and rollback of log
+defaults. Run `node tests/ui/ops-assistant.mjs --stage-fixture` to check Stage access,
+foreign Origin refusal, concurrent approval consumption and one real worker interval on
+loopback with a temporary database. No installed Stage server is contacted. Host-specific
+operations still need a separately authorized isolated host test.

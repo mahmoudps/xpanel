@@ -64,6 +64,11 @@ server, so the screens before sign-in wear the default theme, `tools-grid`.
   heading key or tile icon is missing, or when the theme claims a route the manifest owns.
   `themes/registry.test.ts` covers theme resolution and fails when a file outside a theme package imports it (other
   than `UiThemeShell.tsx`).
+  Run `pnpm --filter @xpanel/ui build` then `node tests/ui/tools-grid-skip-link.mjs` to check the packaged CSS offline.
+  The offline Chromium fixture covers xPanel, xWHM and xMail in English and Arabic, light and dark. It uses
+  the built assets, measures overflow and runs axe at 320, 390 and 1280 px. It checks the skip link at six
+  widths, focus in both navigation drawers, password shortcuts, search and section preferences. It exercises
+  synthetic sessions. Authorization is enforced again by the API.
 
 ## Layouts
 
@@ -77,6 +82,29 @@ All three share the header: product mark and name, Search tools (Ctrl+K palette)
 or dark, and the account menu (Password & security, density, Switch to the standard interface, Sign out). Below 960 px
 the rail or tree becomes a drawer (Escape and backdrop close it).
 
+Press Tab to reveal the skip link below the header. On desktop it sits beside the icon rail, so the first
+navigation link remains clickable. Press Enter to move keyboard focus to the main content.
+
+## Finding a tool
+
+The title count and the number beside each section reflect the available tools. On a first visit below
+960 px, directories with more than four sections open the first section and show every other section
+heading. Use **Expand all** or open an individual section. Each surface remembers narrow and wide layouts
+separately in this browser, including an explicit choice to expand everything. Following a section link
+opens it and focuses its heading.
+
+Press **/** outside an editor to focus the home search. Search by page name in either shipped language,
+the displayed group name or a route fragment. Matches open even inside a collapsed group. **Down** moves
+to the first result and **Escape** clears the field. Clearing restores the previous layout. Search stays
+local. The [command palette](operations/tool-search.md) also works inside tool pages.
+
+Both interfaces keep Tab inside the open phone menu. Escape closes it and restores focus. Opening another
+page or resizing to the desktop layout dismisses the drawer. The language switch appears when the other
+language is offered. See [sign-in and passwords](operations/sign-in-interface.md) and
+[table navigation](operations/table-navigation.md) for the controls inside pages.
+
+## Server directory
+
 **Section packing on the xWHM home.** Sections differ a lot in length, so a plain grid leaves holes under short
 cards. The home packs them instead (`packColumns` in `tools.ts`): as many columns of at least 280 px as fit, then each
 section, in menu order, goes into the column that is currently shortest (a tie goes to the inline-start column). The
@@ -87,8 +115,8 @@ follow the columns, as they read on screen.
 
 **Motion and detail.** Hover, focus and selection change colour and depth only, as interruptible transitions on the
 token durations (`--dur-menu`, `--dur-press`, `--dur-overlay`); buttons and tool icons scale to 0.96 while pressed.
-A group or menu section that opens fades its tools in from 4 px above, and one that closes fades them out before they
-leave the layout (`@starting-style` with `transition-behavior: allow-discrete`). Nothing animates on the first paint
+Opening a section moves its links in from 4 px above at full contrast. Collapsing a section
+removes its links immediately from layout and keyboard navigation. Nothing animates on the first paint
 (`useMotionAfterFirstPaint` sets `data-motion` one frame later), and the token file sets every duration to 0 under
 `prefers-reduced-motion`. The drawer slides with a fading backdrop. Every animated change also has a static cue:
 the chevron, the current-entry bar on the rail, the filled tool icon on hover.

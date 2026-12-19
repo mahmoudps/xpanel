@@ -345,6 +345,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
   ], [pt, t, locale, pushToast, isOwnedContact])
 
+  const directoryUnavailable = loading || Boolean(loadError)
   const secondaryActions = useMemo(() => [
     {
       id: 'refresh',
@@ -357,6 +358,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     {
       id: 'import',
       label: pt('contacts.importVcard'),
+      disabled: directoryUnavailable,
       icon: <Upload className="size-4" />,
       onSelect: () => {
         setImportVcardText('')
@@ -368,7 +370,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       id: 'export-all',
       label: pt('contacts.exportAll'),
       icon: <Download className="size-4" />,
-      disabled: contacts.length === 0,
+      disabled: directoryUnavailable || contacts.length === 0,
       onSelect: () => {
         void handleExportAll()
       },
@@ -381,7 +383,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
         void navigate('/mail/settings/calendars')
       },
     },
-  ], [t, pt, loadDirectory, contacts.length, navigate])
+  ], [t, pt, loadDirectory, contacts.length, navigate, directoryUnavailable])
 
   const capabilityState = loadError ? (loadError.hostGated ? 'host-gated' : 'unavailable') : (page.disposition ?? 'verified')
 
@@ -394,7 +396,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
         primaryAction={{
           label: pt('contacts.addContact'),
           icon: <Plus className="size-4" />,
-          disabled: loading,
+          disabled: directoryUnavailable,
           onClick: openCreateContact,
         }}
         secondaryActions={secondaryActions}
@@ -402,7 +404,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
 
       {loading && contacts.length === 0 && !loadError ? (
         <TableSkeleton rows={6} columns={5} />
-      ) : loadError && contacts.length === 0 ? (
+      ) : loadError ? (
         <Card>
           <ErrorState
             message={loadError.message}

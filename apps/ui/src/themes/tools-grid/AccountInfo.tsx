@@ -161,10 +161,10 @@ export function AccountInfo() {
               <li key={row.id} className="tg-stat">
                 <span id={labelId} className="tg-stat__label">{row.label}</span>
                 <span className="tg-stat__value">
-                  <Bdi>
-                    <span className={row.used === null ? 'tg-stat__pending' : undefined}>{used}</span>
-                    {limit === null ? null : <span className="tg-stat__limit">{` / ${limit}`}</span>}
-                  </Bdi>
+                  {row.used === null ? <span className="tg-stat__pending">{used}</span> : <Bdi>{used}</Bdi>}
+                  {limit !== null && (
+                    <span className="tg-stat__limit"> / {row.limit === 'unlimited' ? limit : <Bdi>{limit}</Bdi>}</span>
+                  )}
                 </span>
                 {meterMax !== null && row.used !== null ? (
                   <meter

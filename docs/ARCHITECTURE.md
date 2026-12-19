@@ -113,6 +113,12 @@ WebSocket connections require authenticated, scoped authority, origin/IP policy 
 
 The agent combines protected service credentials, persisted principal authority and native peer identity. Native account-file execution uses a separate confined helper; missing execution prerequisites fail explicitly rather than falling back to unrestricted root I/O.
 
+### xWHM operations
+
+The [xPanel Ops Assistant](OPERATIONS.md#xpanel-ops-assistant) lives in the existing xWHM SPA and Rust router. The health collector feeds a closed summary type to local rules and a text explainer. The API intersects startup grants with versioned operator policies and binds approval to the plan digest. An authenticated journal in server settings holds decisions without browser credentials or executable payloads. A worker evaluates eligible policies inside the lifecycle writer fence. Interactive actions retain the caller's authority. Background work revalidates the granting principal and uses fixed agent routes or bounded local database queries.
+
+The optional [Hermes add-on](../addons/hermes/README.md) runs its own unprivileged process on the same host. A private Unix socket carries a summary, recent authorized numeric Linux observations, a language and an ordered grant list. The response has inert text and an optional index. Rust resolves that index against the original list, checks the current authorization and conditions and sends at most one action through the ordinary execution or approval path. The Python process never owns a root credential, an xPanel session or a privileged agent handle. The core binaries and the default installation have no Python or model dependency.
+
 ### Account mutation contracts
 
 The HTTP boundary reads the persisted account and current authority before account mutations. Host-affecting changes capture the current target under a writer lease and use expected-revision checks; bounded host replies are validated before acknowledging global configuration. Credential and file-state updates are not claimed to be one crash-atomic transaction.

@@ -181,6 +181,11 @@ settings sections listed in section 7 remain open. The next batch added overlapp
   the operating system, panel, tools, free space and account inventory over pinned SSH. A cPanel source supplies
   domain, plan, disk and suspension through `whmapi1 listaccts`. An xPanel source uses the server transfer tab.
   For DirectAdmin, Plesk, HestiaCP or CyberPanel use a supported account backup.
+- Changing the host or SSH port clears the trusted key, discovered accounts, packages and settings. A new scan
+  requires fresh key confirmation. Changing the fingerprint or inspecting the source again clears the previous
+  selection and review, even if the usernames match. The source controls stay locked during a request. A missing
+  port or a value outside the integer range 1 to 65535 prevents inspection. After building the UI, run
+  `node tests/ui/transfer-source-selection.mjs` to exercise two synthetic sources offline.
 - Select 1 to 50 accounts. Send the pinned endpoint and `cpanelUsers` (or `cpanelUser` with optional
   `targetUsername`) to `POST .../ssh`. The response previews the accounts in fetch order with a method for each,
   a worker count, warnings, blocking checks and a digest. Review it, then repeat the same request with that digest

@@ -467,7 +467,13 @@ export function FirewallPage(props: WorkspacePageProps) {
               {text('Automatic rollback unless confirmed by', 'تُستعاد الإعدادات السابقة تلقائيًا إذا لم تؤكّد التغيير قبل')}{' '}
               <Bdi>{formatDeadline(pending.deadline)}</Bdi>
             </span>
-            {pending.kind === 'rules' && !canConfirm && <span className="text-sm">{notice}</span>}
+            {pending.kind === 'rules' && (
+              <span className="text-sm">
+                {canConfirm
+                  ? text('Check connectivity and confirm manually in the same xWHM session that made the change.', 'تحقّق من الاتصال وأكّد التغيير يدويًا من جلسة xWHM التي أجرت التغيير.')
+                  : notice}
+              </span>
+            )}
           </div>
           {pending.kind === 'flood' ? (
             <a className="ds-btn ds-btn--primary" href="/whm/security/flood">

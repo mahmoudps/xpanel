@@ -126,7 +126,9 @@ pub fn risk_of(effect: &str, path: &str) -> Risk {
 /// An operation the assistant must never call, whatever its token allows: its own settings,
 /// proposals and runs, and the API's own developer shell.
 pub fn forbidden(path: &str) -> bool {
-    path.starts_with("/api/server/assistant") || path.ends_with("/developer/call")
+    path.starts_with("/api/server/assistant")
+        || path.starts_with("/api/server/ops-assistant")
+        || path.ends_with("/developer/call")
 }
 
 /// What happens to one call.

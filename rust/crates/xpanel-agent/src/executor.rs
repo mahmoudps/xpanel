@@ -3,12 +3,20 @@
 
 use crate::error::xpanel_err;
 use crate::ports::is_valid_username;
+use crate::reconciler::RenderedConfigFile;
+use nix::{
+    fcntl::{
+        AT_FDCWD, AtFlags, OFlag, OpenHow, RenameFlags, ResolveFlag, openat, openat2, renameat2,
+    },
+    sys::stat::{FileStat, Mode, fstat, fstatat},
+    unistd::{UnlinkatFlags, geteuid, unlinkat},
+};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -42,6 +50,10 @@ pub struct AccountSliceMetrics {
     pub memory_max: Option<String>,
     pub pids_max: Option<String>,
     pub cpu_max: Option<String>,
+}
+
+fn slice_usage(memory: &str, pids: &str) -> Option<(u64, u64)> {
+    Some((memory.trim().parse().ok()?, pids.trim().parse().ok()?))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +138,148 @@ pub enum HostAction {
 pub struct LinuxHostExecutor {
     pub timeout: Duration,
     pub max_output_bytes: usize,
+}
+
+/// Keep both descriptors until the configuration tests finish. The name alone
+/// cannot prove that the file at rollback time is still the one we installed.
+pub(crate) struct CreatedConfig {
+    dir: File,
+    file: File,
+    name: String,
+    content: String,
+    stamp: FileStat,
+}
+
+impl CreatedConfig {
+    fn publish(config: RenderedConfigFile, uid: u32, gid: u32) -> std::io::Result<Self> {
+        let target = Path::new(&config.path);
+        let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        if !target.is_absolute()
+            || config.path.contains("..")
+            || config.content.len() > MAX_READ_FILE_BYTES
+        {
+            return Err(invalid());
+        }
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(invalid)?
+            .to_owned();
+        let dir = File::from(openat2(
+            AT_FDCWD,
+            target.parent().ok_or_else(invalid)?,
+            OpenHow::new()
+                .flags(OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+                .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS),
+        )?);
+        let parent = fstat(&dir)?;
+        if parent.st_uid != geteuid().as_raw() || parent.st_mode & 0o022 != 0 {
+            return Err(invalid());
+        }
+        let tmp = format!(".xpanel-tmp-{}", uuid::Uuid::new_v4());
+        let mut file = File::from(openat(
+            &dir,
+            tmp.as_str(),
+            OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::S_IRUSR | Mode::S_IWUSR,
+        )?);
+        let mut publish = || -> std::io::Result<()> {
+            file.write_all(config.content.as_bytes())?;
+            fchown(&file, Some(uid), Some(gid))?;
+            file.set_permissions(fs::Permissions::from_mode(config.mode))?;
+            file.sync_all()?;
+            renameat2(
+                &dir,
+                tmp.as_str(),
+                &dir,
+                name.as_str(),
+                RenameFlags::RENAME_NOREPLACE,
+            )?;
+            Ok(())
+        };
+        if let Err(e) = publish() {
+            let _ = unlinkat(&dir, tmp.as_str(), UnlinkatFlags::NoRemoveDir);
+            return Err(e);
+        }
+        let stamp = fstat(&file)?;
+        dir.sync_all()?;
+        Ok(Self {
+            dir,
+            file,
+            name,
+            content: config.content,
+            stamp,
+        })
+    }
+
+    fn unchanged(&self, name: &str, moved: bool) -> bool {
+        let Ok(current) = fstatat(&self.dir, name, AtFlags::AT_SYMLINK_NOFOLLOW) else {
+            return false;
+        };
+        let saved = &self.stamp;
+        if current.st_dev != saved.st_dev
+            || current.st_ino != saved.st_ino
+            || current.st_nlink != 1
+            || current.st_mode != saved.st_mode
+            || current.st_uid != saved.st_uid
+            || current.st_gid != saved.st_gid
+            || current.st_size != self.content.len() as i64
+            || current.st_mtime != saved.st_mtime
+            || current.st_mtime_nsec != saved.st_mtime_nsec
+            || (!moved
+                && (current.st_ctime != saved.st_ctime
+                    || current.st_ctime_nsec != saved.st_ctime_nsec))
+        {
+            return false;
+        }
+        let mut block = [0; 8192];
+        for (index, bytes) in self.content.as_bytes().chunks(block.len()).enumerate() {
+            let offset = (index * block.len()) as u64;
+            let buf = &mut block[..bytes.len()];
+            if self.file.read_exact_at(buf, offset).is_err() || buf != bytes {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn rollback_created(&self) -> bool {
+        if !self.unchanged(&self.name, false) {
+            return false;
+        }
+        // Never unlink the public path after a stat. Isolate the entry first
+        // and recheck it in case the operator replaced it during the rename.
+        let tmp = format!(".xpanel-tmp-{}", uuid::Uuid::new_v4());
+        let move_entry = |from: &str, to: &str| {
+            renameat2(
+                &self.dir,
+                from,
+                &self.dir,
+                to,
+                RenameFlags::RENAME_NOREPLACE,
+            )
+        };
+        if move_entry(&self.name, &tmp).is_err() {
+            return false;
+        }
+        if !self.unchanged(&tmp, true)
+            || unlinkat(&self.dir, tmp.as_str(), UnlinkatFlags::NoRemoveDir).is_err()
+        {
+            let _ = move_entry(&tmp, &self.name);
+            return false;
+        }
+        self.dir.sync_all().is_ok()
+            && matches!(
+                fstatat(&self.dir, self.name.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW),
+                Err(nix::errno::Errno::ENOENT)
+            )
+    }
+
+    pub(crate) async fn rollback(self) -> bool {
+        tokio::task::spawn_blocking(move || self.rollback_created())
+            .await
+            .unwrap_or(false)
+    }
 }
 
 impl Default for LinuxHostExecutor {
@@ -525,7 +679,8 @@ impl LinuxHostExecutor {
         let path_owned = path.to_string();
         tokio::task::spawn_blocking(move || {
             let mut opts = OpenOptions::new();
-            opts.read(true).custom_flags(libc::O_NOFOLLOW);
+            opts.read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
             let mut f = match opts.open(&path_owned) {
                 Ok(f) => f,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -546,6 +701,28 @@ impl LinuxHostExecutor {
         })
         .await
         .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "readFile task failed"))?
+    }
+
+    pub(crate) async fn create_missing_config(
+        &self,
+        config: &RenderedConfigFile,
+    ) -> Result<CreatedConfig> {
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || {
+            let (uid, gid) = resolve_owner_group(&config.owner, &config.group)?;
+            CreatedConfig::publish(config, uid, gid).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    xpanel_err(
+                        ErrorCode::Conflict,
+                        "the configuration changed since it was read; read it again",
+                    )
+                } else {
+                    xpanel_err(ErrorCode::PreconditionFailed, "operation unavailable")
+                }
+            })
+        })
+        .await
+        .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "writeFile task failed"))?
     }
 
     pub async fn write_file(
@@ -1090,8 +1267,9 @@ impl LinuxHostExecutor {
             .find_map(|l| l.strip_prefix("usage_usec "))
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(0);
-        let memory_current_bytes = mem_cur.trim().parse::<u64>().unwrap_or(0);
-        let pids_current = pids_cur.trim().parse::<u64>().unwrap_or(0);
+        let Some((memory_current_bytes, pids_current)) = slice_usage(&mem_cur, &pids_cur) else {
+            return Ok(None);
+        };
 
         let mut io_read_bytes = 0u64;
         let mut io_write_bytes = 0u64;
@@ -1231,6 +1409,78 @@ fn account_umask(cmd: &mut Command, argv: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::LinuxHostExecutor;
+
+    #[tokio::test]
+    async fn missing_config_publishes_once_and_rolls_back_only_its_own_file() {
+        use std::{
+            fs,
+            os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+        };
+        let dir = std::env::temp_dir().join(format!("xpanel-repair-{}", uuid::Uuid::new_v4()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let target = dir.join("config");
+        let config = super::RenderedConfigFile {
+            path: target.to_str().unwrap().into(),
+            content: "managed".into(),
+            mode: 0o640,
+            owner: nix::unistd::geteuid().to_string(),
+            group: nix::unistd::getegid().to_string(),
+        };
+        let exec = LinuxHostExecutor::default();
+        let create = || exec.create_missing_config(&config);
+        let (first, second) = tokio::join!(create(), create());
+        let (file, conflict) = match (first, second) {
+            (Ok(file), Err(err)) | (Err(err), Ok(file)) => (file, err),
+            _ => panic!("exactly one create must succeed"),
+        };
+        assert_eq!(conflict.code, xpanel_core::ErrorCode::Conflict);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "managed");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert!(file.rollback().await);
+        assert!(dir.read_dir().unwrap().next().is_none());
+
+        let file = create().await.unwrap();
+        fs::write(&target, "changed").unwrap();
+        assert!(!file.rollback().await);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "changed");
+        fs::remove_file(&target).unwrap();
+
+        let file = create().await.unwrap();
+        let replacement = dir.join("replacement");
+        fs::write(&replacement, "managed").unwrap();
+        fs::rename(&replacement, &target).unwrap();
+        assert!(!file.rollback().await);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "managed");
+        fs::remove_file(&target).unwrap();
+
+        symlink(&replacement, &target).unwrap();
+        assert_eq!(
+            create().await.err().unwrap().code,
+            xpanel_core::ErrorCode::Conflict
+        );
+        assert!(target.is_symlink() && !replacement.exists());
+        fs::remove_file(&target).unwrap();
+        symlink(&dir, &replacement).unwrap();
+        let indirect = super::RenderedConfigFile {
+            path: replacement.join("config").to_str().unwrap().into(),
+            ..config.clone()
+        };
+        assert!(exec.create_missing_config(&indirect).await.is_err());
+        assert!(!target.exists());
+        fs::remove_file(&replacement).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn account_usage_distinguishes_empty_slices_from_missing_counters() {
+        assert_eq!(super::slice_usage("0\n", "0\n"), Some((0, 0)));
+        assert_eq!(super::slice_usage("524288\n", "3"), Some((524288, 3)));
+        assert_eq!(super::slice_usage("", "2"), None);
+        assert_eq!(super::slice_usage("1024", "max"), None);
+    }
 
     #[tokio::test]
     async fn account_commands_create_files_without_group_write() {

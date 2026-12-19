@@ -4,6 +4,7 @@
 // first. `catalog.test.ts` fails when a manifest page has no place here, so a new page cannot ship
 // without a home. docs/TOOLS-GRID-THEME.md explains every placement.
 
+import { ACCOUNT_PASSWORD_ROUTE } from '../../lib/password-settings.ts'
 import type { Surface } from '../../lib/types.ts'
 
 export interface ToolGroupDef {
@@ -17,7 +18,7 @@ export interface ToolGroupDef {
 
 // Destinations owned by the core router rather than a surface manifest.
 export const CORE_ROUTE_TOOLS: Readonly<Record<string, { readonly route: string; readonly labelKey: string }>> = {
-  'account-password': { route: '/account/password', labelKey: 'toolsGrid.tools.passwordSecurity' },
+  'account-password': { route: ACCOUNT_PASSWORD_ROUTE, labelKey: 'toolsGrid.tools.passwordSecurity' },
 }
 
 // Account panel (:2083) home: the nine tool groups, in the order a hosting user expects.

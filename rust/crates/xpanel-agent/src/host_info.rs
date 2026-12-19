@@ -89,7 +89,7 @@ pub fn parse_loadavg(text: &str) -> Result<HostLoad> {
     })
 }
 
-fn parse_meminfo_kb(text: &str, key: &str) -> Option<u64> {
+pub(crate) fn parse_meminfo_kb(text: &str, key: &str) -> Option<u64> {
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix(key).and_then(|s| s.strip_prefix(':')) {
             let num_str = rest.trim().strip_suffix("kB")?.trim();
@@ -739,7 +739,7 @@ impl HostMetricsCollector for HostMetricsService {
     }
 }
 
-fn parse_psi_avg10(line: &str) -> Option<f64> {
+pub(crate) fn parse_psi_avg10(line: &str) -> Option<f64> {
     for part in line.split_whitespace() {
         if let Some(raw) = part.strip_prefix("avg10=")
             && let Ok(v) = raw.parse::<f64>()
@@ -983,6 +983,25 @@ async fn read_host_disk_inventory(
     )
 }
 
+pub(crate) fn uptime_seconds(text: &str) -> Option<u64> {
+    let secs: f64 = text.split_whitespace().next()?.parse().ok()?;
+    (0.0..u64::MAX as f64)
+        .contains(&secs)
+        .then_some(secs as u64)
+}
+
+pub(crate) fn logical_cpus(text: &str) -> Option<usize> {
+    let count = text
+        .lines()
+        .filter(|line| {
+            line.split_once(':').is_some_and(|(key, value)| {
+                key.trim() == "processor" && value.trim().parse::<u32>().is_ok()
+            })
+        })
+        .count();
+    (count > 0).then_some(count)
+}
+
 async fn read_host_identity(
     executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
@@ -1000,17 +1019,9 @@ async fn read_host_identity(
         }
     }
     if let Ok(Some(up)) = executor.read_file("/proc/uptime").await
-        && let Some(secs) = up
-            .split_whitespace()
-            .next()
-            .and_then(|s| s.parse::<f64>().ok())
-        && secs.is_finite()
-        && secs >= 0.0
+        && let Some(secs) = uptime_seconds(&up)
     {
-        map.insert(
-            "uptimeSeconds".into(),
-            serde_json::json!(secs.floor() as u64),
-        );
+        map.insert("uptimeSeconds".into(), serde_json::json!(secs));
     }
     if let Ok(u) = executor
         .run_command(&["/usr/bin/uname".to_string(), "-r".to_string()])
@@ -1035,8 +1046,7 @@ async fn read_host_identity(
         }
     }
     if let Ok(Some(cpu)) = executor.read_file("/proc/cpuinfo").await {
-        let cores = cpu.lines().filter(|l| l.starts_with("processor")).count();
-        if cores > 0 {
+        if let Some(cores) = logical_cpus(&cpu) {
             map.insert("cores".into(), serde_json::json!(cores));
         }
         if let Some(model) = cpu
@@ -1156,7 +1166,11 @@ const HOST_SERVICES: &[(&str, &str, &[&str])] = &[
     ("opendkim", "OpenDKIM", &["opendkim.service"]),
     ("xpanel-api", "xpanel-api", &["xpanel-api.service"]),
     ("xpanel-agent", "xpanel-agent", &["xpanel-agent.service"]),
-    ("cron", "cron", &["cron.service", "cronie.service"]),
+    (
+        "cron",
+        "cron",
+        &["cron.service", "cronie.service", "crond.service"],
+    ),
     ("ssh", "ssh", &["ssh.service", "sshd.service"]),
 ];
 

@@ -21,7 +21,7 @@ vi.mock('../lib/live-resource.ts', async (original) => ({
 vi.mock('../lib/auth-context.tsx', () => ({
   useAuth: () => ({
     surface: 'xpanel',
-    me: { disabledFeatures: session.disabledFeatures },
+    me: { principal: { kind: 'user' }, disabledFeatures: session.disabledFeatures },
     canAccessPage: (page: RoutePageDef) => !['git', 'ftp', 'mariadb'].includes(page.id),
   }),
 }))

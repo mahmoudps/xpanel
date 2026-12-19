@@ -1255,6 +1255,9 @@ async fn caller_to_me_json(
             state.hub.record_feature_read(aid, disabled.as_deref());
             obj.insert("disabledFeatures".to_owned(), json!(disabled));
         }
+        if crate::ops_assistant::enabled(state, caller) {
+            obj.insert("opsAssistant".into(), Value::Bool(true));
+        }
         if let Some(ep_val) = ep {
             obj.insert(
                 "entryPoint".to_owned(),

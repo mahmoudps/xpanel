@@ -1,14 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import { IsolatedText } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { ErrorState } from '../../components/ErrorState.tsx'
-import { Field } from '../../components/Field.tsx'
-import { Input } from '../../components/Input.tsx'
+import { useSurfaceName } from '../../components/surface-brand.ts'
 import { ApiError, apiGet, apiPost } from '../../lib/api-client.ts'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { LoginSuccessResponse } from '../../lib/types.ts'
 import { getDefaultHomeRoute } from '../manifests.ts'
+import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
 import { AuthLayout } from './AuthLayout.tsx'
 import { MfaChallenge } from './MfaChallenge.tsx'
 
@@ -53,13 +54,13 @@ export function LoginPage() {
     || searchParams.get('oidc') === 'denied'
     || searchParams.get('external') === 'failed'
 
-  const productTitle = context.branding.productName || (
-    surface === 'xwhm'
-      ? t('shell.surfaceXwhm')
-      : surface === 'xmail'
-        ? t('shell.surfaceXmail')
-        : t('shell.surfaceXpanel')
-  )
+  const surfaceName = useSurfaceName()
+  const mailbox = surface === 'xmail'
+  const fields = useAuthFields({
+    username: username.trim() ? null : mailbox ? t('auth.mailboxRequired') : t('auth.usernameRequired'),
+    password: password ? null : t('auth.passwordPlaceholder'),
+  })
+  const hint = mailbox ? t('auth.mailboxHint') : surface === 'xwhm' ? t('auth.serverHint') : t('auth.accountHint')
 
   useEffect(() => {
     if (authenticated && me) {
@@ -134,15 +135,12 @@ export function LoginPage() {
     }
   }, [surface, searchParams, applyLoginSuccess, navigate, t])
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (submitting) return
     clearNotices()
     const cleanUser = username.trim()
-    if (!cleanUser || !password) {
-      setError({ message: t('auth.passwordPlaceholder'), unknownOutcome: false })
-      return
-    }
+    if (!fields.validate(e.currentTarget)) return
     setSubmitting(true)
     setError(null)
     try {
@@ -186,56 +184,39 @@ export function LoginPage() {
 
   return (
     <AuthLayout
-      title={t('auth.signInTitle', { product: productTitle })}
-      subtitle={t('auth.signInSubtitle', { surface: surface.toUpperCase() })}
+      title={<IsolatedText text={t('auth.signInTitle', { product: surfaceName })} tokens={[surfaceName]} />}
+      subtitle={hint}
     >
-      <form data-login-form="true" className="ds-form" onSubmit={(e) => { void handleSubmit(e) }} noValidate>
-        {handoffFailed && <ErrorState message={t('auth.handoffFailed')} />}
-        {oidcFailed && <ErrorState message={searchParams.get('reason') ?? t('states.errorDefaultBody')} />}
-        {sessionExpiredNotice && <ErrorState message={t('auth.sessionExpired')} />}
-        {listenerMismatchMessage && <ErrorState message={listenerMismatchMessage} />}
-        {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
+      <form data-login-form="true" className="ds-form" aria-busy={submitting} onSubmit={(e) => { void handleSubmit(e) }} noValidate>
+        {handoffFailed && <ErrorState title={t('auth.signInFailed')} message={t('auth.handoffFailed')} />}
+        {oidcFailed && <ErrorState title={t('auth.signInFailed')} message={t('auth.externalFailed')} />}
+        {sessionExpiredNotice && <ErrorState title={t('auth.signInFailed')} message={t('auth.sessionExpired')} tone="warn" />}
+        {listenerMismatchMessage && <ErrorState title={t('auth.signInFailed')} message={listenerMismatchMessage} />}
+        <AuthFailure title={t('auth.signInFailed')} error={error} />
 
-        <Field id="login-username" label={t('auth.usernameLabel')} required>
-          {({ id, describedBy, invalid }) => (
-            <Input
-              id={id}
-              name="username"
-              type="text"
-              autoComplete="username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder={t('auth.usernamePlaceholder')}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              disabled={submitting}
-              authSize
-              technicalLtr
-              required
-              autoFocus
-            />
-          )}
-        </Field>
-
-        <Field id="login-password" label={t('auth.passwordLabel')} required>
-          {({ id, describedBy, invalid }) => (
-            <Input
-              id={id}
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={t('auth.passwordPlaceholder')}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              disabled={submitting}
-              allowPasswordToggle
-              authSize
-              required
-            />
-          )}
-        </Field>
+        <AuthField
+          {...fields.field('username')}
+          id="login-username"
+          label={mailbox ? t('auth.mailboxLabel') : t('auth.usernameLabel')}
+          inputMode={mailbox ? 'email' : 'text'}
+          autoComplete="username"
+          value={username}
+          onChange={event => setUsername(event.target.value)}
+          disabled={submitting}
+          technicalLtr
+          autoFocus={!username}
+        />
+        <AuthField
+          {...fields.field('password')}
+          id="login-password"
+          label={t('auth.passwordLabel')}
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={event => setPassword(event.target.value)}
+          disabled={submitting}
+          autoFocus={Boolean(username)}
+        />
 
         <Button
           type="submit"
@@ -249,9 +230,11 @@ export function LoginPage() {
         </Button>
 
         {context.externalProviders.length > 0 && surface !== 'xmail' && (
-          <div className="pt-4 border-t border-line space-y-3">
-            <p className="text-center text-[12px] leading-[18px] text-muted">
+          <div className="grid gap-2 sm:gap-4">
+            <p className="flex items-center justify-center gap-3 text-center text-[13px] leading-(--ds-lh-13) text-muted">
+              <span className="grow border-t border-line" aria-hidden="true" />
               {t('auth.orContinueWith')}
+              <span className="grow border-t border-line" aria-hidden="true" />
             </p>
             <div className="space-y-2">
               {context.externalProviders.map((provider) => (
@@ -260,7 +243,7 @@ export function LoginPage() {
                   href={`/api/auth/oidc/start?provider=${encodeURIComponent(provider.id)}`}
                   className="ds-btn ds-btn--secondary ds-btn--lg w-full"
                 >
-                  {t('auth.signInWithProvider', { provider: provider.label })}
+                  <span>{t('auth.signInWithProvider', { provider: provider.label })}</span>
                 </a>
               ))}
             </div>

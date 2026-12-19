@@ -300,10 +300,12 @@ fn gate_enforces_mode_and_allow_list() {
         Risk::Write,
         "/api/server/mail/queue/retry"
     ));
-    assert!(!gate::allow_listable(
-        Risk::Write,
-        "/api/server/assistant/settings"
-    ));
+    for path in [
+        "/api/server/assistant/settings",
+        "/api/server/ops-assistant/execute",
+    ] {
+        assert!(!gate::allow_listable(Risk::Write, path));
+    }
     assert!(!gate::allow_listable(
         Risk::Sensitive,
         "/api/server/firewall"

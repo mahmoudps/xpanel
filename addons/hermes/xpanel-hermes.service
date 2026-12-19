@@ -1,0 +1,44 @@
+[Unit]
+Description=xPanel Ops Assistant local Hermes add-on
+After=local-fs.target
+ConditionPathExists=/usr/local/lib/xpanel-hermes/model.gguf
+
+[Service]
+Type=simple
+User=xpanel-hermes
+Group=xpanel
+RuntimeDirectory=xpanel-hermes
+RuntimeDirectoryMode=0750
+WorkingDirectory=/tmp
+Environment=HOME=/tmp
+Environment=HERMES_HOME=/tmp/hermes
+Environment=NO_PROXY=127.0.0.1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/local/lib/xpanel-hermes/venv/bin/python -I /usr/local/lib/xpanel-hermes/worker.py
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/run/xpanel -/var/lib/xpanel -/etc/xpanel -/opt/xpanel -/var/log -/run/dbus -/run/systemd/private
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+LimitCORE=0
+TasksMax=96
+MemoryMax=6G
+CPUQuota=200%
+StandardOutput=null
+StandardError=null
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

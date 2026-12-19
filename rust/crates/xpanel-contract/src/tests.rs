@@ -83,7 +83,10 @@ fn excluded(file: &str, path: &str) -> bool {
         || path == "/api/mcp"
         || matches!(
             path,
-            "/api/server/assistant" | "/api/server/assistant/{action}"
+            "/api/server/assistant"
+                | "/api/server/assistant/{action}"
+                | "/api/server/ops-assistant"
+                | "/api/server/ops-assistant/{command}"
         )
 }
 
