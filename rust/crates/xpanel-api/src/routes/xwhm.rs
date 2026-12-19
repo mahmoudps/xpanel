@@ -225,6 +225,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/dns/email-auth/batch", post(dns_email_auth_batch))
         .route("/api/dns/cleanup", post(dns_cleanup))
         // Firewall, Security Workspace, Certificate Workspace, Server SSL & SSH/Terminal
+        .route("/api/server/sec/flood", get(flood_get).put(flood_put))
+        .route("/api/server/sec/flood/reset", post(flood_reset))
         .route("/api/firewall", get(firewall_get))
         .route("/api/firewall/policy", put(firewall_policy_put))
         .route("/api/firewall/rules", post(firewall_rules_create))
@@ -5092,6 +5094,57 @@ fn optional_json_object(body: &Bytes) -> Result<Value, ApiError> {
         return Ok(json!({}));
     }
     Ok(Value::Object(parse_json_object(body)?))
+}
+
+async fn flood_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    firewall_read(
+        &state,
+        &headers,
+        meta.as_deref(),
+        "/api/server/sec/flood",
+        "flood",
+    )
+    .await
+}
+
+async fn flood_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::PUT,
+        "/api/server/sec/flood",
+        "flood.update",
+        json!({ "body": parse_json_object(&body)? }),
+    )
+    .await
+}
+
+async fn flood_reset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::POST,
+        "/api/server/sec/flood/reset",
+        "flood.reset",
+        json!({ "body": parse_json_object(&body)? }),
+    )
+    .await
 }
 
 async fn firewall_get(
@@ -11145,13 +11198,25 @@ async fn root_password_put(
     Ok(json_response(res))
 }
 
+/// Traffic protection has explicit routes. Never proxy a second spelling to a host tool.
+fn reject_flood_alias(rest: &str) -> Result<(), ApiError> {
+    if rest
+        .split('/')
+        .any(|part| part.eq_ignore_ascii_case("flood"))
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "security section not found",
+        ));
+    }
+    Ok(())
+}
+
 fn is_store_sec_path(path: &str) -> bool {
     matches!(
         path,
         "waf"
             | "waf/sites"
-            | "flood"
-            | "flood/reset"
             | "compiler"
             | "compiler-access"
             | "panel-access"
@@ -11187,6 +11252,7 @@ async fn server_sec_get(
         "server.sec.read",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let suffix = q
         .as_deref()
         .filter(|s| !s.is_empty())
@@ -11250,6 +11316,7 @@ async fn server_sec_post(
         "server.sec.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     if is_store_sec_path(&rest) {
         let res = state
@@ -11300,6 +11367,7 @@ async fn server_sec_put(
         "server.sec.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     if is_store_sec_path(&rest) {
         let res = state
@@ -11349,6 +11417,7 @@ async fn server_sec_delete(
         "server.sec.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     if is_store_sec_path(&rest) {
         let res = state
             .store_mutate(
@@ -13349,6 +13418,7 @@ async fn server_security_tools_get(
         "server.security_tools.read",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
     let res = state
         .forward_agent_json(
@@ -13377,6 +13447,7 @@ async fn server_security_tools_post(
         "server.security_tools.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .forward_agent_json(
@@ -13405,6 +13476,7 @@ async fn server_security_tools_put(
         "server.security_tools.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     // The agent owns the security tool policies; it checks the revision and saves them.
     let res = state
