@@ -670,7 +670,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("POST /transfers/cpanel-settings ") {
                         r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
-                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
+                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":1610612736,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":1610612736,"suspended":false},{"user":"frank","domain":"frank.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
                         r#"{"host":"cp.example.test","port":22,"hostKeys":[{"type":"ssh-ed25519","fingerprint":"SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc"}]}"#
                     } else if head.starts_with("GET /host/monitoring/disk ") {
@@ -22518,7 +22518,7 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{listed}");
-    assert_eq!(listed["accounts"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 4);
     assert_eq!(listed["source"]["panel"], "cpanel");
     assert_eq!(listed["stateChanged"], json!(false));
     let mut extra = source.clone();
@@ -22555,8 +22555,22 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     }
     assert!(!agent_log(&fix).contains("/fetch "));
-    let mut all = batch(json!(["erin", "bob", "dave"]), None);
     let path = "/api/transfers/cpanel-imports/ssh";
+    let mut uncertain = batch(json!(["bob", "frank"]), None);
+    let (st, blocked) = root(Method::POST, path.into(), Some(uncertain.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{blocked}");
+    assert_eq!(blocked["blocking"], json!(["stagingSpace"]));
+    assert!(blocked["stagingRequiredBytes"].as_u64().unwrap() > (50u64 << 30));
+    assert_eq!(blocked["accounts"][1]["diskBytes"], Value::Null);
+    uncertain["reviewDigest"] = blocked["digest"].clone();
+    let (st, denied) = root(Method::POST, path.into(), Some(uncertain)).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{denied}");
+    assert!(!agent_log(&fix).contains("/fetch "));
+    assert_eq!(
+        saved_json(&fix, "server/transfers/cpanel-imports.json"),
+        Value::Null
+    );
+    let mut all = batch(json!(["erin", "bob", "dave"]), None);
     let (st, preview) = root(Method::POST, path.into(), Some(all.clone())).await;
     assert_eq!(st, StatusCode::OK, "{preview}");
     assert_eq!(preview["accounts"][0]["user"], "bob");

@@ -484,6 +484,8 @@
     "os": "Operating system",
     "free": "Free on source",
     "staging": "Free for archives here",
+    "required": "Space needed here, including reserve",
+    "importLimit": "Import limit per account",
     "available": "Available tools",
     "workers": "Simultaneous transfers",
     "target": "Destination username",
@@ -522,7 +524,8 @@
       "tools": "Required export tools are missing on the source. Check the available tools above.",
       "dump": "Install a database dump tool on the source or deselect the databases.",
       "databases": "Could not list databases. Only site files will be copied.",
-      "size": "Some sizes are unknown. Check free space on both servers before starting.",
+      "size": "The space check uses the full import limit for each unknown account size. Accounts will transfer one at a time.",
+      "databaseSize": "Could not estimate a selected database dump. Check database sizes on the source or deselect that database and review again.",
       "metadata": "The home streams separately. Check that the source has room for settings and database dumps.",
       "suspended": "The selection includes suspended accounts. Review them before importing."
     }

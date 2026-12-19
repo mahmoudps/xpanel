@@ -322,12 +322,10 @@ pub fn parse_accounts(stdout: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// `512M`, `1.5G` or `none` as bytes; anything else is unknown.
+/// WHM reports rounded usage such as `512M` or `1.5G`. Neither `none` nor
+/// a rounded zero establishes that an account archive will be empty.
 fn disk_bytes(text: &str) -> Option<u64> {
     let t = text.trim();
-    if t.eq_ignore_ascii_case("none") {
-        return Some(0);
-    }
     let (num, unit) = t.split_at(t.find(|c: char| c.is_ascii_alphabetic())?);
     let n: f64 = num
         .parse()
@@ -340,7 +338,8 @@ fn disk_bytes(text: &str) -> Option<u64> {
         "T" => 1 << 40,
         _ => return None,
     };
-    Some((n * scale as f64) as u64)
+    let bytes = (n * scale as f64) as u64;
+    (bytes > 0).then_some(bytes)
 }
 
 mod export;
@@ -1183,9 +1182,11 @@ mod tests {
         assert_eq!(got[0]["diskBytes"], 1_610_612_736u64);
         assert_eq!(
             (got[1]["diskBytes"].clone(), got[1]["suspended"].clone()),
-            (json!(0), json!(true))
+            (Value::Null, json!(true))
         );
         assert_eq!(got[2]["diskBytes"], Value::Null);
+        assert_eq!(disk_bytes("0M"), None);
+        assert_eq!(disk_bytes("0.0G"), None);
         let refused = parse_accounts(r#"{"metadata":{"result":0,"reason":"Permission denied"}}"#);
         assert!(
             refused

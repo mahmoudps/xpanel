@@ -191,8 +191,17 @@ settings sections listed in section 7 remain open. The next batch added overlapp
   CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Separate home copies always use
   one slot. Each server needs a 256 MiB reserve, the destination also needs the estimated total plus 10 percent.
   Missing tools, unknown free space, insufficient storage and accounts over the import limit block approval.
-  An unknown size is a warning. A queued account can be removed before its turn. A panel restart records unfinished
-  fetches as failed.
+  The review shows the required free space here (`stagingRequiredBytes`), including the reserve and any
+  shared rsync scratch space. It checks free space again at approval. A queued account can be removed before
+  its turn. A panel restart records unfinished fetches as failed.
+- WHM reports rounded usage. A missing, zero or unreadable account size stays unknown (`diskBytes: null`).
+  For each unknown size the destination check counts the full archive limit (`source.importLimit`, 50 GiB)
+  before adding the margin. A batch with unknown sizes runs one account at a time if it fits. Select fewer
+  accounts or refresh the source measurements if it does not. This checks capacity without reserving blocks.
+- On a server without a panel, the plan uses the apparent size of each site and the reported data and index
+  sizes of its selected databases. A measured empty database contributes zero. If a selected database has no
+  usable size, review blocks with `databaseSize` because its uncompressed dump uses space on the source.
+  Check its statistics or leave it out and review again. Unselected databases do not affect the calculation.
 - cPanel accounts up to 1 GiB with twice their estimated size available on the source use full `pkgacct`. Others
   use `pkgacct --skiphomedir` and a separate home stream. If both hosts support rsync and the destination has
   enough scratch space, a sandboxed per-job service receives the home over pinned SSH and streams its contents

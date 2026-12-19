@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { transferRequest } from '../surfaces/xwhm/server/TransferSourcePlan.tsx'
+import { completeTransferReview, transferRequest } from '../surfaces/xwhm/server/TransferSourcePlan.tsx'
 
 const endpoint = { host: 'source.example.test', port: 2222, hostKeyFingerprint: 'verified-pin' }
 const accounts = [{ user: 'bob', diskBytes: 123 }, { user: 'dave', diskBytes: null }]
 
 describe('SSH source selection', () => {
+  it('can show an unknown size and a storage blocker but never opens a partial estimate for approval', () => {
+    const review = {
+      source: { panel: 'cpanel', os: null, freeBytes: 123, stagingFreeBytes: 123, importLimit: 1024, tools: [], databasesRead: false },
+      accounts: [{ user: 'dave', method: 'tar', diskBytes: null, databases: null }],
+      targetUsername: null, digest: 'review', parallelism: 1, stagingRequiredBytes: 2048, blocking: ['stagingSpace'], warnings: ['size'],
+    } as const
+    expect(completeTransferReview(review, 1)).toBe(true)
+    expect(completeTransferReview(review, 2)).toBe(false)
+    expect(completeTransferReview({ ...review, stagingRequiredBytes: 0 }, 1)).toBe(false)
+    expect(completeTransferReview({ ...review, stagingRequiredBytes: Number.NaN }, 1)).toBe(false)
+    expect(completeTransferReview({ ...review, source: { ...review.source, importLimit: 0 } }, 1)).toBe(false)
+  })
+
   it('only overrides a single destination name', () => {
     expect(transferRequest(endpoint, accounts.slice(0, 1), ' newname ')).toEqual({ ...endpoint, cpanelUser: 'bob', targetUsername: 'newname' })
     expect(transferRequest(endpoint, accounts, 'newname')).toEqual({ ...endpoint, cpanelUsers: ['bob', 'dave'] })
