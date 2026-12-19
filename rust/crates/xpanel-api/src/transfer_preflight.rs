@@ -50,7 +50,13 @@ fn gib(bytes: u64) -> String {
 pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Value {
     let mut blocking = Vec::new();
     let mut warnings = Vec::new();
-    let chosen: BTreeSet<&str> = review.accounts.iter().map(|a| a.source.as_str()).collect();
+    // A retry copies only what is not moved yet; a moved account already holds its space here.
+    let chosen: BTreeSet<&str> = review
+        .accounts
+        .iter()
+        .map(|a| a.source.as_str())
+        .filter(|a| session.progress.get(*a).is_none_or(|p| p.phase != "done"))
+        .collect();
     let accounts: Vec<_> = session
         .inventory
         .iter()
@@ -217,5 +223,53 @@ mod tests {
         assert_eq!(mount_of(&fs, "/home/alice").unwrap().1, 20);
         assert_eq!(mount_of(&fs, "/var/lib/xpanel/transfers").unwrap().1, 10);
         assert!(mount_of(&[("/data".to_owned(), 1)], "/home").is_none());
+    }
+
+    #[test]
+    fn a_retry_needs_space_only_for_the_accounts_not_moved_yet() {
+        let gib = 1u64 << 30;
+        let account = |name: &str| {
+            serde_json::json!({ "username": name, "uid": 20000, "primaryDomain": format!("{name}.test"),
+                "domains": [format!("{name}.test")], "plan": "Pro", "diskBytes": 10 * gib,
+                "databases": [], "mailboxes": 0, "phpVersions": [] })
+        };
+        let mut session: Session = serde_json::from_value(serde_json::json!({
+            "id": "s", "actor": "root", "createdAt": "", "updatedAt": "", "state": "failed",
+            "auth": { "kind": "api-token", "url": "https://source.test:2087", "tokenId": "t", "tlsFingerprint": null },
+            "source": null, "inventory": { "accounts": [account("bob"), account("carol")], "plans": [{ "name": "Pro" }] },
+            "local": { "usernames": [], "domains": [], "uids": [], "plans": ["Pro"] },
+            "selection": { "accounts": ["bob", "carol"], "plans": [] },
+            "conflicts": [], "resolutions": {}, "reviewDigest": null, "log": [], "error": null,
+        }))
+        .unwrap();
+        let facts = Facts {
+            filesystems: Some(vec![("/".to_owned(), 25 * gib)]),
+            php: None,
+            local_version: env!("CARGO_PKG_VERSION").to_owned(),
+        };
+        let blocked = |s: &Session| {
+            evaluate(s, &crate::transfer_sessions::build_review(s), &facts)["blocking"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(
+            blocked(&session),
+            1,
+            "both accounts need 22 GiB plus 11 GiB staging on one 25 GiB disk"
+        );
+        session.progress.insert(
+            "bob".to_owned(),
+            crate::transfer_sessions::Progress {
+                target_username: "bob".to_owned(),
+                phase: "done".to_owned(),
+                error: None,
+            },
+        );
+        assert_eq!(
+            blocked(&session),
+            0,
+            "carol alone needs 11 GiB plus 11 GiB staging"
+        );
     }
 }

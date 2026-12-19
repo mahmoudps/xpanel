@@ -316,6 +316,12 @@ fn save_credential(
     let node_id = from["id"].as_str().unwrap_or_default();
     let mut doc = credentials(store)?;
     let list = list_of(&mut doc)?;
+    // A renewed grant keeps its credential id, so the sessions that use it go on.
+    let kept = list
+        .iter()
+        .find(|c| c["nodeId"] == node_id)
+        .and_then(|c| c["id"].as_str())
+        .map(str::to_owned);
     list.retain(|c| c["nodeId"] != node_id);
     if list.len() >= crate::workspace_views::TRANSFER_CREDENTIAL_LIMIT {
         return Err(XpanelError::new(
@@ -323,7 +329,7 @@ fn save_credential(
             "the transfer credential limit is reached; remove a credential first",
         ));
     }
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = kept.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     list.push(json!({
         "id": id,
         "label": format!("Migration from {}", from["hostname"].as_str().unwrap_or_default()),
