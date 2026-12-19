@@ -233,6 +233,22 @@ fn spawn_state_apply_stub(sock: PathBuf) {
             tokio::spawn(async move {
                 let buf = read_request(&mut stream).await;
                 let head = String::from_utf8_lossy(&buf).into_owned();
+                // Require the principal on both the initial apply and timer recovery.
+                if head.starts_with("POST /state/apply ")
+                    && drop_log.with_file_name("require-apply-principal").exists()
+                    && !head
+                        .lines()
+                        .take_while(|line| !line.is_empty())
+                        .any(|line| {
+                            line.split_once(':').is_some_and(|(key, value)| {
+                                key.eq_ignore_ascii_case("x-xpanel-principal-id")
+                                    && !value.trim().is_empty()
+                            })
+                        })
+                {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                    return;
+                }
                 let answer = match ssl_agent_answer(&drop_log, &head).await {
                     Some(a) => Some(a),
                     None => notifications_agent_answer(&drop_log, &head)
@@ -8582,6 +8598,7 @@ async fn firewall_flood_preview_confirmation_and_recovery_share_one_window() {
     const RESET: &str = "/api/server/sec/flood/reset";
     const CONFIRM: &str = "/api/firewall/confirm";
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    fs::write(fix._sandbox.root.join("require-apply-principal"), "").unwrap();
     let ep = EntryPoint::Xwhm;
     let router = build_router(fix.base_state.with_entry_point(ep));
     let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
@@ -8605,6 +8622,8 @@ async fn firewall_flood_preview_confirmation_and_recovery_share_one_window() {
     assert_eq!(st, StatusCode::OK, "{proposed}");
     assert_eq!(proposed["dryRun"], true);
     assert_eq!(proposed["policy"]["connectionsPerAddress"], 100);
+    assert_eq!(proposed["policy"]["networkReviewed"], true);
+    assert_eq!(original["policy"]["networkReviewed"], false);
     assert_eq!(proposed["effective"]["connectionsPerAddress"], 100);
     assert!(
         proposed["effective"]["webRequestsPerSecond"]
@@ -8671,11 +8690,40 @@ async fn firewall_flood_preview_confirmation_and_recovery_share_one_window() {
     let (st, saved) = call(Method::PUT, FLOOD, Some(save.clone())).await;
     assert_eq!(st, StatusCode::OK, "{saved}");
     assert_eq!(saved["effective"], proposed["effective"]);
+    assert_eq!(saved["policy"]["networkReviewed"], true);
     assert_eq!(saved["pending"]["kind"], "flood");
     assert_eq!(state_applies(&fix), 1);
     let (_, rules) = call(Method::GET, "/api/firewall", None).await;
     assert_eq!(rules["pending"]["kind"], "flood");
     assert_eq!(rules["pending"]["id"], saved["pending"]["id"]);
+    assert_eq!(saved["pending"]["canConfirm"], true);
+    assert_eq!(rules["pending"]["canConfirm"], true);
+    let persisted = saved_json(&fix, "server/firewall/pending.json");
+    assert!(!persisted["principalId"].as_str().unwrap().is_empty());
+    assert_eq!(persisted["confirmationOwner"].as_str().unwrap().len(), 64);
+    assert!(rules["pending"].get("confirmationOwner").is_none());
+    assert!(saved["pending"].get("principalId").is_none());
+
+    // A second session for the same operator and IP must not claim this window.
+    let (_, second, second_csrf, _) = sign_in(&fix, ep, "root");
+    let second = second.unwrap();
+    for path in [FLOOD, "/api/firewall"] {
+        let (st, other) = authed_request(&router, ep, Method::GET, path, &second, None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(data(other)["pending"]["canConfirm"], false);
+    }
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        CONFIRM,
+        &second,
+        second_csrf.as_deref(),
+        Some(json!({"id":saved["pending"]["id"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(saved_json(&fix, "server/firewall/pending.json"), persisted);
     let rule = json!({"enabled":true, "blockPing":true, "expectedRevision":rules["revision"]});
     let (st, _) = call(Method::PUT, "/api/firewall/policy", Some(rule.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT);
@@ -8743,6 +8791,29 @@ async fn firewall_flood_preview_confirmation_and_recovery_share_one_window() {
     let (st, changed) = call(Method::PUT, "/api/firewall/policy", Some(rule)).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(changed["pending"]["kind"], "rules");
+    assert_eq!(changed["pending"]["canConfirm"], true);
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        CONFIRM,
+        &second,
+        second_csrf.as_deref(),
+        Some(json!({"id":changed["pending"]["id"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::PUT,
+        "/api/firewall/policy",
+        &second,
+        second_csrf.as_deref(),
+        Some(json!({"enabled":false,"blockPing":false,"expectedRevision":changed["revision"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
     let (_, flood) = call(Method::GET, FLOOD, None).await;
     assert_eq!(flood["pending"]["kind"], "rules");
     assert_eq!(
@@ -8854,6 +8925,75 @@ async fn firewall_flood_keeps_recovery_until_the_host_verifies_the_previous_poli
     assert_eq!(restored["revision"], original["revision"]);
     assert!(restored["pending"].is_null());
     assert!(state_applies(&fix) >= 3);
+}
+
+#[tokio::test]
+async fn firewall_interrupted_replacement_recovers_the_last_confirmed_rules() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let cookie = cookie.unwrap();
+    let (st, initial) = authed_request(
+        &router,
+        ep,
+        Method::GET,
+        "/api/firewall",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let initial = data(initial);
+    let mut revision = initial["revision"].clone();
+    let rel = "server/firewall/pending.json";
+    let rules = paths::server_record(ServerRecord::Firewall);
+    let mut first_file = Value::Null;
+    let mut first_revision = Value::Null;
+    for block in [true, false] {
+        let (st, changed) = authed_request(
+            &router,
+            ep,
+            Method::PUT,
+            "/api/firewall/policy",
+            &cookie,
+            csrf.as_deref(),
+            Some(json!({"enabled":true, "blockPing":block, "expectedRevision":revision})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        revision = data(changed)["revision"].clone();
+        if block {
+            first_revision = revision.clone();
+            first_file = saved_json(&fix, &rules);
+        }
+    }
+    let mut pending = saved_json(&fix, rel);
+    assert!(pending.get("replacingRevision").is_none());
+    assert_eq!(pending["appliedRevision"], revision);
+    assert_ne!(revision, first_revision);
+    // Reconstruct a process stop after recording the second change but before writing its rules.
+    pending["replacingRevision"] = first_revision;
+    pending["deadline"] = json!("2000-01-01T00:00:00Z");
+    fs::write(fix._sandbox.root.join(&rules), first_file.to_string()).unwrap();
+    fs::write(fix._sandbox.root.join(rel), pending.to_string()).unwrap();
+    let before = state_applies(&fix);
+    let (st, restored) = authed_request(
+        &router,
+        ep,
+        Method::GET,
+        "/api/firewall",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let restored = data(restored);
+    assert_eq!(restored["revision"], initial["revision"]);
+    assert!(restored["pending"].is_null());
+    assert_eq!(state_applies(&fix), before + 1);
 }
 
 #[tokio::test]

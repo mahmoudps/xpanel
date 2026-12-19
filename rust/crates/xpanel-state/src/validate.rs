@@ -4127,6 +4127,16 @@ pub fn validate_sec_waf_policy(p: &SecWafPolicy) -> Result<SecWafPolicy> {
     })
 }
 
+/// Keep inactive values readable for review and exact recovery. Validate all
+/// controls on an operator proposal and anything the host can actually render.
+pub fn validate_stored_flood_policy(p: &SecFloodPolicy) -> Result<SecFloodPolicy> {
+    if p.network_reviewed {
+        return validate_sec_flood_policy(p);
+    }
+    validate_sec_flood_policy(&p.effective())?;
+    Ok(p.clone())
+}
+
 pub fn validate_sec_flood_policy(p: &SecFloodPolicy) -> Result<SecFloodPolicy> {
     if !p.adaptive && p.new_connections_per_second.is_none() && p.new_connections_burst.is_some() {
         return Err(validation("a burst requires a new-connection rate"));

@@ -9,6 +9,14 @@ The operator selects manual or adaptive protection on the xWHM Flood Protection 
 - **Adaptive response** uses a separate expiring set for each source family and class (echo, new TCP, UDP). Crossing a rate limit drops the excess and puts that source in a 20-second quiet period for that class only. Hits during that period do not extend it. Afterward the source can send again within its replenished bucket. The rate meter expires after 60 seconds of inactivity. Simultaneous TCP counts follow conntrack lifetimes. Sets hold at most 65536 entries each. A new firewall generation starts with empty meters. There is no permanent address list.
 - **L7** uses the nginx request and connection limits on hosted sites, keyed per site and client address. Adaptive mode delays excess requests in a bounded queue. After the burst allowance is exhausted nginx rejects further requests. A zero burst leaves no queue. The WAF and traffic policy use the lower of their configured request rates and burst sizes. A site or upstream service can have its own additional limits. Panel listeners are outside the site rules.
 
+## Applying an existing policy after an upgrade
+
+A stored policy without `networkReviewed` retains its existing web connection cap. Saved packet limits remain visible for review and have no effect on host traffic. Inspect `effective` for the actual policy. A preview computes the proposed limits without persisting approval. Saving an enabled policy through the revision-checked route starts the normal confirmation window. Recovery restores the previous review state as well as its limits.
+
+## Recovering interrupted changes
+
+The API records recovery before saving either rules or traffic limits. When the same session replaces its unconfirmed rules, an interruption can leave either revision on disk. Recovery recognizes both and restores the last confirmed settings. A verified replacement drops the temporary reference. A different, independently written revision is preserved.
+
 ## Operating the controls
 
 Review the effective values before applying. Empty fields use the displayed defaults only in adaptive mode. Explicit values take precedence. Rates and concurrent counts are 1 to 100000. Bursts are 0 to 100000. A zero TCP burst uses one packet of capacity. A zero HTTP burst omits the nginx burst argument. Manual limits drop excess packets without adding a quiet period. Check DNS clients, connection pooling and shared addresses before enabling these controls. A lower rate paired with a large HTTP queue can cause long delays.

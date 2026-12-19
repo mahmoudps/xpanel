@@ -275,6 +275,15 @@ pub struct FirewallPendingChange {
     pub deadline: String,
     pub actor: String,
     pub session_ip: String,
+    /// Revalidated by the privileged agent when the deadline expires.
+    #[serde(default)]
+    pub principal_id: String,
+    /// One-way binding to the initiating login or programmatic identity.
+    #[serde(default)]
+    pub confirmation_owner: String,
+    /// While writing a replacement, the old unconfirmed rules may still be on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacing_revision: Option<String>,
     pub applied_revision: String,
     pub previous: FirewallState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1855,6 +1864,9 @@ impl Default for SecWafPolicy {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecFloodPolicy {
     pub enabled: bool,
+    /// Packet controls stored before host enforcement remain dormant until an operator saves them.
+    #[serde(default)]
+    pub network_reviewed: bool,
     #[serde(default)]
     pub adaptive: bool,
     pub udp_packets_per_second: Option<u32>,
@@ -1873,6 +1885,13 @@ impl SecFloodPolicy {
     pub fn effective(&self) -> Self {
         if !self.enabled {
             return Self::default();
+        }
+        if !self.network_reviewed {
+            return Self {
+                enabled: self.web_connections_per_address.is_some(),
+                web_connections_per_address: self.web_connections_per_address,
+                ..Self::default()
+            };
         }
         let mut policy = self.clone();
         if self.adaptive {

@@ -5066,10 +5066,11 @@ async fn firewall_read(
     path: &str,
     op: &str,
 ) -> Result<Response, ApiError> {
-    require_root_admin(state, headers, meta, &Method::GET, path, "firewall.read").await?;
+    let caller =
+        require_root_admin(state, headers, meta, &Method::GET, path, "firewall.read").await?;
     let ip = state.extract_client_ip_with_meta(headers, meta.and_then(|m| m.remote_addr));
     Ok(json_response(
-        crate::firewall_workspace::read(state, ip, op).await?,
+        crate::firewall_workspace::read(state, &caller, ip, op).await?,
     ))
 }
 

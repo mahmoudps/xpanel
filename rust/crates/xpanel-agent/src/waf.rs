@@ -209,7 +209,7 @@ pub fn read_edge_waf(
     let flood = read_state::<SecRecord<SecFloodPolicy>>(root, "server/sec-flood.json")?
         .map(|r| r.policy)
         .unwrap_or_default();
-    let flood = xpanel_state::validate::validate_sec_flood_policy(&flood)?.effective();
+    let flood = xpanel_state::validate::validate_stored_flood_policy(&flood)?.effective();
     let rate_limit = request_limit(&waf, &flood);
     let switches = read_state::<SecRecord<SecWafSites>>(root, "server/sec-waf-sites.json")?
         .map(|r| r.policy.sites)
@@ -360,6 +360,7 @@ mod tests {
     #[test]
     fn adaptive_http_limits_respect_stricter_waf_and_zero_burst() {
         let adaptive = SecFloodPolicy {
+            network_reviewed: true,
             enabled: true,
             adaptive: true,
             ..Default::default()

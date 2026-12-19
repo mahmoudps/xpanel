@@ -14,7 +14,7 @@ pub(crate) struct TrafficLimits {
 impl TrafficLimits {
     pub fn render(policy: &SecFloodPolicy, management: &BTreeSet<u16>, ping_blocked: bool) -> Self {
         let mut out = Self::default();
-        if !policy.enabled {
+        if !policy.enabled || !policy.network_reviewed {
             return out;
         }
         let ports = [21, 25, 53, 80, 443, 465, 587, 993, 995, 2078, 2080]
@@ -98,8 +98,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stored_packet_values_do_not_enable_filters_on_upgrade() {
+        let saved: SecFloodPolicy = serde_json::from_str(
+            r#"{"enabled":true,"pingPerSecond":5,"connectionsPerAddress":20,"webConnectionsPerAddress":30}"#,
+        ).unwrap();
+        for policy in [&saved, &saved.effective()] {
+            let limits = TrafficLimits::render(policy, &BTreeSet::new(), false);
+            assert!(
+                limits.sets.is_empty()
+                    && limits.connections.is_empty()
+                    && limits.packets.is_empty()
+            );
+        }
+        assert_eq!(saved.effective().web_connections_per_address, Some(30));
+    }
+
+    #[test]
     fn adaptive_limits_expire_by_layer_and_address_family() {
         let policy = SecFloodPolicy {
+            network_reviewed: true,
             enabled: true,
             adaptive: true,
             ..Default::default()
@@ -149,6 +166,7 @@ mod tests {
     #[test]
     fn manual_limits_do_not_install_quiet_sets_or_duplicate_a_ping_block() {
         let policy = SecFloodPolicy {
+            network_reviewed: true,
             enabled: true,
             ping_per_second: Some(2),
             new_connections_per_second: Some(12),

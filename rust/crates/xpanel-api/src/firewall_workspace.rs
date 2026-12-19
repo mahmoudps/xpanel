@@ -98,6 +98,36 @@ fn write_pending(store: &StateStore, record: &FirewallPendingChange) -> Result<(
         .map_err(xp)
 }
 
+// A second login by the same root user is a separate confirmation authority.
+// The existing request gate validates root, Origin, CSRF, scopes and CLI peers.
+fn confirmation_owner(caller: &CallerContext) -> Result<String, ApiError> {
+    let identity = match (
+        caller.session_id.as_deref(),
+        caller.api_token_id.as_deref(),
+        caller.cli_peer,
+    ) {
+        (Some(id), None, false) if !id.is_empty() => ("session", id),
+        (None, Some(id), false) if !id.is_empty() => ("token", id),
+        (None, None, true) => ("cli", caller.principal_id()),
+        _ => return Err(owner_error()),
+    };
+    Ok(crate::session::sha256_hex(
+        &json!([caller.principal_id(), identity]).to_string(),
+    ))
+}
+
+fn owner_error() -> ApiError {
+    ApiError::unchanged(
+        ErrorCode::Forbidden,
+        "only the initiating session can confirm or replace this firewall change",
+    )
+}
+
+fn pending_view(p: &FirewallPendingChange, owner: &str) -> Value {
+    json!({ "id": p.id, "deadline": p.deadline, "kind": kind(p),
+        "canConfirm": !deadline_passed(&p.deadline) && !p.principal_id.is_empty() && p.confirmation_owner == owner })
+}
+
 fn kind(record: &FirewallPendingChange) -> &'static str {
     if record.previous_flood.is_some() {
         "flood"
@@ -118,7 +148,11 @@ fn flood_policy(store: &StateStore) -> Result<SecFloodPolicy, ApiError> {
         .unwrap_or_default())
 }
 
-fn flood_view(store: &StateStore, preview: Option<&SecFloodPolicy>) -> Result<Value, ApiError> {
+fn flood_view(
+    store: &StateStore,
+    owner: &str,
+    preview: Option<&SecFloodPolicy>,
+) -> Result<Value, ApiError> {
     let saved = store.get_sec_flood().map_err(xp)?;
     let policy = preview
         .cloned()
@@ -130,9 +164,7 @@ fn flood_view(store: &StateStore, preview: Option<&SecFloodPolicy>) -> Result<Va
         out["dryRun"] = json!(true);
     }
     out["effective"] = json!(policy.effective());
-    out["pending"] = json!(pending(store)?.map(|p| json!({
-        "id": p.id, "deadline": p.deadline, "kind": kind(&p)
-    })));
+    out["pending"] = json!(pending(store)?.map(|p| pending_view(&p, owner)));
     out["confirmWindowSeconds"] = json!(CONFIRM_WINDOW_SECS);
     Ok(out)
 }
@@ -160,7 +192,10 @@ fn stored_of(state: &FirewallState) -> StoredFirewallState {
 }
 
 /// The saved list must render: rule fields, prefix lists and the server-port checks.
-fn validate_next(store: &StateStore, next: &StoredFirewallState) -> Result<(), ApiError> {
+fn validate_next(
+    store: &StateStore,
+    next: &StoredFirewallState,
+) -> Result<StoredFirewallState, ApiError> {
     let valid = validate_stored_firewall_state(next).map_err(xp)?;
     if let Some(srv) = store.get_server_settings().map_err(xp)? {
         let s = srv.settings;
@@ -174,7 +209,7 @@ fn validate_next(store: &StateStore, next: &StoredFirewallState) -> Result<(), A
         )
         .map_err(xp)?;
     }
-    Ok(())
+    Ok(valid)
 }
 
 fn diff_rules(before: &[FirewallRule], after: &[FirewallRule]) -> Value {
@@ -207,7 +242,7 @@ fn ui_rules(rules: &[FirewallRule]) -> Value {
     out
 }
 
-fn view(store: &StateStore, client_ip: Option<&str>) -> Result<Value, ApiError> {
+fn view(store: &StateStore, owner: &str, client_ip: Option<&str>) -> Result<Value, ApiError> {
     let state = load(store)?;
     let revision = firewall_revision(&state);
     let pending = pending(store)?;
@@ -229,7 +264,11 @@ fn view(store: &StateStore, client_ip: Option<&str>) -> Result<Value, ApiError> 
         "enabled": state.enabled,
         "blockPing": state.block_ping,
         "session": { "ip": client_ip },
-        "pending": pending.map(|p| json!({ "id": p.id, "deadline": p.deadline, "actor": p.actor, "kind": kind(&p) })),
+        "pending": pending.map(|p| {
+            let mut item = pending_view(&p, owner);
+            item["actor"] = json!(p.actor);
+            item
+        }),
         "confirmWindowSeconds": CONFIRM_WINDOW_SECS,
         "staged": staged,
     }))
@@ -423,10 +462,20 @@ async fn audit(state: &AppState, actor: &str, action: &str, detail: Value, ok: b
     }
 }
 
-async fn apply_on_host(state: &AppState, caller: Option<&CallerContext>) -> Result<(), ApiError> {
+async fn apply_on_host(state: &AppState, principal: &str) -> Result<(), ApiError> {
+    if principal.is_empty() {
+        return Err(owner_error());
+    }
     let applied = state
-        .forward_agent_json(caller, Method::POST, "/state/apply", Some(json!({})))
-        .await?;
+        .agent
+        .call_json(
+            Method::POST,
+            "/state/apply",
+            Some(principal),
+            Some(json!({})),
+        )
+        .await
+        .map_err(xp)?;
     if !matches!(applied["status"].as_str(), Some("applied" | "noop"))
         || applied["verificationRequired"] == true
         || applied["rolledBack"] == true
@@ -450,9 +499,9 @@ enum RevertOutcome {
 async fn revert(state: &AppState, id: &str, reason: &str) -> Result<RevertOutcome, ApiError> {
     let store = state.store.clone();
     let id_owned = id.to_owned();
-    let (outcome, change_kind) = blocking(move || {
+    let (outcome, change_kind, principal) = blocking(move || {
         let Some(p) = pending(&store)?.filter(|p| p.id == id_owned) else {
-            return Ok((RevertOutcome::Missing, ""));
+            return Ok((RevertOutcome::Missing, "", String::new()));
         };
         let outcome = if let Some(previous) = &p.previous_flood {
             let current = flood_policy(&store)?;
@@ -466,9 +515,12 @@ async fn revert(state: &AppState, id: &str, reason: &str) -> Result<RevertOutcom
             }
         } else {
             let current = load(&store)?;
+            let revision = firewall_revision(&current);
             if current == p.previous {
                 RevertOutcome::Reverted
-            } else if firewall_revision(&current) == p.applied_revision {
+            } else if revision == p.applied_revision
+                || p.replacing_revision.as_ref() == Some(&revision)
+            {
                 store
                     .save_firewall_state(&stored_of(&p.previous), &MutationOptions::default())
                     .map_err(xp)?;
@@ -477,12 +529,12 @@ async fn revert(state: &AppState, id: &str, reason: &str) -> Result<RevertOutcom
                 RevertOutcome::Superseded
             }
         };
-        Ok((outcome, kind(&p)))
+        Ok((outcome, kind(&p), p.principal_id))
     })
     .await?;
     match outcome {
         RevertOutcome::Reverted => {
-            let applied = apply_on_host(state, None).await;
+            let applied = apply_on_host(state, &principal).await;
             audit(
                 state,
                 "system",
@@ -525,22 +577,40 @@ async fn expire(state: &AppState) -> Result<(), ApiError> {
 }
 
 fn schedule_revert(state: &AppState, id: String, deadline: &str) {
-    let wait = OffsetDateTime::parse(deadline, &Rfc3339)
-        .map(|d| (d - OffsetDateTime::now_utc()).whole_milliseconds().max(0) as u64)
-        .unwrap_or(0);
+    let delay = |deadline: &str| {
+        OffsetDateTime::parse(deadline, &Rfc3339)
+            .map(|d| (d - OffsetDateTime::now_utc()).whole_milliseconds().max(0) as u64)
+            .unwrap_or(0)
+    };
+    let mut wait = delay(deadline);
     let state = state.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+        let mut retries = 0;
         loop {
-            let result = {
-                let _guard = FIREWALL_LOCK.lock().await;
-                revert(&state, &id, "not-confirmed").await
-            };
-            match result {
-                Ok(_) => break,
-                Err(e) => tracing::error!(error = %e.code, "firewall auto-revert failed"),
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            let _guard = FIREWALL_LOCK.lock().await;
+            // Host verification can move the deadline. A stale timer must never
+            // roll back a replacement or shorten the live confirmation window.
+            match pending(&state.store) {
+                Ok(Some(p)) if p.id == id => {
+                    if !deadline_passed(&p.deadline) {
+                        wait = delay(&p.deadline).max(1);
+                        continue;
+                    }
+                    if revert(&state, &id, "not-confirmed").await.is_ok() {
+                        return;
+                    }
+                }
+                Ok(_) => return,
+                Err(_) => {}
             }
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            tracing::error!("firewall auto-revert failed");
+            // Keep the journal for recovery on the next read or API startup.
+            if retries == 3 {
+                return;
+            }
+            wait = 15_000 << retries;
+            retries += 1;
         }
     });
 }
@@ -561,7 +631,8 @@ async fn apply_pending(
     action: &str,
 ) -> Result<FirewallPendingChange, ApiError> {
     let activated = async {
-        apply_on_host(state, Some(caller)).await?;
+        apply_on_host(state, caller.principal_id()).await?;
+        record.replacing_revision = None;
         record.deadline = now_plus(CONFIRM_WINDOW_SECS);
         write_pending(&state.store, &record)
     }
@@ -624,15 +695,22 @@ async fn flood_change(
         serde_json::from_value(body["policy"].clone())
             .map_err(|_| invalid("invalid flood policy"))?
     };
-    let next = validate_sec_flood_policy(&proposal).map_err(xp)?;
+    let mut next = validate_sec_flood_policy(&proposal).map_err(xp)?;
+    // Only this revision-checked change path can arm packet filtering.
+    // Preview reflects the proposed state without modifying the saved record.
+    next.network_reviewed = next.enabled;
+    let owner = confirmation_owner(caller)?;
     if dry_run {
-        return flood_view(&state.store, Some(&next));
+        return flood_view(&state.store, &owner, Some(&next));
     }
     let record = FirewallPendingChange {
         id: Uuid::new_v4().to_string(),
         deadline: now_iso_utc(),
         actor: caller.username().to_owned(),
         session_ip: ip.unwrap_or("unknown").to_owned(),
+        principal_id: caller.principal_id().to_owned(),
+        confirmation_owner: owner.clone(),
+        replacing_revision: None,
         applied_revision: flood_revision(&next),
         previous: load(&state.store)?,
         previous_flood: Some(previous),
@@ -686,7 +764,7 @@ async fn flood_change(
         true,
     )
     .await;
-    flood_view(&state.store, None)
+    flood_view(&state.store, &owner, None)
 }
 
 struct Change {
@@ -709,9 +787,13 @@ async fn apply(
     let actor = caller.username().to_owned();
     let session_ip = client_ip.unwrap_or("unknown").to_owned();
     let actor_c = actor.clone();
+    let principal_id = caller.principal_id().to_owned();
+    let owner = confirmation_owner(caller)?;
+    let binding = owner.clone();
     let next_rules = change.rules.clone();
     let next_lists = change.prefix_lists.clone();
     let policy = change.policy;
+    let recovery = state.clone();
     let (before, record) = blocking(move || {
         let current = load(&store)?;
         check_revision(&firewall_revision(&current), expected.as_deref())?;
@@ -722,28 +804,30 @@ async fn apply(
             enabled: Some(enabled),
             block_ping: Some(block_ping),
         };
-        validate_next(&store, &next)?;
-        // A chain of unconfirmed changes reverts to the last confirmed rules.
-        let previous = pending(&store)?
-            .map(|p| p.previous)
-            .unwrap_or_else(|| current.clone());
-        let saved = store
-            .save_firewall_state(&next, &MutationOptions::default())
-            .map_err(xp)?;
+        let next = validate_next(&store, &next)?;
+        // Until the new file is durable, either unconfirmed revision can be on disk.
+        let (previous, replacing_revision) = if let Some(open) = pending(&store)? {
+            check_revision(&firewall_revision(&current), Some(&open.applied_revision))?;
+            (open.previous, Some(open.applied_revision))
+        } else {
+            (current.clone(), None)
+        };
         let record = FirewallPendingChange {
             id: Uuid::new_v4().to_string(),
             deadline: now_iso_utc(),
             actor: actor_c,
+            principal_id,
+            confirmation_owner: binding,
             session_ip,
-            applied_revision: firewall_revision(&firewall_policy(saved)),
+            replacing_revision,
+            applied_revision: firewall_revision(&firewall_policy(next.clone())),
             previous,
             previous_flood: None,
         };
-        if let Err(err) = write_pending(&store, &record) {
-            store
-                .save_firewall_state(&stored_of(&current), &MutationOptions::default())
-                .map_err(xp)?;
-            return Err(err);
+        write_pending(&store, &record)?;
+        if let Err(err) = store.save_firewall_state(&next, &MutationOptions::default()) {
+            schedule_revert(&recovery, record.id.clone(), &record.deadline);
+            return Err(xp(err));
         }
         Ok((current, record))
     })
@@ -754,7 +838,7 @@ async fn apply(
     let store = state.store.clone();
     let ip = client_ip.map(str::to_owned);
     let (mut out, after) =
-        blocking(move || Ok((view(&store, ip.as_deref())?, load(&store)?.rules))).await?;
+        blocking(move || Ok((view(&store, &owner, ip.as_deref())?, load(&store)?.rules))).await?;
     audit(
         state,
         &actor,
@@ -784,6 +868,7 @@ async fn apply(
 /// Firewall, staged rules, exports and traffic protection share the same recovery barrier.
 pub(crate) async fn read(
     state: &AppState,
+    caller: &CallerContext,
     client_ip: Option<String>,
     op: &str,
 ) -> Result<Value, ApiError> {
@@ -791,11 +876,12 @@ pub(crate) async fn read(
     expire(state).await?;
     let store = state.store.clone();
     let op = op.to_owned();
+    let owner = confirmation_owner(caller)?;
     blocking(move || match op.as_str() {
-        "flood" => flood_view(&store, None),
+        "flood" => flood_view(&store, &owner, None),
         "export" => Ok(export_bundle(&load(&store)?)),
-        "staged" => Ok(json!({ "staged": view(&store, client_ip.as_deref())?["staged"] })),
-        _ => view(&store, client_ip.as_deref()),
+        "staged" => Ok(json!({ "staged": view(&store, &owner, client_ip.as_deref())?["staged"] })),
+        _ => view(&store, &owner, client_ip.as_deref()),
     })
     .await
 }
@@ -829,10 +915,11 @@ async fn mutate_locked(
     expire(state).await?;
     let body = params.get("body").cloned().unwrap_or(json!({}));
     let ip = client_ip.as_deref();
+    let owner = confirmation_owner(caller)?;
     let flood = matches!(op, "flood.update" | "flood.reset");
     if op != "confirm"
         && let Some(open) = pending(&state.store)?
-        && (flood || open.previous_flood.is_some())
+        && (flood || open.previous_flood.is_some() || open.confirmation_owner != owner)
     {
         return Err(ApiError::unchanged(
             ErrorCode::Conflict,
@@ -857,12 +944,16 @@ async fn mutate_locked(
                 .ok_or_else(|| invalid("the pending change id is required"))?;
             let store = state.store.clone();
             let id_c = id.to_owned();
+            let binding = owner.clone();
             let confirmed = blocking(move || {
                 let Some(record) =
                     pending(&store)?.filter(|p| p.id == id_c && !deadline_passed(&p.deadline))
                 else {
                     return Ok(None);
                 };
+                if record.principal_id.is_empty() || record.confirmation_owner != binding {
+                    return Err(owner_error());
+                }
                 let revision = if record.previous_flood.is_some() {
                     flood_revision(&flood_policy(&store)?)
                 } else {
@@ -887,7 +978,7 @@ async fn mutate_locked(
                 true,
             )
             .await;
-            let mut out = view(&state.store, ip)?;
+            let mut out = view(&state.store, &owner, ip)?;
             out["confirmed"] = json!(true);
             ok(out)
         }
@@ -1191,8 +1282,7 @@ async fn mutate_locked(
                 enabled: Some(current.enabled),
                 block_ping: Some(current.block_ping),
             };
-            validate_next(&state.store, &next)?;
-            let valid = validate_stored_firewall_state(&next).map_err(xp)?;
+            let valid = validate_next(&state.store, &next)?;
             let draft = StagedDraft {
                 version: 1,
                 base_revision: revision,
@@ -1214,7 +1304,7 @@ async fn mutate_locked(
                 true,
             )
             .await;
-            ok(view(&state.store, ip)?)
+            ok(view(&state.store, &owner, ip)?)
         }
         "staged.delete" => {
             state
@@ -1230,7 +1320,7 @@ async fn mutate_locked(
                 true,
             )
             .await;
-            ok(view(&state.store, ip)?)
+            ok(view(&state.store, &owner, ip)?)
         }
         "staged.apply" => {
             reject_unknown(&body, &["expectedRevision"])?;
