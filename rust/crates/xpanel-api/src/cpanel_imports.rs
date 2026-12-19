@@ -634,13 +634,16 @@ pub(crate) fn discard(store: &StateStore, params: &Value) -> xpanel_core::Result
         .position(|r| r["id"] == id)
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
     check_revision(&imports[at], &params["body"])?;
-    if running(id) {
+    // A queued fetch has not started: removing it takes it out of the queue, which skips it.
+    let queued = imports[at]["state"] == "queued";
+    if running(id) && !queued {
         return Err(unchanged(
             ErrorCode::Conflict,
             "this import is running; wait for it to finish",
         ));
     }
     imports.remove(at);
+    set_running(id, false);
     for rel in [part_rel(id), archive_rel(id)] {
         store.server_settings().remove(&rel)?;
     }

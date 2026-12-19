@@ -21093,7 +21093,7 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
     let (st, created) = root(
         Method::POST,
         "/api/transfers/cpanel-imports/ssh".into(),
-        Some(batch(json!(["bob", "dave"]), None)),
+        Some(batch(json!(["bob", "dave", "erin"]), None)),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{created}");
@@ -21103,13 +21103,22 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
         .iter()
         .map(|r| r["state"].as_str().unwrap())
         .collect();
-    assert_eq!(states, ["fetching", "queued"]);
+    assert_eq!(states, ["fetching", "queued", "queued"]);
     let ids: Vec<String> = created["cpanelImports"]
         .as_array()
         .unwrap()
         .iter()
         .map(|r| r["id"].as_str().unwrap().to_owned())
         .collect();
+    // A queued account can be taken out before its turn; the queue then skips it.
+    let last = &created["cpanelImports"][2];
+    let (st, body) = root(
+        Method::PATCH,
+        format!("/api/transfers/cpanel-imports/{}", ids[2]),
+        Some(json!({ "expectedRevision": last["revision"], "action": "discard" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
     let mut settled = Vec::new();
     for _ in 0..400 {
         let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
@@ -21141,6 +21150,10 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
     assert!(
         first_read < second_fetch,
         "the second fetch waits for the first to be read"
+    );
+    assert!(
+        !log.contains(&ids[2]),
+        "the removed account is never fetched"
     );
 }
 

@@ -790,7 +790,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
           leadingIcon={<Trash2 className="size-4" />}
           onClick={() => void handleDiscardImport(row)}
         >
-          {t('common.delete')}
+          {row.state === 'queued' ? bi(locale, 'Remove from queue', 'إزالة من الطابور') : t('common.delete')}
         </Button>
       ),
     },
