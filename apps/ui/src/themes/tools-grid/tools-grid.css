@@ -292,6 +292,12 @@
   min-block-size: 0;
 }
 
+/* The navigation is dark in this theme, so its scrollbar thumb comes from the navigation colours. */
+.tg-nav {
+  --scrollbar-thumb: color-mix(in oklab, var(--nav-muted) 60%, transparent);
+  --scrollbar-thumb-hover: var(--nav-muted);
+}
+
 .tg-nav {
   position: sticky;
   inset-block-start: var(--ds-topbar-h);
