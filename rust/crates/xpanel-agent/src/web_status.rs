@@ -17,6 +17,8 @@ use xpanel_os::types::XpanelOsProfile;
 use crate::dns_host::HostRun;
 use crate::ports::now_iso_millis_utc;
 
+mod sysv;
+
 pub(crate) const SCOREBOARD: &str = "/run/httpd-xpanel-status";
 
 pub(crate) fn apache_include(profile: &XpanelOsProfile) -> String {
@@ -117,12 +119,19 @@ fn parse_nginx(response: &str) -> Option<Value> {
     }))
 }
 
+// APR uses the same path hash in the POSIX name and the System V ftok project ID.
+fn apr_hash() -> u32 {
+    SCOREBOARD
+        .bytes()
+        .fold(0u32, |h, c| h.wrapping_mul(33).wrapping_add(u32::from(c)))
+}
+
 // APR's named POSIX shared memory backend gives ScoreBoardFile a slash-free name.
 // See apr/shmem/unix/shm.c, make_shm_open_safe_name.
 fn apr_object() -> String {
-    let (mut h, mut r, mut a) = (0u32, 0u32, 63689u32);
+    let h = apr_hash();
+    let (mut r, mut a) = (0u32, 63689u32);
     for c in SCOREBOARD.bytes().map(u32::from) {
-        h = h.wrapping_mul(33).wrapping_add(c);
         r = r.wrapping_mul(a).wrapping_add(c);
         a = a.wrapping_mul(378551);
     }
@@ -175,51 +184,88 @@ async fn apache_status(run: &impl HostRun, family: OsFamily) -> Option<Value> {
     parse_apache(&data, now, number)
 }
 
-// APR on Linux prefixes its shared segment with its length. Apache aligns the global,
-// process and worker records at eight bytes (httpd/include/scoreboard.h and server/scoreboard.c).
+// Apache aligns the global, process and worker records at eight bytes
+// (httpd/include/scoreboard.h and server/scoreboard.c). APR metadata is separate.
 // Only the LP64 prefork layout with APR threads and times is accepted.
-const HEADER: usize = 8 + 56;
+const HEADER: usize = 56;
 const PROCESS: usize = 40;
 const WORKER: usize = 336;
 const MAX_SLOTS: usize = xpanel_os::validate::APACHE_SERVER_LIMIT_MAX as usize;
 const MAX_ROWS: usize = 1000;
 
-fn read_scoreboard(pid: u32) -> Option<Vec<u8>> {
-    // Reject stale files after a failed restart: the live Apache parent must map this inode.
+fn parent_maps(pid: u32) -> Option<String> {
+    const LIMIT: usize = 512 * 1024;
     let mut maps = String::new();
     File::open(format!("/proc/{pid}/maps"))
         .ok()?
-        .take(512 * 1024)
+        .take((LIMIT + 1) as u64)
         .read_to_string(&mut maps)
         .ok()?;
+    (maps.len() <= LIMIT && maps.ends_with('\n')).then_some(maps)
+}
+
+// A stale, ambiguous or malformed file mapping must never trigger a System V lookup.
+fn file_mapping(maps: &str) -> Result<Option<(&str, u64)>, ()> {
     let object = apr_object();
-    let (path, inode) = maps.lines().find_map(|line| {
+    let mut matched = None;
+    for line in maps.lines() {
         let mut fields = line.split_ascii_whitespace();
-        if fields.nth(1)? != "rw-s" || fields.next()? != "00000000" {
-            return None;
+        let permissions = fields.nth(1);
+        let offset = fields.next();
+        let inode = fields.nth(1);
+        let Some(path) = fields.next() else {
+            continue;
+        };
+        if path != object && path != SCOREBOARD {
+            continue;
         }
-        let inode = fields.nth(1)?.parse::<u64>().ok()?;
-        let path = fields.next()?;
-        ((path == object || path == SCOREBOARD) && fields.next().is_none()).then_some((path, inode))
-    })?;
+        if matched.is_some()
+            || permissions != Some("rw-s")
+            || offset != Some("00000000")
+            || fields.next().is_some()
+        {
+            return Err(());
+        }
+        matched = Some((path, inode.ok_or(())?.parse::<u64>().map_err(|_| ())?));
+    }
+    Ok(matched)
+}
+
+fn read_scoreboard(pid: u32) -> Option<Vec<u8>> {
+    let maps = parent_maps(pid)?;
+    let Some((path, inode)) = file_mapping(&maps).ok()? else {
+        return sysv::read(pid, &maps);
+    };
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .ok()?;
     let metadata = file.metadata().ok()?;
-    let max = (HEADER + MAX_SLOTS * (PROCESS + WORKER)) as u64;
     if !metadata.is_file()
         || metadata.uid() != 0
         || metadata.mode() & 0o077 != 0
         || metadata.ino() != inode
-        || metadata.len() > max
     {
         return None;
     }
-    let mut data = Vec::with_capacity(metadata.len() as usize);
-    file.take(max + 1).read_to_end(&mut data).ok()?;
-    (data.len() as u64 == metadata.len()).then_some(data)
+    file_payload(file, metadata.len())
+}
+
+// APR mmap files prefix the Apache records with the total file size, including the prefix.
+fn file_payload(mut file: impl Read, length: u64) -> Option<Vec<u8>> {
+    let mut prefix = [0; 8];
+    let size = length.checked_sub(prefix.len() as u64)?;
+    if size > (HEADER + MAX_SLOTS * (PROCESS + WORKER)) as u64 {
+        return None;
+    }
+    file.read_exact(&mut prefix).ok()?;
+    if u64::from_ne_bytes(prefix) != length {
+        return None;
+    }
+    let mut data = Vec::with_capacity(size as usize);
+    file.take(size + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 == size).then_some(data)
 }
 
 fn word<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
@@ -252,17 +298,25 @@ fn request_label(raw: &str) -> Option<String> {
     Some(format!("{method} {target}"))
 }
 
-fn parse_apache(data: &[u8], now_us: u64, version: &str) -> Option<Value> {
-    let slots = u32::from_ne_bytes(word(data, 8)?) as usize;
+fn prefork_slots(data: &[u8]) -> Option<usize> {
+    let slots = u32::from_ne_bytes(word(data, 0)?) as usize;
     if !(1..=MAX_SLOTS).contains(&slots)
-        || u32::from_ne_bytes(word(data, 12)?) != 1
+        || u32::from_ne_bytes(word(data, 4)?) != 1
         || data.len() != HEADER + slots * (PROCESS + WORKER)
-        || u64::from_ne_bytes(word(data, 0)?) != data.len() as u64
     {
         return None;
     }
-    let generation = u32::from_ne_bytes(word(data, 16)?);
-    let restart = u64::from_ne_bytes(word(data, 24)?);
+    Some(slots)
+}
+
+fn worker_status(code: u8) -> Option<char> {
+    b".S_RWKLDCGI ".get(code as usize).copied().map(char::from)
+}
+
+fn parse_apache(data: &[u8], now_us: u64, version: &str) -> Option<Value> {
+    let slots = prefork_slots(data)?;
+    let generation = u32::from_ne_bytes(word(data, 8)?);
+    let restart = u64::from_ne_bytes(word(data, 16)?);
     let elapsed = now_us.checked_sub(restart)?;
     if restart == 0 {
         return None;
@@ -280,7 +334,7 @@ fn parse_apache(data: &[u8], now_us: u64, version: &str) -> Option<Value> {
         return None;
     };
     for (slot, (parent, worker)) in parents.iter().zip(workers).enumerate() {
-        let status = *b".S_RWKLDCGI ".get(worker[20] as usize)? as char;
+        let status = worker_status(worker[20])?;
         scoreboard.push(status);
         let pid = u32::from_ne_bytes(word(parent, 0)?);
         if pid > 0 && parent[8] == 0 {
@@ -343,11 +397,63 @@ mod tests {
     fn scoreboard(slots: usize) -> Vec<u8> {
         let size = HEADER + slots * (PROCESS + WORKER);
         let mut data = vec![0; size];
-        data[..8].copy_from_slice(&(size as u64).to_ne_bytes());
-        data[8..12].copy_from_slice(&(slots as u32).to_ne_bytes());
-        data[12..16].copy_from_slice(&1u32.to_ne_bytes());
-        data[24..32].copy_from_slice(&1_000_000u64.to_ne_bytes());
+        data[..4].copy_from_slice(&(slots as u32).to_ne_bytes());
+        data[4..8].copy_from_slice(&1u32.to_ne_bytes());
+        data[16..24].copy_from_slice(&1_000_000u64.to_ne_bytes());
         data
+    }
+
+    #[test]
+    fn only_absent_file_mappings_allow_a_system_v_lookup() {
+        let sysv = "1000-9000 rw-s 00000000 00:01 123 /SYSV7d000abc (deleted)\n";
+        assert_eq!(file_mapping(sysv), Ok(None));
+        let object = apr_object();
+        for path in [object.as_str(), SCOREBOARD] {
+            let file = format!("10000-11000 rw-s 00000000 00:02 91 {path}");
+            assert_eq!(file_mapping(&file), Ok(Some((path, 91))));
+            for invalid in [
+                file.replace("rw-s", "rw-p"),
+                file.replace("00000000", "00001000"),
+                file.replace(" 91 ", " invalid "),
+                format!("{file} (deleted)"),
+                format!("{file}\n{file}"),
+            ] {
+                assert!(file_mapping(&format!("{sysv}{invalid}")).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn mapped_apr_file_requires_exact_inline_length() {
+        let payload = scoreboard(8);
+        let mut file = 3072u64.to_ne_bytes().to_vec();
+        file.extend_from_slice(&payload);
+        assert_eq!(file.len(), 3072);
+        assert_eq!(file_payload(&file[..], 3072).unwrap(), payload);
+        assert!(file_payload(&file[..3071], 3072).is_none());
+        assert!(file_payload(&file[..7], 7).is_none());
+        file[..8].copy_from_slice(&3064u64.to_ne_bytes());
+        assert!(file_payload(&file[..], 3072).is_none());
+        assert!(file_payload(&file[..], 3064).is_none());
+    }
+
+    #[test]
+    fn native_apache_payload_includes_the_last_prefork_slot() {
+        let mut data = scoreboard(77);
+        assert_eq!(data.len(), 29_008);
+        data[8..12].copy_from_slice(&7u32.to_ne_bytes());
+        let parent = &mut data[56 + 76 * 40..];
+        parent[..4].copy_from_slice(&42u32.to_ne_bytes());
+        parent[4..8].copy_from_slice(&7u32.to_ne_bytes());
+        let worker = &mut data[29_008 - 336..];
+        worker[20] = 2;
+        worker[32..40].copy_from_slice(&8u64.to_ne_bytes());
+        let view = parse_apache(&data, 3_000_000, "2.4.62").unwrap();
+        assert_eq!(view["scoreboard"], format!("{}_", ".".repeat(76)));
+        assert_eq!(view["idle"], 1);
+        assert_eq!(view["uptimeSeconds"], 2);
+        assert_eq!(view["accesses"], 8);
+        assert_eq!(view["requestsPerSecond"], 4.0);
     }
 
     #[test]
@@ -355,11 +461,11 @@ mod tests {
         // Linux APR + Apache prefork, 8 process slots and one thread per process.
         assert_eq!(apr_object(), "/dev/shm/ShM.cc64b87dH5976412d");
         let mut data = scoreboard(8);
-        assert_eq!(data.len(), 3072);
+        assert_eq!(data.len(), 3064);
         for (i, mode) in [2, 4, 3].into_iter().enumerate() {
             let at = HEADER + i * PROCESS;
             data[at..at + 4].copy_from_slice(&(42 + i as u32).to_ne_bytes());
-            let row = &mut data[384 + i * WORKER..];
+            let row = &mut data[376 + i * WORKER..];
             row[20] = mode;
             row[32..40].copy_from_slice(&4u64.to_ne_bytes());
             row[40..48].copy_from_slice(&200u64.to_ne_bytes());
@@ -399,15 +505,12 @@ mod tests {
     fn malformed_or_unsupported_apache_layout_never_looks_idle() {
         let mut data = scoreboard(1);
         assert!(parse_apache(&data[..64], 2_000_000, "2.4.66").is_none());
-        let mut partial = data[..data.len() - 1].to_vec();
-        let size = partial.len() as u64;
-        partial[..8].copy_from_slice(&size.to_ne_bytes());
-        assert!(parse_apache(&partial, 2_000_000, "2.4.66").is_none());
+        assert!(parse_apache(&data[..data.len() - 1], 2_000_000, "2.4.66").is_none());
         assert!(parse_apache(&data, 999_999, "2.4.66").is_none());
         assert!(parse_apache(&data, 1_000_000, "2.4.66").unwrap()["requestsPerSecond"].is_null());
-        data[12..16].copy_from_slice(&2u32.to_ne_bytes());
+        data[4..8].copy_from_slice(&2u32.to_ne_bytes());
         assert!(parse_apache(&data, 2_000_000, "2.4.66").is_none());
-        data[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        data[4..8].copy_from_slice(&1u32.to_ne_bytes());
         data[HEADER + PROCESS + 20] = 255;
         assert!(parse_apache(&data, 2_000_000, "2.4.66").is_none());
     }
