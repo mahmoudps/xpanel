@@ -182,7 +182,7 @@ tokio::task_local! {
     pub static LISTENER_ENTRY_POINT: EntryPoint;
 }
 
-const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogRegistry;

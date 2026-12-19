@@ -26,7 +26,6 @@ use crate::session::RequestMeta;
 pub const CLI_ACT_AS_HEADER: &str = "x-xpanel-act-as";
 pub const MAX_CLI_CONNECTIONS: usize = 32;
 pub const MAX_CLI_REQUESTS_PER_UID: usize = 4;
-pub const MAX_CLI_BODY_BYTES: usize = 1024 * 1024;
 pub const CLI_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// As long as the panel's nginx waits for the API (`proxy_read_timeout 300s`), so a host change
 /// that reconciles answers the CLI as it answers the browser.
@@ -319,7 +318,8 @@ where
     let (parts, incoming) = req.into_parts();
     let body_bytes = match tokio::time::timeout(
         CLI_BODY_TIMEOUT,
-        axum::body::to_bytes(axum::body::Body::new(incoming), MAX_CLI_BODY_BYTES),
+        // The same limit as the web API, so a call that works there works here too.
+        axum::body::to_bytes(axum::body::Body::new(incoming), crate::MAX_API_BODY_BYTES),
     )
     .await
     {
@@ -328,7 +328,7 @@ where
             return Ok(cli_problem(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "LIMIT_EXCEEDED",
-                "request body exceeds 1 MiB",
+                "request body exceeds 8 MiB",
             ));
         }
         Err(_) => {

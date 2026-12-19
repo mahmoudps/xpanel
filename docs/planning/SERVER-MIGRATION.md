@@ -164,6 +164,12 @@ sections listed in section 7 (plans and packages move with their accounts).
   name. Root picks packages and makes plans from them (`POST .../ssh/packages/import` with `names`, 1 to 200): the
   limits are read again from the source, so a plan carries the package's own values; a name a plan here has stays that
   plan. Values the source does not state, forwarders and PHP workers keep this server's defaults.
+- A database user keeps its password: the `mysql_native_password` hash in `mysql.sql-auth.json` moves as it is
+  (the `localhost` entry first), so the site's own configuration still connects. A user with another plugin or no hash
+  gets a new password and the review says so. The hash stays in the import record for the build and is removed from
+  every answer a page reads. A database renamed to lowercase names the new name to write in the site's configuration.
+- cPanel and CloudLinux internals (`.cagefs`, the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the
+  empty `psql` folder, `addons`) are left out quietly or with one line each, so the review lists what needs a decision.
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
   move saved here, only when that account still has the id the run recorded, and moves the account again; an account
   of that name with another id is never touched and the retry refuses it.

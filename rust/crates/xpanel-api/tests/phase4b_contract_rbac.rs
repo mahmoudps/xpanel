@@ -15292,6 +15292,8 @@ fn cpanel_archive() -> Vec<u8> {
         ("cpmove-bob/userdata/bobshop.example.test", b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\n"),
         ("cpmove-bob/mysql.sql", b"GRANT USAGE ON *.* TO 'bob'@'localhost';\nGRANT ALL PRIVILEGES ON `bob\\_wp`.* TO 'bob_wpuser'@'localhost';\n"),
         ("cpmove-bob/mysql/bob_wp.sql", b"CREATE TABLE posts (id int);\n"),
+        // "*1A2B…" hex-encoded, as cPanel stores it.
+        ("cpmove-bob/mysql.sql-auth.json", br#"{"bob_wpuser":{"localhost":{"pass_hash":"2a31413242314132423141324231413242314132423141324231413242314132423141324231413242","auth_plugin":"mysql_native_password"}}}"#),
         ("cpmove-bob/dnszones/bobshop.example.test.db", b"$TTL 14400\n@ 86400 IN SOA ns1.old.example. admin.old.example. 2026010101 3600 1800 1209600 86400\n@ 86400 IN NS ns1.old.example.\n@ 14400 IN A 192.0.2.5\nwww 14400 IN CNAME bobshop.example.test.\n"),
         ("cpmove-bob/cron/bob", b"*/5 * * * * php /home/bob/public_html/cron.php\n"),
         ("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
@@ -15513,6 +15515,22 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(users[0].name, "bobimp_wpuser");
     assert_eq!(users[0].grants[0].database_id, dbs[0].id);
     assert_eq!(users[0].grants[0].privileges, ["ALL PRIVILEGES"]);
+    let snap = store.read_snapshot().unwrap();
+    let saved = snap
+        .database_users
+        .iter()
+        .find(|u| u.name == "bobimp_wpuser")
+        .unwrap();
+    assert_eq!(
+        saved.auth_string,
+        format!("*{}", "1A2B".repeat(10)),
+        "the site's own database password keeps working"
+    );
+    let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
+    assert!(
+        !ws.to_string().contains("1A2B1A2B"),
+        "a password hash never reaches a page"
+    );
     let boxes = store.list_service_users(Some(&acc.id)).unwrap();
     assert_eq!(boxes[0].login, "info@bobshop.example.test");
     assert_eq!(boxes[0].mailbox_quota_mb, Limit::Unlimited);

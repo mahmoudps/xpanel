@@ -116,6 +116,12 @@ fn revision(rec: &Value) -> String {
 
 fn project(rec: &Value) -> Value {
     let mut out = rec.clone();
+    // A password hash stays in the record for the build and never reaches a page.
+    for user in out["plan"]["dbUsers"].as_array_mut().into_iter().flatten() {
+        if let Some(u) = user.as_object_mut() {
+            u.remove("authString");
+        }
+    }
     out["revision"] = json!(revision(rec));
     out["running"] = json!(rec["id"].as_str().is_some_and(running));
     out
@@ -700,6 +706,15 @@ fn grant_privileges(list: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A `mysql_native_password` hash as MySQL stores it: `*` and 40 uppercase hex digits.
+fn is_native_hash(h: &str) -> bool {
+    h.len() == 41
+        && h.starts_with('*')
+        && h[1..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
+}
+
 fn unknown_native_hash() -> xpanel_core::Result<String> {
     xpanel_os::db::mysql_native_password_hash(&crate::auth::random_token_b64url(32))
 }
@@ -1026,7 +1041,10 @@ fn build(
             &NewDatabaseUser {
                 account_id: aid.clone(),
                 name: user["name"].as_str().unwrap_or_default().to_owned(),
-                auth_string: unknown_native_hash()?,
+                auth_string: match user["authString"].as_str().filter(|h| is_native_hash(h)) {
+                    Some(hash) => hash.to_owned(),
+                    None => unknown_native_hash()?,
+                },
                 auth_plugin: Some("mysql_native_password".to_owned()),
                 initial_grant: None,
             },

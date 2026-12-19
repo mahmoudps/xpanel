@@ -79,6 +79,14 @@ const IGNORED_TOP: &[&str] = &[
     "webcalls",
     "ftp_shell",
     "cpbandwidth",
+    "bandwidth_db.json",
+    "bandwidth_db_data.json",
+    "has_sslstorage",
+    "packaged_in_version",
+    "digestshadow",
+    "autossl.json",
+    // Addon domains are read from userdata; this list repeats them.
+    "addons",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -765,6 +773,7 @@ struct ReadState {
     userdata: BTreeMap<String, UserdataDomain>,
     zones: BTreeMap<String, String>,
     grants: Option<String>,
+    db_auth: Option<String>,
     sql: BTreeMap<String, SqlRef>,
     mail_passwd: BTreeMap<String, Vec<String>>,
     mail_quota: BTreeMap<String, BTreeMap<String, u64>>,
@@ -964,6 +973,15 @@ fn home_exclusion(rel: &str) -> Option<(&'static str, &'static str)> {
     if rel == ".cpanel" || rel.starts_with(".cpanel/") {
         return Some(("cpanel-internal", "cPanel internal data is not imported"));
     }
+    if rel == ".cagefs" || rel.starts_with(".cagefs/") {
+        return Some(("cagefs-internal", "CloudLinux CageFS data is not imported"));
+    }
+    if rel == "access-logs" {
+        return Some((
+            "access-logs-skipped",
+            "the access-logs link to the old server's web logs is not moved",
+        ));
+    }
     None
 }
 
@@ -1038,8 +1056,8 @@ fn on_home(
     }
     if let Some((code, message)) = home_exclusion(rel) {
         s.unstored.insert(rel.to_owned());
-        if rel == ".my.cnf" || rel == ".cpanel" {
-            s.warn(code, message, Some(e.path));
+        if matches!(rel, ".my.cnf" | ".cpanel" | ".cagefs" | "access-logs") {
+            s.warn_once(code, code, message, Some(e.path));
         }
         return Ok(());
     }
@@ -1150,6 +1168,10 @@ fn on_meta_file(
         s.grants = text_of(s, body, GRANTS_CAP, path)?;
         return Ok(());
     }
+    if rel == "mysql.sql-auth.json" {
+        s.db_auth = text_of(s, body, GRANTS_CAP, path)?;
+        return Ok(());
+    }
     if dir == "mysql" && flat {
         let Some(db) = name.strip_suffix(".sql") else {
             return Ok(());
@@ -1219,6 +1241,10 @@ fn on_meta_file(
         let Some(t) = text_of(s, body, META_CAP, path)? else {
             return Ok(());
         };
+        // cPanel's own cache of the files beside it.
+        if name == "cache.json" {
+            return Ok(());
+        }
         let parsed = if name == "main" {
             parse_userdata_main(&t).map(|m| s.main = Some(m))
         } else {
@@ -1491,6 +1517,13 @@ pub fn read_archive(
                 let resolved = (!target.starts_with('/') && !has_control(&target))
                     .then(|| resolve_link(&parent_dir(&path), &target))
                     .flatten();
+                let home_rel = &rel["homedir/".len().min(rel.len())..];
+                if let Some((code, message)) = home_exclusion(home_rel) {
+                    // Excluded anyway: its target does not matter.
+                    s.unstored.insert(home_rel.to_owned());
+                    s.warn_once(code, code, message, Some(&path));
+                    continue;
+                }
                 if !resolved
                     .is_some_and(|r| r == home_root || r.starts_with(&format!("{home_root}/")))
                 {
@@ -1521,7 +1554,11 @@ pub fn read_archive(
             on_home(&mut s, e, &mut entry, sink.as_deref_mut())?;
             continue;
         }
-        if rel == "psql" || rel.starts_with("psql/") {
+        if rel == "psql" || (rel.starts_with("psql/") && kind == Kind::Dir) {
+            // An empty psql folder is in every archive; only a dump in it is a database.
+            continue;
+        }
+        if rel.starts_with("psql/") {
             s.warn_once(
                 "psql",
                 "postgresql-unsupported",
@@ -1851,18 +1888,23 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
             src.to_owned()
         }
     };
-    if rest.bytes().any(|b| b.is_ascii_uppercase() || b == b'-') {
-        s.warn(
-            &format!("{what}-renamed"),
-            format!(
-                "{} contains uppercase letters or hyphens; renamed",
-                clip(src, 80)
-            ),
-            None,
-        );
+    let folded = rest.bytes().any(|b| b.is_ascii_uppercase() || b == b'-');
+    if folded {
         rest = rest.to_ascii_lowercase().replace('-', "_");
     }
     let name = format!("{}_{rest}", s.target);
+    if folded {
+        // The site's own configuration names the old one; say what to write there instead.
+        s.warn(
+            &format!("{what}-renamed"),
+            format!(
+                "{} is {} here, since names here are lowercase; use the new name in the site's configuration",
+                clip(src, 80),
+                clip(&name, 80)
+            ),
+            None,
+        );
+    }
     match v::assert_db_name_owned(&s.target, &name) {
         Ok(n) if n.len() <= max => Some(n),
         Ok(_) => {
@@ -2064,6 +2106,7 @@ fn build_db_users(
             None,
         );
     }
+    let auth = s.db_auth.as_deref().map(db_user_hashes).unwrap_or_default();
     let out = users
         .into_iter()
         .map(|(name, source, hosts, grants)| {
@@ -2074,10 +2117,53 @@ fn build_db_users(
                     json!({ "database": database, "privileges": normalized })
                 })
                 .collect();
-            json!({ "sourceName": source, "name": name, "hosts": hosts, "grants": grants, "passwordResetRequired": true })
+            let mut user = json!({ "sourceName": source, "name": name, "hosts": hosts, "grants": grants, "passwordResetRequired": true });
+            // The site's own configuration holds this password, so the hash moves as it is.
+            if let Some(hash) = auth.get(&source) {
+                user["authPlugin"] = json!("mysql_native_password");
+                user["authString"] = json!(hash);
+                user["passwordResetRequired"] = json!(false);
+            }
+            user
         })
         .collect();
     (out, remote.into_iter().collect())
+}
+
+/// The stored password of each source database user, from `mysql.sql-auth.json`
+/// (`{ user: { host: { "pass_hash": hex, "auth_plugin": name } } }`). Only a
+/// `mysql_native_password` hash (`*` and 40 hex digits) is kept; the `localhost` entry is
+/// preferred, since a site connects from there.
+fn db_user_hashes(text: &str) -> BTreeMap<String, String> {
+    let Ok(doc) = serde_json::from_str::<Value>(text) else {
+        return BTreeMap::new();
+    };
+    let native = |entry: &Value| -> Option<String> {
+        if entry["auth_plugin"] != "mysql_native_password" {
+            return None;
+        }
+        let raw = entry["pass_hash"].as_str()?;
+        let text = if raw.starts_with('*') {
+            raw.to_owned()
+        } else {
+            String::from_utf8(hex::decode(raw).ok()?).ok()?
+        };
+        let ok = text.len() == 41
+            && text.starts_with('*')
+            && text[1..].bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then(|| text.to_ascii_uppercase())
+    };
+    let mut out = BTreeMap::new();
+    for (user, hosts) in doc.as_object().into_iter().flatten() {
+        let Some(hosts) = hosts.as_object() else {
+            continue;
+        };
+        let local = hosts.get("localhost").into_iter();
+        if let Some(hash) = local.chain(hosts.values()).find_map(native) {
+            out.insert(user.clone(), hash);
+        }
+    }
+    out
 }
 
 fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
@@ -2526,10 +2612,10 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let (databases, map) = build_databases(&mut s);
     let (db_users, remote) = build_db_users(&mut s, &map);
-    if !databases.is_empty() || !db_users.is_empty() {
+    if db_users.iter().any(|u| u["passwordResetRequired"] == true) {
         s.warn(
             "password-not-kept",
-            "database user passwords are not imported; set new ones",
+            "database users without a stored mysql_native_password hash need new passwords",
             None,
         );
     }
@@ -3066,6 +3152,71 @@ DROP DATABASE bob_wp;\n";
     }
 
     const NOW: &str = "2026-12-16T00:00:00.000Z";
+
+    #[test]
+    fn database_user_hashes_move_and_cpanel_internals_stay_quiet() {
+        // cPanel stores each hash hex-encoded per host; localhost is read first.
+        let local = hex::encode(format!("*{}", "ab12".repeat(10)));
+        let remote = hex::encode(format!("*{}", "CD34".repeat(10)));
+        let auth = format!(
+            r#"{{"bob_wpuser":{{"192.0.2.9":{{"pass_hash":"{remote}","auth_plugin":"mysql_native_password"}},"localhost":{{"pass_hash":"{local}","auth_plugin":"mysql_native_password"}}}},"bob_any":{{"localhost":{{"pass_hash":"$A$005$x","auth_plugin":"caching_sha2_password"}}}}}}"#
+        );
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/mysql.sql-auth.json", auth.as_bytes()),
+                Item::File("cpmove-bob/userdata/cache.json", b"[1]"),
+                Item::File("cpmove-bob/bandwidth_db.json", b"{}"),
+                Item::File("cpmove-bob/has_sslstorage", b"1"),
+                Item::Dir("cpmove-bob/psql"),
+                Item::Dir("cpmove-bob/homedir/.cagefs"),
+                Item::Symlink(
+                    "cpmove-bob/homedir/.cagefs/tmp/mysql.sock",
+                    "/var/lib/mysql/mysql.sock",
+                ),
+                Item::Symlink(
+                    "cpmove-bob/homedir/access-logs",
+                    "/usr/local/apache/domlogs/bob",
+                ),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let user = |name: &str| {
+            plan["dbUsers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|u| u["sourceName"] == name)
+                .unwrap()
+                .clone()
+        };
+        let wp = user("bob_wpuser");
+        assert_eq!(wp["authString"], json!(format!("*{}", "AB12".repeat(10))));
+        assert_eq!(wp["passwordResetRequired"], json!(false));
+        // Only a mysql_native_password hash moves; another plugin's user gets a new password.
+        let hashes = db_user_hashes(&auth);
+        assert_eq!(hashes.len(), 1, "{hashes:?}");
+        assert!(db_user_hashes("not json").is_empty());
+        let codes = codes(plan);
+        for quiet in [
+            "userdata-unreadable",
+            "unsupported-item",
+            "postgresql-unsupported",
+            "symlink-escape",
+        ] {
+            assert!(!codes.iter().any(|c| c == quiet), "{quiet} in {codes:?}");
+        }
+        assert_eq!(codes.iter().filter(|c| *c == "cagefs-internal").count(), 1);
+        assert_eq!(
+            codes.iter().filter(|c| *c == "access-logs-skipped").count(),
+            1
+        );
+    }
 
     #[test]
     fn reads_a_cpmove_archive_into_a_plan() {
