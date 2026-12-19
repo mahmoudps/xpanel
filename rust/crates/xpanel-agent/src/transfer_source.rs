@@ -367,7 +367,7 @@ pub async fn call(body: &Value) -> Result<Value> {
     Ok(json!({ "status": status, "contentType": content_type, "body": reply }))
 }
 
-/// What a site answers at `/`, for the check of a moved account. `via` is `here` (the name
+/// What a site answers at `http://<domain>/`, redirects followed, for the check of a moved account. `via` is `here` (the name
 /// resolved to this server) or the source server's host name or address, which is asked
 /// directly, so the comparison holds wherever the name points now. Certificates are not checked:
 /// the probe compares content, and a moved site may not hold its certificate here yet.
@@ -422,7 +422,9 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
     for port in [80, 443] {
         argv.extend(["--resolve".to_owned(), format!("{domain}:{port}:{pinned}")]);
     }
-    argv.push(format!("https://{domain}/"));
+    // Plain HTTP first, following the site's own redirects: a server without the site's
+    // certificate answers HTTPS with its default page, which two servers would share.
+    argv.push(format!("http://{domain}/"));
     let executor = LinuxHostExecutor::with_limits(20_000, 300_000);
     let out = executor.run_command(&argv).await;
     let (page, tail) = match &out {

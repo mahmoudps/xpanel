@@ -162,7 +162,7 @@ sections listed in section 7 (plans and packages move with their accounts).
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
   move saved here, only when that account still has the id the run recorded, and moves the account again; an account
   of that name with another id is never touched and the retry refuses it.
-- After a move, up to ten sites of the account, the primary first, are asked for `/` on this server and on the source
+- After a move, up to ten sites of the account, the primary first, are asked for `http://<site>/`, their redirects followed, on this server and on the source
   server itself (by its panel host, whatever the names point at now). Each is `passed` only with the same status,
   the same final address after redirects, the same title and a size within half to twice the source's; otherwise it
   `differs`, and an error here `fails`.
