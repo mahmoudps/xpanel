@@ -35,6 +35,12 @@ const IONICE: &str = "/usr/bin/ionice";
 const TAR: &str = "/usr/bin/tar";
 const GETENT: &str = "/usr/bin/getent";
 const WHMAPI1: &str = "/usr/local/cpanel/bin/whmapi1";
+const CAT: &str = "/usr/bin/cat";
+const FIND: &str = "/usr/bin/find";
+const TAIL: &str = "/usr/bin/tail";
+const CPANEL_CONFIG: &str = "/var/cpanel/cpanel.config";
+const WWWACCT_CONF: &str = "/etc/wwwacct.conf";
+const FEATURES_DIR: &str = "/var/cpanel/features";
 const LIST_TIMEOUT_MS: u64 = 120_000;
 /// The most accounts a listing returns; a transfer session holds at most this many.
 const MAX_LISTED_ACCOUNTS: usize = 5000;
@@ -392,23 +398,184 @@ pub async fn packages(body: &Value) -> Result<Value> {
 
 /// Runs one read-only `whmapi1` call as the source's root over the pinned SSH connection.
 async fn whmapi(body: &Value, call: &[&str], what: &str) -> Result<String> {
-    let source = parse_source(body)?;
-    let pinned = body["hostKeyFingerprint"]
-        .as_str()
-        .filter(|f| is_host_key_fingerprint(f))
-        .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
-    let executor = LinuxHostExecutor::with_limits(LIST_TIMEOUT_MS, 16 * 1024 * 1024);
-    let name = format!("list-{}", uuid::Uuid::new_v4());
-    let (known_hosts, _known) = pin(&executor, &source, pinned, &name).await?;
-    let mut argv = vec![WHMAPI1, "--output=json"];
-    argv.extend_from_slice(call);
-    let out = executor
-        .run_command(&ssh_argv(&source, &known_hosts, &argv))
-        .await?;
-    if !out.ok {
-        return Err(fetch_failed(what, &out.stderr));
+    Remote::open(body, "list").await?.whmapi(call, what).await
+}
+
+/// A pinned connection to the source for read-only commands; the known-hosts file goes with it.
+struct Remote {
+    executor: LinuxHostExecutor,
+    source: Source,
+    known_hosts: PathBuf,
+    _known: Removed,
+}
+
+impl Remote {
+    async fn open(body: &Value, purpose: &str) -> Result<Self> {
+        let source = parse_source(body)?;
+        let pinned = body["hostKeyFingerprint"]
+            .as_str()
+            .filter(|f| is_host_key_fingerprint(f))
+            .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
+        let executor = LinuxHostExecutor::with_limits(LIST_TIMEOUT_MS, 16 * 1024 * 1024);
+        let name = format!("{purpose}-{}", uuid::Uuid::new_v4());
+        let (known_hosts, known) = pin(&executor, &source, pinned, &name).await?;
+        Ok(Self {
+            executor,
+            source,
+            known_hosts,
+            _known: known,
+        })
     }
-    Ok(out.stdout)
+
+    async fn run(&self, remote: &[&str], what: &str) -> Result<String> {
+        let out = self
+            .executor
+            .run_command(&ssh_argv(&self.source, &self.known_hosts, remote))
+            .await?;
+        if !out.ok {
+            return Err(fetch_failed(what, &out.stderr));
+        }
+        Ok(out.stdout)
+    }
+
+    async fn whmapi(&self, call: &[&str], what: &str) -> Result<String> {
+        let mut argv = vec![WHMAPI1, "--output=json"];
+        argv.extend_from_slice(call);
+        self.run(&argv, what).await
+    }
+}
+
+/// The source server's own settings as its files hold them: Tweak Settings
+/// (`cpanel.config`), the basic setup (`wwwacct.conf`), every feature list and the system PHP
+/// version. Read only; what each maps to here is decided by the API.
+pub async fn server_settings(body: &Value) -> Result<Value> {
+    let remote = Remote::open(body, "settings").await?;
+    let tweak = remote
+        .run(&[CAT, "--", CPANEL_CONFIG], "reading Tweak Settings")
+        .await?;
+    let basic = remote
+        .run(&[CAT, "--", WWWACCT_CONF], "reading the basic setup")
+        .await?;
+    let features = remote
+        .run(
+            &[
+                FIND,
+                FEATURES_DIR,
+                "-maxdepth",
+                "1",
+                "-type",
+                "f",
+                "-exec",
+                TAIL,
+                "-v",
+                "-n",
+                "+1",
+                "--",
+                "{}",
+                "+",
+            ],
+            "reading the feature lists",
+        )
+        .await?;
+    let php = remote
+        .whmapi(
+            &["php_get_system_default_version"],
+            "reading the PHP version",
+        )
+        .await?;
+    Ok(json!({
+        "tweakSettings": parse_cpanel_config(&tweak),
+        "basicSetup": parse_wwwacct(&basic),
+        "featureLists": parse_feature_lists(&features),
+        "phpDefault": parse_php_default(&php),
+    }))
+}
+
+/// Keys and values the settings readers keep; anything longer is not a setting of these files.
+const MAX_SETTINGS: usize = 2000;
+const MAX_KEY: usize = 128;
+const MAX_VALUE: usize = 512;
+const MAX_FEATURE_LISTS: usize = 200;
+const MAX_FEATURES: usize = 1024;
+
+fn is_setting_key(key: &str) -> bool {
+    (1..=MAX_KEY).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn setting_value(value: &str) -> Option<String> {
+    let v = value.trim();
+    (v.len() <= MAX_VALUE && !v.chars().any(char::is_control)).then(|| v.to_owned())
+}
+
+/// `cpanel.config`: one `key=value` per line.
+pub fn parse_cpanel_config(text: &str) -> serde_json::Map<String, Value> {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| is_setting_key(k.trim()))
+        .filter_map(|(k, v)| Some((k.trim().to_owned(), Value::String(setting_value(v)?))))
+        .take(MAX_SETTINGS)
+        .collect()
+}
+
+/// `wwwacct.conf`: one `KEY value` per line, the value possibly empty.
+pub fn parse_wwwacct(text: &str) -> serde_json::Map<String, Value> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let (k, v) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+            is_setting_key(k).then_some((k.to_owned(), Value::String(setting_value(v)?)))
+        })
+        .take(MAX_SETTINGS)
+        .collect()
+}
+
+/// `tail -v` of each file in `/var/cpanel/features`: a `==> path <==` header, then `feature=0`
+/// or `feature=1` lines. Each list keeps the features it turns off and on.
+pub fn parse_feature_lists(text: &str) -> Vec<Value> {
+    let prefix = format!("==> {FEATURES_DIR}/");
+    let mut lists: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line
+            .strip_prefix(prefix.as_str())
+            .and_then(|r| r.strip_suffix(" <=="))
+        {
+            if lists.len() >= MAX_FEATURE_LISTS {
+                break;
+            }
+            lists.push((name.to_owned(), Vec::new(), Vec::new()));
+            continue;
+        }
+        let (Some(list), Some((k, v))) = (lists.last_mut(), line.trim().split_once('=')) else {
+            continue;
+        };
+        if !is_setting_key(k) || list.1.len() + list.2.len() >= MAX_FEATURES {
+            continue;
+        }
+        match v.trim() {
+            "0" => list.1.push(k.to_owned()),
+            "1" => list.2.push(k.to_owned()),
+            _ => {}
+        }
+    }
+    lists
+        .into_iter()
+        .filter(|(name, ..)| (1..=64).contains(&name.len()) && !name.chars().any(char::is_control))
+        .map(|(name, off, on)| json!({ "name": name, "disabled": off, "enabled": on }))
+        .collect()
+}
+
+/// `whmapi1 php_get_system_default_version` as `ea-php81`; anything else is unknown.
+pub fn parse_php_default(stdout: &str) -> Option<String> {
+    let doc: Value = serde_json::from_str(stdout).ok()?;
+    doc["data"]["version"]
+        .as_str()
+        .filter(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(str::to_owned)
 }
 
 /// `whmapi1 listpkgs` as plans: the name, disk and bandwidth in MB and the counts. A value the
@@ -943,6 +1110,59 @@ mod tests {
             keyscan_argv(&source).join(" "),
             "/usr/bin/ssh-keyscan -T 10 -p 2222 -t ed25519,ecdsa,rsa -- cp.example.com"
         );
+    }
+
+    #[test]
+    fn tweak_settings_are_read_as_key_and_value() {
+        let text = "# comment\nmaxemailsperhour=200\nmycnf_auto_adjust_innodb_buffer_pool=1\n\
+                    empty=\nbad key=1\nno separator\n";
+        let t = parse_cpanel_config(text);
+        assert_eq!(t["maxemailsperhour"], json!("200"));
+        assert_eq!(t["mycnf_auto_adjust_innodb_buffer_pool"], json!("1"));
+        assert_eq!(t["empty"], json!(""));
+        assert_eq!(t.len(), 3, "{t:?}");
+    }
+
+    #[test]
+    fn the_basic_setup_is_read_as_key_and_value() {
+        let text = "ADDR 192.0.2.10\nCONTACTEMAIL admin@example.test\nNS ns1.example.test\n\
+                    NS3\nTTL 14400\n# HOST old\n";
+        let b = parse_wwwacct(text);
+        assert_eq!(b["CONTACTEMAIL"], json!("admin@example.test"));
+        assert_eq!(b["NS"], json!("ns1.example.test"));
+        assert_eq!(b["NS3"], json!(""), "a key without a value is empty");
+        assert_eq!(b["TTL"], json!("14400"));
+        assert!(!b.contains_key("HOST"), "a comment is not a setting");
+    }
+
+    #[test]
+    fn each_feature_list_keeps_what_it_turns_off_and_on() {
+        let text = "==> /var/cpanel/features/default <==\nfilemanager=0\nbackup=1\n\n\
+                    ==> /var/cpanel/features/Mail Only <==\nmysql=0\nftpaccts=0\nodd=yes\n\
+                    ==> /etc/passwd <==\nroot=0\n";
+        let lists = parse_feature_lists(text);
+        assert_eq!(lists.len(), 2, "{lists:?}");
+        assert_eq!(
+            lists[0],
+            json!({ "name": "default", "disabled": ["filemanager"], "enabled": ["backup"] })
+        );
+        assert_eq!(lists[1]["name"], json!("Mail Only"));
+        assert_eq!(
+            lists[1]["disabled"],
+            json!(["mysql", "ftpaccts", "root"]),
+            "a header outside the folder starts no list"
+        );
+    }
+
+    #[test]
+    fn the_system_php_version_is_taken_only_as_a_package_name() {
+        let ok = r#"{"metadata":{"result":1},"data":{"version":"ea-php81"}}"#;
+        assert_eq!(parse_php_default(ok).as_deref(), Some("ea-php81"));
+        assert_eq!(
+            parse_php_default(r#"{"data":{"version":"ea php; rm"}}"#),
+            None
+        );
+        assert_eq!(parse_php_default("not json"), None);
     }
 
     #[test]

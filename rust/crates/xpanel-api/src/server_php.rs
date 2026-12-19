@@ -77,7 +77,7 @@ fn built_in_pool() -> FpmSettings {
         .expect("the built-in FPM settings are valid")
 }
 
-fn default_version(settings: Option<&ServerSettings>) -> String {
+pub(crate) fn default_version(settings: Option<&ServerSettings>) -> String {
     settings
         .and_then(|s| s.default_php_version.clone())
         .unwrap_or_else(|| RELEASE_DEFAULT_VERSION.to_owned())

@@ -16,6 +16,7 @@ pub mod config;
 mod config_as_code;
 mod config_cluster;
 pub(crate) mod cpanel_imports;
+mod cpanel_settings;
 pub mod csrf;
 mod default_index;
 mod demo_mode;
@@ -2228,9 +2229,13 @@ impl AppState {
                         format!("server/{}", server_databases::PMA_FILE),
                     )?))
                 }
-                _ if op_owned == "server.settings.put" => Some(StateUndo::Settings(Box::new(
-                    server_settings::Undo::before(&store)?,
-                ))),
+                _ if op_owned == "server.settings.put"
+                    || op_owned == "transfers.cpanel_settings.apply" =>
+                {
+                    Some(StateUndo::Settings(Box::new(
+                        server_settings::Undo::before(&store)?,
+                    )))
+                }
                 _ => None,
             };
             let res = dispatch_store_mutate(&store, &caller_c, &op_owned, &prepared)?;
@@ -6271,6 +6276,7 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
         "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
+        "transfers.cpanel_settings.apply" => cpanel_settings::apply(store, params, &opts),
         "transfers.accounts.import" => transfer_runs::import_account(store, params),
         "transfers.live.freeze" => live_transfer::freeze(store, params, &opts),
         "transfers.live.cutover" => live_transfer::cutover(store, params, &opts),

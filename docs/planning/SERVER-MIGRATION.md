@@ -111,8 +111,8 @@ server's address, certificate or credential is not portable and is listed as suc
 ## 8. Later batches
 
 - **Batch 2, cPanel over SSH**: enumerate accounts (`whmapi1 listaccts`) through the existing SSH fetch; one session
-  per source with many accounts; packages and feature lists; WHM settings mapped by module from `cpconftool` output,
-  each mapping documented, unmapped settings listed as not transferred.
+  per source with many accounts; packages and feature lists; WHM settings read from the source's own files and
+  mapped setting by setting (section 12), unmapped settings listed as not transferred.
 - **Batch 3, other panels** (DirectAdmin, Plesk, HestiaCP, CyberPanel): one source adapter each, the same session, plan,
   pre-flight, run and verify.
 
@@ -219,5 +219,41 @@ sections listed in section 7 (plans and packages move with their accounts).
   a time, and one write at a time (restore, package, home changes), so a large next account never holds up the
   restore of the one before it.
 
-Not built yet: cPanel packages and feature lists are not created
-here as such (a plan is made from each account's own limits instead), WHM settings are not mapped, and other panels are not supported.
+Not built yet: other panels are not supported.
+
+## 12. WHM server settings from a cPanel source (2026-12-19)
+
+Root reviews a cPanel server's own settings before anything changes here ("Review the source server settings" on the
+Transfer tool, `POST /api/transfers/cpanel-imports/ssh/settings`), over the same pinned SSH connection and transfer
+key as the account fetch. The agent (`cpanel_fetch::server_settings`) only reads: `/var/cpanel/cpanel.config` (Tweak
+Settings), `/etc/wwwacct.conf` (basic setup), every file in `/var/cpanel/features` (feature lists) and
+`whmapi1 php_get_system_default_version`. The API (`cpanel_settings.rs`) maps each setting; every item carries this
+server's current value, the value from the source and one state: `change`, `same`, `blocked` (mapped, but this server
+cannot take it now, with the reason) or `not-mapped` (with the reason). Reasons are served in the reader's language.
+
+| cPanel | Here |
+|---|---|
+| `NS`, `NS2`, `NS3`, `NS4` | Server settings, nameservers |
+| `CONTACTEMAIL` | Server settings, contact email |
+| `TTL` | Server settings, default DNS TTL |
+| System PHP version (`ea-php81`) | Default PHP version (`8.1`); blocked until this server runs PHP-FPM for it |
+| `mycnf_auto_adjust_maxallowedpacket` + `mycnf_auto_adjust_openfiles_limit` | Tweak `sql.autotuneLimits` (both must agree: one switch sets both here) |
+| `mycnf_auto_adjust_innodb_buffer_pool` | Tweak `sql.innodbBufferPoolByRam` |
+| Feature list `<name>` | Global feature list of that name, made or updated |
+
+- A feature list maps by feature: each cPanel feature with an equivalent names the tools it turns on here (the table
+  `FEATURES` in `cpanel_settings.rs`, checked against the tool catalog by a unit test). A tool is off here only when
+  every feature it is mapped from is off on the source. Tools no cPanel feature maps to keep their state in a list
+  that already exists here; features with no equivalent are named on the item as `notMapped`.
+- Not mapped, with the reason shown: cPanel's `disabled` list (it turns features off for every account; here each
+  plan's feature list does that), `HOST`, `ADDR`, `ADDR6`, `ETHDEV` and `NSTTL` (they name the source server itself),
+  `api_shell` (the API explorer switch here covers root too), `maxemailsperhour` (the hourly limit here only flags
+  domains in the sent-mail report), and every other key of both files ("this server has no equivalent").
+- Root takes chosen items (`POST .../ssh/settings/apply` with `digest` and `items`): the source is read again and the
+  whole review, this server's values included, must have the digest root reviewed, or nothing changes (409). Only an
+  item in state `change` can be taken. Feature lists are written first, then Tweak Settings through their own save,
+  then the server settings in one save through the server settings validators, and the change is applied to the host;
+  when the host refuses, the server settings are put back.
+- Packages stay with the package list (section 11). A plan made from a package uses the global feature list the
+  package names when one of that name is here, so taking the feature lists first keeps each plan's features.
+- No rollback is kept: each item shows the value it replaces, and every setting stays editable on its own page.
