@@ -1,10 +1,10 @@
-import { accountOperations, serverOperations } from './operations.ts';
+import { accountOperations, serverOperations, mailboxOperations } from './operations.ts';
 
-/** `account`: the xPanel account API (port 2083). `server`: the xWHM server API (port 2087). */
-export type Surface = 'account' | 'server';
+/** `account`: the xPanel account API (port 2083). `server`: the xWHM server API (port 2087). Mailbox clients use xMail on port 2096. */
+export type Surface = 'account' | 'server' | 'mailbox';
 export type Operations<S extends Surface> = S extends 'account'
   ? typeof accountOperations
-  : typeof serverOperations;
+  : S extends 'mailbox' ? typeof mailboxOperations : typeof serverOperations;
 export type OperationId<S extends Surface> = keyof Operations<S> & string;
 export type Operation = {
   readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -104,7 +104,7 @@ export type Client<S extends Surface> = {
 };
 
 export function createClient<S extends Surface>(options: ClientOptions<S>): Client<S> {
-  const table = (options.surface === 'account' ? accountOperations : serverOperations) as unknown as Record<
+  const table = ({ account: accountOperations, server: serverOperations, mailbox: mailboxOperations }[options.surface]) as unknown as Record<
     string,
     Operation
   >;

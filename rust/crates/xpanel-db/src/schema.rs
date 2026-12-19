@@ -101,9 +101,13 @@ pub const EMBEDDED_MIGRATION_SQLS: &[(&str, &str)] = &[
         "0010_api_token_accounts.sql",
         include_str!("migrations/0010_api_token_accounts.sql"),
     ),
+    (
+        "0011_api_token_subject.sql",
+        include_str!("migrations/0011_api_token_subject.sql"),
+    ),
 ];
 
-/// Immutable reference identity schema 3 predates additive migrations 4..10.
+/// Immutable reference identity schema 3 predates all subsequent additive migrations.
 pub const OPERATIONAL_IDENTITY_MIGRATIONS_JSON: &str = concat!(
     r#"[{"version":1,"name":"0001_init.sql","checksum":"bf031b22c2150c8cad858faebfe7f8f74774c5018cdb7cf7fb08c674f584d8ba"},"#,
     r#"{"version":2,"name":"0002_mailbox_sessions.sql","checksum":"e3ecf5c4bca98a5c85fca1f35a7dd894342f0206a5e586500df7628cc737f68c"},"#,

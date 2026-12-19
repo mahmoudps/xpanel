@@ -85,17 +85,21 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
   const { t, tPage } = useI18n()
   const { locale, tx } = useEmailTx()
   const { pushToast } = useToast()
+  const { me } = useAuth()
+  const canReadDomains = me?.disabledFeatures?.includes('domains') === false
+  const canConnectDevices = me?.disabledFeatures?.includes('connect-devices') === false
+  const canReadUsage = me?.disabledFeatures?.includes('email-disk-usage') === false
 
   const { data, loading, error: loadError, reload: loadData } = useLiveResource(async (signal) => {
     const [usersRes, domainsRes] = await Promise.all([
       apiGet<{ serviceUsers?: ServiceUserItem[] }>('/api/service-users', { signal }),
-      apiGet<unknown>('/api/domains', { signal }),
+      canReadDomains ? apiGet<unknown>('/api/domains', { signal }) : null,
     ])
     return {
       users: Array.isArray(usersRes.serviceUsers) ? usersRes.serviceUsers : [],
-      domains: extractDomainList(domainsRes),
+      domains: domainsRes ? extractDomainList(domainsRes) : [],
     }
-  }, { topics: ['state', 'job'] })
+  }, { topics: ['state', 'job'], deps: [canReadDomains] })
   const error = useMemo(
     () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
     [loadError, t],
@@ -106,7 +110,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
   const [statusFilter, setStatusFilter] = useState<string>('email')
   const [usageByLogin, setUsageByLogin] = useState<Record<string, number>>({})
   const [handoffBusyLogin, setHandoffBusyLogin] = useState<string | null>(null)
-  const handedOff = Boolean(useAuth().me?.impersonation)
+  const handedOff = Boolean(me?.impersonation)
 
   // Create mailbox drawer
   const [createOpen, setCreateOpen] = useState(false)
@@ -484,17 +488,19 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           >
             {tx('Open Webmail', 'فتح البريد')}
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={<Settings2 className="size-3.5" />}
-            disabled={!row.services.email}
-            onClick={() => {
-              void openClientSetup(row.login)
-            }}
-          >
-            {tx('Devices', 'الأجهزة')}
-          </Button>
+          {canConnectDevices && (
+            <Button
+              variant="ghost"
+              size="sm"
+              leadingIcon={<Settings2 className="size-3.5" />}
+              disabled={!row.services.email}
+              onClick={() => {
+                void openClientSetup(row.login)
+              }}
+            >
+              {tx('Devices', 'الأجهزة')}
+            </Button>
+          )}
           <ActionMenu
             items={[
               {
@@ -533,12 +539,12 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                 destructive: true,
                 onSelect: () => setDeleteTarget(row),
               },
-            ]}
+            ].filter(item => item.id !== 'disk' || canReadUsage)}
           />
         </div>
       ),
     },
-  ], [t, tx, usageByLogin, handoffBusyLogin, handedOff])
+  ], [t, tx, usageByLogin, handoffBusyLogin, handedOff, canConnectDevices, canReadUsage])
 
   const domainOptions = useMemo(
     () => [

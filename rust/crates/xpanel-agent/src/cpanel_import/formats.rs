@@ -218,7 +218,6 @@ pub(super) struct Walk<'k> {
     pub(super) s: ReadState,
     pub(super) sink: Option<&'k mut Sink>,
     pub(super) leftover: Leftover,
-    cleanup: Vec<Value>,
     limits: Limits,
     entries: u64,
     bytes: u64,
@@ -235,7 +234,6 @@ impl<'k> Walk<'k> {
             s: ReadState::default(),
             sink,
             leftover: |_, _| None,
-            cleanup: Vec::new(),
             limits,
             entries: 0,
             bytes: 0,
@@ -244,25 +242,12 @@ impl<'k> Walk<'k> {
         }
     }
 
-    /// Lists `target` once in the plan's `cleanup`, ticked.
-    fn clean(&mut self, kind: &str, target: String, reason: &str) {
-        if !self
-            .cleanup
-            .iter()
-            .any(|c| c["kind"] == kind && c["target"] == target.as_str())
-        {
-            self.cleanup.push(
-                json!({ "kind": kind, "target": target, "reason": reason, "selected": true }),
-            );
-        }
-    }
-
     /// Lists the records of `zones` the old panel made for its own services: `(name below the
     /// zone, record types, reason)`.
     pub(super) fn dns_leftovers(&mut self, zones: &[Value], rules: &[(&str, &[&str], &str)]) {
         for z in zones {
             let zone = z["zone"].as_str().unwrap_or_default();
-            for r in z["records"].as_array().into_iter().flatten() {
+            for (index, r) in z["records"].as_array().into_iter().flatten().enumerate() {
                 let name = r["name"].as_str().unwrap_or_default().to_ascii_lowercase();
                 let label = name
                     .strip_suffix(&format!(".{zone}."))
@@ -273,18 +258,16 @@ impl<'k> Walk<'k> {
                     .iter()
                     .find(|(l, types, _)| *l == label && types.contains(&kind))
                 {
-                    self.clean("dns-record", format!("{label}.{zone} {kind}"), reason);
+                    self.s
+                        .clean_record(&format!("{label}.{zone} {kind}"), reason, zone, index);
                 }
             }
         }
     }
 
     /// The plan, with the old panel's leftovers this walk listed.
-    pub(super) fn finish(mut self, planned: Planned, now_iso: &str) -> Result<ReadResult> {
-        let cleanup = std::mem::take(&mut self.cleanup);
-        let mut read = assemble(self.s, planned, now_iso)?;
-        read.plan["cleanup"] = Value::Array(cleanup);
-        Ok(read)
+    pub(super) fn finish(self, planned: Planned, now_iso: &str) -> Result<ReadResult> {
+        assemble(self.s, planned, now_iso)
     }
 
     fn limited(&self) -> xpanel_core::XpanelError {
@@ -523,9 +506,9 @@ impl<'k> Walk<'k> {
             _ => None,
         };
         if let Some((target, reason)) = (self.leftover)(rel, e) {
-            self.clean("file", target, reason);
+            self.s.clean("file", &target, reason);
         }
-        note_mail_store(&mut self.s, rel, &e.path);
+        note_mail_store(&mut self.s, rel);
         self.stored.insert(rel.to_owned());
         if link.is_some() {
             self.links.insert(rel.to_owned());

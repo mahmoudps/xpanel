@@ -1003,6 +1003,7 @@ interface AccountSecuritySummaryResponse {
     readonly canChangePassword: boolean
     readonly canReadSessions: boolean
     readonly canRevokeSessions: boolean
+    readonly canReadSshKeys: boolean
     readonly canReadApiTokens: boolean
     readonly canManageApiTokens: boolean
     readonly username: string
@@ -1037,7 +1038,19 @@ function parseQrSvgPaths(svg: string | undefined): { viewBox: string; path: stri
   return { viewBox: vb, path: d }
 }
 
-export function AccountSecurityPage({ surface, section, page }: WorkspacePageProps) {
+export function AccountSecurityPage(props: WorkspacePageProps) {
+  const { principal } = useAuth()
+  if (principal?.kind === 'team') {
+    return (
+      <OpsPageShell {...props}>
+        <ApiAccessPanel surface="account" />
+      </OpsPageShell>
+    )
+  }
+  return <OwnerSecurity {...props} />
+}
+
+function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
   const { me, logout, refreshSession } = useAuth()
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
@@ -1087,16 +1100,16 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
         label: tr(locale, 'Active sessions', 'الجلسات النشطة'),
         value: s?.activeSessions !== null && s?.activeSessions !== undefined ? formatNumber(s.activeSessions, locale) : '—',
       },
-      {
+      ...(summary?.authPersonal.canReadApiTokens ? [{
         id: 'tokens',
         label: tr(locale, 'API tokens', 'رموز API'),
         value: s?.apiTokens !== null && s?.apiTokens !== undefined ? formatNumber(s.apiTokens, locale) : '—',
-      },
-      {
+      }] : []),
+      ...(summary?.authPersonal.canReadSshKeys ? [{
         id: 'ssh',
         label: tr(locale, 'SSH keys', 'مفاتيح SSH'),
         value: s?.sshKeys !== null && s?.sshKeys !== undefined ? formatNumber(s.sshKeys, locale) : '—',
-      },
+      }] : []),
     ]
   }, [summary, totpEnabled, mfaMode, locale, t])
 
@@ -1356,10 +1369,8 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
               {
                 value: 'tokens',
                 label: t('apiAccess.title'),
-                content: summary.authPersonal.canReadApiTokens ? (
+                content: (
                   <ApiAccessPanel surface="account" canManage={summary.authPersonal.canManageApiTokens} />
-                ) : (
-                  <EmptyState title={t('apiAccess.emptyTitle')} description={t('apiAccess.unavailable')} />
                 ),
               },
               {
@@ -1418,7 +1429,7 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
                   </Card>
                 ),
               },
-            ]}
+            ].filter(item => item.value !== 'tokens' || summary.authPersonal.canReadApiTokens)}
           />
         </div>
       )}

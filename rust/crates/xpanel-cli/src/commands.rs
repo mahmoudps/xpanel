@@ -79,6 +79,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     ),
     c(
         "service",
+        "web-status",
+        Get,
+        "/api/server/services/web-status",
+        None,
+        &[],
+        "Show Apache workers and nginx connection counters",
+    ),
+    c(
+        "service",
         "restart",
         Post,
         "/api/server/services/{id}/restart",

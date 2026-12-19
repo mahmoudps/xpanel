@@ -396,7 +396,16 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
             contact_email: b["account"]["contactEmail"]
                 .as_str()
                 .map_or_else(|| format!("{target}@{primary}"), str::to_owned),
-            ipv4: crate::resolve_create_ipv4(store, &json!({}), None, &plan_id)?,
+            ipv4: crate::resolve_create_ipv4(
+                store,
+                &if params["dedicatedIpv4"] == true {
+                    json!({"ipAssignment":"dedicated:auto"})
+                } else {
+                    json!({})
+                },
+                None,
+                &plan_id,
+            )?,
             ipv6: None,
             extra_ips: None,
             shell: xpanel_core::ShellAccess::None,
@@ -632,7 +641,7 @@ fn build(
         "droppedDomains": dropped,
         "databases": databases.values().map(|(n, _)| n).collect::<Vec<_>>(),
         "databaseUsers": users.len(),
-        "mailboxes": mailboxes.len(),
+        "mailboxes": mailboxes.iter().filter(|m| m["services"]["email"] == true).count(),
         "zones": zones,
         "cronJobs": cron.len(),
         "php": versions,
@@ -1207,6 +1216,27 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
     state.publish_state_change(caller, "transfers.sessions.progress", &[]);
 }
 
+fn require_verified(checks: &Value) -> Result<()> {
+    if checks["state"] == "passed"
+        && checks["checks"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty() && items.iter().all(|c| c["state"] == "passed"))
+    {
+        return Ok(());
+    }
+    let reasons: Vec<_> = checks["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["state"] != "passed")
+        .filter_map(|c| c["detail"].as_str())
+        .collect();
+    Err(precondition(format!(
+        "the checks after the copy failed, so the source was not switched over: {}",
+        reasons.join("; ")
+    )))
+}
+
 /// One account: package, verify, copy, build here, restore; a live transfer then freezes the
 /// source, copies what changed since and cuts it over. A failure after the account exists removes
 /// it, and after a freeze releases the source; the source packages and the copied files are
@@ -1288,6 +1318,7 @@ async fn run_account(
                 caller,
                 "transfers.accounts.import",
                 json!({ "source": source, "target": account.target, "plan": account.plan, "createPlan": create_plan,
+                        "dedicatedIpv4": account.dedicated_ipv4,
                         "droppedDomains": account.dropped_domains, "bundle": manifest["bundle"] }),
             )
             .await;
@@ -1318,35 +1349,18 @@ async fn run_account(
         result["plan"] = json!(account.plan);
         result["createdAccountId"] = json!(created.as_ref().map(|a| &a.id));
         result["rolledBack"] = json!(false);
-        if let Some(acc) = &created {
-            set_phase(state, caller, id, source, "verifying", None, None).await;
-            result["verification"] = crate::transfer_verify::account(
-                state,
-                caller,
-                &acc.id,
-                &acc.primary_domain,
-                &source_host(&src.url),
-                &imported["result"],
-                &restored,
-                map.len(),
-            )
-            .await;
-        }
-        let (Some(node), Some(acc)) = (node, created.as_ref()) else {
+        let acc = created.as_ref().ok_or_else(|| {
+            api(precondition("the imported account could not be read for verification"))
+        })?;
+        let mut pages = crate::transfer_verify::SourcePages::default();
+        set_phase(state, caller, id, source, "verifying", None, None).await;
+        result["verification"] = pages.verify(
+            state, caller, acc, &imported["result"], &restored, &manifest["bundle"], Some(&source_host(&src.url)),
+        ).await;
+        let Some(node) = node else {
             return Ok(result);
         };
-        // A live move cuts over only an account whose checks found nothing missing here.
-        if result["verification"]["state"] == "failed" {
-            let failed: Vec<String> = list(&result["verification"]["checks"])
-                .into_iter()
-                .filter(|c| c["state"] == "failed")
-                .filter_map(|c| c["detail"].as_str().map(str::to_owned))
-                .collect();
-            return Err(api(precondition(format!(
-                "the checks after the copy failed, so the source was not switched over: {}",
-                failed.join("; ")
-            ))));
-        }
+        require_verified(&result["verification"]).map_err(api)?;
         set_phase(state, caller, id, source, "freezing", None, None).await;
         // From the request on the source may be frozen: a failure releases it.
         frozen = Some(node.clone());
@@ -1362,7 +1376,7 @@ async fn run_account(
             )));
         }
         let fid = fetch_package(state, caller, id, src, account, &last, &mut fetches).await?;
-        host_task(
+        let (_, synced) = host_task(
             state,
             caller,
             json!({ "kind": "restore", "username": account.target, "fetch": fid, "databases": map, "incremental": true }),
@@ -1373,6 +1387,14 @@ async fn run_account(
         state
             .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})))
             .await?;
+        set_phase(state, caller, id, source, "verifying", None, None).await;
+        let checks = pages.verify(
+            state, caller, acc, &imported["result"], &synced, &last["bundle"], None,
+        ).await;
+        require_verified(&checks).map_err(api)?;
+        result["initialVerification"] = result["verification"].take();
+        result["verification"] = checks;
+        result["syncedHome"] = synced["home"].clone();
         set_phase(state, caller, id, source, "cutting-over", None, None).await;
         let cut = crate::live_transfer::step(
             state,
@@ -1553,6 +1575,16 @@ mod tests {
 
     fn signed(m: &Value, token: &str) -> Value {
         json!({ "state": "ready", "manifest": m, "signature": sign_manifest(token, m) })
+    }
+
+    #[test]
+    fn both_live_checks_must_pass_before_cutover() {
+        for state in ["failed", "unverified", "differs", ""] {
+            assert!(require_verified(&json!({"state": state})).is_err());
+        }
+        assert!(require_verified(&Value::Null).is_err());
+        assert!(require_verified(&json!({"state":"passed"})).is_err());
+        assert!(require_verified(&json!({"state":"passed","checks":[{"state":"passed"}]})).is_ok());
     }
 
     #[test]

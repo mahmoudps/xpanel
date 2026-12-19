@@ -200,6 +200,13 @@ fn drift_answer(head: &str) -> Option<(u16, String)> {
 }
 
 fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
+    if head.starts_with("GET /host/assistant/review ") {
+        let report = json!({
+            "checks":{"memory":{"state":"warning","value":12.5,"affected":null,"omitted":0}},
+            "journal":{"partial":false,"groups":{"web":{"previous":1,"current":4,"critical":2}}}
+        });
+        return Some((200, report.to_string()));
+    }
     if !head.starts_with("POST /host/assistant/complete ") {
         return None;
     }
@@ -226,6 +233,22 @@ fn spawn_state_apply_stub(sock: PathBuf) {
             tokio::spawn(async move {
                 let buf = read_request(&mut stream).await;
                 let head = String::from_utf8_lossy(&buf).into_owned();
+                // Require the principal on both the initial apply and timer recovery.
+                if head.starts_with("POST /state/apply ")
+                    && drop_log.with_file_name("require-apply-principal").exists()
+                    && !head
+                        .lines()
+                        .take_while(|line| !line.is_empty())
+                        .any(|line| {
+                            line.split_once(':').is_some_and(|(key, value)| {
+                                key.eq_ignore_ascii_case("x-xpanel-principal-id")
+                                    && !value.trim().is_empty()
+                            })
+                        })
+                {
+                    let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                    return;
+                }
                 let answer = match ssl_agent_answer(&drop_log, &head).await {
                     Some(a) => Some(a),
                     None => notifications_agent_answer(&drop_log, &head)
@@ -377,6 +400,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains(" /host/site-software")
                     || head.contains(" /host/dns-cluster")
                     || head.starts_with("POST /transfers/source-call ")
+                    || head.starts_with("POST /transfers/site-probe ")
                     || head.contains(" /transfers/tasks")
                     || head.starts_with("GET /transfers/packages/")
                     || head.contains(" /accounts/alice/database-engines/phppgadmin")
@@ -544,6 +568,10 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         fs::write(dir.join(format!("{id}.tar.gz")), &archive).unwrap();
                         let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": 1_766_140_000 });
                         Box::leak(got.to_string().into_boxed_str())
+                    } else if head.starts_with("POST /transfers/cpanel-imports/")
+                        && head.contains(r#""cleanup":["#)
+                    {
+                        r#"{"home":{"files":2,"compared":true},"cleanupTrashId":"ba6f5f00-3c88-49e5-bcd3-536deae92ea0","certificates":[]}"#
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
                         r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[],"dkimKept":["bobshop.example.test"]}"#
                     } else if head.starts_with("GET /accounts/alice/git ") {
@@ -568,6 +596,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.contains(" /host/db-profiles") {
                         // The agent's profile view: never a password, only what the page lists.
                         r#"{"active":"localhost","localProfile":"localhost","profiles":[{"name":"remote1","host":"db.example.test","port":3306,"user":"xpanel","description":"","validation":{"state":"passed","reason":null,"version":"11.4.4-MariaDB","clientHost":"198.51.100.20","at":"2026-12-16T00:00:00.000Z"},"createdAt":"2026-12-16T00:00:00.000Z","updatedAt":"2026-12-16T00:00:00.000Z"}]}"#
+                    } else if head.starts_with("GET /host/services/web-status ") {
+                        r#"{"state":"partial","apache":null,"nginx":{"active":12,"reading":1,"writing":2,"waiting":9}}"#
                     } else if head.starts_with("GET /host/services/certificates ") {
                         r#"{"kind":"certificates","observedAt":"2026-12-16T00:00:00.000Z","hostname":"panel.example.test","endpoints":[{"id":"panel","state":"read","warnings":[]}]}"#
                     } else if head.starts_with("POST /host/services/openlitespeed/action ") {
@@ -640,7 +670,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("POST /transfers/cpanel-settings ") {
                         r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
-                        r#"{"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true}]}"#
+                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
                         r#"{"host":"cp.example.test","port":22,"hostKeys":[{"type":"ssh-ed25519","fingerprint":"SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc"}]}"#
                     } else if head.starts_with("GET /host/monitoring/disk ") {
@@ -753,7 +783,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","username":"alice"},"sites":[],"report":null}"#
                     } else if head.starts_with("POST /transfers/site-probe ") {
                         // A moved site answers here as it does at the source.
-                        r#"{"status":200,"title":"Carol's shop"}"#
+                        r#"{"status":200,"title":"Carol's shop","bytes":1024,"finalUrl":"https://carol.example.org/"}"#
                     } else if head.starts_with("POST /host/nodes/call ") {
                         // The linked node as the pinned channel reached it.
                         let sent: Value =
@@ -773,6 +803,15 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                                 .to_string()
                                 .into_boxed_str(),
                         )
+                    } else if head.starts_with("POST /state/apply ") {
+                        let marker = drop_log.with_file_name("unverified-apply");
+                        if marker.exists() {
+                            fs::rename(&marker, marker.with_file_name("unverified-apply-seen"))
+                                .unwrap();
+                            r#"{"status":"unknown"}"#
+                        } else {
+                            r#"{"status":"applied","ok":true}"#
+                        }
                     } else if head.starts_with("POST /host/mail/queue/drain ") {
                         // Postfix still holds two messages for the account (`mail-queue-stuck`).
                         if drop_log.with_file_name("mail-queue-stuck").exists() {
@@ -2179,6 +2218,19 @@ async fn suspended_account_mutation_denial_enforced() {
     let mbx_cookie = mbx_cookie_opt.unwrap();
     let mbx_csrf = mbx_csrf_opt.unwrap();
 
+    let (st, issued) = authed_request(
+        &xmail_router,
+        EntryPoint::Xmail,
+        Method::POST,
+        "/api/auth/api-tokens",
+        &mbx_cookie,
+        Some(&mbx_csrf),
+        Some(json!({"name":"mail","scopes":["*"],"expiresInDays":1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let issued = data(issued);
+
     // Root suspends alice via xWHM API
     let (_, root_cookie_opt, root_csrf_opt, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let root_cookie = root_cookie_opt.unwrap();
@@ -2196,6 +2248,20 @@ async fn suspended_account_mutation_denial_enforced() {
     .await;
     assert_eq!(susp_st, StatusCode::OK, "suspend alice: {susp_body}");
     assert_eq!(susp_body["account"]["status"], json!("suspended"));
+
+    let (st, _) = token_request(
+        &xmail_router,
+        EntryPoint::Xmail,
+        Method::GET,
+        "/api/access",
+        issued["secret"].as_str().unwrap(),
+        None,
+    )
+    .await;
+    assert!(matches!(
+        st,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
 
     // Suspended account owner mutations must all fail closed (401/403) without modifying state
     for (method, path, body) in [
@@ -2285,6 +2351,37 @@ async fn suspended_account_mutation_denial_enforced() {
 }
 
 #[tokio::test]
+async fn feature_lists_refuse_malformed_or_unenforced_keys_without_enabling_access() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let (status, body) = root(
+        Method::POST,
+        "/api/feature-lists".into(),
+        Some(json!({"name":"Restricted", "disabled":["file-manager","mysql-databases"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["featureList"]["id"].as_str().unwrap();
+    for malformed in [
+        json!("mysql"),
+        json!(["mysql"]),
+        json!([true]),
+        json!(["Forwarder Manager"]),
+        json!(["does-not-exist"]),
+    ] {
+        let (status, _) = root(
+            Method::PATCH,
+            format!("/api/feature-lists/{id}"),
+            Some(json!({"disabled":malformed})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let saved = test_store(&fix).get_feature_list(id).unwrap().unwrap();
+    assert_eq!(saved.disabled, ["file-manager", "mysql-databases"]);
+}
+
+#[tokio::test]
 async fn disabled_feature_list_tool_denial_is_server_enforced() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
@@ -2301,7 +2398,8 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         .clone();
 
     let mbx_hash = format!("{{ARGON2ID}}{}", fix.root_pw_hash);
-    fix.base_state
+    let mailbox = fix
+        .base_state
         .store
         .create_service_user(
             &NewServiceUser {
@@ -2333,9 +2431,15 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                 disabled: vec![
                     "api-tokens".into(),
                     "mysql-databases".into(),
+                    "git-version-control".into(),
+                    "plugin:store".into(),
+                    "file-manager".into(),
                     "cron-jobs".into(),
                     "domains".into(),
                     "site-staging".into(),
+                    "ssh-access".into(),
+                    "web-stats-awstats".into(),
+                    "web-stats-webalizer".into(),
                     "email-accounts".into(),
                 ],
             },
@@ -2381,10 +2485,123 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         )
         .unwrap();
 
+    fix.base_state
+        .store
+        .server_settings()
+        .write_json(
+            "plugins/installed.json",
+            &json!({
+                "plugins": [{"name": "links", "items": [
+                    {"name":"Editor", "feature":"file-text-editor"},
+                    {"name":"Store", "feature":"plugin:store"},
+                    {"name":"Help", "feature":null}
+                ]}]
+            }),
+        )
+        .unwrap();
+
     let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
+
+    let (status, me) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/auth/me",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hidden = me["disabledPages"].as_array().unwrap();
+    assert!(
+        me["disabledFeatures"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("api-tokens"))
+    );
+    for page in [
+        "mariadb",
+        "cron",
+        "git",
+        "file-manager",
+        "trash",
+        "domains",
+        "site-settings",
+        "email-accounts",
+        "staging",
+        "ssh-access",
+        "web-statistics",
+    ] {
+        assert!(hidden.contains(&json!(page)), "missing hidden page {page}");
+    }
+    assert!(!hidden.contains(&json!("postgresql")));
+    let (status, security) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/account/security/summary",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let security = data(security);
+    assert_eq!(security["authPersonal"]["canReadSshKeys"], false);
+    assert_eq!(security["authPersonal"]["canReadApiTokens"], false);
+    assert!(security["accountSecuritySummary"]["sshKeys"].is_null());
+    assert!(security["accountSecuritySummary"]["apiTokens"].is_null());
+    assert!(!agent_log(&fix).contains("GET /accounts/alice/ssh/keys"));
+    let (status, users) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/service-users",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        data(users)["serviceUsers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|u| u["id"] != mailbox.id)
+    );
+
+    let (status, links) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/account/plugins",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        data(links)["items"],
+        json!([{"name":"Help", "feature":null}])
+    );
+    let root = whm_root(&fix).await;
+    let (status, features) = root(
+        Method::GET,
+        "/api/server/plan-features/plugins".into(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        features["pluginFeatures"],
+        json!([{"key":"plugin:store","label":"Store"}])
+    );
 
     // Catalog omits disabled tools
     let (cat_st, cat_body) = authed_request(
@@ -2407,6 +2624,12 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
     for disabled_id in [
         "api-tokens",
         "mysql-databases",
+        "mysql-users",
+        "database-wizard",
+        "file-manager",
+        "file-text-editor",
+        "file-trash",
+        "git-deployments",
         "cron-jobs",
         "domains",
         "site-staging",
@@ -2426,7 +2649,18 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
             "/api/auth/api-tokens".to_owned(),
             Some(json!({"name":"restricted", "scopes":["domains:read"],"expiresInDays":1})),
         ),
+        (
+            Method::PATCH,
+            format!("/api/auth/api-tokens/{}", Uuid::new_v4()),
+            Some(json!({"name":"restricted"})),
+        ),
         (Method::GET, "/api/databases".to_owned(), None),
+        (Method::GET, "/api/account/git".to_owned(), None),
+        (
+            Method::PATCH,
+            format!("/api/service-users/{}", mailbox.id),
+            Some(json!({"mailboxQuotaMb": 320})),
+        ),
         (Method::GET, "/api/domains".to_owned(), None),
         (
             Method::POST,
@@ -2444,6 +2678,8 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
             Some(json!({ "name": "sub.alice.example.test", "kind": "subdomain" })),
         ),
         (Method::GET, "/api/account/staging".to_owned(), None),
+        (Method::GET, "/api/account/ssh/keys".to_owned(), None),
+        (Method::GET, "/api/account/web-stats".to_owned(), None),
         (
             Method::POST,
             format!("/api/account/staging/{alice_dom_id}/copy"),
@@ -2942,7 +3178,7 @@ async fn team_user_role_boundaries_enforced() {
     .await;
     assert_eq!(db_post_st, StatusCode::CREATED);
 
-    // Database role denied on domains, email, team, api-tokens, htaccess, cross-account
+    // Database role denied on domains, email, team, owner sessions, htaccess, cross-account
     for (method, path, body) in [
         (Method::GET, "/api/domains".to_owned(), None),
         (
@@ -2953,11 +3189,7 @@ async fn team_user_role_boundaries_enforced() {
         (Method::GET, "/api/mail/forwarders".to_owned(), None),
         (Method::GET, "/api/account/team".to_owned(), None),
         (Method::GET, "/api/account/team-audit".to_owned(), None),
-        (
-            Method::POST,
-            "/api/auth/api-tokens".to_owned(),
-            Some(json!({ "name": "rogue", "scopes": ["*"] })),
-        ),
+        (Method::GET, "/api/auth/sessions".to_owned(), None),
         (
             Method::POST,
             format!("/api/domains/{alice_dom_id}/htaccess"),
@@ -3016,11 +3248,7 @@ async fn team_user_role_boundaries_enforced() {
             format!("/api/domains/{alice_dom_id}/htaccess"),
             Some(json!({ "content": "# owner-only" })),
         ),
-        (
-            Method::POST,
-            "/api/auth/api-tokens".to_owned(),
-            Some(json!({ "name": "rogue", "scopes": ["*"] })),
-        ),
+        (Method::GET, "/api/auth/sessions".to_owned(), None),
     ] {
         let (st, resp) = authed_request(
             &xpanel_router,
@@ -3036,6 +3264,171 @@ async fn team_user_role_boundaries_enforced() {
             st,
             StatusCode::FORBIDDEN,
             "administrator team member must get 403 on {method} {path}, got {st}: {resp}"
+        );
+    }
+
+    let ep = EntryPoint::Xpanel;
+    let tokens = "/api/auth/api-tokens";
+    let narrow = json!({ "name": "database", "scopes": ["databases:read"], "expiresInDays": 1 });
+    for invalid in [
+        json!({ "name": "wide", "scopes": ["domains:read"], "expiresInDays": 1 }),
+        json!({ "name": "owner", "scopes": ["*"], "role": "user", "expiresInDays": 1 }),
+    ] {
+        let (st, _) = authed_request(
+            &xpanel_router,
+            ep,
+            Method::POST,
+            tokens,
+            &db_cookie,
+            Some(&db_csrf),
+            Some(invalid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, made) = authed_request(
+        &xpanel_router,
+        ep,
+        Method::POST,
+        tokens,
+        &db_cookie,
+        Some(&db_csrf),
+        Some(narrow),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let made = data(made);
+    let bearer = made["secret"].as_str().unwrap();
+    let id = made["token"]["id"].as_str().unwrap();
+    let (st, access) =
+        token_request(&xpanel_router, ep, Method::GET, "/api/access", bearer, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let access = data(access);
+    assert_eq!(access["role"], "team");
+    assert_eq!(access["teamRoles"], json!(["database"]));
+    assert_eq!(access["username"], "dbops@alice.example.test");
+    let (st, databases) = token_request(
+        &xpanel_router,
+        ep,
+        Method::GET,
+        "/api/databases",
+        bearer,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(data(databases)["context"]["accountId"], alice_acct.id);
+    let foreign = format!("/api/databases?accountId={}", bob_acct.id);
+    let (st, _) = token_request(&xpanel_router, ep, Method::GET, &foreign, bearer, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    for (method, path) in [
+        (Method::POST, "/api/databases"),
+        (Method::GET, "/api/domains"),
+        (Method::POST, tokens),
+    ] {
+        assert!(
+            token_request(&xpanel_router, ep, method, path, bearer, Some(json!({})))
+                .await
+                .0
+                .is_client_error()
+        );
+    }
+    // A team grant and an owner's token share the principal id. No sibling can list, rename or revoke it.
+    for (cookie, csrf) in [(&al_cookie, &al_csrf), (&adm_cookie, &adm_csrf)] {
+        let (st, view) =
+            authed_request(&xpanel_router, ep, Method::GET, tokens, cookie, None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(data(view)["tokens"].as_array().unwrap().is_empty());
+        for (method, path, body) in [
+            (
+                Method::PATCH,
+                format!("{tokens}/{id}"),
+                json!({"name":"other"}),
+            ),
+            (Method::POST, format!("{tokens}/{id}/revoke"), json!({})),
+            (
+                Method::POST,
+                format!("{tokens}/revoke"),
+                json!({"ids":[id]}),
+            ),
+        ] {
+            let (st, _) = authed_request(
+                &xpanel_router,
+                ep,
+                method,
+                &path,
+                cookie,
+                Some(csrf),
+                Some(body),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND);
+        }
+    }
+    let (st, _) = authed_request(
+        &xpanel_router,
+        ep,
+        Method::POST,
+        &format!("{tokens}/{id}/revoke"),
+        &db_cookie,
+        Some(&db_csrf),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        token_request(&xpanel_router, ep, Method::GET, "/api/access", bearer, None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let (st, made) = authed_request(
+        &xpanel_router,
+        ep,
+        Method::POST,
+        tokens,
+        &db_cookie,
+        Some(&db_csrf),
+        Some(json!({"name":"member","scopes":["*"],"expiresInDays":1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let made = data(made);
+    let bearer = made["secret"].as_str().unwrap();
+    assert_eq!(
+        token_request(
+            &xpanel_router,
+            ep,
+            Method::GET,
+            "/api/domains",
+            bearer,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut team = fix
+        .base_state
+        .store
+        .get_account_team(&alice_acct.id)
+        .unwrap();
+    team.members
+        .iter_mut()
+        .find(|m| m.id == dbops_id)
+        .unwrap()
+        .roles = vec![xpanel_core::TeamRole::Web];
+    fix.base_state
+        .store
+        .save_account_team(&alice_acct.id, &team)
+        .unwrap();
+    for path in ["/api/access", "/api/databases", "/api/domains"] {
+        assert_eq!(
+            token_request(&xpanel_router, ep, Method::GET, path, bearer, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
         );
     }
 }
@@ -3069,6 +3462,60 @@ async fn read_ws_frame(stream: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
         }
     }
     (opcode, payload)
+}
+
+#[tokio::test]
+async fn mailbox_token_issuance_requires_a_sealed_sign_in() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xmail;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let login = "mail@alice.example.test";
+    seed_mailbox(&fix, "alice", login);
+    let mailbox = fix
+        .base_state
+        .store
+        .get_service_user_by_login(login)
+        .unwrap()
+        .unwrap();
+    let username = xpanel_api::session::mailbox_principal_username(login);
+    let db = fix.base_state.db.as_ref().unwrap();
+    let principal = create_user_principal(
+        db,
+        None,
+        &username,
+        &fix.root_pw_hash,
+        &mailbox.account_id,
+        Some(false),
+        false,
+    )
+    .unwrap();
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, &username);
+    let sid =
+        &xpanel_db::repos::sessions::list_sessions_for_principal(db, &principal.id).unwrap()[0].id;
+    xpanel_db::repos::mailbox_sessions::save_handoff_mailbox_session(
+        db,
+        sid,
+        login,
+        &mailbox.id,
+        &mailbox.account_id,
+    )
+    .unwrap();
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        "/api/auth/api-tokens",
+        &cookie.unwrap(),
+        csrf.as_deref(),
+        Some(json!({"name":"mail","scopes":["*"],"expiresInDays":1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(
+        xpanel_db::repos::api_tokens::list_api_tokens_for_principal(db, &principal.id)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -7224,12 +7671,13 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let rev = "a".repeat(64);
     let php = json!({ "operation": "install-version", "version": "8.4", "expectedRevision": rev });
-    let pkg = json!({ "action": "install", "componentIds": ["git"], "expectedRevision": rev });
+    let pkg = json!({ "action": "install", "componentIds": ["zip-tools"], "packageNames": ["unzip"], "expectedRevision": rev });
     let (_, rcookie, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rcookie, rcsrf) = (rcookie.unwrap(), rcsrf.unwrap());
     let before = agent_log(&fix);
     for (path, body) in [
         ("/api/server/php/manage/apply", php.clone()),
+        ("/api/server/software-center/preview", pkg.clone()),
         ("/api/server/software-center/apply", pkg.clone()),
         ("/api/server/software/distro-packages/apply", pkg.clone()),
         (
@@ -7269,6 +7717,7 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
     assert_eq!(st, StatusCode::OK);
     for (path, body) in [
         ("/api/server/php/manage/apply", php),
+        ("/api/server/software-center/preview", pkg.clone()),
         ("/api/server/software-center/apply", pkg.clone()),
         ("/api/server/software/distro-packages/apply", pkg),
     ] {
@@ -7294,6 +7743,15 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
         "{log}"
     );
     assert!(log.contains(r#""operation":"install-version""#), "{log}");
+    assert!(
+        log.contains("POST /host/software-center/preview HTTP"),
+        "{log}"
+    );
+    assert_eq!(
+        log.matches(r#""packageNames":["unzip"]"#).count(),
+        3,
+        "{log}"
+    );
     assert!(
         log.contains("POST /host/software-center/apply HTTP"),
         "{log}"
@@ -8132,6 +8590,410 @@ fn state_applies(fix: &TestFixture) -> usize {
         .lines()
         .filter(|l| l.starts_with("POST /state/apply "))
         .count()
+}
+
+#[tokio::test]
+async fn firewall_flood_preview_confirmation_and_recovery_share_one_window() {
+    const FLOOD: &str = "/api/server/sec/flood";
+    const RESET: &str = "/api/server/sec/flood/reset";
+    const CONFIRM: &str = "/api/firewall/confirm";
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    fs::write(fix._sandbox.root.join("require-apply-principal"), "").unwrap();
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let call = |method: Method, path: &'static str, body: Option<Value>| {
+        let (router, cookie, csrf) = (&router, &cookie, &csrf);
+        async move {
+            let (st, out) =
+                authed_request(router, ep, method, path, cookie, Some(csrf), body).await;
+            (st, data(out))
+        }
+    };
+    let (st, original) = call(Method::GET, FLOOD, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let revision = &original["revision"];
+    let policy = json!({"enabled":true, "adaptive":true, "connectionsPerAddress":100});
+    let save = json!({"expectedRevision":revision, "policy":policy});
+    let mut preview = save.clone();
+    preview["dryRun"] = json!(true);
+    let (st, proposed) = call(Method::PUT, FLOOD, Some(preview)).await;
+    assert_eq!(st, StatusCode::OK, "{proposed}");
+    assert_eq!(proposed["dryRun"], true);
+    assert_eq!(proposed["policy"]["connectionsPerAddress"], 100);
+    assert_eq!(proposed["policy"]["networkReviewed"], true);
+    assert_eq!(original["policy"]["networkReviewed"], false);
+    assert_eq!(proposed["effective"]["connectionsPerAddress"], 100);
+    assert!(
+        proposed["effective"]["webRequestsPerSecond"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(proposed["policy"]["webRequestsPerSecond"].is_null());
+    assert_eq!(&proposed["revision"], revision);
+    assert_eq!(proposed["confirmWindowSeconds"], 120);
+    assert!(proposed["pending"].is_null());
+
+    for (method, path, body, expected) in [
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"policy":policy}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (Method::POST, RESET, json!({}), StatusCode::BAD_REQUEST),
+        (
+            Method::POST,
+            RESET,
+            json!({"expectedRevision":revision, "policy":policy}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"expectedRevision":revision, "policy":policy, "dryRun":1}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"expectedRevision":revision, "policy":{"enabled":true,"connectionsPerAddress":0}, "dryRun":true}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"expectedRevision":revision, "policy":{"enabled":true,"adaptive":true,"extra":1}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"expectedRevision":"0".repeat(64), "policy":policy, "dryRun":true}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            Method::POST,
+            RESET,
+            json!({"expectedRevision":"0".repeat(64)}),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (st, _) = call(method, path, Some(body)).await;
+        assert_eq!(st, expected, "{path}");
+    }
+    assert!(fix.base_state.store.get_sec_flood().unwrap().is_none());
+    assert_eq!(state_applies(&fix), 0);
+
+    let (st, saved) = call(Method::PUT, FLOOD, Some(save.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    assert_eq!(saved["effective"], proposed["effective"]);
+    assert_eq!(saved["policy"]["networkReviewed"], true);
+    assert_eq!(saved["pending"]["kind"], "flood");
+    assert_eq!(state_applies(&fix), 1);
+    let (_, rules) = call(Method::GET, "/api/firewall", None).await;
+    assert_eq!(rules["pending"]["kind"], "flood");
+    assert_eq!(rules["pending"]["id"], saved["pending"]["id"]);
+    assert_eq!(saved["pending"]["canConfirm"], true);
+    assert_eq!(rules["pending"]["canConfirm"], true);
+    let persisted = saved_json(&fix, "server/firewall/pending.json");
+    assert!(!persisted["principalId"].as_str().unwrap().is_empty());
+    assert_eq!(persisted["confirmationOwner"].as_str().unwrap().len(), 64);
+    assert!(rules["pending"].get("confirmationOwner").is_none());
+    assert!(saved["pending"].get("principalId").is_none());
+
+    // A second session for the same operator and IP must not claim this window.
+    let (_, second, second_csrf, _) = sign_in(&fix, ep, "root");
+    let second = second.unwrap();
+    for path in [FLOOD, "/api/firewall"] {
+        let (st, other) = authed_request(&router, ep, Method::GET, path, &second, None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(data(other)["pending"]["canConfirm"], false);
+    }
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        CONFIRM,
+        &second,
+        second_csrf.as_deref(),
+        Some(json!({"id":saved["pending"]["id"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(saved_json(&fix, "server/firewall/pending.json"), persisted);
+    let rule = json!({"enabled":true, "blockPing":true, "expectedRevision":rules["revision"]});
+    let (st, _) = call(Method::PUT, "/api/firewall/policy", Some(rule.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let reset = json!({"expectedRevision":saved["revision"]});
+    let (st, _) = call(Method::POST, RESET, Some(reset.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(state_applies(&fix), 1);
+
+    let (st, ack) = call(
+        Method::POST,
+        CONFIRM,
+        Some(json!({"id":saved["pending"]["id"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ack["confirmed"], true);
+    assert!(ack["pending"].is_null());
+    assert_eq!(
+        call(Method::PUT, FLOOD, Some(save)).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let (st, preview) = call(
+        Method::POST,
+        RESET,
+        Some(json!({"expectedRevision":saved["revision"],"dryRun":true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(preview["policy"], original["policy"]);
+    assert_eq!(state_applies(&fix), 1);
+    let (st, reset_view) = call(Method::POST, RESET, Some(reset.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reset_view["policy"], original["policy"]);
+    assert_eq!(state_applies(&fix), 2);
+
+    // Advance the durable deadline instead of sleeping. A fresh reader must recover it.
+    let rel = "server/firewall/pending.json";
+    let mut pending = saved_json(&fix, rel);
+    assert_eq!(pending["previousFlood"], saved["policy"]);
+    pending["deadline"] = json!("2000-01-01T00:00:00Z");
+    fs::write(fix._sandbox.root.join(rel), pending.to_string()).unwrap();
+    let (st, reverted) = call(Method::GET, FLOOD, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reverted["revision"], saved["revision"]);
+    assert_eq!(reverted["policy"], saved["policy"]);
+    assert!(reverted["pending"].is_null());
+    assert_eq!(state_applies(&fix), 3);
+    let (st, _) = call(
+        Method::POST,
+        CONFIRM,
+        Some(json!({"id":reset_view["pending"]["id"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // A reply without an applied or unchanged generation is also a failed apply.
+    fs::write(fix._sandbox.root.join("unverified-apply"), "").unwrap();
+    let (st, _) = call(Method::POST, RESET, Some(reset.clone())).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(state_applies(&fix), 5);
+    let (_, recovered) = call(Method::GET, FLOOD, None).await;
+    assert_eq!(recovered["revision"], saved["revision"]);
+    assert!(recovered["pending"].is_null());
+    let (st, changed) = call(Method::PUT, "/api/firewall/policy", Some(rule)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(changed["pending"]["kind"], "rules");
+    assert_eq!(changed["pending"]["canConfirm"], true);
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        CONFIRM,
+        &second,
+        second_csrf.as_deref(),
+        Some(json!({"id":changed["pending"]["id"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::PUT,
+        "/api/firewall/policy",
+        &second,
+        second_csrf.as_deref(),
+        Some(json!({"enabled":false,"blockPing":false,"expectedRevision":changed["revision"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (_, flood) = call(Method::GET, FLOOD, None).await;
+    assert_eq!(flood["pending"]["kind"], "rules");
+    assert_eq!(
+        call(Method::POST, RESET, Some(reset)).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let db = fix.base_state.db.as_ref().unwrap();
+    let entries = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    for action in [
+        "firewall.flood.requested",
+        "firewall.flood.updated",
+        "firewall.flood.reset",
+        "firewall.change.confirmed",
+        "firewall.change.reverted",
+    ] {
+        assert!(
+            entries.iter().any(|entry| entry.action == action),
+            "{action}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn firewall_flood_denies_other_surfaces_and_unregistered_actions() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let path = "/api/server/sec/flood";
+    let reset = "/api/server/sec/flood/reset";
+    for (ep, user) in [(ep, "resellera"), (EntryPoint::Xpanel, "alice")] {
+        let service = build_router(fix.base_state.with_entry_point(ep));
+        let (_, cookie, csrf, _) = sign_in(&fix, ep, user);
+        for (method, target) in [
+            (Method::GET, path),
+            (Method::PUT, path),
+            (Method::POST, reset),
+        ] {
+            let (st, _) = authed_request(
+                &service,
+                ep,
+                method,
+                target,
+                cookie.as_deref().unwrap(),
+                csrf.as_deref(),
+                Some(json!({})),
+            )
+            .await;
+            assert!(
+                matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+                "{st}"
+            );
+        }
+    }
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    for (method, target) in [
+        (Method::POST, path),
+        (Method::DELETE, path),
+        (Method::GET, reset),
+        (Method::PUT, reset),
+        (Method::DELETE, reset),
+        (Method::PUT, "/api/server/sec/flood/other"),
+        (Method::POST, "/api/server/security-tools/flood"),
+        (Method::DELETE, "/api/server/sec/security-tools/flood"),
+    ] {
+        let (st, _) = authed_request(
+            &router,
+            ep,
+            method,
+            target,
+            cookie.as_deref().unwrap(),
+            csrf.as_deref(),
+            Some(json!({})),
+        )
+        .await;
+        assert!(
+            matches!(st, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED),
+            "{target}: {st}"
+        );
+    }
+    assert_eq!(state_applies(&fix), 0);
+    assert!(!agent_log(&fix).contains("/host/security-tools/"));
+    assert!(fix.base_state.store.get_sec_flood().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn firewall_flood_keeps_recovery_until_the_host_verifies_the_previous_policy() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let cookie = cookie.unwrap();
+    let path = "/api/server/sec/flood";
+    let (_, original) = authed_request(&router, ep, Method::GET, path, &cookie, None, None).await;
+    let original = data(original);
+    let failure = fix._sandbox.root.join("ols-config-test-fails");
+    fs::write(&failure, "").unwrap();
+    let (st, res) = authed_request(&router, ep, Method::PUT, path, &cookie, csrf.as_deref(),
+        Some(json!({"expectedRevision":original["revision"],"policy":{"enabled":true,"adaptive":true}}))).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(res["details"]["reverted"], false);
+    let pending = saved_json(&fix, "server/firewall/pending.json");
+    assert!(pending["previousFlood"].is_object());
+    assert_eq!(pending["previousFlood"], original["policy"]);
+    fs::rename(&failure, failure.with_file_name("apply-available")).unwrap();
+    let (st, restored) = authed_request(&router, ep, Method::GET, path, &cookie, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let restored = data(restored);
+    assert_eq!(restored["revision"], original["revision"]);
+    assert!(restored["pending"].is_null());
+    assert!(state_applies(&fix) >= 3);
+}
+
+#[tokio::test]
+async fn firewall_interrupted_replacement_recovers_the_last_confirmed_rules() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let cookie = cookie.unwrap();
+    let (st, initial) = authed_request(
+        &router,
+        ep,
+        Method::GET,
+        "/api/firewall",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let initial = data(initial);
+    let mut revision = initial["revision"].clone();
+    let rel = "server/firewall/pending.json";
+    let rules = paths::server_record(ServerRecord::Firewall);
+    let mut first_file = Value::Null;
+    let mut first_revision = Value::Null;
+    for block in [true, false] {
+        let (st, changed) = authed_request(
+            &router,
+            ep,
+            Method::PUT,
+            "/api/firewall/policy",
+            &cookie,
+            csrf.as_deref(),
+            Some(json!({"enabled":true, "blockPing":block, "expectedRevision":revision})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        revision = data(changed)["revision"].clone();
+        if block {
+            first_revision = revision.clone();
+            first_file = saved_json(&fix, &rules);
+        }
+    }
+    let mut pending = saved_json(&fix, rel);
+    assert!(pending.get("replacingRevision").is_none());
+    assert_eq!(pending["appliedRevision"], revision);
+    assert_ne!(revision, first_revision);
+    // Reconstruct a process stop after recording the second change but before writing its rules.
+    pending["replacingRevision"] = first_revision;
+    pending["deadline"] = json!("2000-01-01T00:00:00Z");
+    fs::write(fix._sandbox.root.join(&rules), first_file.to_string()).unwrap();
+    fs::write(fix._sandbox.root.join(rel), pending.to_string()).unwrap();
+    let before = state_applies(&fix);
+    let (st, restored) = authed_request(
+        &router,
+        ep,
+        Method::GET,
+        "/api/firewall",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let restored = data(restored);
+    assert_eq!(restored["revision"], initial["revision"]);
+    assert!(restored["pending"].is_null());
+    assert_eq!(state_applies(&fix), before + 1);
 }
 
 #[tokio::test]
@@ -15465,7 +16327,26 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     use base64::Engine as _;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let archive = cpanel_archive();
+    let mut archive = cpanel_archive();
+    let mut home = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o600);
+    let message = b"Subject: main inbox\n";
+    header.set_size(message.len() as u64);
+    home.append_data(&mut header, "cpmove-bob/homedir/mail/new/77", &message[..])
+        .unwrap();
+    let aliases = b"news@bobshop.example.test: info@bobshop.example.test, sales@bobshop.example.test\n*: info@bobshop.example.test\n";
+    header.set_size(aliases.len() as u64);
+    home.append_data(
+        &mut header,
+        "cpmove-bob/va/bobshop.example.test",
+        &aliases[..],
+    )
+    .unwrap();
+    archive.extend(home.into_inner().unwrap().finish().unwrap());
     let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": "bobimp" });
 
     // RBAC: a reseller cannot import accounts, and nothing is saved.
@@ -15559,6 +16440,15 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(review["source"], json!("bob"));
     assert_eq!(review["targetUsername"], json!("bobimp"));
     assert_eq!(review["conflicts"], json!([]));
+    let inbox = review["plan"]["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mainInbox"] == true)
+        .unwrap();
+    assert_eq!(inbox["address"], "bob@bobshop.example.test");
+    assert_eq!(inbox["passwordResetRequired"], true);
+    assert!(inbox.get("authString").is_none());
     assert!(
         review["unmapped"]
             .as_array()
@@ -15597,11 +16487,19 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
             .iter()
             .any(|p| p.name == "basic")
     );
+    assert_eq!(review["plan"]["mail"][0]["forwarders"][0]["local"], "news");
+    let (st, _) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true })),
+    ).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "mail routes require a choice");
+    assert!(store.get_account("bobimp").unwrap().is_none());
     // The plan the archive names is made here from its limits over this server's defaults.
     let (st, started) = call(
         Method::PATCH,
         item.clone(),
-        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true })),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true, "importMailRouting":true })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
@@ -15746,10 +16644,38 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         .unwrap();
     assert!(dev.services.ftp && !dev.services.email);
     assert_eq!(dev.ftp_dir, "public_html/dev");
+    let main = boxes
+        .iter()
+        .find(|u| u.login == "bob@bobshop.example.test")
+        .unwrap();
+    assert!(main.services.email && !main.services.ftp && !main.services.webdisk);
+    assert_eq!(main.mailbox_quota_mb, made[0].default_mailbox_quota_mb);
+    assert_ne!(hash(&main.login), hash("sales@bobshop.example.test"));
+    let routing = store.get_mail_routing().unwrap().unwrap();
+    let f = routing
+        .forwarders
+        .iter()
+        .find(|f| f["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(f["sourceAddress"], "news@bobshop.example.test");
+    assert_eq!(
+        f["destinations"],
+        json!(["info@bobshop.example.test", "sales@bobshop.example.test"])
+    );
+    let catch = routing
+        .default_addresses
+        .iter()
+        .find(|r| r["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(catch["kind"], "forward");
+    assert_eq!(catch["destination"], "info@bobshop.example.test");
+    assert_eq!(done["result"]["forwarders"], 1);
+    assert_eq!(done["result"]["defaultAddresses"], 1);
+    assert!(done["result"].get("_mainInbox").is_none());
     assert!(
         !boxes
             .iter()
-            .any(|u| u.login.starts_with("out@") || u.login.starts_with("bob"))
+            .any(|u| u.login.starts_with("out@") || (u.login.starts_with("bob") && u.services.ftp))
     );
     let zone = store.get_zone("bobshop.example.test").unwrap().unwrap();
     assert!(
@@ -15780,8 +16706,8 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let log = agent_log(&fix);
     assert!(log.contains("POST /state/apply "), "{log}");
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"sha256":"{}","username":"bobimp"}}"#,
-        hex::encode(Sha256::digest(&archive))
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"mainInbox":{{"address":"bob@bobshop.example.test","id":"{}"}},"sha256":"{}","username":"bobimp"}}"#,
+        main.id, hex::encode(Sha256::digest(&archive))
     )), "{log}");
     assert!(log.contains(r#"POST /accounts/bobimp/leech-protection HTTP/1.1 {"op":"apply","path":"public_html/members"}"#), "{log}");
 
@@ -15819,22 +16745,25 @@ fn hestia_archive() -> Vec<u8> {
         e.finish().unwrap()
     }
     let hash = format!("$6$saltsalt${}", "a".repeat(86));
-    let site = tar_of(&[("./public_html/index.php", b"<?php echo 1;")]);
+    let site = tar_of(&[
+        ("./public_html/index.php", b"<?php echo 1;"),
+        ("./stats/source.html", b"statistics"),
+    ]);
     let mail = tar_of(&[("info/cur/1", b"Subject: hi\n")]);
     let accounts = format!(
-        "ACCOUNT='info' ALIAS='' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
+        "ACCOUNT='info' ALIAS='support' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
     );
     tar_of(&[
         ("./pam/passwd", b"hes:x:1001:1001::/home/hes:/bin/bash\n"),
         ("./hestia/user.conf", b"PACKAGE='default'\nCONTACT='owner@hes.example.test'\nDISK_QUOTA='2048'\nDATABASES='5'\n"),
         ("./web/hes.example.test/hestia/web.conf", b"DOMAIN='hes.example.test' IP='192.0.2.7' ALIAS='www.hes.example.test' CUSTOM_DOCROOT='' BACKEND='PHP-8_2'\n"),
         ("./web/hes.example.test/domain_data.tar.gz", &gz(&site)),
-        ("./mail/hes.example.test/hestia/mail.conf", b"DOMAIN='hes.example.test' DKIM='no'\n"),
+        ("./mail/hes.example.test/hestia/mail.conf", b"DOMAIN='hes.example.test' DKIM='no' CATCHALL='info@hes.example.test'\n"),
         ("./mail/hes.example.test/hestia/hes.example.test.conf", accounts.as_bytes()),
         ("./mail/hes.example.test/accounts.tar.gz", &gz(&mail)),
         ("./db/hes_wp/hestia/db.conf", b"DB='hes_wp' DBUSER='hes_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql'\n"),
         ("./db/hes_wp/hes_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
-        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
+        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\nID='3' RECORD='webmail' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
     ])
 }
 
@@ -15908,21 +16837,45 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
         "a password hash never reaches a page"
     );
 
+    let rows = review["plan"]["cleanup"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let dns = rows
+        .iter()
+        .position(|row| row["kind"] == "dns-record")
+        .unwrap();
+    let (st, _) = call(Method::PATCH,item.clone(),Some(json!({
+        "expectedRevision":review["revision"],"action":"import","planId":fix.global_plan_id,"cleanup":[rows.len()]
+    }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, started) = call(
         Method::PATCH,
         item.clone(),
-        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id })),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id, "cleanup":[dns],"importMailRouting":true })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
     let done = wait_for("imported").await;
     assert_eq!(done["state"], json!("imported"), "{done}");
+    assert!(done["result"]["cleanupTrashId"].is_string());
+    assert_eq!(done["plan"]["cleanup"][dns]["selected"], true);
 
     let store = &fix.base_state.store;
     let acc = store
         .get_account("hesimp")
         .unwrap()
         .expect("imported account");
+    let routing = store.get_mail_routing().unwrap().unwrap();
+    assert!(routing.forwarders.iter().any(|f| f["accountId"] == acc.id
+        && f["sourceAddress"] == "support@hes.example.test"
+        && f["destinations"] == json!(["info@hes.example.test"])));
+    assert!(
+        routing
+            .default_addresses
+            .iter()
+            .any(|d| d["accountId"] == acc.id
+                && d["domain"] == "hes.example.test"
+                && d["destination"] == "info@hes.example.test")
+    );
     let site = store
         .list_domains(Some(&acc.id))
         .unwrap()
@@ -15965,8 +16918,9 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
             .any(|r| r.name == "@" && r.content == acc.ipv4),
         "the old address becomes this server's: {zone:?}"
     );
+    assert!(!zone.records.iter().any(|r| r.name == "webmail"));
     assert!(agent_log(&fix).contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"cleanup":[{{"kind":"dns-record","target":"webmail.hes.example.test A"}}],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
         hex::encode(Sha256::digest(&archive))
     )));
 }
@@ -18173,6 +19127,14 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
             "DELETE /host/db-profiles/remote1 HTTP",
             "",
             "profiles",
+        ),
+        (
+            Method::GET,
+            "/api/server/services/web-status",
+            None,
+            "GET /host/services/web-status HTTP",
+            "",
+            "nginx",
         ),
         (
             Method::GET,
@@ -21411,9 +22373,25 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert!(!agent_log(&fix).contains("/fetch "));
 
-    // Root confirms the key: the host copies the archive, then the upload's own review reads it.
+    // Root confirms the key. Even with a valid pin no archive is fetched before review.
     let mut confirmed = scan;
     confirmed["hostKeyFingerprint"] = json!(pinned);
+    let path = "/api/transfers/cpanel-imports/ssh";
+    let (st, preview) = root(Method::POST, path.into(), Some(confirmed.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{preview}");
+    assert_eq!(preview["stateChanged"], false);
+    assert_eq!(preview["accounts"][0]["method"], "pkgacct");
+    assert_eq!(preview["targetUsername"], "bobimp");
+    confirmed["reviewDigest"] = preview["digest"].clone();
+    let mut changed = confirmed.clone();
+    changed["targetUsername"] = json!("renamed");
+    let (st, stale) = root(Method::POST, path.into(), Some(changed)).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{stale}");
+    assert!(!agent_log(&fix).contains("/fetch "));
+    assert_eq!(
+        saved_json(&fix, "server/transfers/cpanel-imports.json"),
+        Value::Null
+    );
     let (st, created) = root(
         Method::POST,
         "/api/transfers/cpanel-imports/ssh".into(),
@@ -21445,7 +22423,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(review["source"], json!("bob"));
     let log = agent_log(&fix);
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","port":22}}"#
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
     )), "{log}");
     assert!(
         log.contains(&format!(
@@ -21510,7 +22488,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert!(synced["createdAccountId"].is_string());
     let log = agent_log(&fix);
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","port":22}}"#
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
     )), "{log}");
     assert_eq!(
         log.matches(&format!("POST /transfers/cpanel-imports/{id}/restore "))
@@ -21540,7 +22518,8 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{listed}");
-    assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["source"]["panel"], "cpanel");
     assert_eq!(listed["stateChanged"], json!(false));
     let mut extra = source.clone();
     extra["cpanelUser"] = json!("bob");
@@ -21576,12 +22555,15 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     }
     assert!(!agent_log(&fix).contains("/fetch "));
-    let (st, created) = root(
-        Method::POST,
-        "/api/transfers/cpanel-imports/ssh".into(),
-        Some(batch(json!(["bob", "dave", "erin"]), None)),
-    )
-    .await;
+    let mut all = batch(json!(["erin", "bob", "dave"]), None);
+    let path = "/api/transfers/cpanel-imports/ssh";
+    let (st, preview) = root(Method::POST, path.into(), Some(all.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{preview}");
+    assert_eq!(preview["accounts"][0]["user"], "bob");
+    assert_eq!(preview["accounts"][1]["method"], "tar");
+    assert_eq!(preview["parallelism"], 1);
+    all["reviewDigest"] = preview["digest"].clone();
+    let (st, created) = root(Method::POST, path.into(), Some(all)).await;
     assert_eq!(st, StatusCode::CREATED, "{created}");
     let states: Vec<&str> = created["cpanelImports"]
         .as_array()
@@ -21762,6 +22744,78 @@ async fn mailbox_password_change_checks_the_current_password_and_strength_then_a
         format!("{{ARGON2ID}}{}", fix.root_pw_hash)
     );
 
+    let (st, made) = call(
+        Method::POST,
+        "/api/auth/api-tokens",
+        Some(json!({"name":"mail","scopes":["webmail:read"],"expiresInDays":1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let bearer = made["secret"].as_str().unwrap();
+    let ep = EntryPoint::Xmail;
+    let (st, who) = token_request(&router, ep, Method::GET, "/api/access", bearer, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let who = data(who);
+    assert_eq!(who["role"], "mailbox");
+    assert_eq!(who["surface"], "mailbox");
+    assert_eq!(who["username"], MAILBOX);
+    assert_eq!(
+        token_request(
+            &router,
+            ep,
+            Method::GET,
+            "/api/webmail/developer/openapi",
+            bearer,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    for (method, path) in [
+        (Method::GET, "/api/webmail/security"),
+        (Method::POST, "/api/auth/api-tokens"),
+        (Method::PUT, "/api/webmail/preferences"),
+        (
+            Method::GET,
+            "/api/webmail/context?mailbox=other%40example.test",
+        ),
+    ] {
+        assert!(
+            token_request(&router, ep, method, path, bearer, Some(json!({})))
+                .await
+                .0
+                .is_client_error()
+        );
+    }
+    for other in [EntryPoint::Xpanel, EntryPoint::Xwhm] {
+        let foreign = build_router(fix.base_state.with_entry_point(other));
+        assert_eq!(
+            token_request(&foreign, other, Method::GET, "/api/access", bearer, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let (st, tools) = token_request(
+        &router,
+        ep,
+        Method::POST,
+        "/api/mcp?tools=operations",
+        bearer,
+        Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] == "access.get"
+                || t["name"].as_str().unwrap().starts_with("webmail."))
+    );
+
     let (st, changed) = call(
         Method::POST,
         "/api/webmail/security/password",
@@ -21790,6 +22844,12 @@ async fn mailbox_password_change_checks_the_current_password_and_strength_then_a
     let log = agent_log(&fix);
     assert!(log.contains("POST /state/apply "), "{log}");
     assert!(!log.contains(NEW_PASSWORD) && !log.contains(TEST_PASSWORD));
+    assert!(
+        token_request(&router, ep, Method::GET, "/api/access", bearer, None)
+            .await
+            .0
+            .is_client_error()
+    );
     // Every mailbox session ended with the old password.
     let (st, _) = call(Method::GET, "/api/webmail/security", None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
@@ -23461,7 +24521,10 @@ fn transfer_carol_bundle() -> Value {
                             "grants": [{ "database": "carol_shop", "privileges": ["SELECT", "INSERT"] }] }],
         "mailboxes": [{ "login": "info@carol.example.org", "passwordHash": "{SHA512-CRYPT}$6$saltsalt$abcdefghijklmnop",
                         "services": { "email": true, "ftp": false, "webdisk": false },
-                        "mailboxQuotaMb": 1024, "ftpDir": "" }],
+                        "mailboxQuotaMb": 1024, "ftpDir": "" },
+                      { "login":"files@carol.example.org", "passwordHash":"{SHA512-CRYPT}$6$saltsalt$abcdefghijklmnop",
+                        "services": { "email": false, "ftp": true, "webdisk": false },
+                        "mailboxQuotaMb": 1024, "ftpDir": "public_html" }],
         "zones": [{ "name": "carol.example.org", "records": [
             { "name": "www", "type": "CNAME", "ttl": 3600, "content": "carol.example.org.", "priority": null },
         ] }],
@@ -23776,7 +24839,11 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
         json!(["carol.example.org", "shop.carol.example.org"])
     );
     assert_eq!(result["databases"], json!(["carol_shop"]));
-    assert_eq!(result["mailboxes"], json!(1));
+    assert_eq!(
+        result["mailboxes"],
+        json!(1),
+        "FTP-only users are not mailboxes"
+    );
     assert_eq!(result["cronJobs"], json!(1));
     assert_eq!(result["home"], json!({ "bytes": 2048, "compared": true }));
     assert_eq!(result["plan"], json!("StandardPlan"));
@@ -26868,6 +27935,20 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
         first < freeze && freeze < delta && delta < incremental && apply < cutover,
         "{log}"
     );
+    let after_apply = &log[apply..cutover];
+    assert_eq!(
+        after_apply.matches("POST /transfers/site-probe ").count(),
+        2
+    );
+    assert_eq!(
+        after_apply.matches(r#""via":"here""#).count(),
+        2,
+        "the source is frozen"
+    );
+    let result = &s["results"]["carol"];
+    assert_eq!(result["initialVerification"]["state"], "passed");
+    assert_eq!(result["verification"]["state"], "passed");
+    assert_eq!(result["syncedHome"]["compared"], true);
     assert!(log[cutover..].contains(&format!(r#""ipv4":"{}""#, carol.ipv4)));
 
     // RBAC: a reseller cannot preview or revert.
@@ -27138,13 +28219,7 @@ async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
     assert_eq!(mail_only["notMapped"], json!(["cpanelpro_images"]));
     assert_eq!(
         mail_only["value"],
-        json!([
-            "anonymous-ftp",
-            "database-wizard",
-            "ftp-accounts",
-            "mysql-databases",
-            "mysql-users"
-        ])
+        json!(["anonymous-ftp", "ftp-accounts", "mysql-databases"])
     );
     for (id, reason) in [
         (
@@ -27228,12 +28303,9 @@ async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
     assert!(
         list("Mail Only")
             .disabled
-            .contains(&"mysql-users".to_owned())
+            .contains(&"mysql-databases".to_owned())
     );
-    assert_eq!(
-        list("default").disabled,
-        ["file-manager", "file-text-editor"]
-    );
+    assert_eq!(list("default").disabled, ["file-manager"]);
 
     // The same review now finds what was taken already the same here.
     let (_, again) = root(Method::POST, path.into(), Some(source.clone())).await;
@@ -27677,6 +28749,15 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     assert_eq!(access["via"], "token", "{access}");
     assert_eq!(access["tokenId"], made["token"]["id"], "{access}");
 
+    // Even an unrestricted root credential cannot configure or invoke the assistant.
+    for (method, path, body) in [
+        (Method::GET, "/api/server/assistant", None),
+        (Method::POST, "/api/server/assistant/run", Some(json!({}))),
+    ] {
+        let (st, _) = token_request(&whm, EntryPoint::Xwhm, method, path, &root_token, body).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
     // Every change a token asks for is audited with the token, even one the handler refuses.
     let (st, res) = token_request(
         &whm,
@@ -27804,6 +28885,18 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     assert_eq!(st, StatusCode::OK, "{access}");
     assert_eq!(data(access)["role"], "reseller");
 
+    // This reseller can create accounts but has no list-accounts grant.
+    let (st, _) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts",
+        &reseller_token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
     // An account owner's token is an account token: it sees the account surface only.
     let (st, made) = make_token(
         &fix,
@@ -27876,6 +28969,31 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
             );
         }
     }
+    let store = &fix.base_state.store;
+    let reseller = store
+        .get_reseller_by_username("resellera")
+        .unwrap()
+        .unwrap();
+    store
+        .update_reseller(
+            &reseller.id,
+            &xpanel_state::ResellerPatch {
+                suspended: Some(true),
+                ..Default::default()
+            },
+            &MutationOptions::default(),
+        )
+        .unwrap();
+    let (st, _) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/access",
+        &reseller_token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, _) = authed_request(
         &whm,
@@ -27891,12 +29009,142 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
 }
 
 #[tokio::test]
+async fn api_domain_tokens_require_an_explicit_authorized_target() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xpanel;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let store = &fix.base_state.store;
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let bob = store.get_account("bob").unwrap().unwrap();
+    let own = store.list_domains(Some(&alice.id)).unwrap().remove(0);
+    let foreign = store.list_domains(Some(&bob.id)).unwrap().remove(0);
+    let sibling = store.create_domain(
+        &serde_json::from_value(json!({
+            "accountId": alice.id, "name": "shop.example.test", "kind": "addon",
+            "docRoot": "/home/alice/shop.example.test", "siteType": "php",
+            "php": default_php(), "wildcard": false, "suspended": false, "pathQuotaMb": "unlimited",
+        })).unwrap(),
+        &MutationOptions::default(),
+    ).unwrap();
+    for domains in [
+        json!([]),
+        json!([foreign.id]),
+        json!(own.name),
+        json!([null]),
+    ] {
+        let (st, _) = make_token(
+            &fix,
+            ep,
+            "alice",
+            json!({
+                "name":"invalid","scopes":["*"],"domains":domains,"expiresInDays":1,
+            }),
+        )
+        .await;
+        assert!(st.is_client_error());
+    }
+    let (st, _) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({
+            "name":"mix","scopes":["*"],"accounts":["bob"],"domains":[own.id],"expiresInDays":1,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, issued) = make_token(
+        &fix,
+        ep,
+        "alice",
+        json!({
+            "name":"site","scopes":["*"],"domains":[own.name],"expiresInDays":1,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(issued["token"]["domains"], json!([own.id]));
+    let bearer = issued["secret"].as_str().unwrap();
+    let own_path = format!("/api/domains/{}/site-settings", own.id);
+    let (st, view) = token_request(&router, ep, Method::GET, &own_path, bearer, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(data(view)["domain"]["id"], own.id);
+    for path in [
+        format!("/api/domains/{}/site-settings", sibling.id),
+        format!("/api/domains/{}/site-settings", foreign.id),
+        format!("/api/domains?domainId={}", own.id),
+        "/api/databases".to_owned(),
+        "/api/account/domains/proxy-rules".to_owned(),
+    ] {
+        assert_eq!(
+            token_request(&router, ep, Method::GET, &path, bearer, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    // A zone under the same name can be managed separately from the hosted domain.
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (st, root) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({
+            "name":"dns","scopes":["*"],"domains":[own.id],"expiresInDays":1,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    seed_zone(&fix, &own.name, Some(&bob.id), json!([]));
+    let (st, _) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        &format!("/api/dns/zones/{}/zone-file", own.name),
+        root["secret"].as_str().unwrap(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // A plan edit takes effect on an already issued token, including on its own access route.
+    for (feature, path) in [
+        ("domains", own_path.as_str()),
+        ("api-tokens", "/api/access"),
+    ] {
+        store
+            .update_feature_list(
+                &fix.global_fl_id,
+                &xpanel_state::FeatureListPatch {
+                    disabled: Some(vec![feature.to_owned()]),
+                    ..Default::default()
+                },
+                &MutationOptions::default(),
+            )
+            .unwrap();
+        let (st, _) = token_request(&router, ep, Method::GET, path, bearer, None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
 async fn server_assistant_is_opt_in_scoped_and_waits_for_a_single_decision() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let ep = EntryPoint::Xwhm;
     let router = build_router(fix.base_state.with_entry_point(ep));
     let path = "/api/server/assistant";
-    let (_, reseller, _, _) = sign_in(&fix, ep, "resellera");
+    let review = "/api/server/assistant/review";
+    let (_, reseller, csrf, _) = sign_in(&fix, ep, "resellera");
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        review,
+        reseller.as_deref().unwrap(),
+        csrf.as_deref(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _) = authed_request(
         &router,
         ep,
@@ -27921,6 +29169,21 @@ async fn server_assistant_is_opt_in_scoped_and_waits_for_a_single_decision() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(initial["keyConfigured"], false);
     assert_eq!(initial["settings"]["enabled"], false);
+    assert_eq!(initial["settings"]["review"]["share"], false);
+    assert_eq!(initial["reviews"], json!([]));
+    let (status, _) = call(Method::POST, review, Some(json!({"path":"arbitrary"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, local) = call(Method::POST, review, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        local["review"]["report"]["journal"]["groups"]["web"]["current"],
+        4
+    );
+    let (status, initial) = call(Method::GET, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["reviews"][0], local["review"]);
+    assert_eq!(initial["spend"]["requests"], 0);
+    assert_eq!(initial["history"], json!([]));
     let setup = "/api/server/assistant/settings";
     let run_path = "/api/server/assistant/run";
     let decision = "/api/server/assistant/decision";

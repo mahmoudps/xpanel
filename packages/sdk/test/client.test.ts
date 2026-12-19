@@ -31,6 +31,17 @@ test('the generated operations match the published OpenAPI documents', () => {
   assert.equal(readFileSync(new URL('../src/operations.ts', import.meta.url), 'utf8'), render());
 });
 
+test('each surface exports its own OpenAPI document through the package', async () => {
+  for (const [surface, endpoint] of [
+    ['account', '/api/account/developer/openapi'],
+    ['server', '/api/server/panel/developer/openapi'],
+    ['mailbox', '/api/webmail/developer/openapi'],
+  ] as const) {
+    const { default: document } = await import(`@xpanel/sdk/openapi/${surface}.json`, { with: { type: 'json' } });
+    assert.ok(document.paths[endpoint]?.get, surface);
+  }
+});
+
 test('a call fills its path, sends the token and answers the body', async () => {
   const { fn, seen } = fakeFetch([json(200, { username: 'alice' })]);
   const xwhm = createClient({ surface: 'server', baseUrl: 'https://panel.example.test:2087/', token: 'xp_t', fetch: fn });
@@ -147,4 +158,18 @@ test('bearer calls omit browser credentials and cannot follow redirects that rep
     },
   });
   assert.deepEqual(await client.call('accounts.bulk_owner'), { ok: true });
+});
+
+test('the mailbox surface only offers xMail operations and its own access', async () => {
+  const { fn, seen } = fakeFetch([json(200, { role: 'mailbox' }), json(200, {})]);
+  const mail = createClient({ surface: 'mailbox', baseUrl: 'https://panel.example.test:2096', token: 'xp_t', fetch: fn });
+  await mail.call('access.get');
+  await mail.call('webmail.context_get');
+  assert.deepEqual(seen.map(request => request.url), [
+    'https://panel.example.test:2096/api/access',
+    'https://panel.example.test:2096/api/webmail/context',
+  ]);
+  // @ts-expect-error A mailbox has no account administration operations.
+  await assert.rejects(mail.call('accounts.list'), /not an operation/);
+  assert.equal(seen.length, 2);
 });

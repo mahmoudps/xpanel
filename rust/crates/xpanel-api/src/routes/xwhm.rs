@@ -225,6 +225,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/dns/email-auth/batch", post(dns_email_auth_batch))
         .route("/api/dns/cleanup", post(dns_cleanup))
         // Firewall, Security Workspace, Certificate Workspace, Server SSL & SSH/Terminal
+        .route("/api/server/sec/flood", get(flood_get).put(flood_put))
+        .route("/api/server/sec/flood/reset", post(flood_reset))
         .route("/api/firewall", get(firewall_get))
         .route("/api/firewall/policy", put(firewall_policy_put))
         .route("/api/firewall/rules", post(firewall_rules_create))
@@ -5064,10 +5066,11 @@ async fn firewall_read(
     path: &str,
     op: &str,
 ) -> Result<Response, ApiError> {
-    require_root_admin(state, headers, meta, &Method::GET, path, "firewall.read").await?;
+    let caller =
+        require_root_admin(state, headers, meta, &Method::GET, path, "firewall.read").await?;
     let ip = state.extract_client_ip_with_meta(headers, meta.and_then(|m| m.remote_addr));
     Ok(json_response(
-        crate::firewall_workspace::read(state, ip, op).await?,
+        crate::firewall_workspace::read(state, &caller, ip, op).await?,
     ))
 }
 
@@ -5092,6 +5095,57 @@ fn optional_json_object(body: &Bytes) -> Result<Value, ApiError> {
         return Ok(json!({}));
     }
     Ok(Value::Object(parse_json_object(body)?))
+}
+
+async fn flood_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    firewall_read(
+        &state,
+        &headers,
+        meta.as_deref(),
+        "/api/server/sec/flood",
+        "flood",
+    )
+    .await
+}
+
+async fn flood_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::PUT,
+        "/api/server/sec/flood",
+        "flood.update",
+        json!({ "body": parse_json_object(&body)? }),
+    )
+    .await
+}
+
+async fn flood_reset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::POST,
+        "/api/server/sec/flood/reset",
+        "flood.reset",
+        json!({ "body": parse_json_object(&body)? }),
+    )
+    .await
 }
 
 async fn firewall_get(
@@ -8632,7 +8686,7 @@ async fn transfers_sessions_list(
     // review lines, import errors and sync errors are English messages of the catalog
     translate_texts(
         &mut res,
-        &["message", "error", "syncError"],
+        &["message", "error", "syncError", "detail"],
         reader_locale(&headers),
     );
     Ok(json_response(res))
@@ -8694,7 +8748,9 @@ async fn transfers_sessions_update(
         Some("preflight") => {
             let session =
                 crate::transfer_sessions::get(&state.store, &id).map_err(ApiError::from_xpanel)?;
-            json!({ "preflight": crate::transfer_preflight::check(&state, &caller, &session).await })
+            let mut preflight = crate::transfer_preflight::check(&state, &caller, &session).await;
+            translate_texts(&mut preflight, &["message", "fix"], reader_locale(&headers));
+            json!({ "preflight": preflight })
         }
         Some("run" | "retry") => {
             let res =
@@ -8937,11 +8993,19 @@ async fn transfers_cpanel_imports_ssh(
             "stateChanged": false,
         })));
     }
+    let request = Value::Object(parsed);
+    let selection = crate::cpanel_imports::source_plan::Selection::parse(&request)?;
+    let inventory = ssh_inventory(&state, &caller, selection.endpoint.clone()).await?;
+    let plan = crate::cpanel_imports::source_plan::review(selection, &inventory)?;
+    let Some(digest) = request.get("reviewDigest") else {
+        return Ok(json_response(plan.view));
+    };
+    plan.confirm(digest)?;
     let mut res = state
         .store_mutate(
             &caller,
             "transfers.cpanel_imports.fetch",
-            json!({ "body": parsed }),
+            json!({ "body": plan.queue }),
         )
         .await?;
     let sources = res.as_object_mut().and_then(|o| o.remove("sources"));
@@ -8957,6 +9021,7 @@ async fn transfers_cpanel_imports_ssh(
                 state.clone(),
                 caller,
                 ids.into_iter().zip(sources).collect(),
+                plan.workers,
             ));
         }
         _ => ids.iter().for_each(|id| crate::cpanel_imports::stop(id)),
@@ -8964,7 +9029,32 @@ async fn transfers_cpanel_imports_ssh(
     Ok(json_status(res, StatusCode::CREATED))
 }
 
-/// The accounts of a cPanel source, read over the pinned SSH connection root confirmed.
+async fn ssh_inventory(
+    state: &AppState,
+    caller: &CallerContext,
+    source: Value,
+) -> Result<Value, ApiError> {
+    let listed = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/transfers/cpanel-accounts",
+            Some(source),
+        )
+        .await?;
+    if !listed["accounts"].is_array()
+        || !listed["source"]["panel"].is_string()
+        || !listed["source"]["tools"].is_array()
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "the source inventory is incomplete",
+        ));
+    }
+    Ok(json!({"source":listed["source"],"accounts":listed["accounts"],"stateChanged":false}))
+}
+
+/// The inventory of a source, read over the pinned SSH connection root confirmed.
 async fn transfers_cpanel_ssh_accounts(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -8986,18 +9076,10 @@ async fn transfers_cpanel_ssh_accounts(
         &["host", "port", "hostKeyFingerprint"],
         "listing cPanel accounts",
     )?;
-    let listed = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            "/transfers/cpanel-accounts",
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    Ok(json_response(json!({
-        "accounts": listed.get("accounts").cloned().unwrap_or_else(|| json!([])),
-        "stateChanged": false,
-    })))
+    let endpoint = crate::cpanel_imports::source_plan::endpoint(&Value::Object(parsed))?;
+    Ok(json_response(
+        ssh_inventory(&state, &caller, endpoint).await?,
+    ))
 }
 
 /// Reads a cPanel source's packages over the pinned SSH connection root confirmed.
@@ -11145,13 +11227,25 @@ async fn root_password_put(
     Ok(json_response(res))
 }
 
+/// Traffic protection has explicit routes. Never proxy a second spelling to a host tool.
+fn reject_flood_alias(rest: &str) -> Result<(), ApiError> {
+    if rest
+        .split('/')
+        .any(|part| part.eq_ignore_ascii_case("flood"))
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "security section not found",
+        ));
+    }
+    Ok(())
+}
+
 fn is_store_sec_path(path: &str) -> bool {
     matches!(
         path,
         "waf"
             | "waf/sites"
-            | "flood"
-            | "flood/reset"
             | "compiler"
             | "compiler-access"
             | "panel-access"
@@ -11187,6 +11281,7 @@ async fn server_sec_get(
         "server.sec.read",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let suffix = q
         .as_deref()
         .filter(|s| !s.is_empty())
@@ -11250,6 +11345,7 @@ async fn server_sec_post(
         "server.sec.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     if is_store_sec_path(&rest) {
         let res = state
@@ -11300,6 +11396,7 @@ async fn server_sec_put(
         "server.sec.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     if is_store_sec_path(&rest) {
         let res = state
@@ -11349,6 +11446,7 @@ async fn server_sec_delete(
         "server.sec.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     if is_store_sec_path(&rest) {
         let res = state
             .store_mutate(
@@ -13349,6 +13447,7 @@ async fn server_security_tools_get(
         "server.security_tools.read",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
     let res = state
         .forward_agent_json(
@@ -13377,6 +13476,7 @@ async fn server_security_tools_post(
         "server.security_tools.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .forward_agent_json(
@@ -13405,6 +13505,7 @@ async fn server_security_tools_put(
         "server.security_tools.write",
     )
     .await?;
+    reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     // The agent owns the security tool policies; it checks the revision and saves them.
     let res = state

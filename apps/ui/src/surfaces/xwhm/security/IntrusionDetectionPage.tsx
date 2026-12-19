@@ -72,7 +72,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
   const [tab, setTab] = useState<'banned' | 'jails' | 'policy'>('banned')
   const [saving, setSaving] = useState(false)
 
-  const { data, loading, error, reload: loadData } = useLiveResource(
+  const { data, loading, error, stale, reload: loadData } = useLiveResource(
     async (signal) => {
       const [abRes, f2bRes] = await Promise.allSettled([
         apiGet<SshAutobanResponse>('/api/server/sec/ssh-autoban', { signal }),
@@ -87,7 +87,16 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
     { topics: ['state', 'job', 'host:ssh'] },
   )
   const autoban = data?.autoban ?? null
-  const intrusion = data?.intrusion ?? null
+  const intrusion = stale ? null : data?.intrusion ?? null
+  const absent = intrusion?.state === 'not_installed'
+  const canUnbanSshd = intrusion?.state === 'read' && intrusion.jails.some(j => j.name === 'sshd' && j.state === 'read')
+  const complete = Boolean(!stale && autoban && (absent || (
+    intrusion?.state === 'read' && !intrusion.jailsTruncated && !intrusion.unsupportedJails &&
+    intrusion.jails.every(j => j.state === 'read' && !j.truncated)
+  )))
+  const fail2banState = absent
+    ? text('Fail2ban not installed', 'لم يُثبّت Fail2ban')
+    : text('Fail2ban status unavailable', 'تعذّر التحقق من حالة Fail2ban')
 
   // Policy form
   const savedPolicy = useMemo(
@@ -156,13 +165,13 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
   }
 
   const handleUnban = useCallback(
-    async (address: string, jail = 'sshd') => {
+    async (address: string, jail: string) => {
       setSaving(true)
       try {
-        await apiPost('/api/server/sec/ssh-autoban/unban', { address, jail })
+        const result = await apiPost<{ ok: boolean }>('/api/server/sec/ssh-autoban/unban', { address, jail })
         pushToast({
-          tone: 'ok',
-          title: text('Address unbanned', 'تم رفع الحظر عن العنوان'),
+          tone: result.ok ? 'ok' : 'warn',
+          title: result.ok ? text('Address unbanned', 'تم رفع الحظر عن العنوان') : text('Unban not confirmed', 'تعذّر تأكيد رفع الحظر'),
           description: address,
         })
         await loadData()
@@ -182,6 +191,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
   const bannedRows = useMemo<SshAutobanEntry[]>(() => {
     const map = new Map<string, SshAutobanEntry>()
     for (const b of autoban?.banned ?? []) {
+      if (b.jail !== 'xpanel' && intrusion?.state !== 'read') continue
       map.set(`${b.jail}:${b.address}`, b)
     }
     for (const jail of intrusion?.jails ?? []) {
@@ -204,7 +214,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
   const lookupMatches = useMemo(() => {
     const needle = lookupIp.trim()
     if (!needle) return []
-    return bannedRows.filter((r) => r.address === needle || r.address.includes(needle))
+    return bannedRows.filter((r) => r.address === needle)
   }, [bannedRows, lookupIp])
 
   const bannedColumns = useMemo<DataTableColumn<SshAutobanEntry>[]>(
@@ -251,7 +261,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
             <Button
               variant="secondary"
               size="sm"
-              disabled={saving}
+              disabled={saving || stale}
               leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
               onClick={() => void handleUnban(row.address, row.jail)}
             >
@@ -261,7 +271,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [text, formatTs, saving, handleUnban],
+    [text, formatTs, saving, stale, handleUnban],
   )
 
   const jailColumns = useMemo<DataTableColumn<Fail2banJailView>[]>(
@@ -286,7 +296,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
         cell: (row) => (
           <span className="tabular-nums text-text-2">
             {row.currentlyFailed !== null
-              ? `${formatNum(row.currentlyFailed)} / ${formatNum(row.totalFailed ?? 0)}`
+              ? `${formatNum(row.currentlyFailed)} / ${row.totalFailed === null ? '—' : formatNum(row.totalFailed)}`
               : '—'}
           </span>
         ),
@@ -300,7 +310,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
         cell: (row) => (
           <span className="tabular-nums font-semibold text-text">
             {row.currentlyBanned !== null
-              ? `${formatNum(row.currentlyBanned)} / ${formatNum(row.totalBanned ?? 0)}`
+              ? `${formatNum(row.currentlyBanned)} / ${row.totalBanned === null ? '—' : formatNum(row.totalBanned)}`
               : '—'}
           </span>
         ),
@@ -322,16 +332,16 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
     <SecurityPageShell
       {...props}
       statusPill={
-        autoban?.policy ? (
+        !stale && autoban?.policy ? (
           <StatusBadge
             tone={autoban.policy.enabled ? 'ok' : 'warn'}
             label={
               autoban.policy.enabled
-                ? text('Auto-ban active', 'الحظر التلقائي نشط')
-                : text('Auto-ban disabled', 'الحظر التلقائي معطّل')
+                ? text('SSH auto-ban enabled', 'الحظر التلقائي لاتصالات SSH مفعّل')
+                : text('SSH auto-ban disabled', 'الحظر التلقائي لاتصالات SSH معطّل')
             }
           />
-        ) : undefined
+        ) : <StatusBadge tone="neutral" label={loading ? text('Checking SSH policy', 'جارٍ التحقق من سياسة SSH') : text('SSH policy unavailable', 'تعذّر التحقق من سياسة SSH')} />
       }
       loading={loading}
       error={error}
@@ -356,9 +366,9 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
         items={[
           {
             value: 'banned',
-            label: text('Banned addresses ({count})', 'العناوين المحظورة ({count})', {
+            label: complete ? text('Banned addresses ({count})', 'العناوين المحظورة ({count})', {
               count: formatNum(bannedRows.length),
-            }),
+            }) : text('Banned addresses', 'العناوين المحظورة'),
             content: (
               <DataTable
                 rows={bannedRows}
@@ -369,19 +379,20 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                 searchMatcher={(row, q) =>
                   row.address.toLowerCase().includes(q) || row.jail.toLowerCase().includes(q)
                 }
-                emptyTitle={text('No addresses currently banned', 'لا توجد عناوين محظورة حاليًا')}
-                emptyDescription={text(
-                  'Addresses blocked by SSH auto-ban or Fail2ban jails appear here.',
-                  'تظهر العناوين المحظورة بواسطة الحظر التلقائي لـ SSH أو Fail2ban هنا.',
-                )}
+                emptyTitle={complete ? text('No addresses currently banned', 'لا توجد عناوين محظورة حاليًا') : text('Ban list incomplete', 'قائمة الحظر غير مكتملة')}
+                emptyDescription={complete
+                  ? text('This list shows addresses blocked by the available services.', 'تعرض هذه القائمة العناوين التي حظرتها الخدمات المتاحة.')
+                  : text('Refresh to check the available sources again.', 'حدّث الصفحة للتحقق من مصادر الحظر المتاحة.')}
               />
             ),
           },
           {
             value: 'jails',
-            label: text('Fail2ban jails ({count})', 'سجون Fail2ban ({count})', {
-              count: formatNum(intrusion?.jails.length ?? 0),
-            }),
+            label: intrusion?.state === 'read'
+              ? text('Fail2ban jails ({count})', 'قواعد حظر Fail2ban ({count})', {
+                  count: formatNum(intrusion.jails.length),
+                })
+              : fail2banState,
             content:
               intrusion && intrusion.state === 'read' ? (
                 <DataTable
@@ -394,15 +405,10 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                 />
               ) : (
                 <HostNoticeCard
-                  title={
-                    intrusion?.state === 'not_installed'
-                      ? text('Fail2ban not installed on host', 'Fail2ban غير مثبّت على المضيف')
-                      : text('Fail2ban observation unavailable', 'ملاحظة Fail2ban غير متاحة')
-                  }
-                  message={text(
-                    'Kernel SSH auto-ban remains available via nftables; install Fail2ban for multi-service jails.',
-                    'يظل الحظر التلقائي لـ SSH متاحًا عبر nftables؛ ثبّت Fail2ban لدعم السجون المتعددة.',
-                  )}
+                  title={fail2banState}
+                  message={absent
+                    ? text('The panel manages SSH auto-ban separately.', 'تدير اللوحة الحظر التلقائي لاتصالات SSH بشكل مستقل.')
+                    : text('Refresh to check the service and its jails again.', 'حدّث الصفحة للتحقق من الخدمة وقواعد الحظر.')}
                   onRefresh={() => void loadData()}
                 />
               ),
@@ -491,15 +497,15 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
         onOpenChange={setLookupOpen}
         title={text('Check an IP address', 'فحص عنوان IP')}
         description={text(
-          'Search active Fail2ban and SSH auto-ban blocks or submit a direct unban.',
-          'ابحث في الحظر النشط عبر Fail2ban والحظر التلقائي أو أرسل طلب فك حظر مباشر.',
+          'Check the address against the available ban lists.',
+          'تحقّق من العنوان في قوائم الحظر المتاحة.',
         )}
         footer={
           <>
             <Button variant="secondary" onClick={() => setLookupOpen(false)}>
               {text('Close', 'إغلاق')}
             </Button>
-            {lookupIp.trim() && (
+            {lookupIp.trim() && canUnbanSshd && (
               <Button
                 variant="primary"
                 loading={saving}
@@ -540,8 +546,10 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                   ))}
                 </div>
               ) : (
-                <span className="text-ok">
-                  {text('Address is not currently listed in active intrusion bans.', 'العنوان غير مدرج حاليًا في قوائم الحظر النشطة.')}
+                <span className={complete ? 'text-ok' : 'text-warn'}>
+                  {complete
+                    ? text('This address is absent from the current ban lists.', 'هذا العنوان غير مدرج في قوائم الحظر الحالية.')
+                    : text('The available lists show no match. Some sources could not be checked.', 'لم يظهر العنوان في القوائم المتاحة. تعذّر التحقق من بعض المصادر.')}
                 </span>
               )}
             </div>

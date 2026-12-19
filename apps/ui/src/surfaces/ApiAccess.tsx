@@ -26,7 +26,7 @@ import { useI18n } from '../lib/i18n.tsx'
 import { useLiveResource } from '../lib/live-resource.ts'
 
 /** The roles a token can carry, as `GET /api/auth/api-tokens` names them. */
-type TokenRole = 'root' | 'reseller' | 'user'
+type TokenRole = 'root' | 'reseller' | 'user' | 'team' | 'mailbox'
 
 interface TokenRow {
   readonly id: string
@@ -34,6 +34,7 @@ interface TokenRow {
   readonly scopes: readonly string[]
   readonly allowedIps: readonly string[]
   readonly accounts: readonly string[]
+  readonly domains: readonly string[]
   readonly createdAt: string
   readonly expiresAt: string | null
   readonly lastUsedAt: string | null
@@ -56,7 +57,7 @@ export function ApiAccessPanel({
   surface,
   canManage = true,
 }: {
-  readonly surface: 'account' | 'server'
+  readonly surface: 'account' | 'server' | 'mailbox'
   /** False when the plan or session lets the owner see tokens but not issue or revoke them. */
   readonly canManage?: boolean
 }) {
@@ -71,6 +72,7 @@ export function ApiAccessPanel({
   const [days, setDays] = useState('90')
   const [ips, setIps] = useState('')
   const [accounts, setAccounts] = useState('')
+  const [domains, setDomains] = useState('')
   const [everything, setEverything] = useState(false)
   const [grants, setGrants] = useState<Record<string, Grant>>({})
   const [busy, setBusy] = useState(false)
@@ -80,7 +82,13 @@ export function ApiAccessPanel({
   const role = data?.role ?? null
   const roleLabel = role ? t(`apiAccess.role.${role}`) : '—'
   const origin = typeof window === 'undefined' ? '' : window.location.origin
-  const openapi = surface === 'server' ? '/api/server/panel/developer/openapi' : '/api/account/developer/openapi'
+  const openapi = {
+    account: '/api/account/developer/openapi',
+    server: '/api/server/panel/developer/openapi',
+    mailbox: '/api/webmail/developer/openapi',
+  }[surface]
+  const canLimitAccounts = role === 'root' || role === 'reseller'
+  const canLimitDomains = role !== null && role !== 'mailbox'
 
   const grantOptions = useMemo(
     () => (['none', 'read', 'write'] as const).map((g) => ({ value: g, label: t(`apiAccess.grant.${g}`) })),
@@ -91,7 +99,7 @@ export function ApiAccessPanel({
     if (everything) return ['*']
     return Object.entries(grants)
       .filter(([, g]) => g !== 'none')
-      .map(([resource, g]) => `${resource}:${g}`)
+      .map(([resource, g]) => `${resource}:${g === 'write' ? '*' : 'read'}`)
   }, [everything, grants])
 
   const create = async () => {
@@ -102,13 +110,15 @@ export function ApiAccessPanel({
         scopes,
         expiresInDays: Number.parseInt(days, 10),
         allowedIps: splitList(ips),
-        ...(role !== 'user' && accounts.trim() ? { accounts: splitList(accounts) } : {}),
+        ...(canLimitAccounts && accounts.trim() ? { accounts: splitList(accounts) } : {}),
+        ...(canLimitDomains && domains.trim() ? { domains: splitList(domains) } : {}),
       })
       setSecret(res.secret)
       setOpen(false)
       setName('')
       setIps('')
       setAccounts('')
+      setDomains('')
       setGrants({})
       setEverything(false)
       pushToast({ tone: 'ok', title: t('apiAccess.created') })
@@ -155,6 +165,7 @@ export function ApiAccessPanel({
         cell: (row) => (
           <div className="text-[13px] text-text-2">
             <div>{row.accounts.length ? t('apiAccess.reach.accounts', { count: row.accounts.length }) : roleLabel}</div>
+            {row.domains.length ? <div>{t('apiAccess.reach.domains', { count: row.domains.length })}</div> : null}
             {row.allowedIps.length ? <div className="font-mono text-[12px]"><Bdi>{row.allowedIps.join(', ')}</Bdi></div> : null}
           </div>
         ),
@@ -204,7 +215,7 @@ export function ApiAccessPanel({
         "import { createClient } from '@xpanel/sdk'",
         '',
         `const api = createClient({ surface: '${surface}', baseUrl: '${origin}', token: process.env.XPANEL_TOKEN })`,
-        "const accounts = await api.call('accounts.list')",
+        "const access = await api.call('access.get')",
       ].join('\n'),
     },
     {
@@ -221,7 +232,7 @@ export function ApiAccessPanel({
       title: t('apiAccess.snippet.stdio'),
       code: surface === 'server' ? 'xpanel-mcp server' : 'xpanel-mcp account',
     },
-  ]
+  ].filter((item) => item.id !== 'stdio' || (role !== 'team' && surface !== 'mailbox'))
 
   return (
     <div className="space-y-8">
@@ -284,7 +295,10 @@ export function ApiAccessPanel({
               variant="primary"
               leadingIcon={<KeyRound className="size-4" />}
               loading={busy}
-              disabled={!name.trim() || scopes.length === 0}
+              disabled={!name.trim() || scopes.length === 0 || !/^\d+$/.test(days) || Number(days) < 1 || Number(days) > 365
+                || Boolean(accounts.trim() && splitList(accounts).length === 0)
+                || Boolean(domains.trim() && splitList(domains).length === 0)
+                || Boolean(ips.trim() && splitList(ips).length === 0)}
               onClick={() => void create()}
             >
               {t('apiAccess.createButton')}
@@ -305,9 +319,14 @@ export function ApiAccessPanel({
           <Field label={t('apiAccess.field.ips')} hint={t('apiAccess.field.ipsHint')}>
             {({ id }) => <Input id={id} value={ips} onChange={(e) => setIps(e.target.value)} placeholder="198.51.100.10/32" technicalLtr />}
           </Field>
-          {role !== 'user' ? (
+          {canLimitAccounts ? (
             <Field label={t('apiAccess.field.accounts')} hint={t('apiAccess.field.accountsHint')}>
               {({ id }) => <Input id={id} value={accounts} onChange={(e) => setAccounts(e.target.value)} technicalLtr />}
+            </Field>
+          ) : null}
+          {canLimitDomains ? (
+            <Field label={t('apiAccess.field.domains')} hint={t('apiAccess.field.domainsHint')}>
+              {({ id }) => <Input id={id} value={domains} onChange={(e) => setDomains(e.target.value)} placeholder="example.com" technicalLtr />}
             </Field>
           ) : null}
           <fieldset className="space-y-4">

@@ -14,6 +14,7 @@ pub mod addon_files;
 pub mod alerts;
 pub mod antivirus;
 mod assistant;
+mod assistant_review;
 pub mod autossl;
 pub mod backup_restore;
 pub mod backup_transport;
@@ -119,6 +120,7 @@ pub mod system_updates;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_dir;
+mod traffic_limits;
 pub mod transfer_source;
 pub mod transfer_tasks;
 pub mod trusted_proxies;
@@ -129,6 +131,7 @@ pub mod web_directives;
 pub mod web_engine;
 pub mod web_stack;
 pub mod web_stats;
+mod web_status;
 pub mod website_backups;
 
 use std::collections::BTreeSet;
@@ -243,6 +246,11 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             dropped = moved.dropped,
             "desired state moved into the scoped layout"
         );
+    }
+    let changed =
+        xpanel_state::StateStore::from_root(&config.state_root).migrate_feature_lists()?;
+    if changed > 0 {
+        tracing::info!(changed, "feature lists migrated to account feature ids");
     }
     let sqlite_db = SqliteAgentDb::open(&config.db_path, &config.state_root)?;
     let db: Arc<dyn AgentDbPort> = Arc::new(sqlite_db);

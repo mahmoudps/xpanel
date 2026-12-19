@@ -85,7 +85,7 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
   const provider = snapshot.providers.find(item => item.id === values.provider)
   const model = provider?.models.find(item => item.id === values.model)
   const hasKey = snapshot.keyConfigured && values.provider === snapshot.settings.provider
-  const numeric = (name: 'dailyUsd' | 'dailyTokens' | 'maxSteps' | 'maxOutputTokens' | 'everyHours', min: number, max: number, step = 1) => (
+  const numeric = (name: 'dailyUsd' | 'dailyTokens' | 'maxSteps' | 'maxOutputTokens' | 'everyHours' | 'reviewHours', min: number, max: number, step = 1) => (
     <Field required label={t(`serverAssistant.${name}`)} hint={t('serverAssistant.range', {
       min: formatNumber(min, locale), max: formatNumber(max, locale),
     })}>
@@ -108,10 +108,23 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
       <LiveFormNotice form={form} />
       <fieldset disabled={saving} className="space-y-6 min-w-0">
         <Card>
+          <CardHeader title={t('serverAssistant.local.configure')} subtitle={t('serverAssistant.local.privacy')} />
+          <CardBody className="space-y-4">
+            <div className="grid gap-4 md:grid-cols-2">
+              <Switch checked={values.localSchedule} label={t('serverAssistant.local.schedule')}
+                onCheckedChange={value => set('localSchedule', value)} />
+              {numeric('reviewHours', 1, 168)}
+            </div>
+            <Switch label={t('serverAssistant.local.share')} description={t('serverAssistant.local.sharing')}
+              checked={values.shareReview} disabled={!values.enabled || !values.scopes.includes('server:read')}
+              onCheckedChange={value => set('shareReview', value)} />
+          </CardBody>
+        </Card>
+        <Card>
           <CardHeader title={t('serverAssistant.connection')} subtitle={t('serverAssistant.disclosure')} />
           <CardBody className="space-y-6">
             <Switch label={t('serverAssistant.enable')} description={t('serverAssistant.stopHint')}
-              checked={values.enabled} onCheckedChange={value => set('enabled', value)} />
+              checked={values.enabled} onCheckedChange={value => form.setValues({ ...values, enabled: value, shareReview: value && values.shareReview })} />
             <div className="grid gap-4 md:grid-cols-2">
               <Field label={t('serverAssistant.provider')} required>
                 {({ id }) => <Select id={id} value={values.provider} options={snapshot.providers.map(item => ({

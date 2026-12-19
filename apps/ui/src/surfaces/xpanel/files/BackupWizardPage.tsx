@@ -185,13 +185,17 @@ function parseArchiveTimestamp(file: string): string | null {
 
 export function BackupWizardPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
-  const { principal } = useAuth()
+  const { principal, me } = useAuth()
+  const canRestoreFiles = me?.disabledFeatures?.includes('file-restoration') === false
+  const canRestoreAccount = me?.disabledFeatures?.includes('backup-restoration') === false
+  const canBackUpSites = me?.disabledFeatures?.includes('website-backups') === false
+  const canSchedule = me?.disabledFeatures?.includes('cron-jobs') === false
   const { pushToast } = useToast()
 
   const username = principal?.username ?? ''
-  const [tab, setTab] = useState('partial-restore')
+  const [tab, setTab] = useState(canRestoreFiles ? 'partial-restore' : 'archives')
   // The archives and schedule tabs load the first time they are opened.
-  const [archivesOpened, setArchivesOpened] = useState(false)
+  const [archivesOpened, setArchivesOpened] = useState(!canRestoreFiles)
   const [scheduleOpened, setScheduleOpened] = useState(false)
   const selectTab = (next: string) => {
     setTab(next)
@@ -206,8 +210,8 @@ export function BackupWizardPage(props: WorkspacePageProps) {
     error: restoreLoadError,
     reload: loadRestoreArchives,
   } = useLiveResource(
-    signal => apiGet<{ archives: RestorationArchiveItem[] }>('/api/account/file-restoration', { signal }),
-    { topics: ['state', 'job'] },
+    async signal => canRestoreFiles ? apiGet<{ archives: RestorationArchiveItem[] }>('/api/account/file-restoration', { signal }) : null,
+    { topics: ['state', 'job'], deps: [canRestoreFiles] },
   )
   const restoreArchives = useMemo<readonly RestorationArchiveItem[]>(() => restoreData?.archives ?? [], [restoreData])
   const restoreListError = useMemo(
@@ -262,13 +266,13 @@ export function BackupWizardPage(props: WorkspacePageProps) {
         { signal },
       ).catch(() => null)
     const [webRes, cronRes] = await Promise.all([
-      siteView(websiteDomainChoice),
-      apiGet<CronListView>('/api/account/cron', { signal }).catch(() => null),
+      canBackUpSites ? siteView(websiteDomainChoice) : null,
+      canSchedule ? apiGet<CronListView>('/api/account/cron', { signal }).catch(() => null) : null,
     ])
     // Before a choice the first site is shown, so its backups are read too.
     const firstSite = websiteDomainChoice ? '' : (webRes?.domains[0]?.id ?? '')
     return { websiteView: firstSite ? await siteView(firstSite) : webRes, cron: cronRes }
-  }, { topics: ['state', 'job'], deps: [scheduleOpened, websiteDomainChoice] })
+  }, { topics: ['state', 'job'], deps: [scheduleOpened, websiteDomainChoice, canSchedule, canBackUpSites] })
   const websiteView = scheduleData?.websiteView ?? null
   const websiteDomainId = websiteDomainChoice || (websiteView?.domains[0]?.id ?? '')
   const backupCron = useMemo(() => {
@@ -825,7 +829,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             <Download className="size-3.5" aria-hidden="true" />
             <span>{bi(locale, 'Download', 'تنزيل')}</span>
           </a>
-          <Button
+          {canRestoreAccount && <Button
             variant="ghost"
             size="sm"
             leadingIcon={<FileDiff className="size-3.5" />}
@@ -834,11 +838,11 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             }}
           >
             {bi(locale, 'Compare & restore', 'مقارنة واستعادة')}
-          </Button>
+          </Button>}
         </div>
       ),
     },
-  ], [locale, t])
+  ], [locale, t, canRestoreAccount])
 
   return (
     <div className="space-y-4">
@@ -946,12 +950,14 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           },
           {
             value: 'schedule',
-            label: bi(locale, 'Website backups & schedule', 'نسخ المواقع والجدولة'),
+            label: canBackUpSites && canSchedule
+              ? bi(locale, 'Website backups & schedule', 'نسخ المواقع والجدولة')
+              : canSchedule ? bi(locale, 'Backup schedule', 'جدول النسخ الاحتياطي') : bi(locale, 'Website backups', 'النسخ الاحتياطية للمواقع'),
             content: loadingWebsite ? (
               <FilesCardLoading lines={5} />
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <Card className="lg:col-span-6">
+                {canSchedule && <Card className={canBackUpSites ? "lg:col-span-6" : "lg:col-span-12"}>
                   <CardHeader
                     title={bi(locale, 'Backup schedule', 'جدول النسخ الاحتياطي')}
                     subtitle={bi(locale, 'Create an account archive on a schedule, as Create backup does.', 'أنشئ أرشيفاً للحساب وفق جدول، كما يفعل زر إنشاء نسخة.')}
@@ -982,9 +988,9 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                       </Button>
                     </div>
                   </CardBody>
-                </Card>
+                </Card>}
 
-                <Card className="lg:col-span-6">
+                {canBackUpSites && <Card className={canSchedule ? "lg:col-span-6" : "lg:col-span-12"}>
                   <CardHeader
                     title={bi(locale, 'Per-website snapshots', 'لقطات المواقع الفردية')}
                     subtitle={bi(locale, 'Site-scoped file and database snapshots.', 'نسخ احتياطية مخصصة لكل موقع وقواعد بياناته.')}
@@ -1104,11 +1110,12 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                       </p>
                     )}
                   </CardBody>
-                </Card>
+                </Card>}
               </div>
             ),
           },
-        ]}
+        ].filter(item => (item.value !== 'partial-restore' || canRestoreFiles)
+          && (item.value !== 'schedule' || canBackUpSites || canSchedule))}
       />
 
       {/* Create Home Backup Confirmation */}

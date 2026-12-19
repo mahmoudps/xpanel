@@ -1297,15 +1297,10 @@ pub fn validate_feature_keys(keys: &[String]) -> Result<Vec<String>> {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         } else {
-            !k.is_empty()
-                && k.len() <= 64
-                && (k.as_bytes()[0].is_ascii_lowercase() || k.as_bytes()[0].is_ascii_digit())
-                && k.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-                })
+            xpanel_core::catalog::is_account_feature(k)
         };
         if !valid {
-            return Err(validation(format!("invalid feature key: {k}")));
+            return Err(validation("invalid feature key"));
         }
         set.insert(k.clone());
     }
@@ -4132,9 +4127,49 @@ pub fn validate_sec_waf_policy(p: &SecWafPolicy) -> Result<SecWafPolicy> {
     })
 }
 
+/// Keep inactive values readable for review and exact recovery. Validate all
+/// controls on an operator proposal and anything the host can actually render.
+pub fn validate_stored_flood_policy(p: &SecFloodPolicy) -> Result<SecFloodPolicy> {
+    if p.network_reviewed {
+        return validate_sec_flood_policy(p);
+    }
+    validate_sec_flood_policy(&p.effective())?;
+    Ok(p.clone())
+}
+
 pub fn validate_sec_flood_policy(p: &SecFloodPolicy) -> Result<SecFloodPolicy> {
-    if p.new_connections_per_second.is_none() && p.new_connections_burst.is_some() {
+    if !p.adaptive && p.new_connections_per_second.is_none() && p.new_connections_burst.is_some() {
         return Err(validation("a burst requires a new-connection rate"));
+    }
+    if !p.adaptive && p.web_requests_per_second.is_none() && p.web_request_burst.is_some() {
+        return Err(validation("an HTTP burst requires a request rate"));
+    }
+    let limits = [
+        p.connections_per_address,
+        p.new_connections_per_second,
+        p.ping_per_second,
+        p.udp_packets_per_second,
+        p.web_connections_per_address,
+        p.web_requests_per_second,
+    ];
+    if limits
+        .into_iter()
+        .flatten()
+        .any(|v| !(1..=100_000).contains(&v))
+    {
+        return Err(validation("traffic limits must be between 1 and 100000"));
+    }
+    if [p.new_connections_burst, p.web_request_burst]
+        .into_iter()
+        .flatten()
+        .any(|v| v > 100_000)
+    {
+        return Err(validation("traffic bursts must be between 0 and 100000"));
+    }
+    if p.enabled && !p.adaptive && limits.iter().all(Option::is_none) {
+        return Err(validation(
+            "enable at least one traffic limit or adaptive protection",
+        ));
     }
     Ok(p.clone())
 }

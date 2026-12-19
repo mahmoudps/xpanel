@@ -1234,6 +1234,26 @@ async fn caller_to_me_json(
         "activeGeneration": active_generation,
     });
     if let Some(obj) = out.as_object_mut() {
+        if caller_surface == EntryPoint::Xpanel
+            && let Some(aid) = caller.account_id()
+        {
+            // A missing plan must not prevent a required password change. Hide all gated
+            // pages until the account policy can be read; each operation rechecks it.
+            let disabled = state.account_policy(aid).await.ok();
+            let mut pages = xpanel_core::catalog::ACCOUNT_FEATURES
+                .iter()
+                .filter(|f| disabled.as_ref().is_none_or(|keys| keys.contains(&f.key)))
+                .flat_map(|f| f.pages.iter().map(String::as_str))
+                .collect::<std::collections::BTreeSet<_>>();
+            if !disabled
+                .as_deref()
+                .is_some_and(crate::web_stats::reports_available)
+            {
+                pages.insert("web-statistics");
+            }
+            obj.insert("disabledPages".to_owned(), json!(pages));
+            obj.insert("disabledFeatures".to_owned(), json!(disabled));
+        }
         if let Some(ep_val) = ep {
             obj.insert(
                 "entryPoint".to_owned(),
@@ -1631,8 +1651,7 @@ async fn handle_auth_login(
         }
 
         let db = state.require_db()?;
-        let su_login_hash = sha256_hex(&format!("mailbox:{mailbox}"));
-        let mailbox_username = format!("mbx{}", &su_login_hash[..28]);
+        let mailbox_username = crate::session::mailbox_principal_username(&mailbox);
         let principal =
             find_or_provision_mailbox_principal(&db, &mailbox_username, &acct.id).await?;
         let mfa_verified = verify_mailbox_second_factor(

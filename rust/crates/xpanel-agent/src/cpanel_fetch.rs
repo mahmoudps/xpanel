@@ -1,7 +1,6 @@
-//! Fetching a cPanel account over SSH: the source runs its own `pkgacct` without the home folder
-//! and this server copies that archive, then streams the home folder as a second gzip part of the
-//! same file. The source needs no disk space for the home, and both run at the lowest CPU and I/O
-//! priority so a busy source keeps serving. The file is read exactly like an uploaded archive.
+//! Fetch a reviewed account over pinned SSH. A full account archive, an archive with a
+//! separately streamed home, and a bare site with selected SQL dumps share one reader.
+//! Source export work runs at the lowest CPU and I/O priority.
 //!
 //! The connection uses the dedicated transfer key (`/root/.ssh/xpanel_transfer_ed25519`, created
 //! on first use; root adds its public half to the source) and a host key root confirmed: the
@@ -19,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
+use xpanel_core::validation::{is_cpanel_user, is_host_key_fingerprint, is_source_host};
 use xpanel_core::{ErrorCode, Result};
 
 use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES};
@@ -67,47 +67,6 @@ pub struct HostKey {
 
 fn invalid(message: &str) -> xpanel_core::XpanelError {
     xpanel_err(ErrorCode::Validation, message)
-}
-
-/// A DNS name or an IPv4 address, as the source host of a fetch.
-pub fn is_source_host(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 || host.starts_with('-') {
-        return false;
-    }
-    if host.parse::<std::net::Ipv4Addr>().is_ok() {
-        return true;
-    }
-    let labels: Vec<&str> = host.split('.').collect();
-    labels.len() >= 2
-        && labels.iter().all(|l| {
-            (1..=63).contains(&l.len())
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-        })
-        && labels
-            .last()
-            .is_some_and(|t| t.len() >= 2 && t.bytes().all(|b| b.is_ascii_alphabetic()))
-}
-
-/// `SHA256:` and 43 base64 characters, as `ssh-keygen -l -E sha256` prints it.
-pub fn is_host_key_fingerprint(value: &str) -> bool {
-    value.strip_prefix("SHA256:").is_some_and(|rest| {
-        let rest = rest.strip_suffix('=').unwrap_or(rest);
-        rest.len() == 43
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
-    })
-}
-
-/// A cPanel user name as pkgacct takes it.
-pub fn is_cpanel_user(value: &str) -> bool {
-    let b = value.as_bytes();
-    (1..=16).contains(&b.len())
-        && b[0].is_ascii_lowercase()
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 pub fn parse_source(body: &Value) -> Result<Source> {
@@ -341,7 +300,12 @@ pub fn parse_accounts(stdout: &str) -> Result<Vec<Value>> {
         let reason = doc["metadata"]["reason"].as_str().unwrap_or("refused");
         return Err(fetch_failed("listing the accounts", reason));
     }
-    let accounts = doc["data"]["acct"].as_array().cloned().unwrap_or_default();
+    let accounts = doc["data"]["acct"].as_array().ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the source inventory is incomplete",
+        )
+    })?;
     Ok(accounts
         .iter()
         .filter_map(|a| {
@@ -379,26 +343,22 @@ fn disk_bytes(text: &str) -> Option<u64> {
     Some((n * scale as f64) as u64)
 }
 
-/// The accounts of a cPanel source, read over the pinned connection with its own `whmapi1`.
-pub async fn accounts(body: &Value) -> Result<Value> {
-    let out = whmapi(
-        body,
-        &["listaccts", "want=user,domain,plan,diskused,suspended"],
-        "listing the accounts",
-    )
-    .await?;
-    Ok(json!({ "accounts": parse_accounts(&out)? }))
+mod export;
+mod inventory;
+use export::Method;
+
+/// A read-only probe of this pinned source and the destination's staging capacity.
+pub async fn accounts(body: &Value, state_root: &Path) -> Result<Value> {
+    inventory::discover(body, state_root).await
 }
 
 /// The packages defined on a cPanel server, with the limits each sets, read the same way.
 pub async fn packages(body: &Value) -> Result<Value> {
-    let out = whmapi(body, &["listpkgs"], "listing the packages").await?;
+    let out = Remote::open(body, "list")
+        .await?
+        .whmapi(&["listpkgs"], "listing the packages")
+        .await?;
     Ok(json!({ "packages": parse_packages(&out)? }))
-}
-
-/// Runs one read-only `whmapi1` call as the source's root over the pinned SSH connection.
-async fn whmapi(body: &Value, call: &[&str], what: &str) -> Result<String> {
-    Remote::open(body, "list").await?.whmapi(call, what).await
 }
 
 /// A pinned connection to the source for read-only commands; the known-hosts file goes with it.
@@ -696,7 +656,7 @@ fn fetch_failed(step: &str, stderr: &str) -> xpanel_core::XpanelError {
     )
 }
 
-/// Runs pkgacct for `cpanelUser` on the source over the pinned connection and stores its
+/// Exports the reviewed account on the source over the pinned connection and stores its
 /// archive as `<state>/server/transfers/cpanel/<id>.tar.gz`.
 pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
@@ -720,10 +680,22 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
                 .ok_or_else(|| invalid("changedSince is a time in seconds since the epoch"))?,
         ),
     };
+    let method = Method::parse(user, body, changed_since.is_some())?;
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
     let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
 
-    let remote_dir = format!("/root/xpanel-transfer-{id}");
+    // A new scratch directory per attempt. Clean up only a directory this attempt created.
+    let remote_dir = format!("/root/xpanel-transfer-{}", uuid::Uuid::new_v4());
+    let created = executor
+        .run_command(&ssh_argv(
+            &source,
+            &known_hosts,
+            &["/usr/bin/mkdir", "-m", "0700", "--", &remote_dir],
+        ))
+        .await?;
+    if !created.ok {
+        return Err(fetch_failed("preparing the export folder", ""));
+    }
     let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
     let target_dir = state_root.join("server/transfers/cpanel");
     let outcome = copy_archive(
@@ -736,6 +708,7 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         &target_dir,
         id,
         changed_since,
+        &method,
     )
     .await;
     let _ = executor
@@ -760,6 +733,7 @@ async fn copy_archive(
     target_dir: &Path,
     id: &str,
     changed_since: Option<u64>,
+    method: &Method<'_>,
 ) -> Result<(u64, String, u64)> {
     let run = |remote: Vec<&str>, step: &'static str| {
         let argv = ssh_argv(source, known_hosts, &remote);
@@ -772,11 +746,6 @@ async fn copy_archive(
             }
         }
     };
-    run(
-        vec!["/usr/bin/mkdir", "-m", "0700", "--", remote_dir],
-        "preparing the export folder",
-    )
-    .await?;
     // The source's own clock, so the next sync's "changed since" needs no clock agreement.
     let started: u64 = run(vec!["/usr/bin/date", "+%s"], "reading the source clock")
         .await?
@@ -792,23 +761,37 @@ async fn copy_archive(
         user,
     )
     .ok_or_else(|| fetch_failed("reading the account home", "unexpected answer"))?;
-    run(
-        vec![
-            NICE,
-            "-n",
-            "19",
-            IONICE,
-            "-c",
-            "3",
-            PKGACCT,
-            "--skipbwdata",
-            "--skiphomedir",
-            user,
+    if let Method::Site {
+        uid,
+        domain,
+        databases,
+    } = method
+    {
+        if home != format!("/home/{user}") {
+            return Err(invalid("the source site owner is invalid"));
+        }
+        let owner = uid.to_string();
+        let mut words = vec![
+            NICE, "-n", "19", IONICE, "-c", "3", "/bin/sh", "-s", "--", user, &owner, *domain,
             remote_dir,
-        ],
-        "cPanel pkgacct",
-    )
-    .await?;
+        ];
+        words.extend(databases.iter().copied());
+        let out = executor
+            .run_command_input(
+                &ssh_argv(source, known_hosts, &words),
+                None,
+                Some(export::SITE_EXPORT.as_bytes()),
+            )
+            .await?;
+        if !out.ok {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the site or database export failed on the source",
+            ));
+        }
+    } else {
+        run(method.package_command(user, remote_dir), "cPanel pkgacct").await?;
+    }
     let size = run(
         vec!["/usr/bin/stat", "-c", "%s", "--", remote_file],
         "reading the archive size",
@@ -834,12 +817,11 @@ async fn copy_archive(
     .ok_or_else(|| fetch_failed("digesting the archive", "unexpected answer"))?;
 
     let part = target_dir.join(format!("{id}.part"));
-    let guard = Removed(part.clone());
-    let (mut child, stdout) = spawn_ssh(&ssh_argv(
-        source,
-        known_hosts,
-        &["/usr/bin/cat", "--", remote_file],
-    ))?;
+    let _guard = Removed(part.clone());
+    let (mut child, stdout) = spawn_stream(
+        &ssh_argv(source, known_hosts, &["/usr/bin/cat", "--", remote_file]),
+        false,
+    )?;
     let copied = tokio::time::timeout(STEP_TIMEOUT, async {
         let stored = store_stream(stdout, &part, bytes, &digest).await;
         (stored, child.wait().await)
@@ -856,31 +838,21 @@ async fn copy_archive(
         return Err(fetch_failed("copying the archive", ""));
     }
 
-    // The home follows as a second gzip part, named as pkgacct would have named it.
-    let (parent, base) = home.rsplit_once('/').unwrap_or_default();
-    let transform = format!("'--transform=s,^{base},cpmove-{user}/homedir,rh'");
-    let directory = format!(
-        "--directory={}",
-        if parent.is_empty() { "/" } else { parent }
-    );
-    let newer = changed_since.map(|t| format!("--newer-mtime=@{t}"));
-    let mut remote = vec![
-        NICE,
-        "-n",
-        "19",
-        IONICE,
-        "-c",
-        "3",
-        TAR,
-        "--create",
-        "--gzip",
-        "--one-file-system",
-        "--numeric-owner",
-    ];
-    remote.extend(newer.as_deref());
-    remote.extend([directory.as_str(), transform.as_str(), "--", base]);
-    let (mut child, stdout) = spawn_ssh(&ssh_argv(source, known_hosts, &remote))?;
+    if matches!(method, Method::Full) {
+        std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
+        return Ok((bytes, digest, started));
+    }
+    // A second gzip part always names the files the way the account reader expects.
+    let (argv, script) =
+        export::home_command(method, source, known_hosts, &home, user, changed_since);
+    let (mut child, stdout) = spawn_stream(&argv, script.is_some())?;
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
+        if let (Some(script), Some(mut input)) = (script, child.stdin.take()) {
+            use tokio::io::AsyncWriteExt as _;
+            if let Err(e) = input.write_all(script.as_bytes()).await {
+                return (Err(io_err(e)), child.wait().await);
+            }
+        }
         let added = append_stream(stdout, &part, MAX_TOTAL_BYTES.saturating_sub(bytes)).await;
         (added, child.wait().await)
     })
@@ -893,7 +865,11 @@ async fn copy_archive(
     })?;
     let added = streamed.0?;
     // tar exits 1 when a file changed while it was read: the copy is still whole.
-    if !streamed.1.is_ok_and(|s| matches!(s.code(), Some(0 | 1))) {
+    if !streamed
+        .1
+        .is_ok_and(|s| s.success() || (script.is_none() && s.code() == Some(1)))
+        || added == 0
+    {
         return Err(fetch_failed("copying the account home", ""));
     }
     let path = part.clone();
@@ -906,18 +882,24 @@ async fn copy_archive(
             )
         })??;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
-    std::mem::forget(guard);
     Ok((bytes + added, whole, started))
 }
 
-fn spawn_ssh(argv: &[String]) -> Result<(tokio::process::Child, tokio::process::ChildStdout)> {
+fn spawn_stream(
+    argv: &[String],
+    script: bool,
+) -> Result<(tokio::process::Child, tokio::process::ChildStdout)> {
     LinuxHostExecutor::validate_argv(argv)?;
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(if script {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -935,7 +917,8 @@ fn spawn_ssh(argv: &[String]) -> Result<(tokio::process::Child, tokio::process::
 fn passwd_home(line: &str, user: &str) -> Option<String> {
     let f: Vec<&str> = line.trim_end().split(':').collect();
     let home = *f.get(5).filter(|_| f.len() == 7 && f[0] == user)?;
-    let plain = home.len() <= 255
+    let plain = xpanel_core::validation::is_account_home(home, user)
+        && home.len() <= 255
         && home.starts_with('/')
         && home[1..].split('/').all(|s| {
             !s.is_empty()
@@ -1211,6 +1194,7 @@ mod tests {
                 .contains("Permission denied")
         );
         assert!(parse_accounts("not json").is_err());
+        assert!(parse_accounts(r#"{"metadata":{"result":1}}"#).is_err());
     }
 
     #[test]

@@ -740,7 +740,7 @@ fn stats_account(acc: &AccountRecord) -> StatsAccount<'_> {
 
 /// Plan entitlement per generator: its tool id is not disabled.
 fn entitled(snapshot: &StateSnapshot, acc: &AccountRecord) -> BTreeMap<&'static str, bool> {
-    let disabled: Vec<&String> = snapshot
+    let disabled = snapshot
         .plans
         .iter()
         .find(|p| p.id == acc.account.plan_id)
@@ -750,14 +750,13 @@ fn entitled(snapshot: &StateSnapshot, acc: &AccountRecord) -> BTreeMap<&'static 
                 .iter()
                 .find(|f| f.id == p.feature_list_id)
         })
-        .map(|f| f.disabled.iter().collect())
-        .unwrap_or_default();
+        .map(|f| &f.disabled);
     GENERATORS
         .iter()
         .map(|g| {
             (
                 *g,
-                !disabled.iter().any(|d| d.as_str() == ws::feature_of(g)),
+                disabled.is_some_and(|ids| !ids.iter().any(|d| d == ws::feature_of(g))),
             )
         })
         .collect()
@@ -1409,7 +1408,9 @@ pub fn account_view(
                 .map(|s| {
                     let r = reports.as_ref().and_then(|r| r.sites.get(name)).and_then(|x| x.get(*s)).unwrap_or(&empty);
                     let spool = spools.get(&spool_key(&a.id, name, s)).cloned().unwrap_or_default();
-                    ((*s).to_owned(), json!({ "awstats": r.awstats, "webalizer": r.webalizer,
+                    ((*s).to_owned(), json!({
+                        "awstats": rights["awstats"].then_some(&r.awstats),
+                        "webalizer": rights["webalizer"].then_some(&r.webalizer),
                         "droppedLines": r.dropped_lines + spool.dropped, "lostBytes": r.lost_bytes + spool.lost_bytes,
                         "pendingBytes": spool.bytes }))
                 })
@@ -1421,6 +1422,7 @@ pub fn account_view(
         .collect();
     let selected_report = site
         .as_ref()
+        .filter(|_| rights["awstats"])
         .and_then(|s| reports.as_ref()?.sites.get(s)?.get(&scheme).cloned());
     let mut months: Vec<Value> = selected_report
         .iter()
@@ -1443,7 +1445,8 @@ pub fn account_view(
             "nextRunAt": next_run(config.as_ref(), state.last_run_at.as_deref()),
         },
         "choice": {
-            "choosable": config.as_ref().map(|c| ws::choosable(c, &sa)).unwrap_or_default(),
+            "choosable": config.as_ref().map(|c| ws::choosable(c, &sa).into_iter()
+                .filter(|g| rights[*g]).collect::<Vec<_>>()).unwrap_or_default(),
             "revision": config.as_ref().map(ws::revision),
         },
         "sites": site_rows,
@@ -1615,7 +1618,13 @@ mod tests {
             "accounts": [{ "id": "a1", "username": "alice", "uid": 2001, "gid": 2001, "home": "/home/alice",
                 "primaryDomain": "a.test", "planId": "p1", "ownerId": null, "status": status, "suspendReason": null,
                 "contactEmail": "a@a.test", "ipv4": "203.0.113.5", "shell": "none", "createdAt": "2026-01-01T00:00:00Z" }],
-            "plans": [], "featureLists": [],
+            "plans": [{ "id":"p1", "name":"basic", "featureListId":"f1",
+                "resources":{"diskMb":1024, "bandwidthMbMonth":10240, "ioReadBps":10000, "ioWriteBps":10000,
+                    "ioReadIops":100, "ioWriteIops":100, "memoryMb":512, "maxProcesses":32, "cpuPercent":100},
+                "caps":{"addonDomains":5, "aliasDomains":5, "subdomains":5, "mailboxes":5, "forwarders":5,
+                    "mailingLists":5, "ftpAccounts":5, "databases":5, "phpWorkers":5}
+            }],
+            "featureLists": [{ "id":"f1", "name":"standard", "disabled":[] }],
             "domains": [{ "id": "d1", "accountId": "a1", "name": "a.test", "kind": "primary", "docRoot": "/home/alice/public_html",
                 "siteType": "php", "createdAt": "2026-01-01T00:00:00Z" }],
         }))
@@ -1787,6 +1796,36 @@ mod tests {
             !reports.sites["a.test"].contains_key("https"),
             "no https lines, no run"
         );
+
+        let view = |snapshot: &StateSnapshot| {
+            account_view(
+                &paths,
+                &root,
+                snapshot,
+                &snapshot.accounts[0],
+                "site=a.test&scheme=http&month=2026-12",
+                fixed_now(),
+            )
+        };
+        assert_eq!(view(&snap).unwrap()["report"]["visits"], 3);
+        let mut restricted = snap.clone();
+        restricted.feature_lists[0]
+            .disabled
+            .push("web-stats-awstats".to_owned());
+        let only_webalizer = view(&restricted).unwrap();
+        assert_eq!(only_webalizer["months"], json!([]));
+        assert!(only_webalizer["report"].is_null());
+        let scheme = &only_webalizer["sites"][0]["schemes"]["http"];
+        assert!(scheme["awstats"].is_null());
+        assert_eq!(scheme["webalizer"]["state"], "updated");
+        assert!(
+            !only_webalizer["choice"]["choosable"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("awstats"))
+        );
+        restricted.feature_lists.clear();
+        assert_eq!(view(&restricted).unwrap_err().code, ErrorCode::Forbidden);
     }
 
     fn line_text(edge: &str) -> String {

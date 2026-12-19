@@ -920,15 +920,17 @@ pub fn render_waf_site(
                 "limit_req_zone $xpanel_waf_key zone=xpw_r_{id}:1m rate={}r/{per};",
                 rl.requests
             ));
-            let nodelay = if rl.nodelay == Some(false) {
-                ""
+            // Nginx expresses zero burst by omitting the parameter.
+            server.push(if rl.burst == 0 {
+                format!("limit_req zone=xpw_r_{id};")
             } else {
-                " nodelay"
-            };
-            server.push(format!(
-                "limit_req zone=xpw_r_{id} burst={}{nodelay};",
-                rl.burst
-            ));
+                let mode = if rl.nodelay == Some(false) {
+                    ""
+                } else {
+                    " nodelay"
+                };
+                format!("limit_req zone=xpw_r_{id} burst={}{mode};", rl.burst)
+            });
         }
         if let Some(conn) = p.conn_limit {
             if !(1..=100_000).contains(&conn) {
@@ -1484,6 +1486,16 @@ pub fn render_nginx_main(
     })
 }
 
+const NGINX_STATUS_DIRECTORY: &str = "nginx-xpanel-status";
+
+pub fn nginx_status_directory() -> String {
+    format!("/run/{NGINX_STATUS_DIRECTORY}")
+}
+
+pub fn nginx_status_socket() -> String {
+    format!("{}/status.sock", nginx_status_directory())
+}
+
 pub const NGINX_LIMITS_DROPIN: &str = "/etc/systemd/system/nginx.service.d/90-xpanel-limits.conf";
 
 /// nginx starts with the open-file limit `worker_rlimit_nofile` names, so it never raises its
@@ -1494,7 +1506,7 @@ pub fn nginx_limits_dropin(settings: &ServerSettings) -> Result<RenderedFile> {
     Ok(RenderedFile {
         path: NGINX_LIMITS_DROPIN.to_string(),
         content: format!(
-            "# Managed by xPanel. Changes are overwritten on the next config generation.\n[Service]\nLimitNOFILE={}\n",
+            "# Managed by xPanel. Changes are overwritten on the next config generation.\n[Service]\nLimitNOFILE={}\nRuntimeDirectory={NGINX_STATUS_DIRECTORY}\nRuntimeDirectoryMode=0700\n",
             n.worker_rlimit_nofile
         ),
         mode: 0o644,
@@ -1512,6 +1524,14 @@ pub fn nginx_edge_dirs(os: &XpanelOsProfile) -> Result<Vec<HostAction>> {
         .map(|(p, _)| p)
         .unwrap_or("/usr/share");
     Ok(vec![
+        // nginx -t binds Unix listeners before the service starts. systemd recreates
+        // this directory on subsequent boots with the same restricted permissions.
+        HostAction::EnsureDir {
+            path: nginx_status_directory(),
+            mode: 0o700,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
         HostAction::EnsureDir {
             path: cache_parent.to_string(),
             mode: 0o711,
@@ -3033,6 +3053,39 @@ pub fn assert_nginx_edge_header_sanitization(nginx_site: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod traffic_limit_tests {
+    use super::*;
+    use crate::types::WafRateLimit;
+
+    #[test]
+    fn nginx_zero_burst_omits_the_argument_and_an_adaptive_queue_does_not_bypass_delay() {
+        for (burst, nodelay, suffix) in [
+            (0, true, ";"),
+            (12, false, " burst=12;"),
+            (12, true, " burst=12 nodelay;"),
+        ] {
+            let policy = WafSitePolicy {
+                rate_limit: Some(WafRateLimit {
+                    requests: 5,
+                    per: RatePer::Second,
+                    burst,
+                    nodelay: Some(nodelay),
+                }),
+                ..Default::default()
+            };
+            let site = render_waf_site("example.test", Some(&policy), Limit::Unlimited, false, 403)
+                .unwrap();
+            let id = site_zone_id("example.test");
+            assert!(
+                site.server
+                    .contains(&format!("limit_req zone=xpw_r_{id}{suffix}"))
+            );
+            assert!(site.http.iter().any(|line| line.contains("rate=5r/s")));
+        }
+    }
 }
 
 #[cfg(test)]

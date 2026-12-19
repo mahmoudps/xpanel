@@ -5,7 +5,7 @@
 //! previewed by the package manager's own simulation, bound to the observed package revision,
 //! and applied as a background host job.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -898,19 +898,20 @@ fn catalog_rows(family: OsFamily, php_versions: &[String]) -> Vec<Row> {
     rows
 }
 
-fn row_view(row: &Row, installed: &BTreeMap<String, String>) -> Value {
+fn row_view(row: &Row, installed: Option<&BTreeMap<String, String>>) -> Value {
     let present: Vec<Value> = row
         .packages
         .iter()
         .flatten()
         .filter_map(|p| {
-            installed
+            installed?
                 .get(p)
                 .map(|v| json!({ "name": p, "versions": [v] }))
         })
         .collect();
     let count = row.packages.as_ref().map_or(0, Vec::len);
     let state = match (&row.packages, present.len()) {
+        _ if installed.is_none() => "unavailable",
         (None, _) => "unavailable",
         (_, 0) => "absent",
         (_, n) if n == count => "installed",
@@ -930,31 +931,52 @@ pub(crate) fn packages_revision(family: OsFamily, installed: &BTreeMap<String, S
     sha256_hex(format!("packages:{}:{}", family_name(family), json!(installed)).as_bytes())
 }
 
+fn center_components(
+    family: OsFamily,
+    page: Option<&str>,
+    installed: Option<&BTreeMap<String, String>>,
+    php: &[String],
+    active: &HashMap<String, Value>,
+) -> Vec<Value> {
+    // The manager can temporarily lock inventory while its job is running.
+    // Keep that job visible, even if its runtime is no longer detected.
+    let versions = if active.is_empty() {
+        php.to_vec()
+    } else {
+        owned(SUPPORTED_PHP_VERSIONS)
+    };
+    catalog_rows(family, &versions)
+        .iter()
+        .filter(|r| page.is_none_or(|p| p.is_empty() || r.page == p))
+        .filter(|r| {
+            active.contains_key(&r.id)
+                || (installed.is_some() && r.php_version.as_ref().is_none_or(|v| php.contains(v)))
+        })
+        .map(|r| {
+            let mut row = row_view(r, installed);
+            row["activeJob"] = active.get(&r.id).cloned().unwrap_or(Value::Null);
+            row
+        })
+        .collect()
+}
+
 /// `GET /host/software-center?page=` and `GET /host/software/distro-packages?page=`.
 pub async fn center_view(state: &AgentAppState, page: Option<&str>) -> Result<Value> {
     let family = state.os.family;
     let observed_at = now_iso_millis_utc();
-    let installed = match installed_packages(&state.executor, family).await {
-        Ok(i) => i,
-        Err(e) => {
-            return Ok(json!({
-                "state": "unavailable", "page": page.unwrap_or("catalog"), "observedAt": observed_at,
-                "reason": e.message, "family": family_name(family), "revision": Value::Null,
-                "phpVersions": [], "components": [], "actions": { "manage": false },
-            }));
-        }
-    };
-    let php = installed_php_versions(&installed, family);
-    let components: Vec<Value> = catalog_rows(family, &php)
-        .iter()
-        .filter(|r| page.is_none_or(|p| p.is_empty() || r.page == p))
-        .map(|r| row_view(r, &installed))
-        .collect();
+    let inventory = installed_packages(&state.executor, family).await;
+    let active = state.jobs.active_packages();
+    let installed = inventory.as_ref().ok();
+    let php = installed
+        .map(|i| installed_php_versions(i, family))
+        .unwrap_or_default();
+    let components = center_components(family, page, installed, &php, &active);
     Ok(json!({
-        "state": "read", "page": page.unwrap_or("catalog"), "observedAt": observed_at,
-        "reason": Value::Null, "family": family_name(family),
-        "revision": packages_revision(family, &installed), "phpVersions": php,
-        "components": components, "actions": { "manage": true },
+        "state": if installed.is_some() { "read" } else { "unavailable" },
+        "page": page.unwrap_or("catalog"), "observedAt": observed_at,
+        "reason": inventory.as_ref().err().map(|e| &e.message), "family": family_name(family),
+        "revision": installed.map(|i| packages_revision(family, i)), "phpVersions": php,
+        "components": components, "actions": { "manage": installed.is_some(), "cancel": !active.is_empty() },
     }))
 }
 
@@ -976,16 +998,7 @@ fn read_change(body: &Value, family: OsFamily, php: &[String]) -> Result<CenterC
             ));
         }
     };
-    let ids: Vec<String> = body
-        .get("componentIds")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let ids: Vec<String> = serde_json::from_value(body["componentIds"].clone()).unwrap_or_default();
     if ids.is_empty() || ids.len() > 16 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
         return Err(xpanel_err(
             ErrorCode::Validation,
@@ -1016,6 +1029,20 @@ fn read_change(body: &Value, family: OsFamily, php: &[String]) -> Result<CenterC
             ErrorCode::Validation,
             "invalid package name in the catalog",
         ));
+    }
+    // A package can only narrow a single catalog component. Keep the names from the
+    // catalog as command arguments, including when a caller sends a reordered subset.
+    if let Some(selected) = body.get("packageNames") {
+        let selection = selected
+            .as_array()
+            .filter(|a| ids.len() == 1 && !a.is_empty());
+        names.retain(|name| selection.is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name))));
+        if selection.is_none_or(|a| a.len() != names.len()) {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "select different packages from a single component",
+            ));
+        }
     }
     Ok(CenterChange {
         action,
@@ -1080,8 +1107,13 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
             blockers.push(format!("{n} is part of the panel's own stack"));
         }
     }
-    let extras_fingerprint = (!extras.is_empty())
-        .then(|| sha256_hex(format!("{revision}:{}", extras.join(",")).as_bytes()));
+    let extras_fingerprint = (!extras.is_empty()).then(|| {
+        sha256_hex(
+            json!([revision, change.action, change.ids, change.names, extras])
+                .to_string()
+                .as_bytes(),
+        )
+    });
     let state_s = if reason.is_some() || !blockers.is_empty() {
         "refused"
     } else {
@@ -1096,7 +1128,7 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
         "state": state_s,
         "reason": reason.or_else(|| (!blockers.is_empty()).then(|| "protected-package".to_owned())),
         "blockers": blockers, "action": change.action, "revision": revision,
-        "componentIds": change.ids,
+        "componentIds": change.ids, "packageNames": change.names,
         "packages": { "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed), "remove": removed },
         "extraRemovals": extras, "extraRemovalsFingerprint": extras_fingerprint,
         "estimate": { "memoryMb": change.estimate.0, "diskMb": change.estimate.1 },
@@ -1111,6 +1143,21 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
 
 pub async fn center_preview(state: &AgentAppState, body: &Value) -> Result<Value> {
     Ok(json!({ "preview": center_preview_inner(state, body).await?.view }))
+}
+
+fn center_argv(family: OsFamily, install: bool, names: &[String]) -> Vec<String> {
+    let mut argv = if install {
+        install_argv(family, names)
+    } else {
+        remove_argv(family, names)
+    };
+    match family {
+        OsFamily::Debian => {
+            argv.splice(1..1, owned(&["-o", "APT::Status-Fd=1"]));
+        }
+        OsFamily::Rhel => argv.retain(|arg| arg != "-q"),
+    }
+    argv
 }
 
 /// Queues the reviewed package change; extra removals the simulation found need their
@@ -1133,14 +1180,10 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
         ));
     }
     let family = state.os.family;
-    let argv = if preview.action == "install" {
-        install_argv(family, &preview.names)
-    } else {
-        remove_argv(family, &preview.names)
-    };
-    let names = preview.names.clone();
-    let executor = state.executor.clone();
     let want_installed = preview.action == "install";
+    let names = preview.names;
+    let argv = center_argv(family, want_installed, &names);
+    let executor = state.executor.clone();
     let plan = JobPlan {
         kind: format!("packages.{}", preview.action),
         summary: StoredMessage::new(
@@ -1952,6 +1995,82 @@ mod tests {
                 "--no-remove"
             ])[..]
         );
+    }
+
+    #[test]
+    fn only_a_nonempty_distinct_subset_of_one_reviewed_component_can_be_selected() {
+        let request = |selection: Value| {
+            json!({
+                "action": "install", "componentIds": ["zip-tools"], "packageNames": selection
+            })
+        };
+        let subset = read_change(&request(json!(["unzip"])), OsFamily::Debian, &[]).unwrap();
+        assert_eq!(subset.names, ["unzip"]);
+        for invalid in [
+            json!([]),
+            json!(null),
+            json!("zip"),
+            json!(["git"]),
+            json!(["zip", "zip"]),
+            json!(["zip", 7]),
+            json!(["--purge"]),
+        ] {
+            assert!(read_change(&request(invalid), OsFamily::Debian, &[]).is_err());
+        }
+        let mut body = request(json!(["zip"]));
+        body["action"] = json!("remove");
+        assert_eq!(
+            read_change(&body, OsFamily::Debian, &[]).unwrap().names,
+            ["zip"]
+        );
+        for ids in [json!(["zip-tools", "git"]), json!(["zip-tools", null])] {
+            body["componentIds"] = ids;
+            assert!(read_change(&body, OsFamily::Debian, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn center_keeps_active_jobs_visible_without_package_inventory() {
+        let job = json!({"id": "job", "phase": "transaction", "progress": 37});
+        let active = HashMap::from([
+            ("zip-tools".to_owned(), job.clone()),
+            ("php83-redis".to_owned(), job.clone()),
+        ]);
+        let rows = center_components(OsFamily::Debian, None, None, &[], &active);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(row["state"], "unavailable");
+            assert_eq!(row["installed"], json!([]));
+            assert_eq!(row["needsReview"], false);
+            assert_eq!(row["activeJob"], job);
+        }
+        let modules = center_components(OsFamily::Debian, Some("module"), None, &[], &active);
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0]["id"], "php83-redis");
+        assert!(center_components(OsFamily::Debian, None, None, &[], &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn center_reports_only_observed_versions_and_requests_package_progress() {
+        let row = catalog_rows(OsFamily::Debian, &[])
+            .into_iter()
+            .find(|r| r.id == "zip-tools")
+            .unwrap();
+        let data = row_view(&row, Some(&BTreeMap::from([("zip".into(), "3.0".into())])));
+        assert_eq!(data["state"], "partial");
+        assert_eq!(
+            data["installed"],
+            json!([{"name":"zip","versions":["3.0"]}])
+        );
+        for install in [true, false] {
+            let names = names(&["unzip"]);
+            let deb = center_argv(OsFamily::Debian, install, &names);
+            assert_eq!(deb[1..3], ["-o", "APT::Status-Fd=1"]);
+            assert_eq!(deb[deb.len() - 2..], ["--", "unzip"]);
+            let rpm = center_argv(OsFamily::Rhel, install, &names);
+            assert!(!rpm.iter().any(|a| a == "-q"));
+            assert_eq!(rpm[rpm.len() - 2..], ["--", "unzip"]);
+        }
     }
 
     #[test]

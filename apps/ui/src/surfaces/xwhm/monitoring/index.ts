@@ -15,6 +15,7 @@ const ResourceLimitsPage = lazy(() => import('./ResourceLimitsPage.tsx'))
 const ProcessesPage = lazy(() => import('./ProcessesPage.tsx'))
 const DiskUsagePage = lazy(() => import('./DiskUsagePage.tsx'))
 const LogsPage = lazy(() => import('./LogsPage.tsx'))
+const WebStatusPage = lazy(() => import('./WebStatusPage.tsx'))
 const ServerInformationPage = lazy(() => import('./ServerInformationPage.tsx'))
 const PerformanceBenchmarkPage = lazy(() => import('./PerformanceBenchmarkPage.tsx'))
 
@@ -33,6 +34,7 @@ export const whmMonitoringPages: Record<string, ComponentType<WorkspacePageProps
   processes: ProcessesPage,
   'disk-usage': DiskUsagePage,
   logs: LogsPage,
+  'web-status': WebStatusPage,
   'server-information': ServerInformationPage,
   'performance-benchmark': PerformanceBenchmarkPage,
 }

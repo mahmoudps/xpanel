@@ -115,6 +115,14 @@ pub fn feature_list(scope: Scope, id: &str) -> String {
     format!("{}/feature-lists/{id}.json", scope_dir(scope))
 }
 
+pub fn feature_list_backups_dir() -> String {
+    server_file("feature-list-backups")
+}
+
+pub fn feature_list_backup(id: &str) -> String {
+    format!("{}/{id}.json", feature_list_backups_dir())
+}
+
 /// DNS zones and certificates: an account's in its folder, the server's in the server scope.
 pub fn zones_dir(scope: Scope) -> String {
     format!("{}/zones", scope_dir(scope))

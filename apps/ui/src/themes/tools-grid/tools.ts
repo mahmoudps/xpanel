@@ -37,7 +37,7 @@ export function toolRoute(surface: Surface, route: string): string {
 }
 
 export function useToolGroups(): readonly ResolvedGroup[] {
-  const { surface, canAccessRoles } = useAuth()
+  const { surface, canAccessPage } = useAuth()
   const { t, tPage } = useI18n()
 
   return useMemo(() => {
@@ -52,7 +52,7 @@ export function useToolGroups(): readonly ResolvedGroup[] {
           continue
         }
         const page = findManifestPage(surface, id)
-        if (!page || !canAccessRoles(page.roles)) continue
+        if (!page || !canAccessPage(page)) continue
         const label = tPage(surface, page.id, page.name)
         tools.push({
           id,
@@ -67,7 +67,7 @@ export function useToolGroups(): readonly ResolvedGroup[] {
       }
     }
     return groups
-  }, [surface, canAccessRoles, t, tPage])
+  }, [surface, canAccessPage, t, tPage])
 }
 
 // Keeps the groups with a tool or a group name matching the query; an empty query keeps all.
