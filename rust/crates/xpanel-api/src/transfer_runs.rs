@@ -1085,6 +1085,16 @@ pub(crate) async fn audit(
         .await;
 }
 
+/// The host of the source's panel address, asked directly when a moved site is compared.
+fn source_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default().to_owned(),
+        None => authority.split(':').next().unwrap_or_default().to_owned(),
+    }
+}
+
 /// Accounts in flight at once in one run.
 const PIPELINE_DEPTH: usize = 2;
 
@@ -1285,6 +1295,7 @@ async fn run_account(
                 caller,
                 &acc.id,
                 &acc.primary_domain,
+                &source_host(&src.url),
                 &imported["result"],
                 &restored,
                 map.len(),
@@ -1462,6 +1473,19 @@ async fn fetch_package(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_source_host_is_read_from_its_panel_address() {
+        assert_eq!(
+            super::source_host("https://old.example.net:2087"),
+            "old.example.net"
+        );
+        assert_eq!(
+            super::source_host("https://[2001:db8::5]:2087/x"),
+            "2001:db8::5"
+        );
+        assert_eq!(super::source_host("https://192.0.2.5"), "192.0.2.5");
+    }
+
     use super::*;
 
     const TOKEN: &str = "xp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
