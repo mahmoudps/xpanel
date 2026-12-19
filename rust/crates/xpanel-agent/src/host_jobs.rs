@@ -271,6 +271,11 @@ fn is_runner_job(job: &DurableJobRecord) -> bool {
 }
 
 impl HostJobRunner {
+    /// Includes queued jobs. A submitted job may start after its request released the runtime lock.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.live.lock().is_ok_and(|jobs| jobs.is_empty())
+    }
+
     /// Starts the single worker. `fenced` reports the lifecycle fence; a fenced runner starts
     /// no step.
     pub fn start(
@@ -901,7 +906,9 @@ mod tests {
                 Ok(json!({}))
             })
         }));
+        assert!(runner.is_idle());
         let a = runner.submit(first, "root").await.unwrap();
+        assert!(!runner.is_idle());
         let b = runner
             .submit(plan(vec![step("b")], vec![]), "root")
             .await

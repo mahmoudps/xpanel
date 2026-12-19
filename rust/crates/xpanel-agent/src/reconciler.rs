@@ -640,6 +640,48 @@ pub fn diff_manifests(
     diff
 }
 
+/// Resolve reloads after computing the desired effects checksum, before the journal records
+/// the actions it may have to undo. A forced apply also repairs missing or edited live files
+/// whose desired contents have not changed since the previous generation.
+fn select_service_reloads(
+    actions: &mut Vec<HostAction>,
+    diff: &ManifestDiff,
+    backups: &[PreviousFileBackup],
+    os: &xpanel_os::types::XpanelOsProfile,
+) {
+    use xpanel_os::types::ServiceRole;
+
+    let live: BTreeMap<_, _> = backups
+        .iter()
+        .map(|file| (file.path.as_str(), file.sha256.as_deref()))
+        .collect();
+    let changed = |service: &str| {
+        diff.affected_services.iter().any(|name| name == service)
+            || diff.unchanged.iter().any(|file| {
+                file.service == service
+                    && live.get(file.path.as_str()).copied().flatten() != Some(file.sha256.as_str())
+            })
+    };
+    let apache_changed = changed("apache");
+    let dovecot_changed = changed("dovecot");
+    actions.retain_mut(|action| {
+        let HostAction::Systemd { unit, verb } = action else {
+            return true;
+        };
+        // Apache already has a separate start action. Dovecot still needs to start if stopped.
+        if unit == os.service_unit(ServiceRole::Apache) && verb == "reload" {
+            return apache_changed;
+        }
+        if unit == os.service_unit(ServiceRole::Dovecot)
+            && verb == "reload-or-restart"
+            && !dovecot_changed
+        {
+            *verb = "start".to_owned();
+        }
+        true
+    });
+}
+
 pub async fn detect_host_drift(
     executor: &LinuxHostExecutor,
     manifest: Option<&GenerationManifest>,
@@ -1657,7 +1699,7 @@ impl HostReconciler {
             None => None,
         };
 
-        let compiled = compile_desired_generation_for_root(
+        let mut compiled = compile_desired_generation_for_root(
             &snapshot,
             &self.os,
             self.quota_filesystem.as_deref(),
@@ -1753,6 +1795,13 @@ impl HostReconciler {
             });
         }
 
+        let os_prof = xpanel_os::profile_for_supported_os(&self.os)?;
+        select_service_reloads(
+            &mut compiled.post_actions,
+            &diff,
+            &previous_files_backup,
+            &os_prof,
+        );
         let now = now_iso_utc();
         let mut journal_record = ReconcileJournalRecord {
             schema_version: 1,
@@ -1816,7 +1865,6 @@ impl HostReconciler {
         self.emit_stage(pending_gen.id, "test", "passed", &scope, None);
 
         // Stage 3: Activate (pre-actions, switch files, stop obsolete units, validate configs, post-actions)
-        let os_prof = xpanel_os::profile_for_supported_os(&self.os)?;
         let backends = [
             os_prof.service_unit(xpanel_os::types::ServiceRole::Apache),
             os_prof.service_unit(xpanel_os::types::ServiceRole::Openlitespeed),
@@ -2730,8 +2778,10 @@ impl Reconciler for HostReconciler {
 #[cfg(test)]
 mod tests {
     use super::{
-        GenerationManifest, HOST_TASK_PROGRAM, OwnedFileEntry, compile_desired_generation_for_root,
-        diff_manifests, emptied_account_dirs, is_unit_file, stops_when_obsolete,
+        GenerationManifest, HOST_TASK_PROGRAM, OwnedFileEntry, PreviousFileBackup,
+        RenderedConfigFile, build_generation_manifest, compile_desired_generation_for_root,
+        diff_manifests, emptied_account_dirs, is_unit_file, select_service_reloads,
+        stops_when_obsolete,
     };
     use crate::executor::HostAction;
     use crate::ports::{AccountRecord, CronJobRecord, ExtendedAccountFields, StateSnapshot};
@@ -2872,6 +2922,115 @@ mod tests {
     }
 
     #[test]
+    fn change_driven_reloads_keep_startup_and_only_reload_affected_services() {
+        use xpanel_os::types::ServiceRole;
+
+        let rocky = SupportedOs {
+            family: OsFamily::Rhel,
+            id: SupportedOsId::Rocky,
+            version_id: "9.5".into(),
+            major: 9,
+            codename: String::new(),
+        };
+        for os in [test_os(), rocky] {
+            let profile = xpanel_os::profile_for_supported_os(&os).unwrap();
+            let apache = profile.service_unit(ServiceRole::Apache);
+            let dovecot = profile.service_unit(ServiceRole::Dovecot);
+            let file = |path: &str| RenderedConfigFile {
+                path: path.into(),
+                content: "config".into(),
+                mode: 0o640,
+                owner: "root".into(),
+                group: "root".into(),
+            };
+            let mut files = vec![
+                file("/etc/xpanel/accounts/alice/apache/site-a.test.conf"),
+                file("/etc/dovecot/conf.d/90-xpanel.conf"),
+                file("/etc/nginx/xpanel.conf"),
+            ];
+            let manifest = |files: &[RenderedConfigFile]| {
+                build_generation_manifest(1, "", "", "", "test", files, &[], &[], &os)
+            };
+            let previous = manifest(&files);
+            let systemd = |verb: &str, unit: &str| HostAction::Systemd {
+                verb: verb.to_owned(),
+                unit: unit.to_owned(),
+            };
+            let actions = |apache_changed: bool, mail_changed: bool| {
+                let mut actions = vec![systemd("enable", apache), systemd("start", apache)];
+                if apache_changed {
+                    actions.push(systemd("reload", apache));
+                }
+                actions.extend([
+                    systemd("enable", dovecot),
+                    systemd(
+                        if mail_changed {
+                            "reload-or-restart"
+                        } else {
+                            "start"
+                        },
+                        dovecot,
+                    ),
+                    systemd("reload-or-restart", "postfix"),
+                    systemd("reload", "lshttpd"),
+                    systemd("stop", apache),
+                ]);
+                actions
+            };
+            let mut backups: Vec<_> = previous
+                .files
+                .iter()
+                .map(|file| PreviousFileBackup {
+                    path: file.path.clone(),
+                    sha256: Some(file.sha256.clone()),
+                    existed: true,
+                    content: None,
+                    mode: file.mode,
+                    owner: file.owner.clone(),
+                    group: file.group.clone(),
+                })
+                .collect();
+            let selected = |before: Option<&GenerationManifest>,
+                            files: &[RenderedConfigFile],
+                            backups: &[PreviousFileBackup]| {
+                let mut plan = actions(true, true);
+                select_service_reloads(
+                    &mut plan,
+                    &diff_manifests(before, &manifest(files)),
+                    backups,
+                    &profile,
+                );
+                plan
+            };
+            assert_eq!(selected(None, &files, &backups), actions(true, true));
+            let before = Some(&previous);
+            assert_eq!(selected(before, &files, &backups), actions(false, false));
+            files[2].content.push('a');
+            assert_eq!(selected(before, &files, &backups), actions(false, false));
+            files[1].content.push('b');
+            assert_eq!(selected(before, &files, &backups), actions(false, true));
+            files[1].content.pop();
+            assert_eq!(
+                selected(before, &files[1..], &backups),
+                actions(true, false)
+            );
+            let mail = backups
+                .iter_mut()
+                .find(|f| f.path == files[1].path)
+                .unwrap();
+            mail.existed = false;
+            mail.sha256 = None;
+            assert_eq!(selected(before, &files, &backups), actions(false, true));
+            backups
+                .iter_mut()
+                .find(|f| f.path == files[0].path)
+                .unwrap()
+                .sha256 = Some("edited".into());
+            assert_eq!(selected(before, &files, &backups), actions(true, true));
+        }
+    }
+
+    #[test]
     fn compile_generation_renders_cron_and_copies_rust_host_binaries() {
         let dir = crate::test_dir::TestDir::new("xpanel-rec-test");
         let bin_dir = dir.join("bin");
@@ -2948,7 +3107,6 @@ mod tests {
 
     #[test]
     fn compile_full_generation_produces_web_fpm_mail_ftp_dns_db_dav_and_hardening() {
-        use super::build_generation_manifest;
         use crate::ports::{
             CertificateRecord, DatabaseGrantEntry, DatabaseRecord, DatabaseUserRecord,
             DnsRecordEntry, DnsZoneRecord, DomainPhpConfig, DomainRecord, FeatureListRecord,

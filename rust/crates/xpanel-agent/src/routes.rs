@@ -1225,7 +1225,7 @@ fn check_lifecycle_fence(state: &AgentAppState) -> Option<Response> {
     }
 }
 
-async fn acquire_writer_admission(
+pub(crate) async fn acquire_writer_admission(
     state: &AgentAppState,
 ) -> std::result::Result<Option<WriterAdmissionGuard>, Response> {
     if let Some(fenced) = check_lifecycle_fence(state) {
