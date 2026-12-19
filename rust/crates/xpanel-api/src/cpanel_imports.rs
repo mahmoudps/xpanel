@@ -1361,6 +1361,10 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
         rec["state"] = json!("imported");
         rec["result"]["certificates"] = json!(bound);
         rec["result"]["home"] = restored["home"].clone();
+        rec["result"]["dkimKept"] = match &restored["dkimKept"] {
+            Value::Array(a) => json!(a),
+            _ => json!([]),
+        };
         rec["result"]["leechProtectionApplied"] = params["leechApplied"].clone();
         Ok(rec.clone())
     })?;

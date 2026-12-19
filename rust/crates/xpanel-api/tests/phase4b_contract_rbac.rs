@@ -524,7 +524,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": 1_766_140_000 });
                         Box::leak(got.to_string().into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
-                        r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[]}"#
+                        r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[],"dkimKept":["bobshop.example.test"]}"#
                     } else if head.starts_with("GET /accounts/alice/git ") {
                         r#"{"available":true}"#
                     } else if head.starts_with("POST /accounts/alice/git ") {
@@ -15481,6 +15481,7 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(done["state"], json!("imported"), "{done}");
     assert_eq!(done["result"]["home"]["compared"], json!(true));
     assert_eq!(done["result"]["leechProtectionApplied"], json!(1));
+    assert_eq!(done["result"]["dkimKept"], json!(["bobshop.example.test"]));
     assert_eq!(done["result"]["phpFallback"], json!({}), "{done}");
     let (st, refused) = call(
         Method::PATCH,
