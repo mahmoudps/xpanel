@@ -150,6 +150,12 @@ sections listed in section 7 (plans and packages move with their accounts).
 
 - The Transfer tool lists the accounts of a cPanel server over the pinned SSH connection (`whmapi1 listaccts` run by
   the source's root through the transfer key) with domain, plan, disk and suspension, searchable and selectable.
+- In the SSH form, changing the host or port clears the trusted key, source username and account list. Scanning again
+  requires a fresh key confirmation. Changing the fingerprint or reloading the account list clears the
+  previous selection, even when the new server returns the same usernames. Source controls stay locked
+  while the request runs. The port must be an integer from 1 to 65535. A missing or invalid value
+  prevents the request. After building the UI, run `node tests/ui/transfer-source-selection.mjs`
+  to exercise the form offline with two synthetic sources.
 - Up to 50 selected accounts are fetched as one queue: the first is fetched now, the others wait as `queued` and each
   starts when the one before it was read, so the source runs one `pkgacct` at a time. A queue cut off by a panel
   restart is recorded as failed with the step it stopped at. A queued account can be removed before its turn; the

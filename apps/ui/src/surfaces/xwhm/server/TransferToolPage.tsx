@@ -198,13 +198,28 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
+  const port = Number(sshPort)
+  const validPort = Number.isInteger(port) && port > 0 && port <= 65535
+  const canScan = Boolean(sshHost.trim() && validPort && workspace?.capabilities.cpanelImport)
+  const pinnedSource = canScan && Boolean(sshFingerprint.trim())
+
+  // An account name is unique only within the inventory read from this pinned source.
+  const changeSource = (fingerprint = '') => {
+    if (!fingerprint || (sshFingerprint && fingerprint !== sshFingerprint)) setSshUser('')
+    setSshFingerprint(fingerprint)
+    setSshAccounts(null)
+    if (!fingerprint) setSshHostKeys(null)
+  }
+
   // Trust on first use: the source's host keys are shown, and root confirms one before any fetch.
   const handleSshScan = async () => {
+    if (submitting || !canScan) return
+    changeSource()
     setSubmitting(true)
     try {
       const res = await apiPost<{ hostKeys: readonly { type: string; fingerprint: string }[] }>('/api/transfers/cpanel-imports/ssh', {
         host: sshHost.trim(),
-        port: Number(sshPort) || 22,
+        port,
       })
       setSshHostKeys(res.hostKeys)
     } catch (err) {
@@ -226,11 +241,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   const sshSource = () => ({
     host: sshHost.trim(),
-    port: Number(sshPort) || 22,
+    port,
     hostKeyFingerprint: sshFingerprint.trim(),
   })
 
   const handleSshAccounts = async () => {
+    if (submitting || !pinnedSource) return
+    setSshAccounts(null)
     setSubmitting(true)
     try {
       const res = await apiPost<{ accounts: readonly CpanelSourceAccount[] }>('/api/transfers/cpanel-imports/ssh/accounts', sshSource())
@@ -245,6 +262,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   // One account keeps an optional new name; a list is fetched one after another, names unchanged.
   const handleSshFetch = async (users?: readonly string[]) => {
+    if (submitting || !pinnedSource) return
     setSubmitting(true)
     try {
       const res = await apiPost<{ cpanelImports: readonly CpanelImportRecord[] }>('/api/transfers/cpanel-imports/ssh', {
@@ -457,7 +475,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             </Field>
             <Field label={bi(locale, 'Destination username (optional override)', 'اسم المستخدم المستهدف (اختياري)')}>
               {({ id }) => (
-                <Input id={id} technicalLtr value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
+                <Input id={id} technicalLtr disabled={submitting} value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
               )}
             </Field>
             <div>
@@ -479,16 +497,35 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label={bi(locale, 'Remote host', 'المضيف البعيد')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshHost} onChange={(e) => setSshHost(e.target.value)} />}
+                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
               </Field>
-              <Field label={bi(locale, 'SSH port', 'منفذ SSH')}>
-                {({ id }) => <Input id={id} type="number" technicalLtr value={sshPort} onChange={(e) => setSshPort(e.target.value)} />}
+              <Field
+                label={bi(locale, 'SSH port', 'منفذ SSH')}
+                error={validPort ? null : bi(locale, 'Enter a port from 1 to 65535.', 'أدخل رقم منفذ من 1 إلى 65535.')}
+              >
+                {({ id, describedBy, invalid }) => (
+                  <Input
+                    id={id}
+                    type="number"
+                    technicalLtr
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid || undefined}
+                    min={1}
+                    max={65535}
+                    disabled={submitting}
+                    value={sshPort}
+                    onChange={event => {
+                      setSshPort(event.target.value)
+                      changeSource()
+                    }}
+                  />
+                )}
               </Field>
               <Field label={bi(locale, 'cPanel username', 'اسم مستخدم cPanel')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshUser} onChange={(e) => setSshUser(e.target.value)} />}
+                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshUser} onChange={(e) => setSshUser(e.target.value)} />}
               </Field>
               <Field label={bi(locale, 'Host key fingerprint', 'بصمة مفتاح المضيف')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshFingerprint} onChange={(e) => setSshFingerprint(e.target.value)} placeholder="SHA256:..." />}
+                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshFingerprint} onChange={(e) => changeSource(e.target.value)} placeholder="SHA256:..." />}
               </Field>
             </div>
             <p className="text-sm text-muted">
@@ -525,7 +562,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                         variant="secondary"
                         size="sm"
                         aria-pressed={sshFingerprint === key.fingerprint}
-                        onClick={() => setSshFingerprint(key.fingerprint)}
+                        disabled={submitting}
+                        onClick={() => changeSource(key.fingerprint)}
                       >
                         {bi(locale, 'Trust this key', 'الثقة بهذا المفتاح')}
                       </Button>
@@ -541,7 +579,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={!canScan}
                 onClick={() => void handleSshScan()}
               >
                 {bi(locale, 'Scan host keys', 'فحص مفاتيح المضيف')}
@@ -549,7 +587,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !sshUser.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={!pinnedSource || !sshUser.trim()}
                 onClick={() => void handleSshFetch()}
               >
                 {bi(locale, 'Fetch via SSH', 'جلب عبر SSH')}
@@ -557,7 +595,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={!pinnedSource}
                 onClick={() => void handleSshAccounts()}
               >
                 {bi(locale, 'List the source accounts', 'عرض حسابات المصدر')}
@@ -569,7 +607,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 columns={sshAccountColumns}
                 getRowId={a => a.user}
                 getRowLabel={a => a.user}
-                selectable
+                selectable={pinnedSource && !submitting}
                 searchable={sshAccounts.length > 10}
                 bulkActions={[{
                   id: 'fetch',
