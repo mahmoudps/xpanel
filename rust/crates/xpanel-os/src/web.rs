@@ -1484,6 +1484,23 @@ pub fn render_nginx_main(
     })
 }
 
+pub const NGINX_LIMITS_DROPIN: &str = "/etc/systemd/system/nginx.service.d/90-xpanel-limits.conf";
+
+/// nginx starts with the open-file limit `worker_rlimit_nofile` names, so it never raises its
+/// own hard limit: SELinux refuses that to httpd_t unless `httpd_setrlimit` is on, and the workers
+/// would stay at the default 1024 open files.
+pub fn nginx_limits_dropin(settings: &ServerSettings) -> Result<RenderedFile> {
+    let n = crate::validate::validate_nginx_workers(&settings.nginx)?;
+    Ok(RenderedFile {
+        path: NGINX_LIMITS_DROPIN.to_string(),
+        content: format!(
+            "# Managed by xPanel. Changes are overwritten on the next config generation.\n[Service]\nLimitNOFILE={}\n",
+            n.worker_rlimit_nofile
+        ),
+        mode: 0o644,
+    })
+}
+
 pub fn nginx_edge_dirs(os: &XpanelOsProfile) -> Result<Vec<HostAction>> {
     let user = assert_system_user(&os.paths.nginx_user, "nginx user")?.to_string();
     let cache_parent = XP_NGINX_CACHE_DIR

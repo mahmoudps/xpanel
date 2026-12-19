@@ -1079,21 +1079,48 @@ const NO_LISTEN_NOTE: &[&str] = &[
     "# declared in xPanel's base configuration, so this file carries no Listen directive.",
 ];
 
-pub fn rhel_awstats_file(p: &XpanelOsProfile) -> Result<Vec<RenderedFile>> {
-    if p.role_packages(PackageRole::WebStats)
+/// The awstats package's own files, kept in place but empty: its CGI is not published, and its
+/// cron jobs and log-rotation hook would run against the stock configuration (on Debian every ten
+/// minutes, mailing root "SiteDomain parameter not defined"). Reports are generated per account.
+pub fn stock_awstats_files(p: &XpanelOsProfile) -> Result<Vec<RenderedFile>> {
+    if !p
+        .role_packages(PackageRole::WebStats)
         .iter()
         .any(|pkg| pkg == "awstats")
     {
-        let dir = assert_absolute_path(&p.paths.apache_vhost_dir)?.trim_end_matches('/');
-        Ok(vec![root_file(
-            &format!("{dir}/awstats.conf"),
-            &[
-                "# Managed by xPanel: the AWStats CGI is not published; reports are generated per account and shown in the panel.",
-                "# Kept in place so that awstats package updates do not restore the stock file.",
-            ],
-        )?])
-    } else {
-        Ok(Vec::new())
+        return Ok(Vec::new());
+    }
+    const KEPT: &str = "# Kept in place so that awstats package updates do not restore the stock file.";
+    let script = |path: &str| -> Result<RenderedFile> {
+        Ok(RenderedFile {
+            path: assert_absolute_path(path)?.to_string(),
+            content: format!(
+                "#!/bin/sh\n# Managed by xPanel: awstats reports are generated per account.\n{KEPT}\nexit 0\n"
+            ),
+            mode: 0o755,
+        })
+    };
+    match p.family {
+        OsFamily::Rhel => {
+            let dir = assert_absolute_path(&p.paths.apache_vhost_dir)?.trim_end_matches('/');
+            Ok(vec![
+                root_file(
+                    &format!("{dir}/awstats.conf"),
+                    &[
+                        "# Managed by xPanel: the AWStats CGI is not published; reports are generated per account and shown in the panel.",
+                        KEPT,
+                    ],
+                )?,
+                script("/etc/cron.hourly/awstats")?,
+            ])
+        }
+        OsFamily::Debian => Ok(vec![
+            root_file(
+                "/etc/cron.d/awstats",
+                &["# Managed by xPanel: awstats reports are generated per account.", KEPT],
+            )?,
+            script("/etc/logrotate.d/httpd-prerotate/awstats")?,
+        ]),
     }
 }
 
@@ -1186,7 +1213,6 @@ pub fn install_files(
                 ],
             )?);
         }
-        files.extend(rhel_awstats_file(profile)?);
         files.extend(suexec);
         Ok(files)
     } else {

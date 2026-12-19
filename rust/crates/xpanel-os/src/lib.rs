@@ -116,7 +116,7 @@ pub use profiles::{
     apache_mpm_files, apt_profile, apt_profile_for_os, detect_os, dnf_profile, dnf_profile_for_os,
     install_bundle, install_configuration, install_files, install_plan, install_warnings,
     itk_available, php_install_plan, profile_for_raw, profile_for_release,
-    profile_for_supported_os, release_features, resolve_install_options, rhel_awstats_file,
+    profile_for_supported_os, release_features, resolve_install_options, stock_awstats_files,
 };
 pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,
