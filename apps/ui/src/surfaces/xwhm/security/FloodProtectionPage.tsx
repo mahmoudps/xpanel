@@ -168,7 +168,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
               onBlur={() => setTouched(previous => previous.includes(key) ? previous : [...previous, key])}
             />
             {data && !stale && <span className="text-[13px] text-muted">
-              {text('Current limit', 'الحد الحالي')} {display(data.effective, key)}
+              {text('Configured limit', 'الحد المضبوط')} {display(data.effective, key)}
             </span>}
           </>
         )}
@@ -265,8 +265,8 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
                   )}</p>
                 )}
                 <p className="text-[13px] text-muted">{text(
-                  'ICMP echo, UDP on ports 53 and 443, and TCP hosting services excluding SSH and control panels. Exceeding a rate blocks that traffic category for 20 seconds.',
-                  'تشمل الحماية طلبات صدى ICMP وحزم UDP على المنفذين 53 و443 واتصالات TCP لخدمات الاستضافة، باستثناء SSH ولوحات الإدارة. عند تجاوز المعدّل يتوقف هذا النوع من الحركة للمصدر نفسه لمدة 20 ثانية.',
+                  'ICMP echo, UDP on ports 53 and 443, and TCP hosting services excluding SSH and control panels. Manual limits drop excess traffic. Adaptive mode also blocks that traffic from the source for 20 seconds. A firewall ping block overrides the echo limit.',
+                  'تشمل الحماية طلبات صدى ICMP وحزم UDP على المنفذين 53 و443 واتصالات TCP لخدمات الاستضافة، باستثناء SSH ولوحات الإدارة. تُسقِط الحدود اليدوية الحركة الزائدة. في الوضع التلقائي يُحظر هذا النوع من الحركة من المصدر نفسه لمدة 20 ثانية أيضًا. إذا حظر الجدار الناري طلبات الصدى، يسري الحظر مهما كان الحدّ.',
                 )}</p>
                 <div className="grid gap-4 md:grid-cols-2">
                   {input('pingPerSecond')}

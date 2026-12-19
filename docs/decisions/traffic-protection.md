@@ -19,7 +19,7 @@ The API records recovery before saving either rules or traffic limits. When the 
 
 ## Operating the controls
 
-Review the effective values before applying. Empty fields use the displayed defaults only in adaptive mode. Explicit values take precedence. Rates and concurrent counts are 1 to 100000. Bursts are 0 to 100000. A zero TCP burst uses one packet of capacity. A zero HTTP burst omits the nginx burst argument. Manual limits drop excess packets without adding a quiet period. Check DNS clients, connection pooling and shared addresses before enabling these controls. A lower rate paired with a large HTTP queue can cause long delays.
+Review the configured limits before applying. Manual rate limits drop the excess without starting the 20-second adaptive block. A firewall ping block still overrides the echo limit. Empty fields use the displayed defaults only in adaptive mode. Explicit values take precedence. Rates and concurrent counts are 1 to 100000. Bursts are 0 to 100000. A zero TCP burst uses one packet of capacity. A zero HTTP burst omits the nginx burst argument. Manual limits drop excess packets without adding a quiet period. Check DNS clients, connection pooling and shared addresses before enabling these controls. A lower rate paired with a large HTTP queue can cause long delays.
 
 Use a separate management connection to check the host, a hosted site and the expected services before confirming. The change shares the firewall confirmation window. Without confirmation the previous policy is restored. A failed host check or an unverified recovery requires investigation. Read back the policy and verify the host before retrying.
 
