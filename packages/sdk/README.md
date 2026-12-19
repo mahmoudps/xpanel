@@ -1,0 +1,37 @@
+# @xpanel/sdk
+
+Typed client for the xPanel account API (port 2083) and the xWHM server API (port 2087). The operations are
+generated from the OpenAPI documents in `openapi/`, which the Rust contract crate (`xpanel-contract`) keeps
+current. See [docs/API-PLATFORM.md](../../docs/API-PLATFORM.md) for tokens, roles and scopes.
+
+```ts
+import { createClient, XpanelApiError } from '@xpanel/sdk'
+
+const api = createClient({
+  surface: 'server', // 'account' for xPanel
+  baseUrl: 'https://panel.example.com:2087',
+  token: process.env.XPANEL_TOKEN!, // an API token: your role, narrowed by its scopes
+})
+
+const access = await api.call('access.get') // who the token is and what it reaches
+const account = await api.call('accounts.get', { path: { id: 'alice' } })
+for await (const page of api.pages('audit.get', { query: { limit: 100 } })) {
+  console.log(page)
+}
+
+try {
+  await api.call('accounts.create', { body: { username: 'bob' } })
+} catch (err) {
+  if (err instanceof XpanelApiError && err.unknownOutcome) {
+    // The change may have happened: read the state before trying again.
+  }
+}
+```
+
+- Operation ids (`module.function`) and path parameters are checked by the compiler.
+- Errors are RFC 9457 problems as `XpanelApiError`: `status`, `code`, `fields`, `stateChanged`, `unknownOutcome`.
+- Only idempotent calls (`GET`, `PUT`, `DELETE`) are retried, after 429, 502, 503, 504 or a network failure.
+- Bodies are `unknown` until the contract has field schemas.
+
+Commands: `pnpm --filter @xpanel/sdk generate` (after the OpenAPI files change), `typecheck`, `test`.
+The package runs from its TypeScript sources on Node 26 and in any bundler.

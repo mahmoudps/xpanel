@@ -1,0 +1,382 @@
+import { Copy, KeyRound, Plus, ShieldOff } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import {
+  Bdi,
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  ConfirmDialog,
+  DataTable,
+  Dialog,
+  Drawer,
+  ErrorState,
+  Field,
+  Input,
+  Select,
+  Skeleton,
+  StatusBadge,
+  Switch,
+  useToast,
+  type DataTableColumn,
+} from '../components/index.ts'
+import { ApiError, apiGet, apiPost } from '../lib/api-client.ts'
+import { formatDateTime } from '../lib/formatters.ts'
+import { useI18n } from '../lib/i18n.tsx'
+import { useLiveResource } from '../lib/live-resource.ts'
+
+/** The roles a token can carry, as `GET /api/auth/api-tokens` names them. */
+type TokenRole = 'root' | 'reseller' | 'user'
+
+interface TokenRow {
+  readonly id: string
+  readonly name: string
+  readonly scopes: readonly string[]
+  readonly allowedIps: readonly string[]
+  readonly accounts: readonly string[]
+  readonly createdAt: string
+  readonly expiresAt: string | null
+  readonly lastUsedAt: string | null
+  readonly lastUsedIp: string | null
+  readonly state: 'active' | 'revoked' | 'expired'
+}
+
+interface TokensView {
+  readonly tokens: readonly TokenRow[]
+  readonly role: TokenRole | null
+  readonly resources: readonly string[]
+}
+
+type Grant = 'none' | 'read' | 'write'
+
+const splitList = (text: string) => text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
+
+/** Scoped API tokens of the signed-in owner, and how to connect the API, the SDK and MCP. */
+export function ApiAccessPanel({
+  surface,
+  canManage = true,
+}: {
+  readonly surface: 'account' | 'server'
+  /** False when the plan or session lets the owner see tokens but not issue or revoke them. */
+  readonly canManage?: boolean
+}) {
+  const { locale, t } = useI18n()
+  const { pushToast } = useToast()
+  const { data, loading, error, reload } = useLiveResource((signal) =>
+    apiGet<TokensView>('/api/auth/api-tokens', { signal }),
+  )
+
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [days, setDays] = useState('90')
+  const [ips, setIps] = useState('')
+  const [accounts, setAccounts] = useState('')
+  const [everything, setEverything] = useState(false)
+  const [grants, setGrants] = useState<Record<string, Grant>>({})
+  const [busy, setBusy] = useState(false)
+  const [secret, setSecret] = useState<string | null>(null)
+  const [revoking, setRevoking] = useState<TokenRow | null>(null)
+
+  const role = data?.role ?? null
+  const roleLabel = role ? t(`apiAccess.role.${role}`) : '—'
+  const origin = typeof window === 'undefined' ? '' : window.location.origin
+  const openapi = surface === 'server' ? '/api/server/panel/developer/openapi' : '/api/account/developer/openapi'
+
+  const grantOptions = useMemo(
+    () => (['none', 'read', 'write'] as const).map((g) => ({ value: g, label: t(`apiAccess.grant.${g}`) })),
+    [t],
+  )
+
+  const scopes = useMemo(() => {
+    if (everything) return ['*']
+    return Object.entries(grants)
+      .filter(([, g]) => g !== 'none')
+      .map(([resource, g]) => `${resource}:${g}`)
+  }, [everything, grants])
+
+  const create = async () => {
+    setBusy(true)
+    try {
+      const res = await apiPost<{ secret: string }>('/api/auth/api-tokens', {
+        name: name.trim(),
+        scopes,
+        expiresInDays: Number.parseInt(days, 10),
+        allowedIps: splitList(ips),
+        ...(role !== 'user' && accounts.trim() ? { accounts: splitList(accounts) } : {}),
+      })
+      setSecret(res.secret)
+      setOpen(false)
+      setName('')
+      setIps('')
+      setAccounts('')
+      setGrants({})
+      setEverything(false)
+      pushToast({ tone: 'ok', title: t('apiAccess.created') })
+      await reload()
+    } catch (err) {
+      pushToast({
+        tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
+        title: t('apiAccess.createFailed'),
+        description: err instanceof Error ? err.message : undefined,
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const columns = useMemo<DataTableColumn<TokenRow>[]>(
+    () => [
+      {
+        id: 'name',
+        header: t('apiAccess.column.name'),
+        mobileRole: 'primary',
+        sortValue: (row) => row.name,
+        cell: (row) => (
+          <div>
+            <div className="font-medium text-text-1"><Bdi>{row.name}</Bdi></div>
+            <div className="text-[12px] text-text-2 font-mono"><Bdi>{row.scopes.join(', ')}</Bdi></div>
+          </div>
+        ),
+      },
+      {
+        id: 'state',
+        header: t('apiAccess.column.state'),
+        mobileRole: 'metric',
+        cell: (row) => (
+          <StatusBadge
+            tone={row.state === 'active' ? 'ok' : row.state === 'expired' ? 'warn' : 'bad'}
+            label={t(`apiAccess.state.${row.state}`)}
+          />
+        ),
+      },
+      {
+        id: 'reach',
+        header: t('apiAccess.column.reach'),
+        cell: (row) => (
+          <div className="text-[13px] text-text-2">
+            <div>{row.accounts.length ? t('apiAccess.reach.accounts', { count: row.accounts.length }) : roleLabel}</div>
+            {row.allowedIps.length ? <div className="font-mono text-[12px]"><Bdi>{row.allowedIps.join(', ')}</Bdi></div> : null}
+          </div>
+        ),
+      },
+      {
+        id: 'lastUsed',
+        header: t('apiAccess.column.lastUsed'),
+        mobileRole: 'secondary',
+        cell: (row) => (
+          <div className="text-[13px]">
+            <Bdi>{row.lastUsedAt ? formatDateTime(row.lastUsedAt, locale) : '—'}</Bdi>
+            {row.lastUsedIp ? <div className="font-mono text-[12px] text-text-2"><Bdi>{row.lastUsedIp}</Bdi></div> : null}
+          </div>
+        ),
+      },
+      {
+        id: 'expiresAt',
+        header: t('apiAccess.column.expires'),
+        cell: (row) => <Bdi>{row.expiresAt ? formatDateTime(row.expiresAt, locale) : '—'}</Bdi>,
+      },
+      {
+        id: 'actions',
+        header: t('common.actions'),
+        align: 'end',
+        mobileRole: 'actions',
+        cell: (row) => (
+          <Button size="sm" variant="ghost" disabled={row.state !== 'active' || !canManage} onClick={() => setRevoking(row)}>
+            <ShieldOff className="size-4 me-1" />
+            {t('apiAccess.revoke')}
+          </Button>
+        ),
+      },
+    ],
+    [canManage, locale, roleLabel, t],
+  )
+
+  const snippets = [
+    {
+      id: 'curl',
+      title: t('apiAccess.snippet.curl'),
+      code: `curl -H "Authorization: Bearer $XPANEL_TOKEN" ${origin}/api/access`,
+    },
+    {
+      id: 'sdk',
+      title: t('apiAccess.snippet.sdk'),
+      code: [
+        "import { createClient } from '@xpanel/sdk'",
+        '',
+        `const api = createClient({ surface: '${surface}', baseUrl: '${origin}', token: process.env.XPANEL_TOKEN })`,
+        "const accounts = await api.call('accounts.list')",
+      ].join('\n'),
+    },
+    {
+      id: 'mcp',
+      title: t('apiAccess.snippet.mcp'),
+      code: JSON.stringify(
+        { mcpServers: { xpanel: { type: 'http', url: `${origin}/api/mcp`, headers: { Authorization: 'Bearer ${XPANEL_TOKEN}' } } } },
+        null,
+        2,
+      ),
+    },
+    {
+      id: 'stdio',
+      title: t('apiAccess.snippet.stdio'),
+      code: surface === 'server' ? 'xpanel-mcp server' : 'xpanel-mcp account',
+    },
+  ]
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <p className="text-[14px] text-text-2">{t('apiAccess.roleNote', { role: roleLabel })}</p>
+        <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => setOpen(true)} disabled={loading || !role || !canManage}>
+          {t('apiAccess.create')}
+        </Button>
+      </div>
+
+      {loading ? (
+        <Skeleton heightClass="h-56" />
+      ) : error ? (
+        <ErrorState
+          message={error instanceof Error ? error.message : t('states.errorDefaultBody')}
+          unknownOutcome={error instanceof ApiError && error.unknownOutcome}
+          onRetry={() => void reload()}
+        />
+      ) : (
+        <DataTable
+          rows={[...(data?.tokens ?? [])]}
+          columns={columns}
+          getRowId={(r) => r.id}
+          getRowLabel={(r) => r.name}
+          emptyTitle={t('apiAccess.emptyTitle')}
+          emptyDescription={t('apiAccess.emptyBody')}
+        />
+      )}
+
+      <Card>
+        <CardHeader
+          title={t('apiAccess.connectTitle')}
+          subtitle={t('apiAccess.connectBody')}
+          actions={
+            <a className="ds-link text-[14px]" href={openapi} target="_blank" rel="noreferrer">
+              {t('apiAccess.openapi')}
+            </a>
+          }
+        />
+        <CardBody>
+          <div className="grid gap-6 lg:grid-cols-2">
+            {snippets.map((s) => (
+              <section key={s.id} aria-labelledby={`api-snippet-${s.id}`} className="space-y-2">
+                <h3 id={`api-snippet-${s.id}`} className="text-[14px] font-medium text-text-1">{s.title}</h3>
+                <pre dir="ltr" className="ds-code text-[12px] whitespace-pre-wrap break-all">{s.code}</pre>
+              </section>
+            ))}
+          </div>
+        </CardBody>
+      </Card>
+
+      <Drawer
+        open={open}
+        onOpenChange={setOpen}
+        title={t('apiAccess.create')}
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" onClick={() => setOpen(false)}>{t('common.cancel')}</Button>
+            <Button
+              variant="primary"
+              leadingIcon={<KeyRound className="size-4" />}
+              loading={busy}
+              disabled={!name.trim() || scopes.length === 0}
+              onClick={() => void create()}
+            >
+              {t('apiAccess.createButton')}
+            </Button>
+          </div>
+        }
+      >
+        <div className="ds-form">
+          <p className="text-[14px] text-text-2">{t('apiAccess.roleNote', { role: roleLabel })}</p>
+          <Field label={t('apiAccess.field.name')} hint={t('apiAccess.field.nameHint')} required>
+            {({ id }) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} placeholder="ci-deploy" technicalLtr />}
+          </Field>
+          <Field label={t('apiAccess.field.expiry')} hint={t('apiAccess.field.expiryHint')} required>
+            {({ id }) => (
+              <Input id={id} type="number" min={1} max={365} value={days} onChange={(e) => setDays(e.target.value)} technicalLtr />
+            )}
+          </Field>
+          <Field label={t('apiAccess.field.ips')} hint={t('apiAccess.field.ipsHint')}>
+            {({ id }) => <Input id={id} value={ips} onChange={(e) => setIps(e.target.value)} placeholder="198.51.100.10/32" technicalLtr />}
+          </Field>
+          {role !== 'user' ? (
+            <Field label={t('apiAccess.field.accounts')} hint={t('apiAccess.field.accountsHint')}>
+              {({ id }) => <Input id={id} value={accounts} onChange={(e) => setAccounts(e.target.value)} technicalLtr />}
+            </Field>
+          ) : null}
+          <fieldset className="space-y-4">
+            <legend className="text-[14px] font-medium text-text-1">{t('apiAccess.field.scopes')}</legend>
+            <Switch checked={everything} onCheckedChange={setEverything} label={t('apiAccess.field.everything', { role: roleLabel })} />
+            {everything ? null : (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(data?.resources ?? []).map((resource) => (
+                  <div key={resource} className="flex items-center justify-between gap-4 min-h-[36px] text-[13px]">
+                    <Bdi>{resource}</Bdi>
+                    <Select
+                      className="w-auto"
+                      ariaLabel={resource}
+                      value={grants[resource] ?? 'none'}
+                      onValueChange={(value) => setGrants((prev) => ({ ...prev, [resource]: value as Grant }))}
+                      options={grantOptions}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </fieldset>
+        </div>
+      </Drawer>
+
+      <Dialog
+        open={secret !== null}
+        onOpenChange={(next) => {
+          if (!next) setSecret(null)
+        }}
+        title={t('apiAccess.secretTitle')}
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="secondary"
+              leadingIcon={<Copy className="size-4" />}
+              onClick={() => {
+                void navigator.clipboard?.writeText(secret ?? '')
+                pushToast({ tone: 'ok', title: t('apiAccess.copied') })
+              }}
+            >
+              {t('apiAccess.copy')}
+            </Button>
+            <Button variant="primary" onClick={() => setSecret(null)}>{t('common.close')}</Button>
+          </div>
+        }
+      >
+        <div className="space-y-4 text-[14px]">
+          <p className="text-text-2">{t('apiAccess.secretBody')}</p>
+          <pre dir="ltr" className="ds-code text-[13px] break-all whitespace-pre-wrap">{secret ?? ''}</pre>
+        </div>
+      </Dialog>
+
+      <ConfirmDialog
+        open={revoking !== null}
+        onOpenChange={(next) => {
+          if (!next) setRevoking(null)
+        }}
+        title={t('apiAccess.revokeTitle')}
+        description={t('apiAccess.revokeBody', { name: revoking?.name ?? '' })}
+        confirmLabel={t('apiAccess.revoke')}
+        destructive
+        onConfirm={async () => {
+          if (!revoking) return
+          await apiPost(`/api/auth/api-tokens/${encodeURIComponent(revoking.id)}/revoke`, {})
+          pushToast({ tone: 'ok', title: t('apiAccess.revoked') })
+          await reload()
+        }}
+      />
+    </div>
+  )
+}

@@ -55,6 +55,7 @@ pub const REQUIRED_RUST_BINARIES: &[&str] = &[
     "rust/bin/xpanel-lifecycle",
     "rust/bin/xpanel-ctl",
     "rust/bin/xpanel-cli",
+    "rust/bin/xpanel-mcp",
     "rust/bin/xpanel-boxtrapper",
     "rust/bin/xpanel-list-gate",
     "rust/bin/xpanel-host-task",

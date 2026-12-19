@@ -1,0 +1,22 @@
+[package]
+name = "xpanel-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Model Context Protocol server for xPanel."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "xpanel-mcp"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+xpanel-cli.workspace = true
+xpanel-contract.workspace = true

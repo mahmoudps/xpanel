@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
+use xpanel_core::authz::is_ui_theme_stylesheet;
 
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -546,15 +547,6 @@ pub fn team_roles_allow_tool(roles: &[TeamRole], tool_id: &str, group_id: Option
         TeamRole::Email => group == "email",
         TeamRole::Web => matches!(group, "files" | "domains" | "software"),
     })
-}
-
-/// `/api/auth/ui-themes/{id}/tokens.css`: the stylesheet of the theme a principal chose, open to
-/// every principal that may read its own interface preferences.
-pub fn is_ui_theme_stylesheet(pathname: &str) -> bool {
-    pathname
-        .strip_prefix("/api/auth/ui-themes/")
-        .and_then(|rest| rest.strip_suffix("/tokens.css"))
-        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
 pub fn assert_team_request_allowed(

@@ -1,5 +1,5 @@
 use crate::client::Db;
-use crate::errors::{SqliteResultExt, fail_conflict, fail_validation};
+use crate::errors::{SqliteResultExt, fail_conflict, fail_service_unavailable, fail_validation};
 use crate::repos::util::must_exist;
 use crate::validation::{
     assert_id, assert_ip, assert_iso_date, assert_line, assert_sha256_hex, format_iso_ms, is_uuid,
@@ -26,6 +26,8 @@ pub struct ApiTokenRecord {
     pub token_hash: String,
     pub scopes: Vec<String>,
     pub allowed_ips: Vec<String>,
+    /// Account ids the token is limited to; empty means the issuer's whole reach.
+    pub accounts: Vec<Id>,
     pub expires_at: String,
     pub last_used_at: Option<String>,
     pub last_used_ip: Option<String>,
@@ -40,26 +42,38 @@ pub struct NewApiToken {
     pub token_hash: String,
     pub scopes: Vec<String>,
     pub allowed_ips: Vec<String>,
+    pub accounts: Vec<Id>,
     pub expires_at: String,
 }
 
-const TOKEN_COLS: &str = "id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, last_used_at, last_used_ip, created_at, revoked_at";
+const TOKEN_COLS: &str = "id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, last_used_at, last_used_ip, created_at, revoked_at, accounts";
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiTokenRecord> {
-    let scopes_json: String = row.get(4)?;
-    let ips_json: String = row.get(5)?;
+    // An empty account or address list permits every account or address. A malformed
+    // restriction must never be treated as an empty list.
+    let strings = |column: usize| {
+        let encoded: String = row.get(column)?;
+        serde_json::from_str::<Vec<String>>(&encoded).map_err(|_| {
+            rusqlite::Error::FromSqlConversionFailure(
+                column,
+                rusqlite::types::Type::Text,
+                "invalid API token restrictions".into(),
+            )
+        })
+    };
     Ok(ApiTokenRecord {
         id: row.get(0)?,
         principal_id: row.get(1)?,
         name: row.get(2)?,
         token_hash: row.get(3)?,
-        scopes: serde_json::from_str(&scopes_json).unwrap_or_default(),
-        allowed_ips: serde_json::from_str(&ips_json).unwrap_or_default(),
+        scopes: strings(4)?,
+        allowed_ips: strings(5)?,
         expires_at: row.get(6)?,
         last_used_at: row.get(7)?,
         last_used_ip: row.get(8)?,
         created_at: row.get(9)?,
         revoked_at: row.get(10)?,
+        accounts: strings(11)?,
     })
 }
 
@@ -83,6 +97,11 @@ pub fn create_api_token(db: &Db, input: &NewApiToken) -> Result<ApiTokenRecord> 
         ip_set.insert(normalize_cidr_or_host(ip, "allowedIps")?);
     }
     let allowed_ips: Vec<String> = ip_set.into_iter().collect();
+    let mut account_set = BTreeSet::new();
+    for account in &input.accounts {
+        account_set.insert(assert_id(account, "accounts")?);
+    }
+    let accounts: Vec<String> = account_set.into_iter().collect();
 
     let expires_at = assert_iso_date(&input.expires_at, "expiresAt")?;
     let now = now_iso();
@@ -90,15 +109,21 @@ pub fn create_api_token(db: &Db, input: &NewApiToken) -> Result<ApiTokenRecord> 
         return Err(fail_validation("api token expiresAt must be in the future"));
     }
 
-    let scopes_json = serde_json::to_string(&scopes).unwrap_or_else(|_| "[]".to_string());
-    let ips_json = serde_json::to_string(&allowed_ips).unwrap_or_else(|_| "[]".to_string());
+    let encode = |values: &[String]| {
+        serde_json::to_string(values)
+            .map_err(|_| fail_service_unavailable("could not encode API token restrictions"))
+    };
+    let scopes_json = encode(&scopes)?;
+    let ips_json = encode(&allowed_ips)?;
+    let accounts_json = encode(&accounts)?;
 
     db.transaction(|tx| {
         tx.query_row(
             &format!(
                 "INSERT INTO api_tokens (
-                   id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                   id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, created_at,
+                   accounts
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  RETURNING {TOKEN_COLS}"
             ),
             params![
@@ -110,6 +135,7 @@ pub fn create_api_token(db: &Db, input: &NewApiToken) -> Result<ApiTokenRecord> 
                 ips_json,
                 expires_at,
                 now,
+                accounts_json,
             ],
             from_row,
         )
@@ -269,4 +295,34 @@ pub fn list_api_tokens_for_principal(db: &Db, principal_id: &str) -> Result<Vec<
         }
         Ok(out)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_token_restrictions_are_never_unrestricted() {
+        let conn = Connection::open_in_memory().unwrap();
+        let decode = |values: [&str; 3]| {
+            conn.query_row(
+                "SELECT 'id', 'owner', 'name', 'hash', ?1, ?2, 'expiry', NULL, NULL, 'created', NULL, ?3",
+                values,
+                from_row,
+            )
+        };
+        let row = decode([r#"["server:read"]"#, "[]", "[]"]).unwrap();
+        assert_eq!(row.scopes, ["server:read"]);
+        assert!(row.allowed_ips.is_empty() && row.accounts.is_empty());
+        for (index, column) in [4, 5, 11].into_iter().enumerate() {
+            for invalid in ["", "null", "{}", "[1]", "["] {
+                let mut values = ["[]"; 3];
+                values[index] = invalid;
+                assert!(matches!(
+                    decode(values),
+                    Err(rusqlite::Error::FromSqlConversionFailure(n, _, _)) if n == column
+                ));
+            }
+        }
+    }
 }

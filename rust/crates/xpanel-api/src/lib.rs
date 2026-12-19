@@ -9,6 +9,7 @@ mod account_skeleton;
 mod account_templates;
 pub mod agent_client;
 mod announcements;
+mod api_platform;
 mod api_shell;
 pub mod auth;
 pub mod cli_socket;
@@ -156,8 +157,8 @@ pub use config::{
     XWHM_BACKEND_PORT,
 };
 use config::{
-    entry_point_admits_principal, entry_point_allows_api_route, entry_point_name,
-    is_mailbox_principal_username, load_secret_from_opt_or_file,
+    entry_point_admits_principal, entry_point_name, is_mailbox_principal_username,
+    load_secret_from_opt_or_file,
 };
 use csrf::{
     extract_client_ip as extract_client_ip_raw, has_valid_ingress_secret, is_mutating_method,
@@ -181,6 +182,7 @@ use terminal_ws::{
     handle_terminal_ws_upgrade_from_routes,
 };
 use ws::{LiveEventHub, handle_ws_upgrade_from_routes};
+use xpanel_core::authz::entry_point_allows_api_route;
 
 tokio::task_local! {
     pub static LISTENER_ENTRY_POINT: EntryPoint;
@@ -804,14 +806,20 @@ impl AppState {
                     ));
                 }
                 // A token reaches only the routes its scopes name, as the route policy declares.
-                let scope = xpanel_core::authz::policy_for_request(path, method.as_str())
-                    .map(|policy| xpanel_core::authz::required_scope(&policy, method.as_str()))
-                    .map_err(ApiError::from_xpanel)?;
-                if !xpanel_core::authz::has_api_scope(&tok.scopes, &scope, false) {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Forbidden,
-                        format!("the API token lacks the {scope} scope"),
-                    ));
+                let self_route = xpanel_core::authz::is_token_self_route(path, method.as_str());
+                if !self_route {
+                    let scope = xpanel_core::authz::policy_for_request(path, method.as_str())
+                        .map(|policy| xpanel_core::authz::required_scope(&policy, method.as_str()))
+                        .map_err(ApiError::from_xpanel)?;
+                    if !xpanel_core::authz::has_api_scope(&tok.scopes, &scope, false) {
+                        return Err(ApiError::unchanged(
+                            ErrorCode::Forbidden,
+                            format!("the API token lacks the {scope} scope"),
+                        ));
+                    }
+                    if !tok.accounts.is_empty() {
+                        self.assert_token_account_path(&tok.accounts, path).await?;
+                    }
                 }
 
                 let db_c2 = db.clone();
@@ -842,6 +850,23 @@ impl AppState {
                     record_api_token_use(&db_c3, &tid, ip_c.as_deref())
                 })
                 .await;
+                // Record authentication separately from the outcome of the requested operation.
+                {
+                    self.emit_audit(
+                        NewAuditEntry {
+                            actor: rec.username.clone(),
+                            action: "api.token_call".to_owned(),
+                            target: format!("{method} {path}"),
+                            // Only the grant UUID belongs in the audit. Names are free text.
+                            detail: BTreeMap::from([("grantId".to_owned(), json!(tok.id))]),
+                            outcome: xpanel_core::AuditOutcome::Ok,
+                            principal_id: Some(rec.id.clone()),
+                            ip: client_ip.clone(),
+                        },
+                        None,
+                    )
+                    .await?;
+                }
 
                 return Ok(CallerContext {
                     principal: principal_from_parts(
@@ -853,6 +878,7 @@ impl AppState {
                     team: None,
                     session_id: None,
                     api_token_id: Some(tok.id),
+                    token_accounts: tok.accounts.clone(),
                     scopes: tok.scopes,
                     mfa_verified: true,
                     force_password_change: rec.force_password_change,
@@ -1011,6 +1037,7 @@ impl AppState {
                 team: None,
                 session_id: Some(sess.id),
                 api_token_id: None,
+                token_accounts: Vec::new(),
                 scopes: if mfa_satisfied {
                     vec!["*".to_owned()]
                 } else {
@@ -1160,6 +1187,7 @@ impl AppState {
             team: Some(team),
             session_id: Some(team_sess.id),
             api_token_id: None,
+            token_accounts: Vec::new(),
             scopes: vec!["*".to_owned()],
             mfa_verified: true,
             force_password_change: false,
@@ -1279,6 +1307,7 @@ impl AppState {
                     team: None,
                     session_id: None,
                     api_token_id: None,
+                    token_accounts: Vec::new(),
                     scopes: vec!["*".to_owned()],
                     mfa_verified: true,
                     force_password_change: false,
@@ -1391,6 +1420,7 @@ impl AppState {
             team: None,
             session_id: None,
             api_token_id: None,
+            token_accounts: Vec::new(),
             scopes: vec!["*".to_owned()],
             mfa_verified: true,
             force_password_change: false,
@@ -1497,6 +1527,40 @@ impl AppState {
         Ok(())
     }
 
+    /// An account-limited token reaches only `/api/accounts/{account}/...` of its accounts.
+    async fn assert_token_account_path(
+        &self,
+        accounts: &[String],
+        path: &str,
+    ) -> std::result::Result<(), ApiError> {
+        let refused = || {
+            ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "this API token is limited to named accounts",
+            )
+        };
+        let segment = path
+            .strip_prefix("/api/accounts/")
+            .and_then(|rest| rest.split('/').next())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(refused)?;
+        if accounts.iter().any(|id| id == segment) {
+            return Ok(());
+        }
+        let store = self.store.clone();
+        let name = segment.to_owned();
+        let found = tokio::task::spawn_blocking(move || store.get_account(&name))
+            .await
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "account lookup failed")
+            })?
+            .map_err(ApiError::from_xpanel)?;
+        match found {
+            Some(account) if accounts.contains(&account.id) => Ok(()),
+            _ => Err(refused()),
+        }
+    }
+
     pub async fn assert_can_access_account(
         &self,
         caller: &CallerContext,
@@ -1524,6 +1588,12 @@ impl AppState {
         .map_err(ApiError::from_xpanel)?
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "account not found"))?;
         let acct = Account::from(&stored);
+        if !caller.token_accounts.is_empty() && !caller.token_accounts.contains(&acct.id) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "this API token is limited to other accounts",
+            ));
+        }
 
         match &caller.principal {
             Principal::Root { .. } => {}
@@ -3409,19 +3479,13 @@ impl AppState {
 
         if matches!(
             op,
-            "owner_api_tokens.create"
-                | "owner_api_tokens.update"
-                | "owner_api_tokens.revoke"
-                | "panel_api_tokens.create"
-                | "panel_api_tokens.revoke"
+            "owner_api_tokens.create" | "owner_api_tokens.update" | "owner_api_tokens.revoke"
         ) && let Some(c) = caller
         {
             let action = match op {
                 "owner_api_tokens.create" => "auth.account_api_token.created",
                 "owner_api_tokens.update" => "auth.account_api_token.renamed",
                 "owner_api_tokens.revoke" => "auth.account_api_token.revoked",
-                "panel_api_tokens.create" => "auth.api_token.created",
-                "panel_api_tokens.revoke" => "auth.api_token.revoked",
                 _ => op,
             };
             let target = res
@@ -5380,7 +5444,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         }
         "developer.account.get" => workspace_views::build_developer_surface(store, "xpanel")?,
         "developer.admin.get" => workspace_views::build_developer_surface(store, "xwhm")?,
-        "developer.functions" | "developer.openapi" => {
+        "developer.functions" => {
             let surface = params
                 .get("surface")
                 .and_then(Value::as_str)
@@ -10433,6 +10497,7 @@ fn token_public_view(tok: &ApiTokenRecord, now_iso: &str) -> Value {
         "name": tok.name,
         "scopes": tok.scopes,
         "allowedIps": tok.allowed_ips,
+        "accounts": tok.accounts,
         "createdAt": tok.created_at,
         "expiresAt": tok.expires_at,
         "lastUsedAt": tok.last_used_at,
@@ -10442,22 +10507,12 @@ fn token_public_view(tok: &ApiTokenRecord, now_iso: &str) -> Value {
     })
 }
 
-fn valid_token_name(name: &str, panel: bool) -> bool {
-    if panel {
-        !name.is_empty()
-            && name.len() <= 64
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !name.starts_with('-')
-            && !name.ends_with('-')
-    } else {
-        !name.is_empty()
-            && name.len() <= 50
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    }
+fn valid_token_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 50
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn dispatch_db_op(
@@ -10781,7 +10836,7 @@ fn dispatch_db_op(
             };
             Ok(json!({ "revoked": revoked }))
         }
-        "api_tokens.active_count" | "owner_api_tokens.list" | "panel_api_tokens.list" => {
+        "api_tokens.active_count" | "owner_api_tokens.list" => {
             let pid = params
                 .get("principalId")
                 .and_then(Value::as_str)
@@ -10803,10 +10858,17 @@ fn dispatch_db_op(
                     .iter()
                     .map(|t| token_public_view(t, &now_rfc3339))
                     .collect();
-                Ok(json!({ "tokens": views, "usageRecorded": op == "owner_api_tokens.list" }))
+                // The role a new token inherits and the scope resources it may narrow to.
+                let role = caller.and_then(|c| xpanel_contract::Role::parse(c.kind_str()));
+                Ok(json!({
+                    "tokens": views,
+                    "usageRecorded": true,
+                    "role": role.map(|r| r.as_str()),
+                    "resources": role.map(xpanel_contract::role_resources).unwrap_or_default(),
+                }))
             }
         }
-        "owner_api_tokens.create" | "panel_api_tokens.create" => {
+        "owner_api_tokens.create" => {
             let Some(c) = caller else {
                 return Err(XpanelError::new(
                     ErrorCode::Unauthenticated,
@@ -10819,16 +10881,14 @@ fn dispatch_db_op(
                     "API token issuance requires a signed-in owner session or the server's command line",
                 ));
             }
-            let is_panel = op == "panel_api_tokens.create";
-            if is_panel && !c.is_root() {
-                return Err(XpanelError::new(
-                    ErrorCode::Forbidden,
-                    "root administrator required",
-                ));
-            }
+            let role = xpanel_contract::Role::parse(c.kind_str())
+                .filter(|_| !c.is_mailbox)
+                .ok_or_else(|| {
+                    XpanelError::new(ErrorCode::Forbidden, "principal owner required")
+                })?;
             let body = body_of(params);
             let name = req_str_param(body, "name", "token name is required")?;
-            if !valid_token_name(name, is_panel) {
+            if !valid_token_name(name) {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
                     "invalid API token name format",
@@ -10841,9 +10901,19 @@ fn dispatch_db_op(
                 .ok_or_else(|| {
                     XpanelError::new(ErrorCode::Validation, "at least one scope is required")
                 })?;
-            if !is_panel
-                && body.get("readOnly").and_then(Value::as_bool) == Some(true)
-                && scopes.iter().any(|s| s.ends_with(":write"))
+            // A token only narrows its issuer's role: it may name the role's scopes, nothing else.
+            if let Some(scope) = scopes
+                .iter()
+                .find(|s| !xpanel_contract::scope_fits_role(s, role))
+            {
+                return Err(XpanelError::new(
+                    ErrorCode::Validation,
+                    format!("the scope {scope} is not one this role can hold"),
+                ));
+            }
+            if body.get("readOnly").is_some_and(|v| !v.is_boolean())
+                || (body.get("readOnly").and_then(Value::as_bool) == Some(true)
+                    && scopes.iter().any(|s| !s.ends_with(":read")))
             {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
@@ -10862,7 +10932,14 @@ fn dispatch_db_op(
                 })?;
             let allowed_ips: Vec<String> = body
                 .get("allowedIps")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|_| {
+                    XpanelError::new(
+                        ErrorCode::Validation,
+                        "allowedIps must be a list of addresses",
+                    )
+                })?
                 .unwrap_or_default();
             if allowed_ips.len() > 16 {
                 return Err(XpanelError::new(
@@ -10902,6 +10979,10 @@ fn dispatch_db_op(
                     token_hash,
                     scopes,
                     allowed_ips,
+                    accounts: params
+                        .get("accountIds")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default(),
                     expires_at,
                 },
             )?;
@@ -10920,7 +11001,7 @@ fn dispatch_db_op(
             let id = req_str_param(params, "id", "token id is required")?;
             let body = body_of(params);
             let name = req_str_param(body, "name", "token name is required")?;
-            if !valid_token_name(name, false) {
+            if !valid_token_name(name) {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
                     "invalid API token name format",
@@ -10929,7 +11010,7 @@ fn dispatch_db_op(
             let updated = rename_api_token(db, id, c.principal_id(), name)?;
             Ok(json!({ "token": token_public_view(&updated, &now_rfc3339) }))
         }
-        "owner_api_tokens.revoke" | "panel_api_tokens.revoke" => {
+        "owner_api_tokens.revoke" => {
             let Some(c) = caller else {
                 return Err(XpanelError::new(
                     ErrorCode::Unauthenticated,
@@ -10953,16 +11034,6 @@ fn dispatch_db_op(
                 return Ok(json!({ "tokens": updated }));
             }
             let id = req_str_param(params, "id", "token id is required")?;
-            let before = list_api_tokens_for_principal(db, c.principal_id())?
-                .into_iter()
-                .find(|t| t.id == id)
-                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "API token not found"))?;
-            if op == "panel_api_tokens.revoke" && token_state(&before, &now_rfc3339) != "active" {
-                return Err(XpanelError::new(
-                    ErrorCode::Conflict,
-                    "API token is already revoked or expired",
-                ));
-            }
             revoke_api_token(db, id, Some(c.principal_id()))?;
             let after = list_api_tokens_for_principal(db, c.principal_id())?
                 .into_iter()

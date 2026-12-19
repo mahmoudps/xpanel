@@ -372,7 +372,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Panel | 2 | Announcements (`announcements`) | `/whm/accounts/announcements` | accounts |
 | SSL/TLS | 1 | SSL/TLS (`ssl-certificates`) | `/whm/ssl` | domains |
 | SSL/TLS | 2 | Install a certificate (`install-ssl`) | `/whm/ssl/install` | domains |
-| Development | 1 | API tokens (`api-tokens`) | `/whm/panel/api-tokens` | panel |
+| Development | 1 | API & integrations (`api-tokens`) | `/whm/panel/api-tokens` | panel |
 | Development | 2 | Developer tools (`developer-tools`) | `/whm/panel/developer` | panel |
 | Plugins | 1 | Integrations (`integrations`) | `/whm/panel/integrations` | panel |
 | Plugins | 2 | WHMCS (`whmcs`) | `/whm/panel/whmcs` | panel |
@@ -410,7 +410,7 @@ media, web-application selectors) are not part of the base product and have no x
 | SSL/TLS (CSR, install, AutoSSL, SSL hosts, storage, configuration) | SSL/TLS, Install a certificate |
 | Market | Not provided |
 | Restart Services | Services (restart actions) |
-| Development (API documentation, API tokens, hooks, plugin generator) | API tokens, Developer tools |
+| Development (API documentation, API tokens, hooks, plugin generator) | API & integrations, Developer tools |
 | Plugins | Integrations, WHMCS, Add-on services |
 
 ## Placement of every xMail page (webmail, `:2096`)
