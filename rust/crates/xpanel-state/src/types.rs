@@ -257,6 +257,9 @@ pub struct StoredFirewallState {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_ping: Option<bool>,
+    /// Only a reviewed firewall change can opt in to the fixed service profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_limits: Option<SecFloodPolicy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +269,8 @@ pub struct FirewallState {
     pub prefix_lists: Vec<PrefixList>,
     pub enabled: bool,
     pub block_ping: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_limits: Option<SecFloodPolicy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +282,10 @@ pub struct FirewallPendingChange {
     pub session_ip: String,
     pub applied_revision: String,
     pub previous: FirewallState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1858,6 +1867,18 @@ pub struct SecFloodPolicy {
     pub new_connections_burst: Option<u32>,
     pub ping_per_second: Option<u32>,
     pub web_connections_per_address: Option<u32>,
+}
+
+impl SecFloodPolicy {
+    /// The firewall profile is explicit and independent of saved web protection.
+    pub const SERVICE_LIMITS: Self = Self {
+        enabled: true,
+        connections_per_address: None,
+        new_connections_per_second: Some(60),
+        new_connections_burst: Some(120),
+        ping_per_second: Some(25),
+        web_connections_per_address: None,
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

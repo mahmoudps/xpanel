@@ -9,13 +9,16 @@ const root = resolve(import.meta.dirname, '../..')
 const dist = resolve(root, 'apps/ui/dist')
 const origin = 'https://xwhm.invalid:2087'
 const routePath = '/whm/monitoring/health/ops-assistant'
+const firewallPath = '/whm/security/firewall'
 const api = '/api/server/ops-assistant'
 const preview = process.argv.includes('--preview')
 const axe = readFileSync(new URL(import.meta.resolve('axe-core/axe.min.js')), 'utf8')
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= resolve(root, '.tools/playwright-browsers')
 const { chromium, expect } = await import('@playwright/test')
 
-async function openDemo(browser, { language = 'en', theme = 'light', kind = 'root', enabled = true }) {
+async function openDemo(browser, {
+  language = 'en', theme = 'light', kind = 'root', enabled = true, longTarget = false, noGrants = false, firewall, hermes,
+}) {
   const context = await browser.newContext({
     offline: true, serviceWorkers: 'block', colorScheme: theme, viewport: { width: 1280, height: 900 },
   })
@@ -36,6 +39,46 @@ async function openDemo(browser, { language = 'en', theme = 'light', kind = 'roo
     [api]: preview ? fixture : { ...fixture, explanation: '<em data-demo>Plain text</em>' },
   }
   const unexpected = []
+  const latest = fixture.history.find(e => e.action === 'hermes-review')
+  if (hermes) {
+    const unsafe = { ...latest, advice: {
+      text: '<img src="https://model.invalid" data-model> **approve** \u202e', action: '[link](https://model.invalid)', decision: 'queued',
+    } }
+    responses[api].history = hermes === 'hostile' ? [unsafe]
+      : hermes === 'no-result' ? [] : [{ ...latest, id: 'later', status: 'unavailable', advice: null }, latest]
+  }
+  if (firewall) {
+    responses['/api/firewall'] = {
+      rules: [], prefixLists: [], revision: 'offline', enabled: true, blockPing: firewall.blockPing, session: { ip: null },
+      serviceLimits: firewall.removing ? null : { enabled: true, pingPerSecond: 25, newConnectionsPerSecond: 60, newConnectionsBurst: 120 },
+      pending: { id: 'example-change', deadline: new Date((fixture.summary.measuredAt + 120) * 1000).toISOString(),
+        serviceLimits: true, canConfirm: firewall.canConfirm },
+      confirmWindowSeconds: 120,
+    }
+    responses['/api/firewall/bans'] = { state: 'read', bans: [] }
+  }
+  if (noGrants) {
+    responses[api] = {
+      ...fixture, simulation: false, actions: [], pending: [], history: [], overall: 'critical',
+      summary: { ...fixture.summary, diskPercent: 98 },
+      policies: fixture.policies.map(p => ({ ...p, mode: 'denied', granted: false })),
+    }
+  }
+  if (longTarget) {
+    const action = 'restart:' + 's'.repeat(120) + '.service'
+    responses[api] = {
+      ...fixture, simulation: false, actions: [action], history: [
+        { id: 'check-network', action: 'network-protect', status: 'verify', at: fixture.summary.measuredAt,
+          metrics: { confirmWindowSeconds: 120 }, mode: 'approval', revision: 1, rollback: null },
+        { id: 'reversal', action: 'archive-logs', status: 'completed', at: fixture.summary.measuredAt,
+          metrics: {}, mode: 'approval', revision: 2, rollbackOf: 'example-archives', rollback: null },
+        fixture.history.find(entry => entry.id === 'example-archives'),
+      ],
+      policies: [{ action, module: 'infrastructure', granted: true, mode: 'approval', revision: 0, trigger: 'condition' }],
+      pending: [{ action, preview: 'example-request', canApprove: true, expiresAt: fixture.summary.measuredAt + 60, impact: null }],
+    }
+  }
+  let confirmClick = false
   let reads = 0
   await context.routeWebSocket('**/*', () => {}) // A local peer with no upstream.
   await context.route('**/*', route => {
@@ -43,32 +86,130 @@ async function openDemo(browser, { language = 'en', theme = 'light', kind = 'roo
     const url = new URL(request.url())
     const path = url.pathname
     if (url.origin === origin && request.method() === 'GET') {
-      if (path === routePath) return route.fulfill({ path: resolve(dist, 'index.html') })
+      if (path === routePath || path === firewallPath) return route.fulfill({ path: resolve(dist, 'index.html') })
       if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(path)) {
         return route.fulfill({ path: resolve(dist, path.slice(1)) })
       }
       if (path === api) reads++
       if (Object.hasOwn(responses, path)) return route.fulfill({ json: responses[path] })
     }
+    if (confirmClick && url.origin === origin && request.method() === 'POST' && path === '/api/firewall/confirm') {
+      confirmClick = false
+      assert.deepEqual(request.postDataJSON(), { id: 'example-change' })
+      responses['/api/firewall'].pending = null
+      return route.fulfill({ json: { confirmed: true } })
+    }
     unexpected.push(request.method() + ' ' + path)
     return route.abort()
   })
   const page = await context.newPage()
   page.on('pageerror', error => unexpected.push(error.message))
-  await page.goto(origin + routePath)
+  if (longTarget || firewall) await page.clock.install({ time: new Date(fixture.summary.measuredAt * 1000) })
+  await page.goto(origin + (firewall ? firewallPath : routePath))
   const main = page.getByRole('main')
-  if (!enabled || kind !== 'root') {
+  const addon = main.getByRole('region', { name: 'Hermes Agent' })
+  if (firewall) {
+    const ar = language === 'ar'
+    const confirm = main.getByRole('button', { name: ar ? 'تأكيد استمرار الاتصال' : 'Confirm connectivity' })
+    await expect(main.getByText(ar ? /خلال 120 ثانية باستخدام جلسة xWHM/ : /within 120 seconds in the same xWHM session/)).toBeVisible()
+    if (firewall.removing) {
+      await expect(main.getByText('Confirm removal of network limits')).toBeVisible()
+    } else {
+      const limits = main.getByRole('region', { name: ar ? 'حدود الشبكة' : 'Network limits' })
+      await expect(limits.getByText(firewall.blockPing ? 'محظورة' : '25', { exact: true })).toBeVisible()
+      await expect(limits.getByText('60', { exact: true })).toBeVisible()
+    }
+    if (firewall.removing) {
+      await expect(confirm).toBeEnabled()
+      confirmClick = true
+      await confirm.click()
+      await expect(confirm).toHaveCount(0)
+      assert.equal(confirmClick, false)
+    } else {
+      await injectTestScript(page, axe)
+      await auditSizes(page, language, theme, 'Firewall')
+      if (firewall.canConfirm) {
+        await expect(confirm).toBeEnabled()
+        await page.clock.fastForward(121_000)
+      } else {
+        await expect(main.getByText('لا يمكن التأكيد من هذه الجلسة.')).toBeVisible()
+      }
+      await expect(confirm).toBeDisabled()
+    }
+  } else if (!enabled || kind !== 'root') {
     await expect(main.getByText('404', { exact: true })).toBeVisible()
     assert.equal(reads, 0)
     await expect(main.getByText('xPanel Ops Assistant')).toHaveCount(0)
+  } else if (noGrants) {
+    await expect(main.getByText('Critical', { exact: true })).toBeVisible()
+    await expect(addon.getByText('Disabled', { exact: true })).toBeVisible()
+    await expect(addon).toContainText('Local monitoring')
+    await main.getByRole('tab', { name: 'Modules and policies' }).click()
+    await expect(main.getByText('No operations granted on this server.')).toBeVisible()
+    await expect(main.getByRole('button', { name: 'Evaluate rules' })).toBeDisabled()
+    await expect(main.locator('tbody button')).toHaveCount(0)
+  } else if (longTarget) {
+    await expect(addon.getByText('Unknown', { exact: true })).toBeVisible()
+    await page.setViewportSize({ width: 320, height: 900 })
+    await main.getByRole('tab', { name: 'Approvals' }).click()
+    await main.getByRole('button', { name: 'Approve and run' }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('button', { name: 'Approve and run' })).toBeDisabled()
+    await page.evaluate(async () => { await document.fonts.ready })
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await main.getByRole('button', { name: 'Approve and run' }).click()
+    await dialog.getByRole('textbox').fill(responses[api].actions[0])
+    await expect(dialog.getByRole('button', { name: 'Approve and run' })).toBeEnabled()
+    await page.clock.fastForward(61_000)
+    await expect(dialog).toHaveCount(0)
+    await expect(main.getByText('Expired', { exact: true })).toBeVisible()
+    await main.getByRole('tab', { name: 'History' }).click()
+    await expect(main.getByText(/within 120 seconds.*same xWHM session/)).toBeVisible()
+    await expect(main.getByRole('link', { name: 'Review in Firewall' })).toHaveAttribute('href', '/whm/security/firewall')
+    await expect(main.getByText(/Reverses the change at/)).toBeVisible()
+    await expect(main).not.toContainText('example-archives')
+  } else if (hermes) {
+    await expect(main.getByText('Root disk', { exact: true })).toBeVisible()
+    await expect(main).toContainText(responses[api].explanation)
+    if (hermes === 'hostile') {
+      for (const tab of ['Summary', 'History']) {
+        await main.getByRole('tab', { name: tab }).click()
+        await expect(main.getByText('Recommendation unavailable.')).toBeVisible()
+        await expect(main.getByText('Sent for approval')).toBeVisible()
+        await expect(main.locator('[data-model], a[href*="model.invalid"]')).toHaveCount(0)
+        await expect(main).not.toContainText(/model\.invalid|\u202e|\*\*approve\*\*/)
+      }
+    } else {
+      await expect(addon).toContainText(hermes === 'no-result' ? 'No review recorded yet.' : 'Unavailable')
+      await expect(addon).toContainText('Local monitoring')
+      await expect(addon).not.toContainText(latest.advice.text)
+    }
   } else {
     await expect(main.locator('h1')).toHaveText('xPanel Ops Assistant')
     await expect(main.getByText(language === 'ar' ? /محاكاة/ : /simulation/i).first()).toBeVisible()
     await expect(main).toContainText(responses[api].explanation)
     await expect(main.locator('[data-demo]')).toHaveCount(0)
     assert.ok(reads > 0)
+    await expect(addon).toContainText(latest.advice.text)
     if (preview) await page.waitForEvent('close', { timeout: 0 })
-    else await checkLayout(page, language, theme)
+    else {
+      await checkLayout(page, language, theme)
+      if (language === 'en' && theme === 'light') {
+        for (const [label, tab, action] of [
+          ['Hermes policy', 'Modules and policies', 'hermes-review'],
+          ['Review action policy', 'Modules and policies', latest.advice.action],
+          ['View approvals', 'Approvals', latest.advice.action],
+        ]) {
+          await main.getByRole('tab', { name: 'Summary' }).click()
+          await addon.getByRole('button', { name: label }).click()
+          await expect(main.getByRole('tab', { name: tab })).toBeFocused()
+          await expect(main.getByText(action, { exact: true }).first()).toBeVisible()
+          await expect(main.getByText('rebuild-index', { exact: true })).toHaveCount(tab === 'Approvals' ? 1 : 0)
+        }
+      }
+    }
   }
   if (!preview) assert.deepEqual(unexpected, [])
   await context.close()
@@ -80,6 +221,36 @@ async function checkLayout(page, language, theme) {
   await expect(html).toHaveAttribute('dir', language === 'ar' ? 'rtl' : 'ltr')
   await expect(html).toHaveAttribute('data-theme', theme)
   await injectTestScript(page, axe)
+  const main = page.getByRole('main')
+  const names = language === 'ar'
+    ? ['الملخص', 'الوحدات والسياسات', 'الموافقات', 'السجل']
+    : ['Summary', 'Modules and policies', 'Approvals', 'History']
+  await expect(main.getByRole('tab')).toHaveCount(names.length)
+  for (const [index, name] of names.entries()) {
+    const tab = main.getByRole('tab', { name })
+    await tab.click()
+    await expect(tab).toHaveAttribute('aria-selected', 'true')
+    if (index === 1) {
+      await expect(main.locator('tbody tr')).toHaveCount(fixture.policies.length)
+      await expect(main.getByRole('combobox', { name: /rebuild-index/ })).toBeDisabled()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'تشغيل الآن' : 'Run now' })).toBeDisabled()
+    } else if (index === 2) {
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'موافقة وتنفيذ' : 'Approve and run' })).toBeDisabled()
+      await expect(main.getByText(language === 'ar' ? 'للعرض فقط' : 'View only')).toBeVisible()
+    } else if (index === 3) {
+      await expect(main).toContainText(language === 'ar' ? 'توصية النموذج' : 'Model recommendation')
+      await expect(main).toContainText(language === 'ar' ? 'الضغط على الذاكرة' : 'Memory pressure')
+      await expect(main).toContainText('8520 MiB')
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'استعادة السياسة' : 'Restore policy' })).toBeDisabled()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'مراجعة التراجع' : 'Review rollback' })).toBeDisabled()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'الإقرار بمراجعة النتيجة' : 'Acknowledge outcome' })).toBeDisabled()
+      await expect(main.getByText('xPanel, xWHM, xMail')).toBeVisible()
+    }
+    await auditSizes(page, language, theme, name)
+  }
+}
+
+async function auditSizes(page, language, theme, name) {
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 900 })
     const { overflow, height, searchHeight, violations } = await page.evaluate(async () => {
@@ -89,12 +260,13 @@ async function checkLayout(page, language, theme) {
       })
       return {
         searchHeight: document.querySelector('.tg-header__search').getBoundingClientRect().height,
-        overflow: [document.documentElement, document.querySelector('main')].some(el => el.scrollWidth > el.clientWidth),
+        overflow: [document.documentElement, ...document.querySelectorAll('main, .ds-table-wrap')]
+          .some(el => el.scrollWidth > el.clientWidth),
         height: document.body.scrollHeight,
         violations: violations.map(v => [v.id, v.nodes.map(n => n.target)]),
       }
     })
-    const mode = `${language} ${theme} ${width}px`
+    const mode = `${language} ${theme} ${name} ${width}px`
     if (width <= 390) assert.ok(searchHeight >= 44, mode)
     assert.equal(overflow, false, mode)
     assert.deepEqual(violations, [], mode)
@@ -106,7 +278,7 @@ async function checkLayout(page, language, theme) {
 async function reviewAndRun(browser) {
   const { createBrowserFixture } = await import('../browser/fixture.mjs')
   process.env.XPANEL_OPS_ASSISTANT = '1'
-  process.env.XPANEL_OPS_ACTIONS = 'rebuild-index'
+  process.env.XPANEL_OPS_ACTIONS = 'rebuild-index,audit-changes,archive-logs'
   const panel = await createBrowserFixture({ rootForcePasswordChange: false })
   const page = await browser.newPage()
   let step = 'sign in'
@@ -121,20 +293,73 @@ async function reviewAndRun(browser) {
     await page.goto(panel.whmBaseUrl + '/whm/monitoring/health')
     await page.locator('a[href="' + routePath + '"]').click()
     await expect(page.locator('h1')).toHaveText('xPanel Ops Assistant')
-    step = 'select the only grant'
     const main = page.getByRole('main')
-    await main.getByRole('combobox').click()
-    await page.getByRole('option', { name: 'rebuild-index' }).click()
-    step = 'review before execution'
-    await main.getByRole('button', { name: 'Review operation' }).click()
+    const tab = name => main.getByRole('tab', { name }).click()
+    const row = action => main.locator('tbody tr').filter({ hasText: action }).first()
+    const button = (parent, name) => parent.getByRole('button', { name, exact: true })
     const dialog = page.getByRole('dialog')
-    const confirm = dialog.getByRole('button', { name: 'Confirm', exact: true })
-    await expect(confirm).toBeDisabled()
-    await dialog.getByRole('textbox').fill('rebuild-index')
-    step = 'execute once'
-    await confirm.click()
+    const confirm = async (label, action) => {
+      const submit = button(dialog, label)
+      if (action) {
+        await expect(submit).toBeDisabled()
+        await dialog.getByRole('textbox').fill(action + '-other')
+        await expect(submit).toBeDisabled()
+        await dialog.getByRole('textbox').fill(action)
+      }
+      await submit.click()
+      await expect(dialog).toHaveCount(0)
+    }
+    const queue = async action => {
+      await tab('Modules and policies')
+      await button(row(action), 'Request approval').click()
+      await expect(button(row(action), 'Approve and run')).toBeVisible()
+    }
+    const approve = async action => {
+      await button(row(action), 'Approve and run').click()
+      await confirm('Approve and run', action)
+    }
+    const posts = []
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (request.method() === 'POST' && path.startsWith(api + '/')) posts.push(path.slice(api.length + 1))
+    })
+    step = 'queue a request without executing it'
+    await queue('rebuild-index')
+    assert.deepEqual(posts, ['preview'])
+    step = 'reload and reject a saved approval'
+    await page.reload()
+    await tab('Approvals')
+    await button(row('rebuild-index'), 'Reject').click()
+    await confirm('Reject')
+    await expect(main.getByText('Request rejected.')).toBeVisible()
+    assert.deepEqual(posts, ['preview', 'reject'])
+    step = 'approve once with the exact action'
+    await queue('rebuild-index')
+    await approve('rebuild-index')
     await expect(main.getByText('Index rebuilt.')).toBeVisible()
-    console.log('Rust fixture passed, interactive root rebuilt the disposable search index')
+    step = 'set an automatic policy and run on request'
+    await tab('Modules and policies')
+    await row('rebuild-index').getByRole('combobox').click()
+    await page.getByRole('option', { name: 'Automatic' }).click()
+    await confirm('Change policy', 'rebuild-index')
+    await button(row('rebuild-index'), 'Run now').click()
+    await confirm('Run now', 'rebuild-index')
+    await expect(main.getByText('Index rebuilt.')).toBeVisible()
+    step = 'restore the previous policy with typed approval'
+    await button(main, 'Restore policy').click()
+    await confirm('Change policy', 'rebuild-index')
+    await tab('Modules and policies')
+    await expect(button(row('rebuild-index'), 'Request approval')).toBeVisible()
+    assert.deepEqual(posts, ['preview', 'reject', 'preview', 'execute', 'policy', 'run', 'policy'])
+    step = 'review the inverse of a reversible operation'
+    await queue('archive-logs')
+    await approve('archive-logs')
+    await button(row('archive-logs'), 'Review rollback').click()
+    await expect(main.getByText(/existing archives may be deleted on the next rotation/)).toBeVisible()
+    await approve('archive-logs')
+    await expect(main.getByText('Rolled back', { exact: true }).first()).toBeVisible()
+    assert.deepEqual(posts.slice(7), ['preview', 'execute', 'rollback', 'execute'])
+    console.log('Rust fixture passed for review, rejection, execution, policy changes and rollback')
   } catch {
     throw new Error('Rust fixture failed during ' + step)
   } finally {
@@ -143,19 +368,113 @@ async function reviewAndRun(browser) {
   }
 }
 
-const browser = await chromium.launch({ headless: !preview, executablePath: chromium.executablePath() })
-try {
-  if (process.argv.includes('--rust')) {
-    await reviewAndRun(browser)
-  } else if (preview) {
-    await openDemo(browser, {})
-  } else {
-    await openDemo(browser, { enabled: false })
-    await openDemo(browser, { kind: 'reseller' })
-    for (const language of ['en', 'ar']) {
-      for (const theme of ['light', 'dark']) await openDemo(browser, { language, theme })
+// Exercise Stage policy on an ephemeral loopback listener. The .invalid name
+// participates in Origin checks only. No request goes to an external server.
+async function stageCycle() {
+  const { createBrowserFixture } = await import('../browser/fixture.mjs')
+  const { request } = await import('node:http')
+  const { randomBytes } = await import('node:crypto')
+  const whm = 'https://whm.stage.invalid:2087'
+  process.env.XPANEL_OPS_ACTIONS = 'rebuild-index,audit-changes'
+  for (const enabled of [false, true]) {
+    if (enabled) process.env.XPANEL_OPS_ASSISTANT = '1'
+    else delete process.env.XPANEL_OPS_ASSISTANT
+    const panel = await createBrowserFixture({
+      stage: true, rootForcePasswordChange: false, credentialNonce: randomBytes(32).toString('hex'),
+    })
+    let step = 'sign in'
+    try {
+      const base = new URL(panel.whmApiBaseUrl)
+      assert.equal(base.hostname, '127.0.0.1')
+      let auth = {}
+      function call(path, body, origin = whm) {
+        return new Promise((resolve, reject) => {
+          const req = request(new URL(path, base), {
+            method: body ? 'POST' : 'GET', timeout: 15000,
+            headers: { host: new URL(whm).host, origin, 'content-type': 'application/json', ...auth },
+          }, async res => {
+            try {
+              res.setEncoding('utf8')
+              let text = ''
+              for await (const part of res) text += part
+              const data = JSON.parse(text)
+              if (path === '/api/auth/login' && res.statusCode === 200) {
+                auth = { cookie: res.headers['set-cookie'][0].split(';')[0], 'x-csrf-token': data.csrfToken }
+              }
+              resolve({ status: res.statusCode, data })
+            } catch (error) { reject(error) }
+          })
+          req.on('timeout', () => req.destroy(new Error('Fixture timeout')))
+          req.on('error', reject)
+          req.end(body ? JSON.stringify(body) : undefined)
+        })
+      }
+      const login = await call('/api/auth/login', { username: 'root', password: panel.rootPassword })
+      assert.equal(login.status, 200)
+      step = 'check feature access'
+      const me = await call('/api/auth/me')
+      assert.equal(me.status, 200)
+      assert.equal(me.data.mfaMode, 'optional')
+      assert.equal(me.data.opsAssistant, enabled ? true : undefined)
+      const report = await call(api)
+      assert.equal(report.status, enabled ? 200 : 403)
+      console.log('Stage fixture, assistant ' + (enabled ? 'on' : 'off') + ', GET ' + report.status)
+      if (!enabled) continue
+      assert.deepEqual(report.data.actions, ['audit-changes', 'rebuild-index'])
+      step = 'check origin and concurrent approvals'
+      const selection = { action: 'rebuild-index' }
+      assert.equal((await call(api + '/preview', selection, 'https://foreign.invalid')).status, 403)
+      const review = await call(api + '/preview', selection)
+      assert.equal(review.status, 200)
+      const approval = { preview: review.data.preview, confirm: selection.action }
+      const responses = await Promise.all([call(api + '/execute', approval), call(api + '/execute', approval)])
+      assert.deepEqual(responses.map(r => r.status).sort(), [200, 409])
+      console.log('Foreign origin refused, concurrent approvals returned 200 and 409')
+      step = 'observe automatic evaluation'
+      const action = 'audit-changes'
+      const change = await call(api + '/policy', { action, mode: 'automatic', revision: 0, confirm: action })
+      assert.equal(change.status, 200)
+      await new Promise(resolve => setTimeout(resolve, 63000))
+      const after = await call(api)
+      assert.equal(after.status, 200)
+      const completed = after.data.history.filter(e =>
+        e.action === action && e.status === 'completed' && e.mode === 'automatic')
+      assert.equal(completed.length, 1)
+      assert.ok(completed[0].metrics.events > 0)
+      console.log('One automatic audit after 63 seconds without a cycle or run request')
+    } catch {
+      throw new Error('Stage fixture failed during ' + step)
+    } finally {
+      await panel.close()
     }
   }
-} finally {
-  await browser.close()
+}
+
+if (process.argv.includes('--stage-fixture')) {
+  await stageCycle()
+} else {
+  const browser = await chromium.launch({ headless: !preview, executablePath: chromium.executablePath() })
+  try {
+    if (process.argv.includes('--rust')) {
+      await reviewAndRun(browser)
+    } else if (preview) {
+      await openDemo(browser, {})
+    } else {
+      await openDemo(browser, { enabled: false })
+      await openDemo(browser, { kind: 'reseller' })
+      await openDemo(browser, { noGrants: true })
+      await openDemo(browser, { hermes: 'no-result' })
+      await openDemo(browser, { hermes: 'unavailable' })
+      await openDemo(browser, { hermes: 'hostile' })
+      await openDemo(browser, { longTarget: true })
+      await openDemo(browser, { firewall: { canConfirm: true } })
+      await openDemo(browser, { firewall: { canConfirm: true, removing: true } })
+      await openDemo(browser, { language: 'ar', theme: 'dark', firewall: { canConfirm: false, blockPing: true } })
+      for (const language of ['en', 'ar']) {
+        for (const theme of ['light', 'dark']) await openDemo(browser, { language, theme })
+      }
+    }
+  } finally {
+    await browser.close()
+  }
 }

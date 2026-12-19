@@ -149,10 +149,11 @@ fn checks(s: &Summary, now: i64) -> Checks {
 
 pub(super) fn assess(summary: &Summary, now: i64, interpreter: &dyn Interpreter) -> Assessment {
     let checks = checks(summary, now);
-    let overall = if checks
-        .values()
-        .any(|r| matches!(*r, "down" | "expired" | "expiring" | "high"))
+    let overall = if (checks["disk"] == "high" && summary.disk_percent.is_some_and(|n| n >= 98))
+        || checks.values().any(|r| matches!(*r, "down" | "expired"))
     {
+        "critical"
+    } else if checks.values().any(|r| matches!(*r, "expiring" | "high")) {
         "attention"
     } else if checks.values().any(|r| *r != "ok") {
         "incomplete"
@@ -210,6 +211,8 @@ mod tests {
         }
         let mut s: Summary = serde_json::from_value(fixture()["summary"].clone()).unwrap();
         let now = s.measured_at;
+        s.disk_percent = Some(99);
+        assert_eq!(assess(&s, now, &Offline).overall, "critical");
         s.disk_percent = Some(89);
         assert_eq!(assess(&s, now, &Offline).overall, "ok");
         assert_eq!(assess(&s, now + 301, &Offline).overall, "incomplete");
@@ -232,7 +235,7 @@ mod tests {
         s.xmail.observed_at = Some(now);
         s.xmail.expires_at = Some(now);
         let result = assess(&s, now, &Offline);
-        assert_eq!(result.overall, "attention");
+        assert_eq!(result.overall, "critical");
         assert_eq!(result.checks["xpanel"], "expiring");
         assert_eq!(result.checks["xmail"], "expired");
         assert_eq!(result.checks["xwhm"], "down");

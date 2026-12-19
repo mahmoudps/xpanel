@@ -324,7 +324,7 @@ pub struct AppState {
     pub hub: Arc<LiveEventHub>,
     pub admission: Arc<LifecycleAdmissionController>,
     pub terminal_tickets: Arc<TerminalTickets>,
-    ops_previews: Arc<ops_assistant::Previews>,
+    ops_lock: Arc<tokio::sync::Mutex<()>>,
     pub terminal_registry: Arc<TerminalRegistry>,
     pub auth_cache: Arc<AuthRuntimeCache>,
     pub gate_cache: Arc<GateRuntimeCache>,
@@ -361,7 +361,7 @@ impl AppState {
             hub: Arc::new(LiveEventHub::new(ws::WS_MAX_HISTORY_LEN)),
             admission: Arc::new(LifecycleAdmissionController::new()),
             terminal_tickets: Arc::new(TerminalTickets::default()),
-            ops_previews: Arc::default(),
+            ops_lock: Arc::default(),
             terminal_registry: Arc::new(TerminalRegistry::default()),
             auth_cache: Arc::new(AuthRuntimeCache::default()),
             gate_cache: Arc::new(GateRuntimeCache::default()),
@@ -383,7 +383,7 @@ impl AppState {
             hub: self.hub.clone(),
             admission: self.admission.clone(),
             terminal_tickets: self.terminal_tickets.clone(),
-            ops_previews: self.ops_previews.clone(),
+            ops_lock: self.ops_lock.clone(),
             terminal_registry: self.terminal_registry.clone(),
             auth_cache: self.auth_cache.clone(),
             gate_cache: self.gate_cache.clone(),
@@ -5252,26 +5252,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let acc = store
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-            let defaults_raw = store.server_settings().read_or_default(
-                "log-rotation.json",
-                json!({ "archive": true, "removePreviousMonthArchive": false, "retentionDays": 30 }),
-            )?;
-            let defaults = AccountLogSettings {
-                archive: defaults_raw
-                    .get("archive")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                remove_previous_month_archive: defaults_raw
-                    .get("removePreviousMonthArchive")
-                    .or_else(|| defaults_raw.get("removePrevious"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                retention_days: defaults_raw
-                    .get("retentionDays")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as u32)
-                    .or(Some(30)),
-            };
+            let defaults = log_archive_defaults(store)?;
             let to_wire = |s: &AccountLogSettings| {
                 json!({
                     "archive": s.archive,
@@ -9568,26 +9549,7 @@ fn dispatch_store_mutate(
             let mut acc = store
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-            let defaults_raw = store.server_settings().read_or_default(
-                "log-rotation.json",
-                json!({ "archive": true, "removePreviousMonthArchive": false, "retentionDays": 30 }),
-            )?;
-            let defaults = AccountLogSettings {
-                archive: defaults_raw
-                    .get("archive")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                remove_previous_month_archive: defaults_raw
-                    .get("removePreviousMonthArchive")
-                    .or_else(|| defaults_raw.get("removePrevious"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                retention_days: defaults_raw
-                    .get("retentionDays")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as u32)
-                    .or(Some(30)),
-            };
+            let defaults = log_archive_defaults(store)?;
             let next_logs = match body.get("settings") {
                 Some(Value::Null) => None,
                 Some(inner) => {
@@ -11237,6 +11199,33 @@ where
     }
 }
 
+fn log_archive_defaults(
+    store: &StateStore,
+) -> xpanel_core::Result<xpanel_state::AccountLogSettings> {
+    let defaults_raw = store
+        .server_settings()
+        .read_or_default("log-rotation.json", json!({}))?;
+    Ok(xpanel_state::AccountLogSettings {
+        archive: defaults_raw
+            .get("archive")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        remove_previous_month_archive: defaults_raw
+            .get("removePreviousMonthArchive")
+            .or_else(|| defaults_raw.get("removePrevious"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        retention_days: match defaults_raw.get("retentionDays") {
+            Some(Value::Null) => None,
+            Some(value) => value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .or(Some(30)),
+            None => Some(30),
+        },
+    })
+}
+
 /// Where the update preferences are saved; the configuration cluster carries the file as is.
 pub(crate) const UPDATE_PREFERENCES_FILE: &str = "ops-update-prefs.json";
 
@@ -11498,6 +11487,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         .clone()
         .spawn_event_subscriber(base_state.hub.clone(), shutdown_rx.clone());
     spawn_job_watch(base_state.clone(), shutdown_rx.clone());
+    ops_assistant::spawn(base_state.clone(), shutdown_rx.clone());
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);
 

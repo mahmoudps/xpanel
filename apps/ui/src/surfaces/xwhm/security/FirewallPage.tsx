@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, Download, Plus, RefreshCw, ShieldOff, Trash2 } from 'lucide-react'
 import {
   Bdi,
@@ -22,6 +22,7 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { formatDeadline } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
@@ -52,7 +53,18 @@ interface FirewallStateResponse {
   readonly enabled: boolean
   readonly blockPing: boolean
   readonly session: { readonly ip: string | null }
-  readonly pending: { readonly id: string; readonly deadline: string; readonly actor: string } | null
+  readonly serviceLimits: {
+    readonly enabled: boolean
+    readonly pingPerSecond: number
+    readonly newConnectionsPerSecond: number
+    readonly newConnectionsBurst: number
+  } | null
+  readonly pending: {
+    readonly id: string
+    readonly deadline: string
+    readonly canConfirm: boolean
+    readonly serviceLimits: boolean
+  } | null
   readonly confirmWindowSeconds: number
 }
 
@@ -67,13 +79,13 @@ interface FirewallBansResponse {
 }
 
 export function FirewallPage(props: WorkspacePageProps) {
-  const { locale, t, text, formatTs, formatNum, formatDur } = useSecurityText()
+  const { locale, t, text, formatNum, formatDur } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'rules' | 'bans' | 'policy'>('rules')
   const [saving, setSaving] = useState(false)
 
-  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
+  const { data, loading, error, stale, reload: loadData } = useLiveResource(async (signal) => {
     const [fwRes, bansRes] = await Promise.allSettled([
       apiGet<FirewallStateResponse>('/api/firewall', { signal }),
       apiGet<FirewallBansResponse>('/api/firewall/bans', { signal }),
@@ -83,6 +95,22 @@ export function FirewallPage(props: WorkspacePageProps) {
   })
   const fw = data?.fw ?? null
   const bans = data?.bans ?? null
+  const limits = fw?.enabled && fw.serviceLimits?.enabled ? fw.serviceLimits : null
+  const pending = fw?.pending
+  const pendingId = pending?.id
+  const deadline = Date.parse(pending?.deadline ?? '')
+  const [expiredId, setExpiredId] = useState<string>()
+  const canConfirm = !saving && !stale && pending?.canConfirm === true &&
+    pending.id !== expiredId && deadline > Date.now()
+
+  useEffect(() => {
+    if (!pendingId || !Number.isFinite(deadline)) return
+    const timer = window.setTimeout(() => {
+      setExpiredId(pendingId)
+      void loadData()
+    }, Math.max(0, deadline - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [pendingId, deadline, loadData])
 
   // Policy state
   const savedPolicy = useMemo(
@@ -131,13 +159,13 @@ export function FirewallPage(props: WorkspacePageProps) {
   const [deleteTarget, setDeleteTarget] = useState<FirewallRule | null>(null)
 
   const handleConfirmPending = async () => {
-    if (!fw?.pending) return
+    if (!pending || !canConfirm || Date.now() >= deadline) return
     setSaving(true)
     try {
-      await apiPost<FirewallStateResponse & { confirmed: boolean }>('/api/firewall/confirm', {
-        id: fw.pending.id,
+      const result = await apiPost<{ confirmed: boolean }>('/api/firewall/confirm', {
+        id: pending.id,
       })
-      await loadData()
+      if (result?.confirmed !== true) throw new Error(text('Check the current firewall policy.', 'راجع سياسة الجدار الناري الحالية.'))
       pushToast({
         tone: 'ok',
         title: text('Firewall change confirmed', 'تم تأكيد تغيير جدار الحماية'),
@@ -145,10 +173,11 @@ export function FirewallPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Confirmation failed', 'فشل التأكيد'),
+        title: text('Confirmation could not be verified', 'تعذّر التحقّق من التأكيد'),
         description: describeApiError(err, locale).message,
       })
     } finally {
+      await loadData()
       setSaving(false)
     }
   }
@@ -449,15 +478,49 @@ export function FirewallPage(props: WorkspacePageProps) {
         },
       ]}
     >
-      {fw?.pending && (
+      {fw && limits && (
+        <section className="space-y-2" aria-label={text('Network limits', 'حدود الشبكة')}>
+          <h2 className="font-semibold">{text('Network limits per source address', 'حدود الشبكة لكل عنوان مصدر')}</h2>
+          <dl className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-sm">
+            <div className="space-y-2">
+              <dt>{text('Echo requests per second', 'طلبات الصدى في الثانية')}</dt>
+              <dd>{fw.blockPing ? text('Blocked', 'محظورة') : <Bdi>{formatNum(limits.pingPerSecond)}</Bdi>}</dd>
+            </div>
+            <div className="space-y-2">
+              <dt>{text('New TCP connections per second', 'اتصالات TCP الجديدة في الثانية')}</dt>
+              <dd><Bdi>{formatNum(limits.newConnectionsPerSecond)}</Bdi></dd>
+            </div>
+            <div className="space-y-2">
+              <dt>{text('Burst limit', 'حد الدفعة')}</dt>
+              <dd><Bdi>{formatNum(limits.newConnectionsBurst)}</Bdi></dd>
+            </div>
+          </dl>
+          <p className="text-sm text-text-2">{text('The TCP limits cover selected hosting ports and exclude SSH and panel access.',
+            'تسري حدود TCP على منافذ استضافة محددة وتستثني منافذ SSH ودخول اللوحات.')}</p>
+        </section>
+      )}
+      {fw && pending && (
         <div className="ds-bulk-bar rounded-card border border-warn-line bg-warn-soft">
-          <div className="flex flex-col gap-0.5">
+          <div className="flex flex-col gap-2 min-w-0">
             <span className="text-[14px] font-semibold text-text">
-              {text('Firewall confirmation required', 'مطلوب تأكيد تغيير جدار الحماية')}
+              {pending.serviceLimits
+                ? limits ? text('Confirm network limits', 'تأكيد حدود الشبكة') : text('Confirm removal of network limits', 'تأكيد إلغاء حدود الشبكة')
+                : text('Firewall confirmation required', 'مطلوب تأكيد تغيير جدار الحماية')}
             </span>
-            <span className="text-[13px] text-text-2" data-ds-ts="true">
-              {text('Auto-reverts if not confirmed before', 'تُستعاد القواعد تلقائيًا إن لم يُؤكّد قبل')}{' '}
-              <Bdi>{formatTs(fw.pending.deadline)}</Bdi>
+            {pending.serviceLimits && <span className="text-sm">{text(
+              'Check connectivity and confirm manually within {seconds} seconds in the same xWHM session that made the change.',
+              'تحقّق من الاتصال وأكّد التغيير يدويًا خلال {seconds} ثانية باستخدام جلسة xWHM التي أجرت التغيير.',
+              { seconds: fw.confirmWindowSeconds })}</span>}
+            <span role="status" className="text-sm text-text-2" data-ds-ts="true">
+              {stale || !Number.isFinite(deadline)
+                ? text('Refresh to verify the current state.', 'حدّث الصفحة للتحقّق من الحالة الحالية.')
+                : pending.id === expiredId || deadline <= Date.now()
+                  ? text('Confirmation expired. Check the current policy.', 'انتهت مهلة التأكيد. راجع السياسة الحالية.')
+                  : <>{text('Auto-reverts unless confirmed by', 'تُستعاد الإعدادات السابقة تلقائيًا إن لم تؤكّد التغيير قبل')}{' '}
+                    <Bdi>{formatDeadline(pending.deadline)}</Bdi>
+                    {pending.canConfirm !== true && <span className="block font-medium">
+                      {text('Confirmation unavailable in this session.', 'لا يمكن التأكيد من هذه الجلسة.')}
+                    </span>}</>}
             </span>
           </div>
           <Button
@@ -465,6 +528,7 @@ export function FirewallPage(props: WorkspacePageProps) {
             size="sm"
             leadingIcon={<CheckCircle2 className="size-4" aria-hidden="true" />}
             loading={saving}
+            disabled={!canConfirm}
             onClick={() => void handleConfirmPending()}
           >
             {text('Confirm connectivity', 'تأكيد استمرار الاتصال')}

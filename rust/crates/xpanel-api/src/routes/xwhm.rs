@@ -29,12 +29,8 @@ pub fn router() -> Router<AppState> {
             get(crate::ops_assistant::report),
         )
         .route(
-            "/api/server/ops-assistant/preview",
-            post(crate::ops_assistant::preview),
-        )
-        .route(
-            "/api/server/ops-assistant/execute",
-            post(crate::ops_assistant::execute),
+            "/api/server/ops-assistant/{command}",
+            post(crate::ops_assistant::command),
         )
         .route("/api/resellers/usage", get(resellers_usage))
         .route(
@@ -4951,10 +4947,11 @@ async fn firewall_read(
     path: &str,
     op: &str,
 ) -> Result<Response, ApiError> {
-    require_root_admin(state, headers, meta, &Method::GET, path, "firewall.read").await?;
+    let caller =
+        require_root_admin(state, headers, meta, &Method::GET, path, "firewall.read").await?;
     let ip = state.extract_client_ip_with_meta(headers, meta.and_then(|m| m.remote_addr));
     Ok(json_response(
-        crate::firewall_workspace::read(state, ip, op).await?,
+        crate::firewall_workspace::read(state, &caller, ip, op).await?,
     ))
 }
 

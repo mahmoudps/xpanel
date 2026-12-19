@@ -128,6 +128,31 @@ pub struct DriftReport {
     pub items: Vec<DriftItem>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MissingConfig {
+    pub generation: u64,
+    pub revision: u64,
+}
+
+impl MissingConfig {
+    fn matches(
+        self,
+        drift: &DriftReport,
+        revision: u64,
+        file: &RenderedConfigFile,
+        checksum: &str,
+    ) -> bool {
+        self.revision == revision
+            && drift.generation_id == Some(self.generation)
+            && !drift.manifest_missing
+            && matches!(drift.items.as_slice(), [item]
+                if item.reason == "missing" && item.path == file.path
+                && item.expected_sha256 == checksum
+                && item.expected_meta.mode == file.mode && item.expected_meta.owner == file.owner
+                && item.expected_meta.group == file.group)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileJournalRecord {
@@ -1574,7 +1599,12 @@ impl HostReconciler {
     /// must still render exactly that content (`expected_sha256`, from the generation manifest),
     /// so a pending change is never applied through this path. The previous file is put back
     /// when a configuration test fails afterwards.
-    pub async fn restore_managed_file(&self, path: &str, expected_sha256: &str) -> Result<()> {
+    pub(crate) async fn restore_managed_file(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        missing: Option<MissingConfig>,
+    ) -> Result<()> {
         let _guard = self.lock.lock().await;
         let snapshot = self.store.read_snapshot()?;
         let compiled = compile_desired_generation_for_root(
@@ -1595,22 +1625,42 @@ impl HostReconciler {
                     &[("reason", serde_json::json!("pending_changes")), ("stateChanged", serde_json::json!(false))],
                 )
             })?;
-        let previous = self.executor.read_file(path).await?;
-        self.executor
-            .write_file(path, &file.content, file.mode, &file.owner, &file.group)
-            .await?;
+        let (created, previous) = if let Some(guard) = missing {
+            // A reconcile could have finished while waiting for the lock. Never switch
+            // to a replacement repair if that happened, even for the same path.
+            if !guard.matches(
+                &self.check_drift().await?,
+                snapshot.revision,
+                file,
+                expected_sha256,
+            ) {
+                return Err(xpanel_err_detail(
+                    ErrorCode::Conflict,
+                    "the configuration changed since it was read; read it again",
+                    &[("stateChanged", serde_json::json!(false))],
+                ));
+            }
+            (Some(self.executor.create_missing_config(file).await?), None)
+        } else {
+            let previous = self.executor.read_file(path).await?;
+            self.executor
+                .write_file(path, &file.content, file.mode, &file.owner, &file.group)
+                .await?;
+            (None, previous)
+        };
         for test in &compiled.tests {
             let res = self.executor.run_test(test).await;
             if res.as_ref().is_ok_and(|r| r.ok) {
                 continue;
             }
-            let restored = match &previous {
-                Some(text) => self
+            let restored = match (created, &previous) {
+                (Some(guard), _) => guard.rollback().await,
+                (None, Some(text)) => self
                     .executor
                     .write_file(path, text, file.mode, &file.owner, &file.group)
                     .await
                     .is_ok(),
-                None => std::fs::remove_file(path).is_ok(),
+                (None, None) => std::fs::remove_file(path).is_ok(),
             };
             return Err(xpanel_err_detail(
                 ErrorCode::ConfigTestFailed,
@@ -2738,6 +2788,50 @@ mod tests {
     use std::fs;
     use xpanel_core::{Account, AccountStatus, OsFamily, ShellAccess};
     use xpanel_os::{SupportedOs, SupportedOsId};
+
+    #[test]
+    fn missing_config_rechecks_the_active_generation_and_metadata() {
+        let file = super::RenderedConfigFile {
+            path: "/etc/example.conf".into(),
+            content: "setting".into(),
+            mode: 0o640,
+            owner: "root".into(),
+            group: "root".into(),
+        };
+        let checksum = super::sha256_hex(file.content.as_bytes());
+        let guard = super::MissingConfig {
+            generation: 3,
+            revision: 7,
+        };
+        let mut drift = super::DriftReport {
+            has_drift: true,
+            manifest_missing: false,
+            generation_id: Some(3),
+            items: vec![super::DriftItem {
+                path: file.path.clone(),
+                reason: "missing".into(),
+                expected_sha256: checksum.clone(),
+                observed_sha256: None,
+                expected_meta: super::DriftMeta {
+                    mode: file.mode,
+                    owner: file.owner.clone(),
+                    group: file.group.clone(),
+                },
+                observed_meta: None,
+            }],
+        };
+        assert!(guard.matches(&drift, 7, &file, &checksum));
+        assert!(!guard.matches(&drift, 8, &file, &checksum));
+        assert!(!guard.matches(&drift, 7, &file, "different"));
+        drift.generation_id = Some(4);
+        assert!(!guard.matches(&drift, 7, &file, &checksum));
+        drift.generation_id = Some(3);
+        drift.items[0].expected_meta.mode = 0o600;
+        assert!(!guard.matches(&drift, 7, &file, &checksum));
+        drift.items[0].expected_meta.mode = file.mode;
+        drift.items[0].reason = "content_mismatch".into();
+        assert!(!guard.matches(&drift, 7, &file, &checksum));
+    }
 
     #[test]
     fn unit_files_are_told_apart_from_other_managed_files() {

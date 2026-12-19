@@ -3118,6 +3118,11 @@ pub fn validate_firewall_rules(rules: &[FirewallRule]) -> Result<Vec<FirewallRul
 }
 
 pub fn validate_stored_firewall_state(f: &StoredFirewallState) -> Result<StoredFirewallState> {
+    if let Some(policy) = &f.service_limits
+        && (policy != &SecFloodPolicy::SERVICE_LIMITS || f.enabled != Some(true))
+    {
+        return Err(validation("operation unavailable"));
+    }
     let rules = validate_firewall_rules(&f.rules)?;
     let prefix_lists = validate_prefix_lists(&f.prefix_lists)?;
     let names: BTreeSet<&str> = prefix_lists.iter().map(|l| l.name.as_str()).collect();
@@ -3133,6 +3138,7 @@ pub fn validate_stored_firewall_state(f: &StoredFirewallState) -> Result<StoredF
         prefix_lists,
         enabled: f.enabled,
         block_ping: f.block_ping,
+        service_limits: f.service_limits.clone(),
     })
 }
 
@@ -3144,6 +3150,7 @@ pub fn firewall_policy(stored: StoredFirewallState) -> FirewallState {
         prefix_lists: stored.prefix_lists,
         enabled,
         block_ping,
+        service_limits: stored.service_limits,
     }
 }
 
@@ -3155,12 +3162,15 @@ pub fn firewall_revision(state: &FirewallState) -> String {
         prefix_lists: &'a [PrefixList],
         enabled: bool,
         block_ping: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        service_limits: Option<&'a SecFloodPolicy>,
     }
     let bytes = serde_json::to_vec(&Rev {
         rules: &state.rules,
         prefix_lists: &state.prefix_lists,
         enabled: state.enabled,
         block_ping: state.block_ping,
+        service_limits: state.service_limits.as_ref(),
     })
     .unwrap_or_default();
     sha256_hex(&bytes)
@@ -4185,6 +4195,30 @@ pub fn validate_sec_record<T>(
 mod tests {
     use super::*;
     use xpanel_core::ShellAccess;
+
+    #[test]
+    fn service_limits_are_explicit_fixed_and_revision_bound() {
+        let mut stored: StoredFirewallState = serde_json::from_value(serde_json::json!({
+            "rules":[], "prefixLists":[], "enabled":true, "blockPing":false
+        }))
+        .unwrap();
+        let original = firewall_policy(validate_stored_firewall_state(&stored).unwrap());
+        assert!(original.service_limits.is_none());
+        assert!(
+            serde_json::to_value(&original)
+                .unwrap()
+                .get("serviceLimits")
+                .is_none()
+        );
+        stored.service_limits = Some(SecFloodPolicy::SERVICE_LIMITS);
+        let protected = firewall_policy(validate_stored_firewall_state(&stored).unwrap());
+        assert_ne!(firewall_revision(&original), firewall_revision(&protected));
+        stored.enabled = Some(false);
+        assert!(validate_stored_firewall_state(&stored).is_err());
+        stored.enabled = Some(true);
+        stored.service_limits.as_mut().unwrap().ping_per_second = Some(2);
+        assert!(validate_stored_firewall_state(&stored).is_err());
+    }
 
     #[test]
     fn a_nat_public_address_is_another_public_address_of_the_same_version() {

@@ -12,13 +12,14 @@ use crate::session::{RequestMeta, parse_iso_ms};
 
 const INDEX: &str = "/api/server/search-index/rebuild";
 const RUNS: &str = "/api/backups/workspace/runs";
-const SERVICE: &str = "/api/server/service-manager/action";
+pub(super) const SERVICE: &str = "/api/server/service-manager/action";
 const PREVIEW: &str = "/api/server/repair/preview";
 const REPAIR: &str = "/api/server/repair/run";
 
+#[derive(serde::Serialize)]
 pub(super) struct Plan {
-    path: &'static str,
-    body: Value,
+    pub path: &'static str,
+    pub body: Value,
 }
 
 pub(super) fn valid(action: &str) -> bool {
@@ -35,16 +36,16 @@ pub(super) fn valid(action: &str) -> bool {
     }
 }
 
-fn unavailable() -> ApiError {
+pub(super) fn unavailable() -> ApiError {
     ApiError::unchanged(ErrorCode::PreconditionFailed, "operation unavailable")
 }
 
 // A lost or malformed reply after dispatch does not mean that nothing changed.
-fn unverified() -> ApiError {
+pub(super) fn unverified() -> ApiError {
     ApiError::new(ErrorCode::ServiceUnavailable, "operation unavailable")
 }
 
-async fn request(
+pub(super) async fn request(
     state: &AppState,
     headers: &HeaderMap,
     meta: Option<&RequestMeta>,
@@ -82,7 +83,7 @@ async fn request(
     serde_json::from_slice(&bytes).map_err(|_| fail())
 }
 
-fn revision(view: &Value) -> Result<&str, ApiError> {
+pub(super) fn revision(view: &Value) -> Result<&str, ApiError> {
     view["revision"]
         .as_str()
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -117,7 +118,7 @@ fn configured_backup(workspace: &Value) -> bool {
         && accounts.is_some_and(|rows| !rows.is_empty() || schedule["includeControl"] == true)
 }
 
-fn service_allowed(view: &Value, verb: &str, unit: &str) -> bool {
+pub(super) fn service_allowed(view: &Value, verb: &str, unit: &str) -> bool {
     view["state"] == "read"
         && view["manage"] == true
         && view["units"].as_array().is_some_and(|rows| {
@@ -229,7 +230,7 @@ pub(super) async fn execute(
     outcome(&plan, &response)
 }
 
-fn outcome(plan: &Plan, response: &Value) -> Result<&'static str, ApiError> {
+pub(super) fn outcome(plan: &Plan, response: &Value) -> Result<&'static str, ApiError> {
     let job = &response["job"];
     let job_matches = |kind: &str, status: &str| {
         job["id"].as_str().is_some_and(is_canonical_uuid)

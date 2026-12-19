@@ -614,6 +614,13 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/backups/runs",
             get(backup_runs_view_handler).post(backup_runs_start_handler),
         )
+        .route("/host/backups/verify", post(verify_backup_handler))
+        .route(
+            "/host/backups/local",
+            get(local_backup_handler).post(local_backup_handler),
+        )
+        .route("/host/ops/health", get(ops_health_handler))
+        .route("/host/ops/{kind}", post(maintenance_handler))
         .route("/host/upgrade", get(upgrade_observe_handler))
         .route("/host/upgrade/status", get(upgrade_status_handler))
         .route("/host/upgrade/preflight", post(upgrade_preflight_handler))
@@ -1586,6 +1593,21 @@ async fn host_server_health_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let report = crate::server_health::evaluate(&state).await;
+        Ok(json_no_store(StatusCode::OK, &report))
+    })
+    .await
+}
+
+async fn ops_health_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let report = crate::ops_health::observe(&state.executor).await;
         Ok(json_no_store(StatusCode::OK, &report))
     })
     .await
@@ -6572,6 +6594,91 @@ async fn panel_backup_restore_handler(
     Ok(json_response(StatusCode::OK, &res))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaintenanceSelection {
+    expected: Option<String>,
+    restore: Option<String>,
+}
+async fn maintenance_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(kind): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let selection: MaintenanceSelection = parse_json_body(&body, &uri)?;
+    let result = match kind.as_str() {
+        "renew-panel-tls" if selection.restore.is_none() => {
+            crate::ops_maintenance::renew(&state, selection.expected.as_deref()).await
+        }
+        "quarantine-temp" => {
+            crate::ops_maintenance::quarantine(&state, selection.restore, selection.expected).await
+        }
+        _ => Err(xpanel_err(ErrorCode::Validation, "operation unavailable")),
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &result))
+}
+
+async fn verify_backup_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let _: EmptySelection = parse_json_body(&body, &uri)?;
+    let result = crate::backup_verification::verify(&state)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptySelection {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalBackup {
+    expected_scope: String,
+}
+
+async fn local_backup_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    method: Method,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let selection = if method == Method::POST {
+        Some(parse_json_body::<LocalBackup>(&body, &uri)?.expected_scope)
+    } else {
+        None
+    };
+    let result = state
+        .backups
+        .local_copy(&caller.actor, selection.as_deref())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &result))
+}
+
 async fn backup_runs_view_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -7607,6 +7714,7 @@ async fn host_panel_access_action_handler(
         uri.path().to_string(),
         async move {
             use crate::panel_binding as binding;
+            let _guard = crate::ops_maintenance::TLS_LOCK.lock().await;
             let out = match action.as_str() {
                 "apply" => {
                     let next = binding::parse_binding(
@@ -11615,7 +11723,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn require_account_scope_and_db_dump_fail_closed() {
+    async fn account_scope_db_dump_and_ops_health_fail_closed() {
         let dir = std::env::temp_dir().join(format!("xpanel-route-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let (state, _raw_db) = test_state(&dir);
@@ -11662,6 +11770,20 @@ mod tests {
             "x-xpanel-principal-id",
             HeaderValue::from_static("55555555-5555-4555-8555-555555555555"),
         );
+        for (credentials, expected) in [
+            (headers, ErrorCode::Unauthenticated),
+            (dump_headers.clone(), ErrorCode::Forbidden),
+        ] {
+            let denied = super::ops_health_handler(
+                State(state.clone()),
+                Some(Extension(peer.clone())),
+                credentials,
+                "/host/ops/health".parse().unwrap(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied.err.code, expected);
+        }
         let dump_uri: Uri = "/databases/33333333-3333-4333-8333-333333333333/dump"
             .parse()
             .unwrap();

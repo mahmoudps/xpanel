@@ -1,22 +1,19 @@
 import { RefreshCw } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
-import { Button } from '../../../components/Button.tsx'
 import { Card, CardHeader } from '../../../components/Card.tsx'
-import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
-import { Field } from '../../../components/Field.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
-import { Select } from '../../../components/Select.tsx'
 import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
-import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { pick } from './i18n.ts'
+import { OpsWorkspace } from './OpsWorkspace.tsx'
+import { reportPath, type Operations } from './ops-actions.ts'
 
-const path = '/api/server/ops-assistant'
 const title = 'xPanel Ops Assistant'
 const surfaces = ['xpanel', 'xwhm', 'xmail'] as const
 type Surface = typeof surfaces[number]
@@ -32,13 +29,11 @@ type Summary = Record<Surface, { https: boolean | null; observedAt: Time; expire
   agentListening: boolean | null
   backupAt: Time
 }
-interface Report {
-  simulation?: boolean
+interface Report extends Operations {
   summary: Summary
   checks: Record<Check, Reason>
-  overall: 'attention' | 'incomplete' | 'ok'
+  overall: 'critical' | 'attention' | 'incomplete' | 'ok'
   explanation: string | null
-  actions: string[]
 }
 
 function Measurements({ report }: { report: Report }) {
@@ -94,106 +89,41 @@ function Measurements({ report }: { report: Report }) {
   </Card>
 }
 
-interface Preview {
-  action: string
-  preview: string
-  impact: { accounts: number; destinations: number; control: boolean } | { install: number; configure: number } | null
-}
-
-function Operations({ actions, reload }: { actions: string[]; reload: () => Promise<void> }) {
-  const { locale } = useI18n()
-  const text = (en: string, ar: string) => pick(locale, en, ar)
-  const [action, choose] = useState('')
-  const [plan, setPlan] = useState<Preview | null>(null)
-  const [pending, setPending] = useState(false)
-  const [notice, setNotice] = useState('')
-  const effects: Record<string, string> = {
-    'rebuild-index': text('Rebuilds the search index from saved state.', 'يعيد بناء فهرس البحث من البيانات المحفوظة.'),
-    backup: text('Runs the saved schedule now. It may send data off this server and delete older archives under the retention policy.', 'يشغّل الجدول المحفوظ الآن. قد يرسل البيانات خارج الخادم ويحذف أرشيفات قديمة حسب سياسة الاحتفاظ.'),
-    restart: text('Restarts this service. Active connections may be interrupted.', 'يعيد تشغيل هذه الخدمة وقد يقطع الاتصالات الحالية.'),
-    enable: text('Enables this service at boot.', 'يفعّل هذه الخدمة عند إقلاع الخادم.'),
-    disable: text('Disables this service at boot. It may be unavailable after a reboot.', 'يلغي بدء الخدمة عند الإقلاع. قد تصبح غير متاحة بعد إعادة تشغيل الخادم.'),
-    'repair:dpkg-configure': text('Completes interrupted package configuration. Services may restart.', 'يكمل إعداد الحزم المتوقفة وقد يعيد تشغيل خدمات.'),
-    'repair:apt-fix-broken': text('Repairs package dependencies without approving removals.', 'يصلح اعتماديات الحزم دون السماح بإزالتها.'),
-    'repair:dnf-cache-refresh': text('Refreshes the package cache from configured repositories.', 'يحدّث بيانات الحزم من المستودعات المضبوطة.'),
-  }
-  const impact = effects[action] ?? effects[action.split(':')[0] ?? '']
-  const counts = plan?.impact
-  const scope = !counts ? '' : 'accounts' in counts
-    ? text(`Covers ${counts.accounts} accounts and ${counts.destinations} configured destinations.`, `عدد الحسابات ${counts.accounts}، وعدد الوجهات المحددة ${counts.destinations}.`)
-      + (counts.control ? text(' Includes panel data.', ' يشمل بيانات اللوحة.') : '')
-    : text(`Packages to install ${counts.install}, to configure ${counts.configure}.`, `عدد الحزم للتثبيت ${counts.install}، وللإعداد ${counts.configure}.`)
-  async function review() {
-    setPending(true)
-    setNotice('')
-    try {
-      const result = await apiPost<Preview>(path + '/preview', { action })
-      if (result.action !== action || !result.preview) throw new Error()
-      setPlan(result)
-    } catch {
-      setNotice(text('Review unavailable. Check permissions and the target state.', 'تعذّرت المعاينة. راجع الصلاحيات وحالة الهدف.'))
-    } finally { setPending(false) }
-  }
-  async function execute() {
-    if (!plan) return
-    const uncertain = text('Outcome unconfirmed. Check the audit and jobs before retrying.', 'النتيجة غير مؤكدة. راجع سجل التدقيق والمهام قبل المحاولة مجددًا.')
-    try {
-      const { status } = await apiPost<{ status: string }>(path + '/execute', { preview: plan.preview, confirm: plan.action })
-      setNotice(status === 'completed' ? text('Index rebuilt.', 'أُعيد بناء الفهرس.')
-        : status === 'accepted' ? text('Request accepted. Check the run history.', 'قُبل الطلب. راجع سجل التشغيل.')
-        : status === 'verify' ? text('Service command submitted. Verify the service state.', 'أُرسل أمر الخدمة. تحقّق من حالتها.')
-        : uncertain)
-    } catch { setNotice(uncertain) }
-    finally { setPlan(null) }
-    await reload()
-  }
-  return <Card className="space-y-4">
-    <CardHeader title={text('Permitted operations', 'الإجراءات المسموح بها')} />
-    {actions.length ? <div className="flex flex-wrap items-end gap-4">
-      <Field label={text('Select an operation', 'اختر إجراءً')} className="min-w-0 max-w-full grow sm:max-w-sm">
-        {({ id }) => <Select id={id} value={action} onValueChange={value => { choose(value); setNotice('') }}
-          placeholder={text('Choose an action', 'حدّد الإجراء')}
-          options={actions.map(value => ({ value, label: value, technical: true }))} disabled={pending} />}
-      </Field>
-      <Button variant="secondary" onClick={review} disabled={!impact || !actions.includes(action)} loading={pending}>
-        {text('Review operation', 'مراجعة الإجراء')}
-      </Button>
-    </div> : <p>{text('No operations granted on this server.', 'لم تُمنح أي صلاحيات تنفيذ على هذا الخادم.')}</p>}
-    {impact && <p>{impact}</p>}
-    <div role="status">{notice}</div>
-    {plan && impact && <ConfirmDialog open onOpenChange={open => { if (!open) setPlan(null) }}
-      title={text('Confirm operation', 'تأكيد الإجراء')} targetLabel={plan.action} requireTypedTarget destructive
-      description={impact + ' ' + scope + ' ' + text('Type the exact action within 60 seconds.', 'اكتب الإجراء كما يظهر خلال 60 ثانية.')}
-      onConfirm={execute} />}
-  </Card>
-}
-
 export default function OpsAssistantPage() {
   const { locale, t } = useI18n()
   const text = (en: string, ar: string) => pick(locale, en, ar)
   const { data, loading, error, stale, reload } = useLiveResource<Report>(
-    signal => apiGet<Report>(path, { signal }), { deps: [locale], topics: ['host:metrics', 'job'] },
+    signal => apiGet<Report>(reportPath, { signal }), { deps: [locale], topics: ['host:metrics', 'job'] },
   )
   const report = !loading && !stale && !error ? data : null
   const overall = report?.overall
-  return <div data-ds-template="dashboard" className="space-y-6">
+  return <div data-ds-template="dashboard" className="space-y-4">
     <PageHeader title={title} breadcrumbs={[
       { label: text('Server health', 'صحة الخادم'), to: '/whm/monitoring/health' }, { label: title },
     ]} primaryAction={{ label: text('Refresh', 'تحديث'), icon: <RefreshCw className="size-4" />, onClick: reload, disabled: loading }}
-      statusPill={report && <StatusBadge tone={overall === 'ok' ? 'ok' : 'warn'} label={
-        overall === 'ok' ? text('Within limits', 'ضمن الحدود') : overall === 'attention' ? text('Review needed', 'يحتاج إلى مراجعة') : text('Incomplete data', 'بيانات ناقصة')
-      } />}
-      subtitle={report && <>{report.simulation && <strong>{text('Offline simulation', 'محاكاة محلية')} · </strong>}
-        {text('Last measurement', 'آخر قياس')} <Bdi>{formatDateTime(new Date(report.summary.measuredAt * 1000), locale)}</Bdi></>} />
+      statusPill={report && <>
+        <StatusBadge tone={overall === 'critical' ? 'bad' : overall === 'ok' ? 'ok' : 'warn'} label={
+          overall === 'critical' ? text('Critical', 'حالة حرجة') : overall === 'ok' ? text('Within limits', 'ضمن الحدود')
+            : overall === 'attention' ? text('Review needed', 'يحتاج إلى مراجعة') : text('Incomplete data', 'بيانات ناقصة')
+        } />
+        <span className="text-sm text-text-2">
+          {report.simulation && <strong>{text('Offline simulation', 'محاكاة محلية')} · </strong>}
+          {text('Last measurement', 'آخر قياس')} <Bdi>{formatDateTime(new Date(report.summary.measuredAt * 1000), locale)}</Bdi>
+        </span>
+      </>} />
     {loading && <Skeleton heightClass="h-48" />}
     {(error || stale) && <ErrorState message={t('states.errorDefaultBody')} onRetry={reload} />}
-    {report && <>
-      <Measurements report={report} />
-      <Card className="space-y-2">
-        <h2 className="text-lg font-semibold">{text('Local interpretation', 'التفسير المحلي')}</h2>
-        <p className="break-words">{report.explanation ?? text('Explanation unavailable. The measurements and rules still apply.', 'التفسير غير متاح. تبقى القياسات ونتائج القواعد ظاهرة.')}</p>
-      </Card>
-      {!report.simulation && <Operations actions={report.actions} reload={reload} />}
-    </>}
+    {report && <OpsWorkspace report={report} reload={reload}>{addon =>
+      <div className="space-y-6">
+        <Measurements report={report} />
+        <div className="grid items-start gap-6 lg:grid-cols-[2fr_3fr]">
+          <Card className="space-y-2">
+            <h2 className="text-lg font-semibold">{text('Local interpretation', 'التفسير المحلي')}</h2>
+            <p className="break-words">{report.explanation ?? text('Explanation unavailable. The measurements and rules still apply.', 'التفسير غير متاح. تبقى القياسات ونتائج القواعد ظاهرة.')}</p>
+          </Card>
+          {addon}
+        </div>
+      </div>
+    }</OpsWorkspace>}
   </div>
 }

@@ -45,6 +45,7 @@ export function ConfirmDialog({
   }, [open])
 
   const targetMatches = !requireTypedTarget || !targetLabel || typed.trim() === targetLabel.trim()
+  const target = <Bdi className="[overflow-wrap:anywhere]">{targetLabel}</Bdi>
 
   const handleConfirm = async () => {
     if (pending || !targetMatches) return
@@ -91,11 +92,11 @@ export function ConfirmDialog({
       <div className="space-y-4">
         {targetLabel && (
           <div className="rounded-control bg-subtle border border-line px-3 py-2 text-[13px] leading-[20px] font-mono text-text">
-            <Bdi>{targetLabel}</Bdi>
+            {target}
           </div>
         )}
         {requireTypedTarget && targetLabel && (
-          <Field label={targetLabel}>
+          <Field label={target}>
             {({ id }) => (
               <Input
                 id={id}

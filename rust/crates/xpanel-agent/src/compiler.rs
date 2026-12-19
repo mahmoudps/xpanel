@@ -36,7 +36,7 @@ use xpanel_os::{SupportedOs, ZoneRecord, ZoneRecordType, db as os_db};
 use xpanel_state::paths::AccountSetting;
 use xpanel_state::types::{
     FirewallAction, FirewallProtocol, FirewallRule, FirewallRuleKind, MailIpConfig,
-    MailOutboundMode, StoredFirewallState,
+    MailOutboundMode, SecFloodPolicy, StoredFirewallState,
 };
 use xpanel_state::validate::{
     FirewallPorts, ParsedIp, format_cidr, format_ip, parse_cidr_str, parse_forward_target,
@@ -1411,6 +1411,62 @@ fn applied_nfs_clients(state_root: Option<&Path>) -> Result<Vec<String>> {
     Ok(clients.into_iter().collect())
 }
 
+const SERVICE_TCP_PORTS: [u16; 9] = [21, 25, 53, 465, 587, 993, 995, 2078, 2080];
+
+/// Rate meters belong to the same atomic inet table as the protected services.
+/// Only echo requests and initial SYNs match. No blanket source ban is added.
+fn service_limits(
+    policy: Option<&SecFloodPolicy>,
+    management: &BTreeSet<u16>,
+    block_ping: bool,
+) -> (String, Vec<String>, Vec<String>) {
+    let mut sets = String::new();
+    let mut echo = Vec::new();
+    let mut syn = Vec::new();
+    let Some(policy) = policy else {
+        return (sets, echo, syn);
+    };
+    let ports = SERVICE_TCP_PORTS
+        .iter()
+        .filter(|p| !management.contains(*p))
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    for (family, version, protocol) in [("ip", "ipv4", "icmp"), ("ip6", "ipv6", "icmpv6")] {
+        let mut meter = |name: &str, selector: &str, rate: u32, burst: u32| {
+            let set = format!("xp_{name}_{family}");
+            sets.push_str(&format!(
+                "  set {set} {{ type {version}_addr; flags dynamic,timeout; timeout 60s; size 65536; }}\n"
+            ));
+            format!(
+                "{selector} update @{set} {{ {family} saddr limit rate over {rate}/second burst {burst} packets }} counter drop"
+            )
+        };
+        if !block_ping && let Some(rate) = policy.ping_per_second {
+            echo.push(meter(
+                "echo",
+                &format!("{protocol} type echo-request"),
+                rate,
+                rate,
+            ));
+        }
+        if !ports.is_empty()
+            && let (Some(rate), Some(burst)) = (
+                policy.new_connections_per_second,
+                policy.new_connections_burst,
+            )
+        {
+            syn.push(meter(
+                "syn",
+                &format!("meta nfproto {version} tcp dport {{ {ports} }} ct state new tcp flags & (syn | ack) == syn"),
+                rate,
+                burst,
+            ));
+        }
+    }
+    (sets, echo, syn)
+}
+
 pub(crate) fn render_nftables_file(
     snapshot: &StateSnapshot,
     settings: &ServerSettings,
@@ -1492,11 +1548,17 @@ pub(crate) fn render_nftables_file(
         .collect::<Vec<_>>()
         .join(", ");
 
+    // The operator's explicit firewall opt-in is the only activation source.
+    // Old sec-flood.json values never affect packet filtering.
+    let (meters, echo, syn) = service_limits(fw.service_limits.as_ref(), &management, block_ping);
     let mut input_lines = vec![
         "iif \"lo\" accept".to_string(),
         "ct state invalid drop".to_string(),
         format!("ip saddr @xpanel_banned tcp dport {{ {banned_list} }} drop"),
         format!("ip6 saddr @xpanel_banned6 tcp dport {{ {banned_list} }} drop"),
+    ];
+    input_lines.extend(echo);
+    input_lines.extend([
         "ct state established,related accept".to_string(),
         format!(
             "tcp dport {{ {}, {}, 12083, 12087, 12096 }} drop comment \"xpanel: backend is loopback-only\"",
@@ -1507,7 +1569,7 @@ pub(crate) fn render_nftables_file(
         "icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept".to_string(),
         "icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr fe80::/10 accept".to_string(),
         "ip6 daddr fe80::/64 udp dport 546 accept comment \"xpanel: dhcpv6 client\"".to_string(),
-    ];
+    ]);
     if block_ping {
         input_lines
             .push("icmp type echo-request drop comment \"xpanel: ping blocked\"".to_string());
@@ -1518,16 +1580,17 @@ pub(crate) fn render_nftables_file(
         input_lines.push(format!(
             "tcp dport {{ {management_list} }} accept comment \"xpanel: management ports\""
         ));
+        input_lines.extend(syn);
         for rule in active
             .iter()
             .filter(|r| r.kind != FirewallRuleKind::Forward)
         {
             input_lines.extend(nft_input_lines(rule, &lists));
         }
-        input_lines.push(
-            "tcp dport { 21, 25, 53, 465, 587, 993, 995, 2078, 2080 } accept comment \"xpanel: service ports\""
-                .to_string(),
-        );
+        let services = SERVICE_TCP_PORTS.map(|port| port.to_string()).join(", ");
+        input_lines.push(format!(
+            "tcp dport {{ {services} }} accept comment \"xpanel: service ports\""
+        ));
         input_lines.push("udp dport 53 accept comment \"xpanel: dns\"".to_string());
     }
     input_lines.push(
@@ -1662,6 +1725,7 @@ pub(crate) fn render_nftables_file(
     let mut sets = String::from(
         "  set xpanel_banned {\n    type ipv4_addr\n    flags timeout\n    timeout 3600s\n    size 65536\n  }\n  set xpanel_banned6 {\n    type ipv6_addr\n    flags timeout\n    timeout 3600s\n    size 65536\n  }\n",
     );
+    sets.push_str(&meters);
     sets.push_str(&nft_set_block("xpanel_dbremote4", "ipv4_addr", &db4));
     sets.push_str(&nft_set_block("xpanel_dbremote6", "ipv6_addr", &db6));
     for (name, [v4, v6]) in &lists {
@@ -5302,6 +5366,93 @@ Require local\n\
         pre_actions,
         post_actions,
     })
+}
+
+#[cfg(test)]
+mod service_limits_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn service_limits_follow_the_ssh_and_panel_guards_in_the_rendered_table() {
+        let server = serde_json::from_value(json!({
+            "hostname":"server.example.test","engine":"apache","apacheMpm":"itk",
+            "sshPort":25,"ssh":{"previousPort":53,"passwordAuth":false,"pubkeyAuth":true,
+                "rootLogin":"prohibit-password","loginAlarm":true,
+                "jail":{"privateTmp":true,"hiddenHomes":true,"systemView":true,"exceptions":[]}}
+        }))
+        .unwrap();
+        let settings = to_os_server_settings(&server);
+        let profile = profile_for_supported_os(&SupportedOs {
+            family: OsFamily::Debian,
+            id: xpanel_os::SupportedOsId::Ubuntu,
+            version_id: "24.04".into(),
+            major: 24,
+            codename: "noble".into(),
+        })
+        .unwrap();
+        let panels = BTreeSet::from([465, 2083, 2087, 2096]);
+        let render = |limits: Option<SecFloodPolicy>| {
+            let snapshot = StateSnapshot {
+                firewall: Some(
+                    json!({"enabled":true, "rules":[], "prefixLists":[], "serviceLimits":limits}),
+                ),
+                ..Default::default()
+            };
+            render_nftables_file(&snapshot, &settings, &profile, &[], &panels)
+                .unwrap()
+                .0
+                .content
+        };
+        assert!(!render(None).contains("update @xp_"));
+        let text = render(Some(SecFloodPolicy::SERVICE_LIMITS));
+        let guard = text
+            .find("tcp dport { 25, 53, 80, 443, 465, 2083, 2087, 2096 } accept")
+            .unwrap();
+        let established = text.find("ct state established,related accept").unwrap();
+        assert!(text.find("update @xp_echo_ip6 ").unwrap() < established && established < guard);
+        assert!(text.contains("icmpv6 type { destination-unreachable, packet-too-big,"));
+        assert!(text.contains("nd-neighbor-advert } ip6 hoplimit 255 accept"));
+        let services = text.find("xpanel: service ports").unwrap();
+        for family in ["ipv4", "ipv6"] {
+            let meter = text
+                .find(&format!(
+                    "meta nfproto {family} tcp dport {{ 21, 587, 993, 995, 2078, 2080 }}"
+                ))
+                .unwrap();
+            assert!(guard < meter && meter < services);
+        }
+    }
+
+    #[test]
+    fn service_limits_are_opt_in_bounded_and_exclude_management_in_both_families() {
+        let management = BTreeSet::from([22, 25, 53, 80, 443, 587, 2080, 2083, 2087, 2096]);
+        let policy = SecFloodPolicy::SERVICE_LIMITS;
+        let (sets, echo, syn) = service_limits(None, &management, false);
+        assert!(sets.is_empty() && echo.is_empty() && syn.is_empty());
+        let (sets, echo, syn) = service_limits(Some(&policy), &management, false);
+        assert_eq!(sets.matches("timeout 60s; size 65536;").count(), 4);
+        for (index, (protocol, family, version)) in
+            [("icmp", "ip", "ipv4"), ("icmpv6", "ip6", "ipv6")]
+                .iter()
+                .enumerate()
+        {
+            assert!(sets.contains(&format!("set xp_syn_{family} {{ type {version}_addr;")));
+            assert!(echo[index].starts_with(&format!("{protocol} type echo-request ")));
+            assert!(echo[index].contains(&format!(
+                "{family} saddr limit rate over 25/second burst 25 packets"
+            )));
+            assert!(syn[index].starts_with(&format!(
+                "meta nfproto {version} tcp dport {{ 21, 465, 993, 995, 2078 }} ct state new tcp flags & (syn | ack) == syn "
+            )));
+            assert!(syn[index].contains(&format!(
+                "{family} saddr limit rate over 60/second burst 120 packets"
+            )));
+        }
+        let (_, echo, syn) = service_limits(Some(&policy), &management, true);
+        assert!(echo.is_empty());
+        assert_eq!(syn.len(), 2);
+    }
 }
 
 #[cfg(test)]

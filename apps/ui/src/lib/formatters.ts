@@ -118,6 +118,12 @@ export function formatDateTime(
   return toAsciiDigits(`${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${label}`)
 }
 
+/** Short approval windows need second precision in both languages. */
+export function formatDeadline(value: string | Date): string {
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+}
+
 export function formatRelativeTime(value: string | number | Date, locale: LocaleCode): string {
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return '—'

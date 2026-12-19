@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   formatBytes,
   formatDateTime,
+  formatDeadline,
   formatDuration,
   formatNumber,
   formatPercent,
@@ -15,6 +16,13 @@ const NON_ASCII_DIGIT_RE = /[\u0660-\u0669\u06F0-\u06F9]/
 describe('formatters', () => {
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('keeps approval deadlines precise to the second and identifies the UTC zone', () => {
+    const time = '2026-12-19T13:02:09+01:00'
+    expect(formatDeadline(time)).toBe('2026-12-19 12:02:09 UTC')
+    expect(formatDeadline(new Date(time))).toBe(formatDeadline(time))
+    expect(formatDeadline('unavailable')).toBe('—')
   })
 
   it('normalizes Arabic-Indic and Extended Arabic-Indic numerals to strict ASCII 0-9', () => {
