@@ -6,7 +6,7 @@ export type DensityMode = 'comfortable' | 'compact'
 
 export type LocaleCode = 'en' | 'ar'
 
-export type PrincipalKind = 'root' | 'reseller' | 'user'
+export type PrincipalKind = 'root' | 'reseller' | 'user' | 'team'
 
 export type NavRole = 'owner' | 'root' | 'reseller' | `reseller:${string}`
 

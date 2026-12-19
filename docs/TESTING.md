@@ -75,6 +75,26 @@ node tests/ui/playwright-spa-smoke.mjs --rust
 - `node scripts/browser-acceptance-runner.mjs --validate` / `--list` / `--shard=1..3/3` / `--aggregate=...` partitions the canonical browser acceptance inventory (`application`, `spa-xpanel`, `spa-xwhm`, `spa-xmail`) across 3 shards.
 - `node scripts/design-qa-gates.mjs --browser` runs automated browser QA gates (`G1`–`G16`, including `axe-core`, CDP font & geometry checks, RTL/LTR alignment, and visual layout checks).
 
+### Offline shared interface checks
+
+With the workspace installed and Chromium available, run these checks from the repository root.
+Rebuild the UI after editing it so the browser uses the same scripts and styles that will ship.
+
+```bash
+pnpm --filter @xpanel/ui build
+node tests/ui/tools-grid-skip-link.mjs
+node tests/ui/sign-in-interface.mjs
+node apps/ui/scripts/test-table-navigation.mjs
+```
+
+- [Navigation](TOOLS-GRID-THEME.md#finding-a-tool) compares the rendered links in both interfaces with the
+  Rust navigation catalog for an owner, a server administrator and a mailbox. It also checks focus, search,
+  narrow layouts, password shortcuts and restricted sessions. Link coverage does not exercise each destination.
+- [Sign-in](operations/sign-in-interface.md) exercises the login, second factor and password forms against
+  synthetic responses. The real Rust acceptance suite remains necessary for session and API behavior.
+- [Tables](operations/table-navigation.md) builds the shared component in memory, checks mobile column
+  positions, sorting, paging and selected IDs, then simulates a refresh while a filter is active.
+
 ## Native Linux and disposable-VM verification
 
 Native host verification (`scripts/verify-isolation-linux.sh`, live `scripts/install.sh`, `xpanel-ctl doctor`) is privileged and destructive to host state. Run it **only** on a dedicated, disposable Linux VM with booted systemd, cgroup v2 (`cpu`, `memory`, `io`, `pids`), and supported quota filesystems—never on a workstation or production host.

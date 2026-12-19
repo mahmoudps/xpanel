@@ -1,12 +1,12 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
+import { IsolatedText } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { ErrorState } from '../../components/ErrorState.tsx'
-import { Field } from '../../components/Field.tsx'
-import { Input } from '../../components/Input.tsx'
 import { StatusBadge } from '../../components/StatusBadge.tsx'
 import { ApiError, apiPost } from '../../lib/api-client.ts'
 import { useI18n } from '../../lib/i18n.tsx'
+import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
 import { AuthLayout } from './AuthLayout.tsx'
 
 export function TeamPasswordForm() {
@@ -20,17 +20,15 @@ export function TeamPasswordForm() {
   const [doneLogin, setDoneLogin] = useState<string | null>(null)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
-  const handleSubmit = async (e: FormEvent) => {
+  const fields = useAuthFields({
+    password: password.length < 8 ? t('auth.passwordMinLength') : null,
+    confirmPassword: !confirmPassword ? t('auth.passwordPlaceholder') : password !== confirmPassword ? t('auth.passwordMismatch') : null,
+  })
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (submitting || !token) return
-    if (password.length < 8) {
-      setError({ message: t('auth.passwordMinLength'), unknownOutcome: false })
-      return
-    }
-    if (password !== confirmPassword) {
-      setError({ message: t('auth.passwordMismatch'), unknownOutcome: false })
-      return
-    }
+    if (!fields.validate(e.currentTarget)) return
     setSubmitting(true)
     setError(null)
     try {
@@ -58,7 +56,7 @@ export function TeamPasswordForm() {
     <AuthLayout title={t('auth.teamPasswordTitle')} subtitle={t('auth.teamPasswordSubtitle')}>
       {!token ? (
         <div className="space-y-4">
-          <ErrorState message={t('auth.teamPasswordMissingToken')} />
+          <ErrorState title={t('auth.passwordUpdateFailed')} message={t('auth.teamPasswordMissingToken')} />
           <Link to="/login" className="ds-btn ds-btn--secondary w-full">
             {t('auth.backToSignIn')}
           </Link>
@@ -66,52 +64,38 @@ export function TeamPasswordForm() {
       ) : doneLogin ? (
         <div className="space-y-4">
           <StatusBadge tone="ok" label={t('common.active')} />
-          <p className="text-[14px] leading-[22px] text-text">
-            {t('auth.teamPasswordSuccess', { login: doneLogin })}
+          <p className="text-[14px] leading-(--ds-lh-14) text-text">
+            <IsolatedText text={t('auth.teamPasswordSuccess', { login: doneLogin })} tokens={[doneLogin]} />
           </p>
           <Link to="/login" className="ds-btn ds-btn--primary ds-btn--lg w-full">
             {t('auth.signInButton')}
           </Link>
         </div>
       ) : (
-        <form className="ds-form" onSubmit={(e) => { void handleSubmit(e) }} noValidate>
-          {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
+        <form className="ds-form" aria-busy={submitting} onSubmit={(e) => { void handleSubmit(e) }} noValidate>
+          <AuthFailure title={t('auth.passwordUpdateFailed')} error={error} />
 
-          <Field label={t('auth.newPasswordLabel')} required>
-            {({ id, describedBy, invalid }) => (
-              <Input
-                id={id}
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                aria-describedby={describedBy}
-                aria-invalid={invalid || undefined}
-                disabled={submitting}
-                allowPasswordToggle
-                authSize
-                required
-              />
-            )}
-          </Field>
+          <AuthField
+            {...fields.field('password')}
+            label={t('auth.newPasswordLabel')}
+            hint={t('auth.passwordMinLength')}
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            onChange={event => setPassword(event.target.value)}
+            disabled={submitting}
+            autoFocus
+          />
 
-          <Field label={t('auth.confirmPasswordLabel')} required>
-            {({ id, describedBy, invalid }) => (
-              <Input
-                id={id}
-                type="password"
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                aria-describedby={describedBy}
-                aria-invalid={invalid || undefined}
-                disabled={submitting}
-                allowPasswordToggle
-                authSize
-                required
-              />
-            )}
-          </Field>
+          <AuthField
+            {...fields.field('confirmPassword')}
+            label={t('auth.confirmPasswordLabel')}
+            type="password"
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={event => setConfirmPassword(event.target.value)}
+            disabled={submitting}
+          />
 
           <Button
             type="submit"
@@ -121,7 +105,7 @@ export function TeamPasswordForm() {
             disabled={submitting}
             className="w-full"
           >
-            {t('auth.setPasswordButton')}
+            {submitting ? t('common.saving') : t('auth.setPasswordButton')}
           </Button>
         </form>
       )}

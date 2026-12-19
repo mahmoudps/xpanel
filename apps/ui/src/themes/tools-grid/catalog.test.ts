@@ -4,7 +4,7 @@ import type { Surface } from '../../lib/types.ts'
 import { getSurfaceManifest } from '../../surfaces/manifests.ts'
 import { CORE_ROUTE_TOOLS, PANEL_INFO_PAGES, SURFACE_GROUPS, TOOLS_HOME_ROUTES } from './catalog.ts'
 import { GROUP_ICONS, TOOL_ICONS } from './icons.ts'
-import { columnCount, filterToolGroups, packColumns, type ResolvedGroup } from './tools.ts'
+import { columnCount, filterToolGroups, initialClosedGroups, packColumns, type ResolvedGroup } from './tools.ts'
 
 const SURFACES: readonly Surface[] = ['xpanel', 'xwhm', 'xmail']
 
@@ -76,6 +76,23 @@ describe('filterToolGroups', () => {
   it('keeps only matching tools, across groups, ignoring case', () => {
     const result = filterToolGroups(groups, 'ACCOUNTS')
     expect(result.map(group => group.tools.map(tool => tool.id))).toEqual([['email-accounts'], ['ftp']])
+  })
+
+  it('matches Arabic spelling and partial paths without broadening the catalog', () => {
+    const localized = [{ ...groups[0]!, label: 'البريد الإلكتروني' }]
+    expect(filterToolGroups(localized, 'الالكتروني البريد')).toEqual(localized)
+    expect(filterToolGroups(localized, 'البريد FORWARDERS')[0]?.tools.map(tool => tool.id)).toEqual(['forwarders'])
+    expect(filterToolGroups(localized, 'FTP')).toEqual([])
+    expect(filterToolGroups(groups, '/email/accounts')[0]?.tools.map(tool => tool.id)).toEqual(['email-accounts'])
+  })
+
+  it('honors explicit section choices at either width, including expand all', () => {
+    const catalog = Array.from({ length: 6 }, (_, id) => ({ ...groups[0]!, id: String(id) }))
+    expect([...initialClosedGroups(catalog, true, null)]).toEqual(['1', '2', '3', '4', '5'])
+    expect(initialClosedGroups(catalog, false, null).size).toBe(0)
+    expect(initialClosedGroups(groups, true, null).size).toBe(0)
+    expect(initialClosedGroups(catalog, true, new Set()).size).toBe(0)
+    expect([...initialClosedGroups(catalog, false, new Set(['3']))]).toEqual(['3'])
   })
 
   it('keeps a whole group when its name matches', () => {
