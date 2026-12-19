@@ -191,7 +191,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             })?;
         let mut job = selection.endpoint.clone();
         job["cpanelUser"] = json!(user);
-        let mut bytes = row["diskBytes"].as_u64();
+        let mut bytes = row["diskBytes"].as_u64().filter(|n| plain || *n > 0);
         let mut domain = row["domain"].clone();
         let mut export_bytes = 0;
         let method = if let Some(choices) = &selection.sites {
@@ -205,10 +205,17 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             if source["databasesRead"] != true {
                 warnings.insert("databases");
             }
-            if db_bytes.is_none() {
-                warnings.insert("size");
+            if bytes.is_none() && db_bytes.is_some_and(|size| size > limit) {
+                // An unreadable site directory cannot hide an oversized dump.
+                blocking.insert("limit");
             }
-            export_bytes = db_bytes.unwrap_or_default().saturating_mul(2);
+            if let Some(size) = db_bytes {
+                export_bytes = size.saturating_mul(2);
+            } else {
+                // Plain SQL dumps occupy the source before compression. The
+                // destination archive cap cannot bound that temporary data.
+                blocking.insert("databaseSize");
+            }
             bytes = bytes.zip(db_bytes).map(|(a, b)| a.saturating_add(b));
             domain = site["domain"].clone();
             job["site"] = site;
@@ -231,7 +238,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         } else {
             "tar"
         };
-        if bytes.is_none() || bytes == Some(0) {
+        if bytes.is_none() {
             warnings.insert("size");
         }
         if bytes.is_some_and(|size| size > limit) {
@@ -243,7 +250,9 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         if matches!(method, "rsync" | "tar") {
             warnings.insert("metadata");
         }
-        total = total.saturating_add(bytes.unwrap_or_default());
+        // A missing measurement stays null in the review. Each archive can
+        // still fill its entire enforced transfer limit on this filesystem.
+        total = total.saturating_add(bytes.unwrap_or(limit));
         largest_export = largest_export.max(export_bytes);
         job["method"] = json!(method);
         let entry = json!({"user": user, "domain": domain, "diskBytes": bytes, "method":method, "databases":job["site"]["databases"], "suspended": row["suspended"]});
@@ -285,11 +294,12 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     let digest = panel_config_revision(
         "ssh-transfer-plan",
         &json!({
-            "panel":source["panel"],"os":source["os"],"queue":queue,"accounts":accounts,"blocking":blocking,"warnings":warnings
+            "panel":source["panel"],"os":source["os"],"queue":queue,"accounts":accounts,"blocking":blocking,"warnings":warnings,
+            "stagingRequiredBytes":required, "importLimit":limit, "largestExportBytes":largest_export
         }),
     );
     let view = json!({"source": source, "accounts":accounts, "targetUsername":selection.target, "parallelism":workers,
-        "blocking":blocking,"warnings":warnings,"digest":digest,"stateChanged":false});
+        "stagingRequiredBytes":required,"blocking":blocking,"warnings":warnings,"digest":digest,"stateChanged":false});
     Ok(Review {
         view,
         queue,
@@ -332,6 +342,82 @@ mod tests {
         assert_eq!(plan(&inventory).queue["sources"][1]["method"], "tar");
         inventory["source"]["freeBytes"] = json!(RESERVE + 1);
         assert_eq!(plan(&inventory).queue["sources"][0]["method"], "tar");
+    }
+
+    #[test]
+    fn every_unknown_account_counts_towards_staging_and_keeps_its_size_unknown() {
+        let mut inventory = inventory();
+        let plan = |i: &Value| review(Selection::parse(&request()).unwrap(), i).unwrap();
+        let limit = 1u64 << 30;
+        inventory["source"]["importLimit"] = json!(limit);
+        inventory["accounts"][1]["diskBytes"] = Value::Null;
+        let required = limit + 1000 + (limit + 1000) / 10 + RESERVE;
+        inventory["source"]["stagingFreeBytes"] = json!(required - 1);
+        let short = plan(&inventory);
+        assert_eq!(short.view["stagingRequiredBytes"], required);
+        assert_eq!(short.view["blocking"], json!(["stagingSpace"]));
+        assert!(short.confirm(&short.view["digest"]).is_err());
+        inventory["source"]["stagingFreeBytes"] = json!(required);
+        let fits = plan(&inventory);
+        assert_eq!(fits.view["accounts"][1]["diskBytes"], Value::Null);
+        assert_eq!(fits.view["accounts"][1]["method"], "tar");
+        assert_eq!(fits.workers, 1);
+        assert!(fits.confirm(&fits.view["digest"]).is_ok());
+        inventory["accounts"][0]["diskBytes"] = json!(0);
+        let both = plan(&inventory);
+        assert_eq!(
+            both.view["stagingRequiredBytes"],
+            limit * 2 + limit * 2 / 10 + RESERVE
+        );
+        assert_eq!(both.view["blocking"], json!(["stagingSpace"]));
+        assert_eq!(both.view["accounts"][0]["diskBytes"], Value::Null);
+        inventory["accounts"][0]["diskBytes"] = json!(1000);
+        inventory["source"]["importLimit"] = json!(limit / 2);
+        let changed = plan(&inventory);
+        assert_eq!(changed.view["blocking"], json!([]));
+        assert!(changed.confirm(&fits.view["digest"]).is_err());
+    }
+
+    #[test]
+    fn only_a_selected_database_without_a_size_blocks_a_plain_site() {
+        let mut request = request();
+        request["cpanelUsers"] = json!(["bob"]);
+        let mut inventory = inventory();
+        inventory["source"]["panel"] = json!("linux");
+        inventory["source"]["databasesRead"] = json!(true);
+        inventory["source"]["tools"] = json!([
+            "tar",
+            "gzip",
+            "nice",
+            "ionice",
+            "sha256sum",
+            "runuser",
+            "mysqldump"
+        ]);
+        inventory["source"]["stagingFreeBytes"] = json!(100_000_000_000u64);
+        inventory["accounts"][0] = json!({"user":"bob","uid":1002,"diskBytes":0,
+            "databases":[{"name":"bob_shop","bytes":null},{"name":"bob_empty","bytes":0}]});
+        let plan = |names: Value| {
+            let mut body = request.clone();
+            body["sites"] = json!({"bob":{"domain":"shop.example.test","databases":names}});
+            review(Selection::parse(&body).unwrap(), &inventory).unwrap()
+        };
+        let missing = plan(json!(["bob_shop"]));
+        assert_eq!(missing.view["blocking"], json!(["databaseSize"]));
+        assert!(missing.confirm(&missing.view["digest"]).is_err());
+        for choice in [json!([]), json!(["bob_empty"])] {
+            let valid = plan(choice);
+            assert_eq!(valid.view["accounts"][0]["diskBytes"], 0);
+            assert_eq!(valid.view["stagingRequiredBytes"], RESERVE);
+            assert_eq!(valid.view["warnings"], json!([]));
+            assert!(valid.confirm(&valid.view["digest"]).is_ok());
+        }
+        inventory["accounts"][0]["diskBytes"] = Value::Null;
+        inventory["accounts"][0]["databases"][0]["bytes"] = json!(101);
+        inventory["source"]["importLimit"] = json!(100);
+        request["sites"] = json!({"bob":{"domain":"shop.example.test","databases":["bob_shop"]}});
+        let oversized = review(Selection::parse(&request).unwrap(), &inventory).unwrap();
+        assert_eq!(oversized.view["blocking"], json!(["limit"]));
     }
 
     #[test]

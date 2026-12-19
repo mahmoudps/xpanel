@@ -38,7 +38,14 @@ if [ "$panel" = linux ]; then
     done
     for client in /usr/bin/mariadb /usr/bin/mysql; do
         [ -x "$client" ] || continue
-        if "$client" --protocol=socket --batch --skip-column-names -e "SELECT 'database', SCHEMA_NAME, COALESCE(SUM(DATA_LENGTH+INDEX_LENGTH),0) FROM information_schema.SCHEMATA LEFT JOIN information_schema.TABLES ON TABLE_SCHEMA=SCHEMA_NAME WHERE SCHEMA_NAME REGEXP '^[a-z][a-z0-9]*_[a-zA-Z0-9_]+$' GROUP BY SCHEMA_NAME" </dev/null 2>/dev/null; then
+        if "$client" --protocol=socket --batch --skip-column-names -e "
+            SELECT 'database', SCHEMA_NAME,
+                CASE WHEN COUNT(CASE WHEN TABLE_TYPE = 'BASE TABLE'
+                    AND (DATA_LENGTH IS NULL OR INDEX_LENGTH IS NULL) THEN 1 END) > 0
+                    THEN NULL ELSE COALESCE(SUM(DATA_LENGTH+INDEX_LENGTH),0) END
+            FROM information_schema.SCHEMATA LEFT JOIN information_schema.TABLES ON TABLE_SCHEMA=SCHEMA_NAME
+            WHERE SCHEMA_NAME REGEXP '^[a-z][a-z0-9]*_[a-zA-Z0-9_]+$'
+            GROUP BY SCHEMA_NAME" </dev/null 2>/dev/null; then
             printf 'databases\tok\n'
         fi
         break
@@ -230,6 +237,24 @@ mod tests {
         );
         assert_eq!(v["source"]["tools"], json!(["tar"]));
         assert_eq!(v["source"]["freeBytes"], 10240);
+    }
+
+    #[test]
+    fn missing_site_or_database_sizes_are_distinct_from_measured_zero() {
+        let v = parse_probe(concat!(
+            "panel\tlinux\nsite\tbob\t1002\tunknown\n",
+            "database\tbob_shop\tNULL\ndatabase\tbob_empty\t0\n",
+            "databases\tok\nend\tok\n",
+        ))
+        .unwrap();
+        let row = &v["accounts"][0];
+        assert_eq!(row["diskBytes"], Value::Null);
+        assert_eq!(
+            row["databases"],
+            json!([
+                {"name":"bob_shop","bytes":null}, {"name":"bob_empty","bytes":0}
+            ])
+        );
     }
 
     #[test]

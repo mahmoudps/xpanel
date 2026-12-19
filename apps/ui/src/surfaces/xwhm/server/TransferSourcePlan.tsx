@@ -11,7 +11,7 @@ interface SourceAccount {
   readonly plan?: string
   readonly diskBytes: number | null
   readonly suspended?: boolean
-  readonly databases?: readonly { readonly name: string }[]
+  readonly databases?: readonly { readonly name: string; readonly bytes: number | null }[]
 }
 
 interface Endpoint {
@@ -26,6 +26,7 @@ export interface SourceInventory {
     readonly os: string | null
     readonly freeBytes: number | null
     readonly stagingFreeBytes: number | null
+    readonly importLimit: number
     readonly tools: readonly string[]
     readonly databasesRead: boolean
   }
@@ -43,6 +44,7 @@ interface TransferReview {
   readonly targetUsername: string | null
   readonly digest: string
   readonly parallelism: number
+  readonly stagingRequiredBytes: number
   readonly blocking: readonly string[]
   readonly warnings: readonly string[]
 }
@@ -50,6 +52,13 @@ interface TransferReview {
 type SiteChoice = { readonly domain: string; readonly databases: readonly string[] }
 type Sites = Readonly<Record<string, SiteChoice>>
 const emptySite: SiteChoice = { domain: '', databases: [] }
+
+export function completeTransferReview(plan: TransferReview, selected: number): boolean {
+  return Boolean(plan.digest) && Array.isArray(plan.blocking) && Array.isArray(plan.warnings)
+    && Array.isArray(plan.accounts) && plan.accounts.length === selected && selected > 0
+    && Number.isFinite(plan.source?.importLimit) && plan.source.importLimit > 0
+    && Number.isFinite(plan.stagingRequiredBytes) && plan.stagingRequiredBytes > 0
+}
 
 function siteFor(sites: Sites, user: string) {
   return Object.hasOwn(sites, user) ? sites[user]! : emptySite
@@ -92,7 +101,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
   const plain = source.panel === 'linux'
   const supported = plain || source.panel === 'cpanel'
   const panel = { cpanel: 'cPanel', linux: t('sourcePlan.noPanel'), xpanel: 'xPanel', directadmin: 'DirectAdmin', plesk: 'Plesk', hestia: 'HestiaCP', cyberpanel: 'CyberPanel' }[source.panel]
-  const size = (n: number | null) => n === null ? t('sourcePlan.unknown') : <Bdi>{formatBytes(n, locale)}</Bdi>
+  const size = (n: number | null) => n === null || !Number.isFinite(n) ? t('sourcePlan.unknown') : <Bdi>{formatBytes(n, locale)}</Bdi>
   const heading = review ? t('sourcePlan.review') : picked.length ? t('sourcePlan.siteSettings') : t('sourcePlan.inventory')
   useEffect(() => { title.current?.focus() }, [heading])
 
@@ -105,7 +114,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
     try {
       if (!digest) {
         const next = await apiPost<TransferReview>(path, request)
-        if (!next.digest || !Array.isArray(next.blocking) || !next.accounts?.length) throw new Error(t('sourcePlan.incomplete'))
+        if (!completeTransferReview(next, rows.length)) throw new Error(t('sourcePlan.incomplete'))
         setPicked(rows)
         setReview(next)
         return
@@ -160,6 +169,10 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
     [t('sourcePlan.os'), source.os ? <Bdi>{source.os}</Bdi> : t('sourcePlan.unknown')],
     [t('sourcePlan.free'), size(source.freeBytes)],
     [t('sourcePlan.staging'), size(source.stagingFreeBytes)],
+    ...(review ? [
+      [t('sourcePlan.required'), size(review.stagingRequiredBytes)],
+      [t('sourcePlan.importLimit'), size(source.importLimit)],
+    ] : []),
     [t('sourcePlan.available'), <Bdi>{source.tools.join(', ') || '—'}</Bdi>],
     ...(review ? [[t('sourcePlan.workers'), <Bdi>{review.parallelism}</Bdi>]] : []),
     ...(review?.targetUsername ? [[t('sourcePlan.target'), <Bdi>{review.targetUsername}</Bdi>]] : []),
@@ -199,7 +212,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
                 {a.databases?.map(db => <label key={db.name} className="flex gap-2 items-center min-h-[44px]">
                   <input type="checkbox" checked={site.databases.includes(db.name)} onChange={e => update({ databases: e.target.checked
                     ? [...site.databases, db.name] : site.databases.filter(name => name !== db.name) })} />
-                  <Bdi className="wrap-anywhere">{db.name}</Bdi>
+                  <span className="min-w-0 wrap-anywhere"><Bdi>{db.name}</Bdi> <span className="text-muted">{size(db.bytes)}</span></span>
                 </label>)}
               </div>
             })}
