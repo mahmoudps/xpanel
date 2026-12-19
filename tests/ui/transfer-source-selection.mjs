@@ -1,4 +1,4 @@
-// Only account inventories are served. A scan, archive fetch or other write fails this offline check.
+// Only synthetic inventories and the two expected sync requests are served offline.
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 
@@ -13,6 +13,12 @@ const { chromium, expect } = await import('@playwright/test')
 async function checkSelection(browser, language) {
   const context = await browser.newContext({ offline: true, serviceWorkers: 'block' })
   const auth = { surface: 'xwhm', entryPoint: 'xwhm', mfaMode: 'disabled' }
+  const imports = ['pendingmail', 'retrymail'].map((targetUsername, index) => ({
+    id: `00000000-0000-4000-8000-00000000000${index}`, filename: `cpmove-${targetUsername}.tar.gz`,
+    origin: 'ssh', targetUsername, state: 'imported', revision: `review-${index}`, conflicts: [], unmapped: [],
+    syncReviewRequired: index === 0, syncError: index === 0 ? 'Comparison failed' : 'Mailbox quota',
+  }))
+  const syncs = []
   const responses = {
     '/api/auth/context': {
       ...auth, defaultLocale: language, externalProviders: [], offlineMode: false,
@@ -26,7 +32,7 @@ async function checkSelection(browser, language) {
     '/api/plans': { plans: [] },
     '/api/transfers/credentials': { revision: 'offline', credentials: [] },
     '/api/transfers/sessions': {
-      sessions: [], cpanelImports: [],
+      sessions: [], cpanelImports: imports,
       capabilities: { discover: false, execute: false, live: false, cpanelImport: true, cpanelUploadMaxBytes: 1024 },
     },
   }
@@ -45,6 +51,12 @@ async function checkSelection(browser, language) {
           return route.fulfill({ path: resolve(dist, path.slice(1)) })
         }
         if (Object.hasOwn(responses, path)) return route.fulfill({ json: responses[path] })
+      }
+      const archive = imports.find(item => path === `/api/transfers/cpanel-imports/${item.id}`)
+      if (url.origin === origin && request.method() === 'PATCH' && archive && archive.state === 'imported') {
+        syncs.push({ id: archive.id, body: request.postDataJSON() })
+        archive.state = 'syncing'
+        return route.fulfill({ status: 202, json: { cpanelImport: archive } })
       }
       if (url.origin === origin && request.method() === 'POST' && path === `${ssh}/accounts` && !pending) {
         const body = request.postDataJSON()
@@ -140,6 +152,31 @@ async function checkSelection(browser, language) {
       await expect(list).toHaveJSProperty('disabled', true)
     }
     assert.equal(requests.length, 5)
+
+    const review = button(ar ? 'مراجعة قبل إعادة المحاولة' : 'Review before retry')
+    const retry = button(ar ? 'تحققت من الحالة، أعد المزامنة' : 'I checked. Retry sync')
+    const dialog = page.getByRole('dialog')
+    await review.click()
+    await expect(dialog).toContainText(ar ? 'تتكرر الرسائل' : 'duplicate messages')
+    await expect(retry).toBeDisabled()
+    await dialog.getByRole('textbox').fill(imports[1].targetUsername)
+    await expect(retry).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    assert.deepEqual(syncs, [])
+    await review.click()
+    await expect(dialog.getByRole('textbox')).toHaveValue('')
+    await dialog.getByRole('textbox').fill(imports[0].targetUsername)
+    await retry.click()
+    await expect(dialog).toHaveCount(0)
+    await expect(review).toHaveCount(0)
+    const normal = button(ar ? 'مزامنة التغييرات' : 'Sync changes')
+    await normal.click()
+    await expect(normal).toHaveCount(0)
+    assert.deepEqual(syncs, [
+      { id: imports[0].id, body: { expectedRevision: 'review-0', action: 'sync', reviewedPartial: true } },
+      { id: imports[1].id, body: { expectedRevision: 'review-1', action: 'sync' } },
+    ])
     assert.deepEqual(unexpected, [])
     console.log(`Transfer source selection passed (${language})`)
   } finally {

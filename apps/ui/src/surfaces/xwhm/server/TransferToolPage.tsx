@@ -57,6 +57,7 @@ interface CpanelImportRecord {
   readonly targetUsername: string | null
   readonly lastSync?: { readonly at: string } | null
   readonly syncError?: string | null
+  readonly syncReviewRequired?: boolean
   readonly bytes: number | null
   readonly sha256: string | null
   readonly conflicts: readonly { readonly kind: 'username' | 'domain'; readonly value: string }[]
@@ -293,6 +294,11 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     importMailRouting: mailRouting[item.revision] ?? false,
   })
   const [upload, setUpload] = useState<UploadProgress | null>(null)
+  const [syncPending, setSyncPending] = useState('')
+  const [reviewRevision, setReviewRevision] = useState<string | null>(null)
+  const syncReview = !stale && reviewRevision ? workspace?.cpanelImports.find(
+    item => item.revision === reviewRevision && item.state === 'imported' && item.origin === 'ssh' && item.syncReviewRequired,
+  ) : undefined
 
   // Remote xPanel transfer state
   const [credLabel, setCredLabel] = useState('')
@@ -559,19 +565,22 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     setSubmitting(false)
   }
 
-  const handleSyncImport = async (item: CpanelImportRecord) => {
+  const handleSyncImport = async (item: CpanelImportRecord, reviewedPartial = false) => {
+    if (stale || syncPending || Boolean(item.syncReviewRequired) !== reviewedPartial) return
+    setSyncPending(item.id)
     try {
       const reply = await apiPatch<ArchiveReply>(`/api/transfers/cpanel-imports/${item.id}`, {
         expectedRevision: item.revision,
         action: 'sync',
+        ...(reviewedPartial ? { reviewedPartial: true } : {}),
       })
       checkArchiveReply(reply, item.id, 'syncing')
       pushToast({
         title: bi(locale, 'Sync request accepted', 'قُبل طلب المزامنة'),
         description: bi(
           locale,
-          'Files changed on the source since the last copy and every database are copied over the site here.',
-          'تُنسخ الملفات التي تغيّرت على المصدر منذ آخر نسخ، وكل قواعد البيانات، فوق الموقع هنا.',
+          'The sync will copy files changed since the last successful transfer and reload the imported databases.',
+          'ستُنسخ الملفات التي تغيّرت منذ آخر نقل ناجح ويُعاد تحميل قواعد البيانات المستوردة.',
         ),
         tone: 'info',
       })
@@ -579,6 +588,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       pushToast(archiveError(err))
     } finally {
       await loadAll()
+      setSyncPending('')
     }
   }
 
@@ -1254,8 +1264,11 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       cell: row => (
         <div className="space-y-1">
           <ArchiveState locale={locale} state={row.state} />
+          {row.state === 'imported' && row.syncReviewRequired && (
+            <StatusBadge tone="warn" label={bi(locale, 'Sync outcome unconfirmed', 'نتيجة المزامنة غير مؤكدة')} />
+          )}
           {row.syncError ? (
-            <p className="text-[12px] text-bad">{row.syncError}</p>
+            <p className="wrap-anywhere text-[12px] text-bad">{row.syncError}</p>
           ) : row.lastSync ? (
             <p className="text-[12px] text-text-2">
               {bi(locale, 'Last synced', 'آخر مزامنة')} <Bdi>{formatDateTime(row.lastSync.at, locale)}</Bdi>
@@ -1277,16 +1290,20 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               variant="secondary"
               size="sm"
               leadingIcon={<RefreshCw className="size-4" />}
-              onClick={() => void handleSyncImport(row)}
+              loading={syncPending === row.id}
+              disabled={stale || Boolean(syncPending)}
+              onClick={() => row.syncReviewRequired ? setReviewRevision(row.revision) : void handleSyncImport(row)}
             >
-              {bi(locale, 'Sync changes', 'مزامنة التغييرات')}
+              {row.syncReviewRequired
+                ? bi(locale, 'Review before retry', 'مراجعة قبل إعادة المحاولة')
+                : bi(locale, 'Sync changes', 'مزامنة التغييرات')}
             </Button>
           )}
           <Button
             variant="ghost"
             size="sm"
             leadingIcon={<Trash2 className="size-4" />}
-            disabled={row.state === 'syncing'}
+            disabled={row.state === 'syncing' || syncPending === row.id}
             onClick={() => void handleDiscardImport(row)}
           >
             {row.state === 'queued' ? bi(locale, 'Remove from queue', 'إزالة من الطابور') : t('common.delete')}
@@ -1294,7 +1311,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, t])
+  ], [locale, t, stale, syncPending])
 
   return (
     <div className="space-y-6">
@@ -1359,6 +1376,20 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     getRowLabel={r => r.filename}
                     searchable={false}
                     emptyTitle={bi(locale, 'No cPanel imports yet', 'لا توجد عمليات استيراد بعد')}
+                  />
+                  <ConfirmDialog
+                    open={Boolean(syncReview)}
+                    onOpenChange={open => { if (!open) setReviewRevision(null) }}
+                    title={bi(locale, 'Review the interrupted sync', 'مراجعة المزامنة المتوقفة')}
+                    description={bi(locale,
+                      'Retrying from the last successful copy can duplicate messages or overwrite files and databases. Continue only after verifying the sync has stopped and reversing any partial changes, including imported mail.',
+                      'قد تتكرر الرسائل أو تُستبدل الملفات وقواعد البيانات عند إعادة المزامنة من آخر نسخة ناجحة. تأكد من توقف المزامنة وتراجع عن أي تغييرات جزئية، بما فيها الرسائل المستوردة، قبل المتابعة.',
+                    )}
+                    targetLabel={syncReview?.targetUsername || syncReview?.filename}
+                    confirmLabel={bi(locale, 'I checked. Retry sync', 'تحققت من الحالة، أعد المزامنة')}
+                    destructive
+                    requireTypedTarget
+                    onConfirm={() => syncReview && handleSyncImport(syncReview, true)}
                   />
                 </div>
               ),
