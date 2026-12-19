@@ -164,6 +164,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/host/drift", get(host_drift_handler))
         .route("/host/info", get(host_info_handler))
         .route("/host/server-health", get(host_server_health_handler))
+        .route("/host/assistant/complete", post(assistant_complete))
         .route(
             "/host/monitoring-alerts/evaluate",
             post(host_alerts_evaluate_handler),
@@ -1591,6 +1592,25 @@ async fn host_server_health_handler(
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let report = crate::server_health::evaluate(&state).await;
         Ok(json_no_store(StatusCode::OK, &report))
+    })
+    .await
+}
+
+async fn assistant_complete(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let request = parse_json_value(&body, &uri)?;
+    with_route_timeout(250_000, uri.path().to_string(), async move {
+        let reply = crate::assistant::complete(&request)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &reply))
     })
     .await
 }

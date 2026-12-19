@@ -515,10 +515,14 @@ async fn findings_need_real_evidence_and_output_is_redacted() {
     let fake = Fake::new(vec![
         reply_calls(&[("t1", "read", json!({ "operation": "mail.queue_get" }))]),
         reply_calls(&[
+            ("t0", "find_operations", json!({})),
+            ("tx", "unknown_tool", json!({})),
+        ]),
+        reply_calls(&[
             (
                 "t2",
                 "record_finding",
-                json!({ "title": "Made up", "severity": "high", "detail": "x", "evidence": ["nope"] }),
+                json!({ "title": "Made up", "severity": "high", "detail": "x", "evidence": ["nope","t0","tx"] }),
             ),
             (
                 "t3",

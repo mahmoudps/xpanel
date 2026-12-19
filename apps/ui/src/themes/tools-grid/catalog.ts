@@ -127,7 +127,7 @@ export const WHM_GROUPS: readonly ToolGroupDef[] = [
     id: 'server-configuration',
     labelKey: 'toolsGrid.whm.serverConfiguration',
     icon: 'server',
-    tools: ['setup', 'panel-settings', 'scheduled-tasks', 'server-nodes', 'server-role', 'terminal', 'file-sharing', 'panel-data'],
+    tools: ['setup', 'panel-settings', 'scheduled-tasks', 'server-nodes', 'server-role', 'server-assistant', 'terminal', 'file-sharing', 'panel-data'],
   },
   { id: 'support', labelKey: 'toolsGrid.whm.support', icon: 'support', tools: ['support'] },
   {

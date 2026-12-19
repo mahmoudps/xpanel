@@ -231,9 +231,9 @@ impl Run {
 
     fn known_call(&self, id: &str) -> bool {
         self.events.iter().any(|e| {
-            e.call
-                .as_ref()
-                .is_some_and(|c| c.id == id && c.tool != RECORD_FINDING)
+            e.call.as_ref().is_some_and(|c| {
+                c.id == id && c.tool == "read" && c.outcome == "ran" && c.status == Some(200)
+            })
         })
     }
 

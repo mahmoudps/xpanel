@@ -23,6 +23,8 @@ use xpanel_core::{Account, EntryPoint, ErrorCode, Principal};
 pub fn router() -> Router<AppState> {
     Router::new()
         // xWHM Overview, Summaries, Admin Preferences, Notifications, Search & Metrics
+        .route("/api/server/assistant", get(assistant_get))
+        .route("/api/server/assistant/{action}", post(assistant_post))
         .route("/api/server/overview", get(server_overview))
         .route("/api/resellers/usage", get(resellers_usage))
         .route(
@@ -1062,6 +1064,62 @@ pub fn router() -> Router<AppState> {
             "/api/server/update-preferences",
             get(server_update_preferences_get).put(server_update_preferences_put),
         )
+}
+
+async fn assistant_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/assistant",
+        "server.assistant.read",
+    )
+    .await?;
+    if !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "interactive root access is required",
+        ));
+    }
+    Ok(json_response(crate::assistant::view(&state).await?))
+}
+
+async fn assistant_post(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/server/assistant/{action}");
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &path,
+        "server.assistant.write",
+    )
+    .await?;
+    if !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "interactive root access is required",
+        ));
+    }
+    let result = crate::assistant::post(
+        &state,
+        &caller,
+        &action,
+        Value::Object(parse_json_object(&body)?),
+    )
+    .await?;
+    Ok(json_response(result))
 }
 
 async fn require_root_admin(

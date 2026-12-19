@@ -1319,6 +1319,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.server-role"
         },
         {
+          "id": "server-assistant",
+          "name": "Server assistant",
+          "route": "/whm/server/assistant",
+          "template": "settings",
+          "primaryAction": null,
+          "roles": [
+            "root"
+          ],
+          "disposition": "host-gated",
+          "summaryKey": "nav.pages.xwhm.server-assistant"
+        },
+        {
           "id": "upgrade",
           "name": "Upgrade",
           "route": "/whm/server/upgrade",

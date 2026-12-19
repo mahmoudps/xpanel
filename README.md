@@ -8,7 +8,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 | **xWHM** | The server administrator (root) and resellers | `2087` |
 | **xMail** | Mailbox users: webmail, calendars and contacts | `2096` |
 
-> **Project status: prelaunch.** Production readiness is not claimed. The `0.1.69` five-profile qualification baseline in `rust/crates/xpanel-core/src/catalog_manifest.json` covers `516/536` in-scope single-server tools (`20` multi-server and external-provider tools remain `researched`), and Stage runs the Pure-Rust release, upgraded with `xpanel-ctl upgrade`. See [Project status](#project-status).
+> **Project status: prelaunch.** Production readiness is not claimed. The `0.1.69` five-profile qualification baseline in `rust/crates/xpanel-core/src/catalog_manifest.json` covers `516/537` in-scope single-server tools (`21` multi-server and external-provider tools remain `researched`), and Stage runs the Pure-Rust release, upgraded with `xpanel-ctl upgrade`. See [Project status](#project-status).
 
 ## Contents
 
@@ -36,7 +36,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 
 ## Capabilities by area
 
-The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `600` tools: `536` in-scope tools across `200` canonical pages (`68` in xPanel, `113` in xWHM, and `19` in xMail) plus `18` registered route aliases (`218` total routes), and `64` out-of-scope entries. `516` single-server tools carry the `0.1.69` five-profile qualification baseline, while `20` multi-server or external-provider tools remain `researched`; see [Project status](#project-status).
+The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `601` tools: `537` in-scope tools across `201` canonical pages (`68` in xPanel, `114` in xWHM, and `19` in xMail) plus `18` registered route aliases (`219` total routes), and `64` out-of-scope entries. `516` single-server tools carry the `0.1.69` five-profile qualification baseline, while `21` multi-server or external-provider tools remain `researched`; see [Project status](#project-status).
 
 | Area | Implemented in source |
 |---|---|
@@ -161,7 +161,7 @@ node tests/ui/playwright-spa-smoke.mjs --rust
 
 xPanel is **prelaunch**. Production readiness is not claimed.
 
-- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` qualification baseline (**516** single-server tools across `ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, and `centos-stream-9`), while **20** multi-server and external-provider tools remain `researched` and gated controls stay disabled without matching host admission.
+- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` qualification baseline (**516** single-server tools across `ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, and `centos-stream-9`), while **21** multi-server and external-provider tools remain `researched` and gated controls stay disabled without matching host admission.
 - **Stage is not production.** Stage runs each release through `xpanel-ctl upgrade`; prelaunch host/production readiness remain gated on release-specific deployment, recovery, and pilot acceptance.
 - **What tests prove.** Unit, loopback HTTP, and Playwright browser smoke/acceptance suites use disposable fixtures where marked; they do not by themselves prove live hosting, mail delivery, recovery, or capacity on a target host.
 
