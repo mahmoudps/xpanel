@@ -1,3 +1,5 @@
+import type { Review } from './AssistantReview.tsx'
+
 export const specialties = ['server', 'system', 'devops', 'database', 'security', 'web', 'mail', 'dns', 'performance'] as const
 export const manualModes = ['chat', 'investigate', 'fix'] as const
 export type ManualMode = typeof manualModes[number]
@@ -19,6 +21,7 @@ interface Settings {
   scopes: string[]
   allowList: string[]
   specialties: string[]
+  review: { enabled: boolean; everyHours: number; share: boolean }
   autorun: { enabled: boolean; everyHours: number; task: string; specialties: string[]; lastRunAt?: string | null }
 }
 
@@ -76,6 +79,7 @@ export interface AssistantSnapshot {
   allowList: { id: string; scope: string; summary: string }[]
   spend: { day: string; tokens: number; cost: number; requests: number }
   history: HistoryItem[]
+  reviews: Review[]
 }
 
 export function draftFrom({ settings, revision }: AssistantSnapshot) {
@@ -83,6 +87,7 @@ export function draftFrom({ settings, revision }: AssistantSnapshot) {
   const { provider, model, language, enabled, scopes, allowList, specialties, autorun, budget } = settings
   return {
     revision, provider, model, language, enabled, scopes, allowList, specialties,
+    localSchedule: settings.review.enabled, reviewHours: String(settings.review.everyHours), shareReview: settings.review.share,
     key: '', everyHours: String(autorun.everyHours), scheduled: autorun.enabled, scheduledTask: autorun.task,
     scheduledAreas: autorun.specialties, dailyTokens: String(budget.dailyTokens),
     dailyUsd: String(budget.dailyCost / 1_000_000), maxSteps: String(budget.maxSteps),
@@ -99,6 +104,10 @@ export function settingsRequest(draft: AssistantDraft) {
     ...(draft.key ? { key: draft.key } : {}),
     settings: {
       provider, model, language, enabled, scopes, allowList, specialties,
+      review: {
+        enabled: draft.localSchedule, everyHours: Number(draft.reviewHours),
+        share: draft.shareReview && enabled && scopes.includes('server:read'),
+      },
       autorun: {
         enabled: draft.scheduled, everyHours: Number(draft.everyHours), task: draft.scheduledTask,
         specialties: draft.scheduledAreas,
@@ -112,7 +121,7 @@ export function settingsRequest(draft: AssistantDraft) {
 }
 
 export function changeProvider(draft: AssistantDraft, provider: AssistantSnapshot['providers'][number]): AssistantDraft {
-  return { ...draft, provider: provider.id, model: provider.models[0]?.id ?? '', key: '' }
+  return { ...draft, provider: provider.id, model: provider.models[0]?.id ?? '', key: '', shareReview: false }
 }
 
 export function toggle(values: string[], id: string) {
@@ -122,7 +131,7 @@ export function toggle(values: string[], id: string) {
 export function changeScope(draft: AssistantDraft, scope: string, operations: AssistantSnapshot['allowList']): AssistantDraft {
   const scopes = toggle(draft.scopes, scope)
   const allowList = draft.allowList.filter(id => operations.some(op => op.id === id && scopes.includes(op.scope)))
-  return { ...draft, scopes, allowList }
+  return { ...draft, scopes, allowList, shareReview: draft.shareReview && scopes.includes('server:read') }
 }
 
 export function blockedReason({ settings, spend, keyConfigured, history }: AssistantSnapshot) {

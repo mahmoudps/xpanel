@@ -14,6 +14,7 @@ pub mod addon_files;
 pub mod alerts;
 pub mod antivirus;
 mod assistant;
+mod assistant_review;
 pub mod autossl;
 pub mod backup_restore;
 pub mod backup_transport;

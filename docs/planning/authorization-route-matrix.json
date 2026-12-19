@@ -13257,6 +13257,24 @@
     },
     {
       "method": "POST",
+      "path": "/api/server/assistant/review",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin + CallerContext::in_person + rust/crates/xpanel-api/src/assistant.rs:require_owner",
+      "sample": "/api/server/assistant/review",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/server/assistant/run",
       "surface": "api",
       "resource": "server",

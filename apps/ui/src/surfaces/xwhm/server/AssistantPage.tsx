@@ -16,6 +16,7 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { blockedReason, draftFrom, manualModes, settingsRequest, type AssistantSnapshot, type ManualMode } from './assistant.ts'
 import { AssistantHistory, PendingChanges } from './AssistantHistory.tsx'
+import { AssistantReview } from './AssistantReview.tsx'
 import { AssistantSettings } from './AssistantSettings.tsx'
 import { usePageIdentity, type WorkspacePageProps } from './shared.tsx'
 
@@ -25,7 +26,7 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
   const { t, locale } = useI18n()
   const { settings, spend, history } = snapshot
   const reason = blockedReason(snapshot)
-  const [tab, setTab] = useState(!settings.enabled || !snapshot.keyConfigured ? 'settings' : 'task')
+  const [tab, setTab] = useState(!settings.enabled || !snapshot.keyConfigured ? 'local' : 'task')
   const [mode, setMode] = useState<ManualMode>('chat')
   const [task, setTask] = useState('')
   const [reviewedRun, setReviewedRun] = useState('')
@@ -37,7 +38,7 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
   const usd = (value: number) => formatNumber(value / 1_000_000, locale, { maximumFractionDigits: 6 })
   const model = snapshot.providers.find(provider => provider.id === settings.provider)?.models.find(m => m.id === settings.model)
 
-  const send = async (action: 'run' | 'settings' | 'decision', body: unknown, runId = '') => {
+  const send = async (action: 'run' | 'settings' | 'decision' | 'review', body: unknown, runId = '') => {
     if (pending) return
     setPending(action)
     setError(null)
@@ -45,7 +46,7 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
       await apiPost(`${endpoint}/${action}`, body)
       if (action === 'settings') form.discard()
       if (action === 'run') setTask('')
-      if (action !== 'settings') {
+      if (action === 'run' || action === 'decision') {
         setReviewedRun(runId)
         setTab('history')
       }
@@ -65,7 +66,7 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
 
   return (
     <div className="space-y-6">
-      <dl className="ds-card grid grid-cols-2 gap-4 lg:grid-cols-4">
+      {settings.enabled && <dl className="ds-card grid grid-cols-2 gap-4 lg:grid-cols-4">
         {[
           { id: 'model', label: t('serverAssistant.model'), value: model?.label ?? settings.model,
             helper: <Bdi>{settings.provider}</Bdi> },
@@ -84,9 +85,13 @@ export function AssistantWorkspace({ snapshot, reload }: { snapshot: AssistantSn
             </dd>
           </div>
         ))}
-      </dl>
+      </dl>}
       {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
       <Tabs value={tab} onValueChange={setTab} items={[
+        { value: 'local', label: t('serverAssistant.local.tab'), content: (
+          <AssistantReview snapshot={snapshot} busy={pending !== null || reason === 'running' || form.dirty}
+            running={pending === 'review'} run={() => void send('review', {})} configure={() => setTab('settings')} />
+        ) },
         { value: 'task', label: t('serverAssistant.taskTab'), content: (
           <Card>
             <CardHeader title={t('serverAssistant.newTask')} subtitle={t('serverAssistant.disclosure')} />
@@ -150,7 +155,7 @@ export default function AssistantPage(props: WorkspacePageProps) {
     <div className="space-y-6">
       <PageHeader title={pageTitle} breadcrumbs={breadcrumbs}
         statusPill={snapshot && <StatusBadge tone={snapshot.settings.enabled ? 'ok' : 'neutral'}
-          label={snapshot.settings.enabled ? t('common.enabled') : t('common.disabled')} />}
+          label={snapshot.settings.enabled ? t('serverAssistant.local.providerOn') : t('serverAssistant.local.providerOff')} />}
         primaryAction={{ label: t('common.refresh'), icon: <RefreshCw className="size-4" />, onClick: reload, disabled: loading }} />
       {loading ? <TableSkeleton /> : snapshot ? <AssistantWorkspace snapshot={snapshot} reload={reload} /> :
         <ErrorState message={t('serverAssistant.cannotLoad')} onRetry={reload} />}
