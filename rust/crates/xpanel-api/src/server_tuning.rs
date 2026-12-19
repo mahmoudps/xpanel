@@ -1643,7 +1643,7 @@ mod tests {
         xpanel_state::validate::validate_fpm(&p, xpanel_core::Limit::Unlimited).unwrap();
         let db = database_settings(f, g).unwrap();
         assert!(db["innodb_buffer_pool_size"] >= 128 * MIB);
-        assert!(db["innodb_buffer_pool_size"] % (128 * MIB) == 0);
+        assert!(db["innodb_buffer_pool_size"].is_multiple_of(128 * MIB));
         assert!(db["innodb_buffer_pool_size"] <= f.memory_mib.unwrap() * MIB * 3 / 4);
     }
 
