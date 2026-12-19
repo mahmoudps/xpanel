@@ -6601,6 +6601,48 @@ async fn server_php_settings_are_saved_bound_and_applied() {
         "8.3"
     );
 
+    // Named domains: exactly one of domains or account, every name a PHP domain, checked
+    // before anything is saved.
+    for (body, want) in [
+        (
+            json!({ "domains": ["foreign.example.test"], "account": "bob", "version": "8.2", "expectedRevision": "host-php-rev" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "version": "8.2", "expectedRevision": "host-php-rev" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "domains": [], "version": "8.2", "expectedRevision": "host-php-rev" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "domains": ["foreign.example.test", "missing.example.test"], "version": "8.2", "expectedRevision": "host-php-rev" }),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (st, res) = call(Method::POST, "/api/server/php/assign", Some(body)).await;
+        assert_eq!(st, want, "{res}");
+    }
+    assert_eq!(
+        store.list_domains(Some(&bob.id)).unwrap()[0].php.version,
+        "8.3",
+        "a refused list changes nothing"
+    );
+    let (st, assigned) = call(
+        Method::POST,
+        "/api/server/php/assign",
+        Some(json!({ "domains": ["FOREIGN.example.test", "alice.example.test"], "version": "8.2", "expectedRevision": "host-php-rev" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{assigned}");
+    assert_eq!(assigned["changed"], json!(["foreign.example.test"]));
+    assert_eq!(assigned["unchanged"], json!(["alice.example.test"]));
+    assert_eq!(
+        store.list_domains(Some(&bob.id)).unwrap()[0].php.version,
+        "8.2"
+    );
+
     // Pool defaults, with a revision check.
     let (_, summary) = call(Method::GET, "/api/server/php/pool-defaults", None).await;
     let pool = json!({ "mode": "dynamic", "maxChildren": 8, "startServers": 2, "minSpareServers": 1, "maxSpareServers": 4, "maxRequests": 1000, "processIdleTimeoutSec": 20 });
@@ -6653,7 +6695,7 @@ async fn server_php_settings_are_saved_bound_and_applied() {
 
     let log = agent_log(&fix);
     assert!(log.contains("GET /host/php/manage"), "{log}");
-    assert_eq!(log.matches("POST /state/apply").count(), 5, "{log}");
+    assert_eq!(log.matches("POST /state/apply").count(), 6, "{log}");
 }
 
 #[tokio::test]
@@ -6668,6 +6710,11 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
             Method::POST,
             "/api/server/php/assign",
             json!({ "account": "alice", "version": "8.2", "expectedRevision": "host-php-rev" }),
+        ),
+        (
+            Method::POST,
+            "/api/server/php/assign",
+            json!({ "domains": ["alice.example.test"], "version": "8.2", "expectedRevision": "host-php-rev" }),
         ),
         (Method::PUT, "/api/server/php/pool-defaults", json!({})),
         (Method::POST, "/api/server/php/ini/apply", json!({})),

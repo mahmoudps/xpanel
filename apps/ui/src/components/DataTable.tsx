@@ -33,6 +33,8 @@ export interface DataTableProps<T> {
   readonly getRowLabel?: (row: T) => string
   readonly selectable?: boolean
   readonly bulkActions?: readonly DataTableBulkAction<T>[]
+  /** Controls shown in the bulk bar beside the actions, such as a value to apply to the selection. */
+  readonly bulkContent?: (selectedRows: readonly T[], clearSelection: () => void) => ReactNode
   readonly searchable?: boolean
   readonly searchPlaceholder?: string
   readonly searchMatcher?: (row: T, query: string) => boolean
@@ -52,6 +54,7 @@ export function DataTable<T>({
   getRowLabel,
   selectable = false,
   bulkActions = [],
+  bulkContent,
   searchable = true,
   searchPlaceholder,
   searchMatcher,
@@ -206,8 +209,9 @@ export function DataTable<T>({
               {t('table.clearSelection')}
             </Button>
           </div>
-          {bulkActions.length > 0 && (
+          {(bulkContent || bulkActions.length > 0) && (
             <div className="flex flex-wrap items-center gap-2">
+              {bulkContent?.(selectedRows, () => setSelectedIds(new Set()))}
               {bulkActions.map(action => (
                 <Button
                   key={action.id}

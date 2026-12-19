@@ -534,5 +534,30 @@
   "live": {
     "changedUnderneath": "These settings changed on the server while you were editing. Saving now is refused until you load the latest values.",
     "loadLatest": "Load latest"
+  },
+  "phpAssign": {
+    "domain": "Domain",
+    "account": "Account",
+    "version": "PHP version",
+    "handler": "Handler",
+    "pool": "FPM pool",
+    "poolDefaults": "Global defaults",
+    "poolCustom": "Custom",
+    "versionFor": "PHP version for {domain}",
+    "versionDefault": "PHP {version} (default)",
+    "versionNoFpm": "PHP {version} (no FPM)",
+    "search": "Search domains...",
+    "filterAccount": "Filter by account",
+    "searchAccount": "Search accounts...",
+    "allAccounts": "All accounts",
+    "setVersion": "Set PHP version",
+    "movedOne": "{domain} now runs PHP {version}.",
+    "movedMany": "Moved {count} domains to PHP {version}.",
+    "alreadyOnVersion": "The selected domains already run PHP {version}.",
+    "confirmTitle": "Move {count} domains to PHP {version}?",
+    "confirmBody": "Each site starts running on the new version right away. Code written for another PHP version can stop working; you can move the domains back the same way.",
+    "confirmAction": "Move domains",
+    "emptyTitle": "No PHP domains",
+    "emptyBody": "Domains that run PHP appear here with their version."
   }
 }

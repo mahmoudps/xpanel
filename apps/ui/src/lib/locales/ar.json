@@ -534,5 +534,30 @@
   "live": {
     "changedUnderneath": "تغيّرت هذه الإعدادات على الخادم أثناء تعديلك. سيُرفض الحفظ حتى تحمّل أحدث القيم.",
     "loadLatest": "تحميل الأحدث"
+  },
+  "phpAssign": {
+    "domain": "النطاق",
+    "account": "الحساب",
+    "version": "إصدار PHP",
+    "handler": "المعالج",
+    "pool": "تجمع FPM",
+    "poolDefaults": "الافتراضي العام",
+    "poolCustom": "مخصص",
+    "versionFor": "إصدار PHP للنطاق {domain}",
+    "versionDefault": "PHP {version} (الافتراضي)",
+    "versionNoFpm": "PHP {version} (بلا FPM)",
+    "search": "ابحث في النطاقات...",
+    "filterAccount": "التصفية حسب الحساب",
+    "searchAccount": "ابحث في الحسابات...",
+    "allAccounts": "كل الحسابات",
+    "setVersion": "تعيين إصدار PHP",
+    "movedOne": "أصبح {domain} يعمل بـ PHP {version}.",
+    "movedMany": "النطاقات المنقولة إلى PHP {version}: {count}.",
+    "alreadyOnVersion": "النطاقات المحددة تعمل بـ PHP {version} أصلًا.",
+    "confirmTitle": "نقل النطاقات ({count}) إلى PHP {version}؟",
+    "confirmBody": "يبدأ كل موقع بالعمل على الإصدار الجديد فورًا. قد تتوقف شيفرة كُتبت لإصدار PHP آخر عن العمل، ويمكنك إعادة النطاقات بالطريقة نفسها.",
+    "confirmAction": "نقل النطاقات",
+    "emptyTitle": "لا توجد نطاقات PHP",
+    "emptyBody": "تظهر هنا النطاقات التي تعمل بـ PHP مع إصداراتها."
   }
 }
