@@ -2593,6 +2593,13 @@ impl AppState {
                     );
                     obj.insert("_initialPasswordHash".to_owned(), Value::String(hashed));
                 }
+                // Each domain keeps its PHP version when this host runs PHP-FPM for it.
+                let observed = self
+                    .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
+                    .await?;
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("_observedPhp".to_owned(), observed);
+                }
             }
             "service_users.create" | "service_users.update" => {
                 if let Some(pw) = body

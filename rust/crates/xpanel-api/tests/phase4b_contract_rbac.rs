@@ -15289,7 +15289,7 @@ fn cpanel_archive() -> Vec<u8> {
     let files: &[(&str, &[u8])] = &[
         ("cpmove-bob/cp/bob", b"USER=bob\nDNS=bobshop.example.test\nPLAN=basic\nCONTACTEMAIL=owner@bobshop.example.test\nIP=192.0.2.5\nMAXSQL=3\n"),
         ("cpmove-bob/userdata/main", b"---\naddon_domains:\n  shop.example.test: shop.bobshop.example.test\nmain_domain: bobshop.example.test\nparked_domains: []\nsub_domains:\n  - shop.bobshop.example.test\n"),
-        ("cpmove-bob/userdata/bobshop.example.test", b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\n"),
+        ("cpmove-bob/userdata/bobshop.example.test", b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\nphpversion: ea-php82\n"),
         ("cpmove-bob/mysql.sql", b"GRANT USAGE ON *.* TO 'bob'@'localhost';\nGRANT ALL PRIVILEGES ON `bob\\_wp`.* TO 'bob_wpuser'@'localhost';\n"),
         ("cpmove-bob/mysql/bob_wp.sql", b"CREATE TABLE posts (id int);\n"),
         // "*1A2B…" hex-encoded, as cPanel stores it.
@@ -15478,6 +15478,7 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(done["state"], json!("imported"), "{done}");
     assert_eq!(done["result"]["home"]["compared"], json!(true));
     assert_eq!(done["result"]["leechProtectionApplied"], json!(1));
+    assert_eq!(done["result"]["phpFallback"], json!({}), "{done}");
 
     // The saved account: domains, database and user, mailbox, zone, paused cron, leech folder.
     let store = &fix.base_state.store;
@@ -15486,6 +15487,16 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         .unwrap()
         .expect("imported account");
     assert_eq!(done["createdAccountId"], json!(acc.id));
+    let primary = store
+        .list_domains(Some(&acc.id))
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "bobshop.example.test")
+        .unwrap();
+    assert_eq!(
+        primary.php.version, "8.2",
+        "the site keeps the PHP version it ran on"
+    );
     let mut domains: Vec<(String, String)> = store
         .list_domains(Some(&acc.id))
         .unwrap()

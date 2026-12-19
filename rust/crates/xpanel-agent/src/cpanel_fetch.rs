@@ -1,5 +1,7 @@
-//! Fetching a cPanel account over SSH: the source runs its own `pkgacct` and this server copies
-//! the archive into the cPanel import folder, where it is read exactly like an uploaded archive.
+//! Fetching a cPanel account over SSH: the source runs its own `pkgacct` without the home folder
+//! and this server copies that archive, then streams the home folder as a second gzip part of the
+//! same file. The source needs no disk space for the home, and both run at the lowest CPU and I/O
+//! priority so a busy source keeps serving. The file is read exactly like an uploaded archive.
 //!
 //! The connection uses the dedicated transfer key (`/root/.ssh/xpanel_transfer_ed25519`, created
 //! on first use; root adds its public half to the source) and a host key root confirmed: the
@@ -28,6 +30,10 @@ const SSH: &str = "/usr/bin/ssh";
 const KEYSCAN: &str = "/usr/bin/ssh-keyscan";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";
 const PKGACCT: &str = "/usr/local/cpanel/scripts/pkgacct";
+const NICE: &str = "/usr/bin/nice";
+const IONICE: &str = "/usr/bin/ionice";
+const TAR: &str = "/usr/bin/tar";
+const GETENT: &str = "/usr/bin/getent";
 const WHMAPI1: &str = "/usr/local/cpanel/bin/whmapi1";
 const LIST_TIMEOUT_MS: u64 = 120_000;
 /// The most accounts a listing returns; a transfer session holds at most this many.
@@ -593,8 +599,29 @@ async fn copy_archive(
         "preparing the export folder",
     )
     .await?;
+    let home = passwd_home(
+        &run(
+            vec![GETENT, "passwd", "--", user],
+            "reading the account home",
+        )
+        .await?,
+        user,
+    )
+    .ok_or_else(|| fetch_failed("reading the account home", "unexpected answer"))?;
     run(
-        vec![PKGACCT, "--skipbwdata", user, remote_dir],
+        vec![
+            NICE,
+            "-n",
+            "19",
+            IONICE,
+            "-c",
+            "3",
+            PKGACCT,
+            "--skipbwdata",
+            "--skiphomedir",
+            user,
+            remote_dir,
+        ],
         "cPanel pkgacct",
     )
     .await?;
@@ -623,8 +650,88 @@ async fn copy_archive(
     .ok_or_else(|| fetch_failed("digesting the archive", "unexpected answer"))?;
 
     let part = target_dir.join(format!("{id}.part"));
-    let argv = ssh_argv(source, known_hosts, &["/usr/bin/cat", "--", remote_file]);
-    LinuxHostExecutor::validate_argv(&argv)?;
+    let guard = Removed(part.clone());
+    let (mut child, stdout) = spawn_ssh(&ssh_argv(
+        source,
+        known_hosts,
+        &["/usr/bin/cat", "--", remote_file],
+    ))?;
+    let copied = tokio::time::timeout(STEP_TIMEOUT, async {
+        let stored = store_stream(stdout, &part, bytes, &digest).await;
+        (stored, child.wait().await)
+    })
+    .await
+    .map_err(|_| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "copying the cPanel archive did not finish in time",
+        )
+    })?;
+    copied.0?;
+    if !copied.1.is_ok_and(|s| s.success()) {
+        return Err(fetch_failed("copying the archive", ""));
+    }
+
+    // The home follows as a second gzip part, named as pkgacct would have named it.
+    let (parent, base) = home.rsplit_once('/').unwrap_or_default();
+    let transform = format!("'--transform=s,^{base},cpmove-{user}/homedir,rh'");
+    let directory = format!(
+        "--directory={}",
+        if parent.is_empty() { "/" } else { parent }
+    );
+    let (mut child, stdout) = spawn_ssh(&ssh_argv(
+        source,
+        known_hosts,
+        &[
+            NICE,
+            "-n",
+            "19",
+            IONICE,
+            "-c",
+            "3",
+            TAR,
+            "--create",
+            "--gzip",
+            "--one-file-system",
+            "--numeric-owner",
+            &directory,
+            &transform,
+            "--",
+            base,
+        ],
+    ))?;
+    let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
+        let added = append_stream(stdout, &part, MAX_TOTAL_BYTES.saturating_sub(bytes)).await;
+        (added, child.wait().await)
+    })
+    .await
+    .map_err(|_| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "copying the account home did not finish in time",
+        )
+    })?;
+    let added = streamed.0?;
+    // tar exits 1 when a file changed while it was read: the copy is still whole.
+    if !streamed.1.is_ok_and(|s| matches!(s.code(), Some(0 | 1))) {
+        return Err(fetch_failed("copying the account home", ""));
+    }
+    let path = part.clone();
+    let whole = tokio::task::spawn_blocking(move || sha256_path(&path))
+        .await
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "digesting the copied account stopped",
+            )
+        })??;
+    std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
+    std::mem::forget(guard);
+    Ok((bytes + added, whole))
+}
+
+fn spawn_ssh(argv: &[String]) -> Result<(tokio::process::Child, tokio::process::ChildStdout)> {
+    LinuxHostExecutor::validate_argv(argv)?;
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
         .env_clear()
@@ -640,25 +747,69 @@ async fn copy_archive(
         .stdout
         .take()
         .ok_or_else(|| xpanel_err(ErrorCode::ServiceUnavailable, "ssh has no output"))?;
-    let copied = tokio::time::timeout(STEP_TIMEOUT, async {
-        let stored = store_stream(stdout, &part, bytes, &digest).await;
-        let status = child.wait().await;
-        (stored, status)
-    })
-    .await
-    .map_err(|_| {
-        xpanel_err(
-            ErrorCode::ServiceUnavailable,
-            "copying the cPanel archive did not finish in time",
-        )
-    })?;
-    let stored = copied.0?;
-    if !copied.1.is_ok_and(|s| s.success()) {
-        let _ = std::fs::remove_file(&part);
-        return Err(fetch_failed("copying the archive", ""));
+    Ok((child, stdout))
+}
+
+/// The home folder in a `getent passwd` line, when it is a plain absolute path. Its parts go
+/// into the remote command, so only letters, digits, `.`, `_` and `-` are taken.
+fn passwd_home(line: &str, user: &str) -> Option<String> {
+    let f: Vec<&str> = line.trim_end().split(':').collect();
+    let home = *f.get(5).filter(|_| f.len() == 7 && f[0] == user)?;
+    let plain = home.len() <= 255
+        && home.starts_with('/')
+        && home[1..].split('/').all(|s| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        });
+    plain.then(|| home.to_owned())
+}
+
+/// Adds `reader` to the end of `target`, refusing more than `max` bytes.
+async fn append_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    target: &Path,
+    max: u64,
+) -> Result<u64> {
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(target)
+        .map_err(io_err)?;
+    let mut total = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf).await.map_err(io_err)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > max {
+            return Err(xpanel_err(
+                ErrorCode::LimitExceeded,
+                format!("the account is larger than the import limit of {MAX_TOTAL_BYTES} bytes"),
+            ));
+        }
+        file.write_all(&buf[..n]).map_err(io_err)?;
     }
-    std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
-    Ok((stored, digest))
+    file.sync_all().map_err(io_err)?;
+    Ok(total)
+}
+
+fn sha256_path(path: &Path) -> Result<String> {
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(path).map_err(io_err)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(io_err)?;
+        if n == 0 {
+            return Ok(crate::crypto_util::hex_encode(&hash.finalize()));
+        }
+        hash.update(&buf[..n]);
+    }
 }
 
 #[cfg(test)]
@@ -668,6 +819,39 @@ mod tests {
     const ED: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINi03cct7ntdqNGe/O18ZWujAesm5ZQBrCU82YgVyCWo";
     const ED_FP: &str = "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc";
+
+    #[test]
+    fn only_a_plain_home_path_reaches_the_remote_command() {
+        let ok = "bob:x:1001:1001::/home2/bob:/bin/bash\n";
+        assert_eq!(passwd_home(ok, "bob").as_deref(), Some("/home2/bob"));
+        for bad in [
+            "bob:x:1:1::/home/../etc:/bin/sh",
+            "bob:x:1:1::/home/b ob:/bin/sh",
+            "bob:x:1:1::/home/$(id):/bin/sh",
+            "bob:x:1:1::home/bob:/bin/sh",
+            "alice:x:1:1::/home/alice:/bin/sh",
+            "bob:x:1:1:/home/bob",
+            "",
+        ] {
+            assert!(passwd_home(bad, "bob").is_none(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_home_part_is_appended_within_its_limit() {
+        let dir = std::env::temp_dir().join(format!("xpanel-append-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.part");
+        std::fs::write(&path, b"head").unwrap();
+        assert_eq!(append_stream(&b"tail"[..], &path, 4).await.unwrap(), 4);
+        assert_eq!(std::fs::read(&path).unwrap(), b"headtail");
+        assert!(append_stream(&b"12345"[..], &path, 4).await.is_err());
+        assert_eq!(
+            sha256_path(&path).unwrap(),
+            crate::crypto_util::sha256_hex(b"headtail")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn keyscan_output_yields_each_key_with_its_fingerprint() {

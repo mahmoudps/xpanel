@@ -591,10 +591,22 @@ pub(crate) async fn inspect(state: AppState, caller: CallerContext, id: String) 
             Some(json!({ "targetUsername": target })),
         )
         .await;
+    // An unknown PHP state leaves the review without PHP warnings rather than guessing.
+    let observed = match &answer {
+        Ok(_) => state
+            .forward_agent_json(Some(&caller), Method::GET, "/host/php/manage", None)
+            .await
+            .unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
     let store = state.store.clone();
     let id_c = id.clone();
     let _ = tokio::task::spawn_blocking(move || match answer {
-        Ok(read) => {
+        Ok(mut read) => {
+            if observed["state"] == "read" {
+                let default = default_php_settings(&store).version;
+                php_warnings(&mut read, &observed, &default);
+            }
             let found = conflicts(&store, &read["plan"]);
             let saved = update(&store, &id_c, |rec| {
                 if read["sha256"] != rec["sha256"] || read["bytes"] != rec["bytes"] {
@@ -795,7 +807,13 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             extra_ips: None,
             shell: xpanel_core::ShellAccess::None,
             home_base: None,
-            php: default_php_settings(store),
+            php: php_for(
+                store,
+                &params["_observedPhp"],
+                list_ref(&plan["domains"])
+                    .find(|d| d["name"] == primary.as_str())
+                    .and_then(|d| d["phpVersion"].as_str()),
+            ),
         },
         &opts,
     );
@@ -940,6 +958,53 @@ pub(crate) fn import_packages(store: &StateStore, params: &Value) -> xpanel_core
     }))
 }
 
+fn list_ref(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+/// The source's PHP version for a domain when this host runs PHP-FPM for it, else the default.
+fn php_for(
+    store: &StateStore,
+    observed: &Value,
+    wanted: Option<&str>,
+) -> xpanel_state::PhpSettings {
+    let mut php = default_php_settings(store);
+    if let Some(v) = wanted.filter(|v| crate::server_php::fpm_installed(observed, v)) {
+        v.clone_into(&mut php.version);
+    }
+    php
+}
+
+/// Each PHP version the archive's domains use that this host does not run, with its domains.
+fn php_missing(domains: &Value, observed: &Value) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for d in list_ref(domains) {
+        if let (Some(v), Some(name)) = (d["phpVersion"].as_str(), d["name"].as_str())
+            && !crate::server_php::fpm_installed(observed, v)
+        {
+            out.entry(v.to_owned()).or_default().push(name.to_owned());
+        }
+    }
+    out
+}
+
+/// Review lines for the PHP versions the import would replace with this server's default.
+fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
+    for (v, names) in php_missing(&read["plan"]["domains"], observed) {
+        let message = format!(
+            "PHP {v} is not installed here, so {} would run on PHP {default}; install PHP {v} under Software, PHP before importing",
+            names.join(", ")
+        );
+        let code = "php-version-missing";
+        if let Some(a) = read["plan"]["warnings"].as_array_mut() {
+            a.push(json!({ "code": code, "message": message }));
+        }
+        if let Some(a) = read["unmapped"].as_array_mut() {
+            a.push(json!({ "tag": "partial", "code": code, "message": message }));
+        }
+    }
+}
+
 fn build(
     store: &StateStore,
     account: &xpanel_state::StoredAccount,
@@ -961,7 +1026,7 @@ fn build(
         parse_mail_auth_options(&json!({}))?,
         template.as_deref(),
     )?;
-    let php = default_php_settings(store);
+    let observed = &params["_observedPhp"];
     let doc_root = |d: &Value| -> xpanel_core::Result<String> {
         let rel = d["docRoot"].as_str().unwrap_or_default();
         xpanel_os::validate::validate_doc_root(&home, rel)
@@ -1010,7 +1075,7 @@ fn build(
                 site_type: SiteType::Php,
                 upstream: None,
                 redirect: None,
-                php: php.clone(),
+                php: php_for(store, observed, d["phpVersion"].as_str()),
                 wildcard: d["wildcard"] == true,
                 certificate_id: None,
                 suspended: false,
@@ -1129,6 +1194,7 @@ fn build(
         "mailboxes": mailboxes.len(),
         "zones": zones,
         "cronJobsPaused": cron.len(),
+        "phpFallback": php_missing(&plan["domains"], observed),
         "leechProtection": leech.len(),
         "certificates": 0,
         "home": null,
@@ -1377,4 +1443,31 @@ pub(crate) async fn rollback(state: &AppState, caller: &CallerContext, id: &str,
         }
     };
     record_failure(&state.store, id, &message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_php_version_this_host_does_not_run_is_named_in_the_review() {
+        let observed = json!({ "state": "read", "versions": [
+            { "version": "8.1", "fpmInstalled": false }, { "version": "8.3", "fpmInstalled": true } ] });
+        let mut read = json!({ "unmapped": [], "plan": { "warnings": [], "domains": [
+            { "name": "a.example", "phpVersion": "8.1" }, { "name": "b.example", "phpVersion": "8.1" },
+            { "name": "c.example", "phpVersion": "8.3" }, { "name": "d.example" } ] } });
+        php_warnings(&mut read, &observed, "8.3");
+        assert_eq!(read["unmapped"][0]["tag"], "partial");
+        let plan = &read["plan"];
+        let w = plan["warnings"].as_array().unwrap();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(w[0]["code"], "php-version-missing");
+        assert!(
+            w[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("a.example, b.example would run on PHP 8.3")
+        );
+        assert_eq!(php_missing(&plan["domains"], &json!(null)).len(), 2);
+    }
 }

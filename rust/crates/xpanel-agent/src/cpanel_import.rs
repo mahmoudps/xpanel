@@ -13,7 +13,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -85,6 +85,7 @@ const IGNORED_TOP: &[&str] = &[
     "packaged_in_version",
     "digestshadow",
     "autossl.json",
+    "mysql_host_notes.json",
     // Addon domains are read from userdata; this list repeats them.
     "addons",
 ];
@@ -1420,7 +1421,9 @@ pub fn read_archive(
         v::validate_username(t)?;
     }
     let mut s = ReadState::default();
-    let mut archive = tar::Archive::new(GzDecoder::new(std::io::BufReader::new(source)));
+    // A fetched account is pkgacct's archive followed by its home as a second gzip part.
+    let mut archive = tar::Archive::new(MultiGzDecoder::new(std::io::BufReader::new(source)));
+    archive.set_ignore_zeros(true);
     let (mut count, mut total) = (0u64, 0u64);
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
@@ -3154,6 +3157,30 @@ DROP DATABASE bob_wp;\n";
     const NOW: &str = "2026-12-16T00:00:00.000Z";
 
     #[test]
+    fn a_fetched_archive_reads_its_home_from_the_second_gzip_part() {
+        let mut both = archive(&[
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/userdata/main", MAIN),
+            Item::File("cpmove-bob/userdata/bob.example", UD),
+            Item::Dir("cpmove-bob/homedir"),
+        ]);
+        both.extend(archive(&[
+            Item::Dir("cpmove-bob/homedir"),
+            Item::File("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
+            Item::Symlink("cpmove-bob/homedir/www", "public_html"),
+        ]));
+        let read = read_archive(both.as_slice(), None, Limits::default(), None, NOW).unwrap();
+        assert_eq!(read.plan["account"]["primaryDomain"], "bob.example");
+        assert_eq!(
+            read.plan["home"]["files"],
+            json!(1),
+            "{}",
+            read.plan["home"]
+        );
+    }
+
+    #[test]
     fn database_user_hashes_move_and_cpanel_internals_stay_quiet() {
         // cPanel stores each hash hex-encoded per host; localhost is read first.
         let local = hex::encode(format!("*{}", "ab12".repeat(10)));
@@ -3334,7 +3361,7 @@ DROP DATABASE bob_wp;\n";
         sink.finish().unwrap();
         let mut names = Vec::new();
         let mut htaccess = String::new();
-        let mut a = tar::Archive::new(GzDecoder::new(
+        let mut a = tar::Archive::new(flate2::read::GzDecoder::new(
             std::fs::File::open(dir.join("home.tar.gz")).unwrap(),
         ));
         for e in a.entries().unwrap() {

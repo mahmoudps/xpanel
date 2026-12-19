@@ -154,6 +154,16 @@ sections listed in section 7 (plans and packages move with their accounts).
   starts when the one before it was read, so the source runs one `pkgacct` at a time. A queue cut off by a panel
   restart is recorded as failed with the step it stopped at. A queued account can be removed before its turn; the
   queue skips it.
+- A fetch asks the source for little: `pkgacct --skiphomedir` writes the archive without the home folder, then the
+  home streams as `tar --gzip --one-file-system` over the same pinned connection and lands as a second gzip part of
+  the same file, so the source needs no disk space for the home. Both run under `nice -n 19` and `ionice -c 3`, so a
+  busy source keeps serving its sites. The archive part is checked against the source's SHA-256; the whole file is
+  digested here, read like an upload and compared file by file after the restore. A file that changed while it was
+  read (tar exit 1) does not fail the fetch. The home path comes from `getent passwd` and must be a plain path.
+- A PHP version keeps working: each domain runs the PHP version it ran on the source when this server has PHP-FPM
+  for it. A version this server does not run is named in the review with its domains ("install PHP 8.1 under
+  Software, PHP before importing"); an import that goes ahead runs those domains on the default version and lists
+  them under `phpFallback` in the result.
 - Every archive that is ready and has no conflict can be imported with one plan in one action; each import is its own
   request, and a refusal is reported without stopping the others.
 - The plan can be "the plan the archive names": the plan of that name here, or a new plan made from the archive's
