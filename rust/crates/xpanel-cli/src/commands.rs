@@ -228,7 +228,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/server/nodes/link",
         Some("code"),
         &[],
-        "Link to the server that made the code",
+        "Link to the server that made the code; give label= and role=web|dns|mail|db|all",
     ),
 ];
 

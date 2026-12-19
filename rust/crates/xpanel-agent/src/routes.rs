@@ -10496,7 +10496,9 @@ async fn nodes_call_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The API reaches a peer for itself, never for a signed-in caller; the service check is
+    // the boundary, as for the certificate read.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::transfer_source::node_call(&parsed)
         .await
@@ -10513,7 +10515,9 @@ async fn nodes_observe_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The API reaches a peer for itself, never for a signed-in caller; the service check is
+    // the boundary, as for the certificate read.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::transfer_source::observe(&parsed)
         .await
