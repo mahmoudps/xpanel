@@ -148,3 +148,17 @@ test('bearer calls omit browser credentials and cannot follow redirects that rep
   });
   assert.deepEqual(await client.call('accounts.bulk_owner'), { ok: true });
 });
+
+test('the mailbox surface only offers xMail operations and its own access', async () => {
+  const { fn, seen } = fakeFetch([json(200, { role: 'mailbox' }), json(200, {})]);
+  const mail = createClient({ surface: 'mailbox', baseUrl: 'https://panel.example.test:2096', token: 'xp_t', fetch: fn });
+  await mail.call('access.get');
+  await mail.call('webmail.context_get');
+  assert.deepEqual(seen.map(request => request.url), [
+    'https://panel.example.test:2096/api/access',
+    'https://panel.example.test:2096/api/webmail/context',
+  ]);
+  // @ts-expect-error A mailbox has no account administration operations.
+  await assert.rejects(mail.call('accounts.list'), /not an operation/);
+  assert.equal(seen.length, 2);
+});

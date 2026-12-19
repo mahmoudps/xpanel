@@ -657,8 +657,7 @@ pub async fn consume_panel_handoff_login(
             service_user_id,
             mailbox,
         } => {
-            let su_hash = crate::session::sha256_hex(&format!("mailbox:{mailbox}"));
-            let mbx_username = format!("mbx{}", &su_hash[..28]);
+            let mbx_username = crate::session::mailbox_principal_username(mailbox);
             let p = tokio::task::spawn_blocking({
                 let db = db.clone();
                 let aid = account_id.clone();

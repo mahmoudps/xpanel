@@ -12,10 +12,36 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-use xpanel_core::{Id, Result};
+use xpanel_core::{Id, Result, TeamRole};
 
 static SCOPE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z*][a-z0-9_.:*-]{0,63}$").unwrap());
+
+/// The identity behind the principal. Neither passwords nor session credentials belong here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum TokenSubject {
+    Principal {},
+    Team {
+        member_id: Id,
+        account_id: Id,
+        roles: Vec<TeamRole>,
+        changed_at: String,
+        password_set_at: String,
+    },
+    Mailbox {
+        service_user_id: Id,
+        account_id: Id,
+        revision: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenDomain {
+    pub id: Id,
+    pub account_id: Id,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +54,8 @@ pub struct ApiTokenRecord {
     pub allowed_ips: Vec<String>,
     /// Account ids the token is limited to; empty means the issuer's whole reach.
     pub accounts: Vec<Id>,
+    pub domains: Vec<TokenDomain>,
+    pub subject: TokenSubject,
     pub expires_at: String,
     pub last_used_at: Option<String>,
     pub last_used_ip: Option<String>,
@@ -43,37 +71,44 @@ pub struct NewApiToken {
     pub scopes: Vec<String>,
     pub allowed_ips: Vec<String>,
     pub accounts: Vec<Id>,
+    pub domains: Vec<TokenDomain>,
+    pub subject: TokenSubject,
     pub expires_at: String,
 }
 
-const TOKEN_COLS: &str = "id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, last_used_at, last_used_ip, created_at, revoked_at, accounts";
+const TOKEN_COLS: &str = "id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, last_used_at, last_used_ip, created_at, revoked_at, accounts, domains, subject";
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiTokenRecord> {
     // An empty account or address list permits every account or address. A malformed
     // restriction must never be treated as an empty list.
-    let strings = |column: usize| {
+    fn restriction<T: serde::de::DeserializeOwned>(
+        row: &rusqlite::Row<'_>,
+        column: usize,
+    ) -> rusqlite::Result<T> {
         let encoded: String = row.get(column)?;
-        serde_json::from_str::<Vec<String>>(&encoded).map_err(|_| {
+        serde_json::from_str(&encoded).map_err(|_| {
             rusqlite::Error::FromSqlConversionFailure(
                 column,
                 rusqlite::types::Type::Text,
                 "invalid API token restrictions".into(),
             )
         })
-    };
+    }
     Ok(ApiTokenRecord {
         id: row.get(0)?,
         principal_id: row.get(1)?,
         name: row.get(2)?,
         token_hash: row.get(3)?,
-        scopes: strings(4)?,
-        allowed_ips: strings(5)?,
+        scopes: restriction(row, 4)?,
+        allowed_ips: restriction(row, 5)?,
         expires_at: row.get(6)?,
         last_used_at: row.get(7)?,
         last_used_ip: row.get(8)?,
         created_at: row.get(9)?,
         revoked_at: row.get(10)?,
-        accounts: strings(11)?,
+        accounts: restriction(row, 11)?,
+        domains: restriction(row, 12)?,
+        subject: restriction(row, 13)?,
     })
 }
 
@@ -116,14 +151,21 @@ pub fn create_api_token(db: &Db, input: &NewApiToken) -> Result<ApiTokenRecord> 
     let scopes_json = encode(&scopes)?;
     let ips_json = encode(&allowed_ips)?;
     let accounts_json = encode(&accounts)?;
+    for domain in &input.domains {
+        assert_id(&domain.id, "domainId")?;
+        assert_id(&domain.account_id, "accountId")?;
+    }
+    let encode_error = |_| fail_service_unavailable("could not encode API token restrictions");
+    let domains_json = serde_json::to_string(&input.domains).map_err(encode_error)?;
+    let subject_json = serde_json::to_string(&input.subject).map_err(encode_error)?;
 
     db.transaction(|tx| {
         tx.query_row(
             &format!(
                 "INSERT INTO api_tokens (
                    id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, created_at,
-                   accounts
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                   accounts, domains, subject
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  RETURNING {TOKEN_COLS}"
             ),
             params![
@@ -136,6 +178,8 @@ pub fn create_api_token(db: &Db, input: &NewApiToken) -> Result<ApiTokenRecord> 
                 expires_at,
                 now,
                 accounts_json,
+                domains_json,
+                subject_json,
             ],
             from_row,
         )
@@ -160,6 +204,8 @@ pub fn rename_api_token(
                      AND NOT EXISTS (
                        SELECT 1 FROM api_tokens AS other
                        WHERE other.principal_id = ?2 AND other.id <> ?1 AND lower(other.name) = lower(?3)
+                         AND json_extract(other.subject, '$.member_id') IS json_extract(api_tokens.subject, '$.member_id')
+                         AND json_extract(other.subject, '$.service_user_id') IS json_extract(api_tokens.subject, '$.service_user_id')
                      )
                      RETURNING {TOKEN_COLS}"
                 ),
@@ -304,19 +350,29 @@ mod tests {
     #[test]
     fn corrupt_token_restrictions_are_never_unrestricted() {
         let conn = Connection::open_in_memory().unwrap();
-        let decode = |values: [&str; 3]| {
+        let decode = |values: [&str; 5]| {
             conn.query_row(
-                "SELECT 'id', 'owner', 'name', 'hash', ?1, ?2, 'expiry', NULL, NULL, 'created', NULL, ?3",
+                "SELECT 'id', 'owner', 'name', 'hash', ?1, ?2, 'expiry', NULL, NULL, 'created', NULL, ?3, ?4, ?5",
                 values,
                 from_row,
             )
         };
-        let row = decode([r#"["server:read"]"#, "[]", "[]"]).unwrap();
+        let valid = [
+            r#"["server:read"]"#,
+            "[]",
+            "[]",
+            "[]",
+            r#"{"kind":"principal"}"#,
+        ];
+        let row = decode(valid).unwrap();
+        let mut malformed_subject = valid;
+        malformed_subject[4] = r#"{"kind":"principal","member_id":"ignored"}"#;
+        assert!(decode(malformed_subject).is_err());
         assert_eq!(row.scopes, ["server:read"]);
         assert!(row.allowed_ips.is_empty() && row.accounts.is_empty());
-        for (index, column) in [4, 5, 11].into_iter().enumerate() {
+        for (index, column) in [4, 5, 11, 12, 13].into_iter().enumerate() {
             for invalid in ["", "null", "{}", "[1]", "["] {
-                let mut values = ["[]"; 3];
+                let mut values = valid;
                 values[index] = invalid;
                 assert!(matches!(
                     decode(values),

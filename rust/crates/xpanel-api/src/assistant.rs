@@ -343,6 +343,8 @@ impl Session {
             scopes: settings.scopes.clone(),
             allowed_ips: vec![],
             accounts: vec![],
+            domains: vec![],
+            subject: api_tokens::TokenSubject::Principal {},
             expires_at: (OffsetDateTime::now_utc() + time::Duration::minutes(20))
                 .format(&Rfc3339)
                 .map_err(|_| unavailable())?,
@@ -378,6 +380,8 @@ impl Session {
             token_id: Some(token_id),
             scopes: settings.scopes.clone(),
             accounts: vec![],
+            domains: vec![],
+            team_roles: vec![],
             reseller_acl: None,
         };
         Ok(Self {

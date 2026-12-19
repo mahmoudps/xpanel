@@ -73,6 +73,7 @@ pub mod terminal_ws;
 #[cfg(test)]
 pub(crate) mod test_dir;
 mod theme_packages;
+mod token_access;
 mod transfer_preflight;
 pub(crate) mod transfer_runs;
 pub(crate) mod transfer_sessions;
@@ -105,7 +106,7 @@ use xpanel_core::{
 };
 use xpanel_db::repos::{
     api_tokens::{
-        ApiTokenRecord, NewApiToken, create_api_token, find_active_api_token_by_hash,
+        ApiTokenRecord, NewApiToken, TokenSubject, create_api_token, find_active_api_token_by_hash,
         list_api_tokens_for_principal, record_api_token_use, rename_api_token, revoke_api_token,
     },
     audit::{AuditQuery, AuditWriteOptions, append_audit, list_audit, verify_audit_log_status},
@@ -171,7 +172,7 @@ use ingress_gate::{GateRuntimeCache, handle_hook_op as dispatch_hook_op};
 use routes::{ApiError, AuditScope, CallerContext, ImpersonatorInfo, MailboxContext, WsKind};
 use session::{
     AuthCheckOptions, CookieIpMode, RequestMeta, SESSION_ABSOLUTE_TIMEOUT_MS,
-    SESSION_IDLE_TIMEOUT_MS, SessionLimits, assert_team_request_allowed, build_mailbox_context,
+    SESSION_IDLE_TIMEOUT_MS, SessionLimits, build_mailbox_context,
     extract_session_token_from_headers_with_secure, force_password_change_blocks_route,
     impersonation_forbids_route, is_client_ip_allowed, is_mailbox_route_allowed,
     mfa_gate_blocks_route, parse_iso_ms, principal_from_parts, session_address_admitted,
@@ -751,19 +752,13 @@ impl AppState {
         let db = self.require_db()?;
         let client_ip = self.extract_client_ip_with_meta(headers, meta.remote_addr);
 
-        // 2. Bearer API token authentication (isolated from cookies & xMail).
+        // 2. Bearer API token authentication, isolated from session credentials.
         if let Some(auth_hdr) = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
         {
             let is_basic = auth_hdr.to_ascii_lowercase().starts_with("basic ");
             if !is_basic {
-                if entry_point == Some(EntryPoint::Xmail) {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Unauthenticated,
-                        "API tokens are unavailable on xMail",
-                    ));
-                }
                 if headers.contains_key(header::COOKIE)
                     || !path.starts_with("/api/")
                     || path.starts_with("/api/auth/")
@@ -806,23 +801,6 @@ impl AppState {
                         "API token is not allowed from this client address",
                     ));
                 }
-                // A token reaches only the routes its scopes name, as the route policy declares.
-                let self_route = xpanel_core::authz::is_token_self_route(path, method.as_str());
-                if !self_route {
-                    let scope = xpanel_core::authz::policy_for_request(path, method.as_str())
-                        .map(|policy| xpanel_core::authz::required_scope(&policy, method.as_str()))
-                        .map_err(ApiError::from_xpanel)?;
-                    if !xpanel_core::authz::has_api_scope(&tok.scopes, &scope, false) {
-                        return Err(ApiError::unchanged(
-                            ErrorCode::Forbidden,
-                            format!("the API token lacks the {scope} scope"),
-                        ));
-                    }
-                    if !tok.accounts.is_empty() {
-                        self.assert_token_account_path(&tok.accounts, path).await?;
-                    }
-                }
-
                 let db_c2 = db.clone();
                 let pid = tok.principal_id.clone();
                 let rec = tokio::task::spawn_blocking(move || get_principal(&db_c2, &pid))
@@ -844,6 +822,30 @@ impl AppState {
                         "principal not permitted on this entry point",
                     ));
                 }
+                let mut caller = CallerContext {
+                    principal: principal_from_parts(
+                        rec.kind.as_str(),
+                        &rec.id,
+                        &rec.username,
+                        rec.account_id.as_deref(),
+                    )?,
+                    team: None,
+                    session_id: None,
+                    api_token_id: Some(tok.id.clone()),
+                    token_accounts: tok.accounts.clone(),
+                    token_domains: tok.domains.iter().map(|d| d.id.clone()).collect(),
+                    mailbox_user_id: None,
+                    scopes: tok.scopes.clone(),
+                    mfa_verified: true,
+                    force_password_change: rec.force_password_change,
+                    totp_enabled: rec.totp_enabled,
+                    is_mailbox: false,
+                    mailbox: None,
+                    impersonator: None,
+                    cli_peer: false,
+                };
+                self.authorize_token_subject(&mut caller, &tok, path, method.as_str())
+                    .await?;
                 let db_c3 = db.clone();
                 let tid = tok.id.clone();
                 let ip_c = client_ip.clone();
@@ -855,7 +857,7 @@ impl AppState {
                 {
                     self.emit_audit(
                         NewAuditEntry {
-                            actor: rec.username.clone(),
+                            actor: caller.token_username().to_owned(),
                             action: "api.token_call".to_owned(),
                             target: format!("{method} {path}"),
                             // Only the grant UUID belongs in the audit. Names are free text.
@@ -869,26 +871,7 @@ impl AppState {
                     .await?;
                 }
 
-                return Ok(CallerContext {
-                    principal: principal_from_parts(
-                        rec.kind.as_str(),
-                        &rec.id,
-                        &rec.username,
-                        rec.account_id.as_deref(),
-                    )?,
-                    team: None,
-                    session_id: None,
-                    api_token_id: Some(tok.id),
-                    token_accounts: tok.accounts.clone(),
-                    scopes: tok.scopes,
-                    mfa_verified: true,
-                    force_password_change: rec.force_password_change,
-                    totp_enabled: rec.totp_enabled,
-                    is_mailbox: false,
-                    mailbox: None,
-                    impersonator: None,
-                    cli_peer: false,
-                });
+                return Ok(caller);
             }
         }
 
@@ -1006,6 +989,7 @@ impl AppState {
                 .map_err(ApiError::from_xpanel)?;
 
             let is_mailbox = mbx_rec.is_some() || is_mailbox_principal_username(&rec.username);
+            let mailbox_user_id = mbx_rec.as_ref().map(|m| m.service_user_id.clone());
             let mailbox = mbx_rec.map(|m| m.mailbox);
 
             if opts.touch_session {
@@ -1039,6 +1023,8 @@ impl AppState {
                 session_id: Some(sess.id),
                 api_token_id: None,
                 token_accounts: Vec::new(),
+                token_domains: Vec::new(),
+                mailbox_user_id,
                 scopes: if mfa_satisfied {
                     vec!["*".to_owned()]
                 } else {
@@ -1161,7 +1147,8 @@ impl AppState {
             roles: member.roles,
         };
         if path.starts_with("/api/") {
-            assert_team_request_allowed(&team, path, method.as_str())?;
+            xpanel_core::authz::assert_team_request_allowed(&team, path, method.as_str())
+                .map_err(ApiError::from_xpanel)?;
         }
         validate_csrf_if_needed(
             method,
@@ -1189,6 +1176,8 @@ impl AppState {
             session_id: Some(team_sess.id),
             api_token_id: None,
             token_accounts: Vec::new(),
+            token_domains: Vec::new(),
+            mailbox_user_id: None,
             scopes: vec!["*".to_owned()],
             mfa_verified: true,
             force_password_change: false,
@@ -1309,6 +1298,8 @@ impl AppState {
                     session_id: None,
                     api_token_id: None,
                     token_accounts: Vec::new(),
+                    token_domains: Vec::new(),
+                    mailbox_user_id: None,
                     scopes: vec!["*".to_owned()],
                     mfa_verified: true,
                     force_password_change: false,
@@ -1422,6 +1413,8 @@ impl AppState {
             session_id: None,
             api_token_id: None,
             token_accounts: Vec::new(),
+            token_domains: Vec::new(),
+            mailbox_user_id: None,
             scopes: vec!["*".to_owned()],
             mfa_verified: true,
             force_password_change: false,
@@ -1696,6 +1689,14 @@ impl AppState {
             .find_service_user_by_login(mbx_login)
             .await?
             .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "mailbox not found"))?;
+        if caller.account_id() != Some(&su.account_id)
+            || caller.mailbox_user_id.as_deref() != Some(&su.id)
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "mailbox binding is unavailable",
+            ));
+        }
         if !su.services.email {
             return Err(ApiError::unchanged(
                 ErrorCode::Forbidden,
@@ -3492,7 +3493,7 @@ impl AppState {
             let _ = self
                 .emit_audit(
                     NewAuditEntry {
-                        actor: c.username().to_owned(),
+                        actor: c.token_username().to_owned(),
                         action: action.to_owned(),
                         target,
                         detail: BTreeMap::new(),
@@ -10612,6 +10613,7 @@ fn token_public_view(tok: &ApiTokenRecord, now_iso: &str) -> Value {
         "scopes": tok.scopes,
         "allowedIps": tok.allowed_ips,
         "accounts": tok.accounts,
+        "domains": tok.domains.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
         "createdAt": tok.created_at,
         "expiresAt": tok.expires_at,
         "lastUsedAt": tok.last_used_at,
@@ -10629,6 +10631,20 @@ fn valid_token_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn issuer_tokens(db: &Db, caller: &CallerContext) -> xpanel_core::Result<Vec<ApiTokenRecord>> {
+    Ok(list_api_tokens_for_principal(db, caller.principal_id())?
+        .into_iter()
+        .filter(|t| caller.owns_token_subject(&t.subject))
+        .collect())
+}
+
+fn require_issuer_token(tokens: &[ApiTokenRecord], id: &str) -> xpanel_core::Result<()> {
+    if !tokens.iter().any(|t| t.id == id) {
+        return Err(XpanelError::new(ErrorCode::NotFound, "API token not found"));
+    }
+    Ok(())
+}
+
 fn dispatch_db_op(
     db: &Db,
     caller: Option<&CallerContext>,
@@ -10640,6 +10656,14 @@ fn dispatch_db_op(
     let now_rfc3339 = OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| now_iso_utc());
+
+    if op.starts_with("owner_api_tokens.") && !caller.is_some_and(CallerContext::manages_own_tokens)
+    {
+        return Err(XpanelError::new(
+            ErrorCode::Forbidden,
+            "a direct sign-in is required to manage API tokens",
+        ));
+    }
 
     match op {
         "events.recent" => {
@@ -10951,16 +10975,10 @@ fn dispatch_db_op(
             Ok(json!({ "revoked": revoked }))
         }
         "api_tokens.active_count" | "owner_api_tokens.list" => {
-            let pid = params
-                .get("principalId")
-                .and_then(Value::as_str)
-                .or(caller_pid)
-                .unwrap_or("");
-            let tokens = if pid.is_empty() {
-                Vec::new()
-            } else {
-                list_api_tokens_for_principal(db, pid)?
-            };
+            let c = caller.ok_or_else(|| {
+                XpanelError::new(ErrorCode::Unauthenticated, "authentication required")
+            })?;
+            let tokens = issuer_tokens(db, c)?;
             if op == "api_tokens.active_count" {
                 let active = tokens
                     .iter()
@@ -10973,12 +10991,12 @@ fn dispatch_db_op(
                     .map(|t| token_public_view(t, &now_rfc3339))
                     .collect();
                 // The role a new token inherits and the scope resources it may narrow to.
-                let role = caller.and_then(|c| xpanel_contract::Role::parse(c.kind_str()));
+                let role = c.token_role();
                 Ok(json!({
                     "tokens": views,
                     "usageRecorded": true,
-                    "role": role.map(|r| r.as_str()),
-                    "resources": role.map(xpanel_contract::role_resources).unwrap_or_default(),
+                    "role": role.as_str(),
+                    "resources": xpanel_contract::issuer_resources(role, c.token_team_roles()),
                 }))
             }
         }
@@ -10989,17 +11007,19 @@ fn dispatch_db_op(
                     "authentication required",
                 ));
             };
-            if !c.in_person() {
+            let role = c.token_role();
+            let invalid =
+                |_| XpanelError::new(ErrorCode::Validation, "invalid API token restrictions");
+            let subject: TokenSubject =
+                serde_json::from_value(params["subject"].clone()).map_err(invalid)?;
+            if !c.owns_token_subject(&subject) {
                 return Err(XpanelError::new(
                     ErrorCode::Forbidden,
-                    "API token issuance requires a signed-in owner session or the server's command line",
+                    "the API token issuer is no longer authorized",
                 ));
             }
-            let role = xpanel_contract::Role::parse(c.kind_str())
-                .filter(|_| !c.is_mailbox)
-                .ok_or_else(|| {
-                    XpanelError::new(ErrorCode::Forbidden, "principal owner required")
-                })?;
+            let accounts = serde_json::from_value(params["accountIds"].clone()).map_err(invalid)?;
+            let domains = serde_json::from_value(params["domains"].clone()).map_err(invalid)?;
             let body = body_of(params);
             let name = req_str_param(body, "name", "token name is required")?;
             if !valid_token_name(name) {
@@ -11016,9 +11036,10 @@ fn dispatch_db_op(
                     XpanelError::new(ErrorCode::Validation, "at least one scope is required")
                 })?;
             // A token only narrows its issuer's role: it may name the role's scopes, nothing else.
+            let resources = xpanel_contract::issuer_resources(role, c.token_team_roles());
             if let Some(scope) = scopes
                 .iter()
-                .find(|s| !xpanel_contract::scope_fits_role(s, role))
+                .find(|s| !xpanel_contract::scope_fits_resources(s, &resources))
             {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
@@ -11061,7 +11082,7 @@ fn dispatch_db_op(
                     "at most 16 allowedIps are permitted",
                 ));
             }
-            let existing = list_api_tokens_for_principal(db, c.principal_id())?;
+            let existing = issuer_tokens(db, c)?;
             if existing.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
                 return Err(XpanelError::new(
                     ErrorCode::Conflict,
@@ -11093,10 +11114,9 @@ fn dispatch_db_op(
                     token_hash,
                     scopes,
                     allowed_ips,
-                    accounts: params
-                        .get("accountIds")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .unwrap_or_default(),
+                    accounts,
+                    domains,
+                    subject,
                     expires_at,
                 },
             )?;
@@ -11121,6 +11141,7 @@ fn dispatch_db_op(
                     "invalid API token name format",
                 ));
             }
+            require_issuer_token(&issuer_tokens(db, c)?, id)?;
             let updated = rename_api_token(db, id, c.principal_id(), name)?;
             Ok(json!({ "token": token_public_view(&updated, &now_rfc3339) }))
         }
@@ -11131,16 +11152,26 @@ fn dispatch_db_op(
                     "authentication required",
                 ));
             };
+            let tokens = issuer_tokens(db, c)?;
             let body = body_of(params);
-            if let Some(ids) = body.get("ids").and_then(Value::as_array) {
+            if let Some(ids) = body.get("ids") {
+                let invalid =
+                    || XpanelError::new(ErrorCode::Validation, "invalid API token restrictions");
+                let ids = ids
+                    .as_array()
+                    .filter(|v| !v.is_empty() && v.len() <= 50)
+                    .ok_or_else(invalid)?;
                 let mut revoked = Vec::new();
+                // Check the whole selection before changing any credential.
                 for v in ids {
-                    if let Some(id) = v.as_str() {
-                        revoke_api_token(db, id, Some(c.principal_id()))?;
-                        revoked.push(id.to_owned());
-                    }
+                    let id = v.as_str().ok_or_else(invalid)?;
+                    require_issuer_token(&tokens, id)?;
+                    revoked.push(id.to_owned());
                 }
-                let updated: Vec<Value> = list_api_tokens_for_principal(db, c.principal_id())?
+                for id in &revoked {
+                    revoke_api_token(db, id, Some(c.principal_id()))?;
+                }
+                let updated: Vec<Value> = issuer_tokens(db, c)?
                     .into_iter()
                     .filter(|t| revoked.contains(&t.id))
                     .map(|t| token_public_view(&t, &now_rfc3339))
@@ -11148,8 +11179,9 @@ fn dispatch_db_op(
                 return Ok(json!({ "tokens": updated }));
             }
             let id = req_str_param(params, "id", "token id is required")?;
+            require_issuer_token(&tokens, id)?;
             revoke_api_token(db, id, Some(c.principal_id()))?;
-            let after = list_api_tokens_for_principal(db, c.principal_id())?
+            let after = issuer_tokens(db, c)?
                 .into_iter()
                 .find(|t| t.id == id)
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "API token not found"))?;

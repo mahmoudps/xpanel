@@ -89,6 +89,10 @@ pub struct CallerContext {
     /// Account ids an API token is limited to; empty for every other caller.
     #[serde(default)]
     pub token_accounts: Vec<String>,
+    #[serde(default)]
+    pub token_domains: Vec<String>,
+    #[serde(default)]
+    pub mailbox_user_id: Option<String>,
     pub mfa_verified: bool,
     pub force_password_change: bool,
     pub totp_enabled: bool,
@@ -669,6 +673,8 @@ mod in_person_tests {
             api_token_id: None,
             scopes: vec!["*".to_owned()],
             token_accounts: Vec::new(),
+            token_domains: Vec::new(),
+            mailbox_user_id: None,
             mfa_verified: true,
             force_password_change: false,
             totp_enabled: false,

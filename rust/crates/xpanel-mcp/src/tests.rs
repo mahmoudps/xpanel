@@ -29,6 +29,8 @@ fn access(role: Role, scopes: &[&str]) -> AccessView {
         token_id: None,
         scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
         accounts: Vec::new(),
+        domains: Vec::new(),
+        team_roles: Vec::new(),
         reseller_acl: (role == Role::Reseller).then(Vec::new),
     }
 }
@@ -310,4 +312,37 @@ fn a_path_parameter_cannot_leave_its_segment() {
     assert!(with("..").is_err());
     assert!(request_path(op, &Map::new(), &q).is_err());
     assert_eq!(with("a?b").unwrap(), "/api/accounts/a%3Fb/suspend");
+}
+
+#[tokio::test]
+async fn mailbox_and_team_tools_never_inherit_the_accounts_full_catalog() {
+    let d = Recorder::default();
+    let mailbox = access(Role::Mailbox, &["webmail:read"]);
+    let mut team = access(Role::Team, &["*"]);
+    team.team_roles = serde_json::from_value(json!(["database"])).unwrap();
+    let mut domain = access(Role::User, &["*"]);
+    domain.domains = vec!["00000000-0000-4000-8000-000000000001".to_owned()];
+    let tools = |a| Server {
+        access: a,
+        mode: ToolMode::Operations,
+        dispatch: &d,
+    };
+    let mail = all_tools(&tools(&mailbox)).await;
+    assert!(!mail.is_empty());
+    assert!(mail.iter().all(|t| (t["name"] == "access.get"
+        || t["name"].as_str().unwrap().starts_with("webmail."))
+        && t["annotations"]["readOnlyHint"] == true));
+    let db = names(&all_tools(&tools(&team)).await);
+    assert!(db.iter().any(|id| id.starts_with("databases.")));
+    assert!(
+        !db.iter()
+            .any(|id| id.starts_with("domains.") || id.starts_with("server."))
+    );
+    let narrowed = names(&all_tools(&tools(&domain)).await);
+    assert!(narrowed.iter().any(|id| id.starts_with("domains.")));
+    assert!(
+        !narrowed
+            .iter()
+            .any(|id| id == "domains.list" || id.starts_with("databases."))
+    );
 }
