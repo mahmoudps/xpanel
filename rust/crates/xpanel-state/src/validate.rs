@@ -1055,13 +1055,11 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
         return Err(validation("database name suffix is invalid"));
     }
     let sb = suffix.as_bytes();
-    if !(sb[0].is_ascii_lowercase() || sb[0].is_ascii_digit())
-        || !sb
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+    if !sb[0].is_ascii_alphanumeric()
+        || !sb.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
     {
         return Err(validation(
-            "database name suffix may contain only a-z, 0-9 and _, starting with a letter or digit",
+            "database name suffix may contain only letters, digits and _, starting with a letter or digit",
         ));
     }
     let full = format!("{user}_{suffix}");
@@ -1190,8 +1188,17 @@ pub fn assert_argon2_hash(hash: &str) -> Result<String> {
     Ok(hash.to_owned())
 }
 
-pub fn assert_postgresql_role_name(username: &str, name: &str) -> Result<String> {
+/// PostgreSQL folds unquoted names to lowercase, so its names stay lowercase here.
+pub fn assert_postgresql_name(username: &str, name: &str) -> Result<String> {
     let owned = assert_db_name_owned(username, name)?;
+    if owned.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(validation("PostgreSQL names must be lowercase"));
+    }
+    Ok(owned)
+}
+
+pub fn assert_postgresql_role_name(username: &str, name: &str) -> Result<String> {
+    let owned = assert_postgresql_name(username, name)?;
     let role = db_user_name(username, &owned[username.len() + 1..])?;
     if role.starts_with("pg_") {
         return Err(validation(
@@ -2337,7 +2344,7 @@ pub fn validate_postgresql_database_file(
         id: assert_id(&d.id, "id")?,
         account_id: account.id.clone(),
         engine: DatabaseEngine::Postgresql,
-        name: assert_db_name_owned(&account.username, &d.name)?,
+        name: assert_postgresql_name(&account.username, &d.name)?,
         owner: Some(owner),
         trashed_at: match &d.trashed_at {
             Some(ts) => Some(parse_iso_utc(ts, "trashedAt")?),
@@ -4185,6 +4192,15 @@ pub fn validate_sec_record<T>(
 mod tests {
     use super::*;
     use xpanel_core::ShellAccess;
+
+    #[test]
+    fn database_names_keep_capitals_except_in_postgresql() {
+        assert_eq!(assert_db_name_owned("alice", "alice_ShopDB").unwrap(), "alice_ShopDB");
+        assert!(assert_db_name_owned("alice", "alice__x").is_err());
+        assert!(assert_db_name_owned("alice", "alice_-x").is_err());
+        assert!(assert_postgresql_name("alice", "alice_ShopDB").is_err());
+        assert_eq!(assert_postgresql_role_name("alice", "alice_shop").unwrap(), "alice_shop");
+    }
 
     #[test]
     fn a_nat_public_address_is_another_public_address_of_the_same_version() {

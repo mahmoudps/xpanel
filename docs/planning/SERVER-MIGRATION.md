@@ -188,7 +188,7 @@ sections listed in section 7 (plans and packages move with their accounts).
 - A database user keeps its password: the `mysql_native_password` hash in `mysql.sql-auth.json` moves as it is
   (the `localhost` entry first), so the site's own configuration still connects. A user with another plugin or no hash
   gets a new password and the review says so. The hash stays in the import record for the build and is removed from
-  every answer a page reads. A database renamed to lowercase names the new name to write in the site's configuration.
+  every answer a page reads. Database names keep their capitals, as on cPanel (PostgreSQL names stay lowercase); a name with `-` becomes `_`, and the review names the new name to write in the site's configuration.
   cPanel grants each user the source server's own name (`meta/hostname`) and address (`IP` in the `cp` file) beside
   `localhost`; the database is local here, so those grants become `localhost` and the review does not list them.
 - Mailboxes and FTP accounts keep their passwords too: a SHA-512-crypt hash from `etc/<domain>/shadow` or

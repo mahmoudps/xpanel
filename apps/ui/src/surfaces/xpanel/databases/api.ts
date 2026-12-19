@@ -64,8 +64,9 @@ export function countGrantUnits(name: string): number {
 }
 
 export function validateOwnedSuffix(username: string, rawSuffix: string, engine: 'mariadb' | 'postgresql', isUser = false): string | null {
-  const clean = rawSuffix.trim().toLowerCase()
-  if (!clean || !/^[a-z0-9][a-z0-9_]*$/.test(clean)) return 'invalid'
+  // PostgreSQL folds unquoted names to lowercase; MariaDB keeps capitals as cPanel does.
+  const clean = engine === 'postgresql' ? rawSuffix.trim().toLowerCase() : rawSuffix.trim()
+  if (!clean || !/^[A-Za-z0-9][A-Za-z0-9_]*$/.test(clean)) return 'invalid'
   const full = `${username}_${clean}`
   if (isUser) {
     return full.length > 32 ? 'long' : null

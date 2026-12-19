@@ -1915,9 +1915,9 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
             src.to_owned()
         }
     };
-    let folded = rest.bytes().any(|b| b.is_ascii_uppercase() || b == b'-');
+    let folded = rest.contains('-');
     if folded {
-        rest = rest.to_ascii_lowercase().replace('-', "_");
+        rest = rest.replace('-', "_");
     }
     let name = format!("{}_{rest}", s.target);
     if folded {
@@ -1925,7 +1925,7 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
         s.warn(
             &format!("{what}-renamed"),
             format!(
-                "{} is {} here, since names here are lowercase; use the new name in the site's configuration",
+                "{} is {} here, since names here have no -; use the new name in the site's configuration",
                 clip(src, 80),
                 clip(&name, 80)
             ),
@@ -3373,6 +3373,33 @@ DROP DATABASE bob_wp;\n";
         assert_eq!(plan["ftpAccounts"][0]["ftpDir"], json!(""));
         assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], json!(true));
         assert!(!codes(plan).iter().any(|c| c == "ftp-accounts-not-imported"));
+    }
+
+    #[test]
+    fn a_database_name_keeps_its_capitals_and_loses_only_its_dashes() {
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/mysql/bob_ShopDB.sql", b"CREATE TABLE t (id int);\n"),
+                Item::File("cpmove-bob/mysql/bob_my-db.sql", b"CREATE TABLE t (id int);\n"),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let names: Vec<_> = read.plan["databases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(names.contains(&"bob_ShopDB".to_owned()), "{names:?}");
+        assert!(names.contains(&"bob_my_db".to_owned()), "{names:?}");
+        let warnings = read.plan["warnings"].to_string();
+        assert!(!warnings.contains("bob_ShopDB"), "{warnings}");
+        assert!(warnings.contains("bob_my_db"), "{warnings}");
     }
 
     #[test]

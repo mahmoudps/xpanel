@@ -172,12 +172,12 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   }, [databases])
 
   const fullDbCandidate = useMemo(
-    () => `${username}_${dbSuffix.trim().toLowerCase()}`,
+    () => `${username}_${dbSuffix.trim()}`,
     [username, dbSuffix],
   )
 
   const fullUserCandidate = useMemo(() => {
-    const clean = userSuffix.trim().toLowerCase()
+    const clean = userSuffix.trim()
     return clean.startsWith(`${username}_`) ? clean : `${username}_${clean}`
   }, [username, userSuffix])
 
@@ -246,7 +246,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
   const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault()
     if (userCreating) return
-    const clean = userSuffix.trim().toLowerCase()
+    const clean = userSuffix.trim()
     const suffixOnly = clean.startsWith(`${username}_`) ? clean.slice(username.length + 1) : clean
     if (validateOwnedSuffix(username, suffixOnly, 'mariadb', true)) {
       setUserCreateError(td('mariadb.invalidName'))
@@ -289,7 +289,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       setRenameError(td('mariadb.invalidName'))
       return
     }
-    const nextName = `${username}_${renameSuffix.trim().toLowerCase()}`
+    const nextName = `${username}_${renameSuffix.trim()}`
     setRenaming(true)
     setRenameError(null)
     try {
