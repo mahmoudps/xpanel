@@ -2,7 +2,8 @@
 
 ## Operator contract
 
-The page at `/whm/server/assistant` is off by default. An interactive root operator selects a
+An interactive root operator can review the host at `/whm/server/assistant` without a key.
+The external provider and both schedules are off by default. For provider tasks, root selects a
 provider, model, key, language, roles, scopes and daily budget. The nine specialties change the
 instructions for an investigation. They grant no additional access. The settings endpoint accepts
 a key through the password control. On the local CLI use `key=@-` and keep the value out of the
@@ -16,7 +17,8 @@ step. A request already delivered to the provider may still be billed.
 
 | Action | Contract | Behavior |
 |---|---|---|
-| Inspect | GET `/api/server/assistant` | Settings, key presence, models, grant choices, spend, redacted history and revision |
+| Inspect | GET `/api/server/assistant` | Settings, key presence, models, grants, spend, reviews, redacted history and revision |
+| Review | POST `/api/server/assistant/review` | Send `{}` to collect local measurements. No path, command, task or destination is accepted |
 | Configure | POST `/api/server/assistant/settings` | Editable settings, optional key and expectedRevision. The server assigns owner and timestamps |
 | Start | POST `/api/server/assistant/run` | mode and task up to 4,000 characters. The response identifies the running task |
 | Decide | POST `/api/server/assistant/decision` | runId, proposalId, expectedRevision and approve. A pending decision is consumed before dispatch |
@@ -24,6 +26,45 @@ step. A request already delivered to the provider may still be billed.
 These routes require the xWHM listener and interactive root authority. Browser writes use the
 same origin and anti-forgery checks as other settings. Bearer credentials and borrowed sessions
 cannot configure a provider or approve a proposal.
+
+## Local reviews
+
+Select **Local review → Run local review**. The report selector retains the last 20 attempts.
+Each entry records the UTC start time and whether it was scheduled. The review does not
+contact a provider, issue an API token or modify the host. A failed collection records a null
+report and returns 503. If one source fails, the remaining measurements are still available.
+Check the observation time before acting on a saved result.
+
+- The root-only agent read `GET /host/assistant/review` reuses the server health evaluator
+  and its thresholds, with a 12-second deadline. It covers five-minute load per processor,
+  available memory, swap, disk usage, inodes, services, configuration drift, certificate
+  expiry, pending restarts and bandwidth. Disk percentages are maxima across graded filesystems.
+  When the evaluator omits items, the review omits the corresponding maximum and affected
+  count. Recommendations explain which checks to inspect before making a change.
+- The journal reader asks for metadata only. It groups priorities 0–3 from the kernel and
+  fixed panel, web, database, mail, DNS and SSH units. Each group compares the hour ending
+  at collection with the preceding hour. Critical counts cover priorities 0–2 in the latest
+  hour. These are observed journal entries, so a service that writes only to a separate file
+  is outside the sample.
+- Each journal command has a 3.5-second deadline and a 2 MiB output cap. The reader retains
+  at most 2,048 events and requests one additional event to detect overflow. A separate
+  metadata read checks whether the journal extends back at least two hours. Short retention,
+  skipped data or excess events suppress trends. A failed or oversized read and an empty
+  sample without history produce an unavailable result.
+- Only fixed categories, numeric values and status flags leave the agent. Messages, unit
+  names, paths, addresses, identifiers and free-form evidence are excluded. Audit records
+  identify the operator and whether a review was scheduled, with availability and check counts.
+
+In **Settings → Local review settings**, set `settings.review.enabled` and
+`settings.review.everyHours` (1–168) to run locally without a provider. The scheduler checks
+every minute, measures the interval from the latest attempt, validates the saved root identity
+and skips lifecycle operations. The run lock serializes collection, provider tasks and decisions.
+
+Sharing is a separate choice. Only when `settings.review.share` is true, the provider is
+enabled and the grant includes `server:read` will a manual or scheduled provider task include
+the latest available summary and its age. A failed latest attempt or a report at least one
+hour old prevents sharing. The provider budget and approval rules apply to these tasks.
+Sharing grants no tool access. Turning off the provider leaves local scheduling independent.
 
 ## Execution
 

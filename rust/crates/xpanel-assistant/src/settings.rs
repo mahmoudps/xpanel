@@ -43,8 +43,27 @@ pub struct Autorun {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewSettings {
+    /// A local schedule independent of provider access and spend.
+    pub enabled: bool,
+    pub every_hours: u32,
+    pub share: bool,
+}
+
+impl Default for ReviewSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            every_hours: 1,
+            share: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
-    /// The kill switch: off stops every run at its next step and starts none.
+    /// The provider switch stops model runs at their next step. Local reviews do not use a model.
     pub enabled: bool,
     pub provider: Provider,
     pub model: String,
@@ -60,6 +79,8 @@ pub struct Settings {
     pub language: String,
     pub budget: Budget,
     pub autorun: Autorun,
+    #[serde(default)]
+    pub review: ReviewSettings,
     #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]
@@ -84,6 +105,7 @@ impl Default for Settings {
                 max_steps: 24,
                 max_output_tokens: 8_000,
             },
+            review: ReviewSettings::default(),
             autorun: Autorun {
                 enabled: false,
                 every_hours: 24,
@@ -160,13 +182,22 @@ impl Settings {
         if !matches!(self.language.as_str(), "en" | "ar") {
             return Err("the language must be en or ar".into());
         }
-        if !(1..=168).contains(&self.autorun.every_hours) {
+        if !(1..=168).contains(&self.autorun.every_hours)
+            || !(1..=168).contains(&self.review.every_hours)
+        {
             return Err("scheduled checks run every 1 to 168 hours".into());
+        }
+        if self.review.share && !self.can_share_review() {
+            return Err("sharing a review requires an enabled provider and server:read".into());
         }
         if self.autorun.task.chars().count() > 2_000 {
             return Err("the scheduled task is at most 2,000 characters".into());
         }
         Ok(())
+    }
+
+    pub fn can_share_review(&self) -> bool {
+        self.enabled && self.review.share && self.scopes.iter().any(|s| s == "server:read")
     }
 
     /// Whether a scheduled run is due at `now_ms`, given when the last one started.

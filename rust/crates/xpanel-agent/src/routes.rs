@@ -165,6 +165,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/host/info", get(host_info_handler))
         .route("/host/tuning/profile", get(host_tuning_profile_handler))
         .route("/host/server-health", get(host_server_health_handler))
+        .route("/host/assistant/review", get(assistant_review))
         .route("/host/assistant/complete", post(assistant_complete))
         .route(
             "/host/monitoring-alerts/evaluate",
@@ -1613,6 +1614,21 @@ async fn host_server_health_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let report = crate::server_health::evaluate(&state).await;
+        Ok(json_no_store(StatusCode::OK, &report))
+    })
+    .await
+}
+
+async fn assistant_review(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let report = crate::assistant_review::collect(&state).await;
         Ok(json_no_store(StatusCode::OK, &report))
     })
     .await

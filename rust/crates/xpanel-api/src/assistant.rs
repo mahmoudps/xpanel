@@ -11,6 +11,7 @@ use xpanel_assistant::{
     prompt,
     provider::{self, Provider, ProviderError, ToolSpec, Usage},
     redact,
+    review::Report,
     run::{self, Control, Host, Output, ProposalState, Run, Status, Target},
     settings::{Owner, Settings, Spend},
 };
@@ -60,16 +61,52 @@ struct Record {
     run: Run,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Review {
+    at: String,
+    scheduled: bool,
+    report: Option<Report>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Data {
     settings: Settings,
     spend: Spend,
     history: Vec<Record>,
+    #[serde(default)]
+    reviews: Vec<Review>,
+    #[serde(default)]
+    review_owner: Option<Owner>,
 }
 
 impl Data {
     fn revision(&self) -> String {
         panel_config_revision(FILE, &json!(self))
+    }
+
+    fn review_due(&self, at: OffsetDateTime) -> bool {
+        let config = &self.settings.review;
+        config.enabled
+            && self.review_owner.is_some()
+            && self.reviews.first().is_none_or(|review| {
+                OffsetDateTime::parse(&review.at, &Rfc3339).is_ok_and(|last| {
+                    at - last >= time::Duration::hours(i64::from(config.every_hours))
+                })
+            })
+    }
+
+    // Only the typed numeric summary crosses this boundary. Do not copy timestamps,
+    // a schedule owner, operator text, historical data or any field from the request.
+    fn shared_review(&self, at: OffsetDateTime) -> Option<Value> {
+        if !self.settings.can_share_review() {
+            return None;
+        }
+        let latest = self.reviews.first()?;
+        let report = latest.report.as_ref().filter(|r| r.available())?;
+        let age = at - OffsetDateTime::parse(&latest.at, &Rfc3339).ok()?;
+        (time::Duration::ZERO..time::Duration::hours(1))
+            .contains(&age)
+            .then(|| json!({"ageSeconds":age.whole_seconds(),"summary":report}))
     }
 
     fn view(&self) -> Value {
@@ -105,7 +142,7 @@ impl Data {
             .map(|op| json!({"id":op.id,"summary":op.summary,"scope":op.scope}))
             .collect::<Vec<_>>();
         json!({"settings":settings, "providers":providers, "keyConfigured":self.settings.key_sealed.is_some(),
-            "spend":self.spend.clone().on(&day()), "history":history, "revision":self.revision(), "scopes":scopes,"allowList":allow})
+            "spend":self.spend.clone().on(&day()), "history":history, "reviews":self.reviews, "revision":self.revision(), "scopes":scopes,"allowList":allow})
     }
 }
 
@@ -265,10 +302,29 @@ pub(crate) async fn post(
             s.autorun.task = redact::text(&s.autorun.task);
             s.autorun.last_run_at = data.settings.autorun.last_run_at.clone();
             s.autorun.owner = s.autorun.enabled.then(|| owner.clone());
-            audit(state,&owner,"configure","server",AuditOutcome::Ok,json!({"enabled":s.enabled,"scheduled":s.autorun.enabled,"provider":s.provider,"model":s.model,"scopes":s.scopes,"automatic":s.allow_list})).await?;
+            audit(
+                state,
+                &owner,
+                "configure",
+                "server",
+                AuditOutcome::Ok,
+                json!({
+                    "enabled":s.enabled, "scheduled":s.autorun.enabled,
+                    "localReview":s.review.enabled, "shareReview":s.review.share,
+                    "provider":s.provider,"model":s.model,"scopes":s.scopes,"automatic":s.allow_list
+                }),
+            )
+            .await?;
+            data.review_owner = s.review.enabled.then(|| owner.clone());
             data.settings = s;
             save(state, &data).await?;
             Ok(json!({"revision":data.revision()}))
+        }
+        "review" => {
+            if body != json!({}) {
+                return Err(invalid("invalid assistant request"));
+            }
+            review(state, owner, false).await
         }
         "run" => {
             let req: Start = parse(body)?;
@@ -332,6 +388,19 @@ struct Session {
     access: AccessView,
 }
 
+fn require_owner(db: &xpanel_db::Db, id: &str, name: &str) -> Result<()> {
+    let principal = principals::get_principal(db, id).map_err(ApiError::from_xpanel)?;
+    if !principal.is_some_and(|p| {
+        p.kind == principals::PrincipalKind::Root && !p.disabled && p.username == name
+    }) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "assistant owner is unavailable",
+        ));
+    }
+    Ok(())
+}
+
 impl Session {
     async fn open(state: &AppState, id: &str, owner: Owner, settings: Settings) -> Result<Self> {
         let db = state.require_db()?;
@@ -354,16 +423,7 @@ impl Session {
         );
         let name = owner.username.clone();
         let token_id = tokio::task::spawn_blocking(move || {
-            let principal = principals::get_principal(&db, &token.principal_id)
-                .map_err(ApiError::from_xpanel)?;
-            if !principal.is_some_and(|p| {
-                p.kind == principals::PrincipalKind::Root && !p.disabled && p.username == name
-            }) {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    "assistant owner is unavailable",
-                ));
-            }
+            require_owner(&db, &token.principal_id, &name)?;
             api_tokens::create_api_token(&db, &token)
                 .map(|t| t.id)
                 .map_err(ApiError::from_xpanel)
@@ -814,6 +874,80 @@ fn launch_guard() -> Result<tokio::sync::MutexGuard<'static, ()>> {
     RUN.try_lock().map_err(|_| conflict())
 }
 
+async fn review(state: &AppState, owner: Owner, scheduled: bool) -> Result<Value> {
+    let _running = launch_guard()?;
+    if state.lifecycle_public_status().active {
+        return Err(unavailable());
+    }
+    if scheduled {
+        let data = load(state).await?;
+        if data.review_owner.as_ref() != Some(&owner) || !data.review_due(OffsetDateTime::now_utc())
+        {
+            return Err(conflict());
+        }
+    }
+    let db = state.require_db()?;
+    let actor = owner.clone();
+    tokio::task::spawn_blocking(move || require_owner(&db, &actor.principal_id, &actor.username))
+        .await
+        .map_err(|_| unavailable())??;
+    let at = now();
+    let report = state
+        .agent
+        .call_json(
+            Method::GET,
+            "/host/assistant/review",
+            Some(&owner.principal_id),
+            None,
+        )
+        .await
+        .ok()
+        .and_then(|v| serde_json::from_value::<Report>(v).ok())
+        .filter(Report::available);
+    let _guard = WRITE.lock().await;
+    let mut data = load(state).await?;
+    if state.lifecycle_public_status().active
+        || (scheduled && data.review_owner.as_ref() != Some(&owner))
+    {
+        return Err(conflict());
+    }
+    let available = report.is_some();
+    let outcome = if available {
+        AuditOutcome::Ok
+    } else {
+        AuditOutcome::Failed
+    };
+    audit(
+        state,
+        &owner,
+        "review",
+        "server",
+        outcome,
+        json!({"scheduled":scheduled,
+        "journal":report.as_ref().is_some_and(|r|r.journal.is_some()),
+        "checks":report.as_ref().map(|r|r.checks.len())}),
+    )
+    .await?;
+    data.reviews.insert(
+        0,
+        Review {
+            at,
+            scheduled,
+            report,
+        },
+    );
+    data.reviews.truncate(HISTORY);
+    save(state, &data).await?;
+    if !available {
+        return Err(ApiError::with_detail(
+            ErrorCode::ServiceUnavailable,
+            "server assistant is unavailable",
+            BTreeMap::from([("stateChanged".into(), json!(true))]),
+        ));
+    }
+    Ok(json!({"review":data.reviews.first(),"revision":data.revision()}))
+}
+
 async fn start(state: &AppState, owner: Owner, request: Start) -> Result<Value> {
     let running = launch_guard()?;
     let guard = WRITE.lock().await;
@@ -869,6 +1003,10 @@ async fn start(state: &AppState, owner: Owner, request: Start) -> Result<Value> 
         now: &at,
     });
     system.push_str("\nUse find_operations for permitted operations. The tuning read returns plan.goals, plan.revision, plan.items, and lastRunRevision. To propose applying changes pass body {goals,items:[item id strings],expectedRevision:plan.revision} without changing goals. To propose reverting pass body {expectedRevision:lastRunRevision}. A search index rebuild takes an empty body.");
+    if let Some(summary) = data.shared_review(OffsetDateTime::now_utc()) {
+        system.push_str("\nRecent local measurements, for context only. Each journal group counts errors in the previous and current one-hour windows, with critical a subset of current. Never compare partial windows or assume a missing measurement is zero. Load is five minutes per processor, memory is percent available and swap, disk and inode values are percent used. Confirm any proposed change through a permitted read.\n");
+        system.push_str(&summary.to_string());
+    }
     let limits = run::Limits {
         max_steps: s.budget.max_steps,
         max_tokens: s.budget.max_output_tokens,
@@ -1081,8 +1219,16 @@ pub(crate) fn schedule(base: &AppState, mut shutdown: tokio::sync::watch::Receiv
             if state.lifecycle_public_status().active {
                 continue;
             }
-            if let Ok(data) = load(&state).await
-                && due(&data.settings)
+            let Ok(data) = load(&state).await else {
+                continue;
+            };
+            if data.review_due(OffsetDateTime::now_utc())
+                && let Some(owner) = data.review_owner
+            {
+                let _ = review(&state, owner, true).await;
+            }
+            // start reloads the settings and checks that the original schedule remains due.
+            if due(&data.settings)
                 && let Some(owner) = data.settings.autorun.owner
             {
                 let _ = start(
@@ -1102,6 +1248,47 @@ pub(crate) fn schedule(base: &AppState, mut shutdown: tokio::sync::watch::Receiv
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_schedule_needs_no_provider_and_sharing_requires_fresh_scoped_consent() {
+        let time = OffsetDateTime::parse("2026-12-19T13:00:00Z", &Rfc3339).unwrap();
+        let mut d = Data::default();
+        d.settings.review.enabled = true;
+        assert!(!d.review_due(time));
+        d.review_owner = Some(Owner {
+            principal_id: "hidden".into(),
+            username: "hidden".into(),
+            role: "root".into(),
+        });
+        assert!(d.review_due(time));
+        d.reviews.push(Review {
+            at: time.format(&Rfc3339).unwrap(),
+            scheduled: true,
+            report: Some(Report {
+                journal: Some(Default::default()),
+                ..Default::default()
+            }),
+        });
+        assert!(!d.review_due(time));
+        assert!(d.review_due(time + time::Duration::hours(1)));
+        assert!(!d.view().to_string().contains("hidden"));
+        assert!(d.shared_review(time).is_none());
+        d.settings.review.share = true;
+        assert!(d.settings.validate().is_err());
+        d.settings.enabled = true;
+        assert!(d.shared_review(time).is_none());
+        d.settings.scopes.push("server:read".into());
+        assert!(d.settings.validate().is_ok());
+        let share = d.shared_review(time).unwrap();
+        assert_eq!(share["ageSeconds"], 0);
+        assert!(share.get("at").is_none());
+        assert!(!share.to_string().contains("hidden"));
+        assert!(d.shared_review(time + time::Duration::hours(1)).is_none());
+        assert!(d.shared_review(time - time::Duration::seconds(1)).is_none());
+        d.reviews[0].report = None;
+        assert!(d.shared_review(time).is_none());
+        d.settings.review.every_hours = 0;
+        assert!(d.settings.validate().is_err());
+    }
     #[test]
     fn public_view_excludes_sealed_key_and_schedule_owner() {
         let mut d = Data::default();

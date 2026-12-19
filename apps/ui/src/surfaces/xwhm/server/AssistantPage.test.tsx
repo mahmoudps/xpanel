@@ -2,6 +2,8 @@ import { type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { I18nProvider } from '../../../lib/i18n.tsx'
+import { useLiveForm } from '../../../lib/live-resource.ts'
+import { AssistantSettings } from './AssistantSettings.tsx'
 import { AssistantWorkspace } from './AssistantPage.tsx'
 import { PendingChanges, RunDetails } from './AssistantHistory.tsx'
 import {
@@ -18,9 +20,10 @@ const snapshot: AssistantSnapshot = {
     provider: provider.id, model: model.id, enabled: true, language: 'en', specialties: ['server'],
     scopes: ['search:write', 'server:read'], allowList: ['search.rebuild'],
     budget: { dailyCost: 1234567, dailyTokens: 20000, maxSteps: 5, maxOutputTokens: 4096 },
+    review: { enabled: false, everyHours: 1, share: false },
     autorun: { enabled: false, task: '', specialties: ['server'], everyHours: 24, lastRunAt: null },
   },
-  history: [], spend: { day: '2026-12-19', tokens: 25, cost: 200, requests: 1 },
+  reviews: [], history: [], spend: { day: '2026-12-19', tokens: 25, cost: 200, requests: 1 },
 }
 const at = '2026-12-19T13:00:00Z'
 const proposal: Proposal = {
@@ -72,14 +75,55 @@ describe('Server assistant', () => {
   })
 
   it('renders the nine manual and scheduled areas and a blank password input on first setup', () => {
-    const html = render(<AssistantWorkspace snapshot={{ ...snapshot, settings: { ...snapshot.settings, enabled: false } }} reload={async () => {}} />)
+    const initial = { ...snapshot, settings: { ...snapshot.settings, enabled: false } }
+    function Setup() {
+      const draft = draftFrom(initial)
+      const form = useLiveForm(draft, draft)
+      return <AssistantSettings form={form} snapshot={initial} saving={false} onSave={() => {}} />
+    }
+    const html = render(<Setup />)
     expect(specialties).toHaveLength(9)
     expect(html.match(/Server administration/g)).toHaveLength(2)
     expect(html).toContain('type="password"')
     expect(html).toContain('Leave this blank')
-    expect(html).toContain('1.234567')
+    expect(html).toContain('Schedule local reviews')
     expect(html).toContain('search.rebuild')
     expect(html).not.toContain('serverAssistant.')
+  })
+
+  it('offers a local check without a key and distinguishes missing readings from a quiet window', () => {
+    const initial = { ...snapshot, keyConfigured: false, settings: { ...snapshot.settings, enabled: false } }
+    const view = (reviews: AssistantSnapshot['reviews']) => render(
+      <AssistantWorkspace snapshot={{ ...initial, reviews }} reload={async () => {}} />,
+    )
+    expect(view([])).toContain('Run local review')
+    expect(view([])).not.toContain('type="password"')
+    expect(view([{ at, scheduled: true, report: null }])).toContain('No measurements')
+    const report = { checks: { 'disk-space': { state: 'problem' as const, value: 96, affected: 1, omitted: 0 } }, journal: null }
+    const hidden = view([{ at, scheduled: false, report }])
+    expect(hidden).toContain('96%')
+    expect(hidden).toContain('stop writes')
+    expect(hidden).toContain('journal could not be verified')
+    expect(hidden).not.toContain('No errors were observed')
+    const withJournal = (partial: boolean, groups = {}) => view([{
+      at, scheduled: false, report: { ...report, journal: { partial, groups } },
+    }])
+    expect(withJournal(false)).toContain('No errors were observed')
+    const errors = { web: { previous: 2, current: 4, critical: 1 } }
+    expect(withJournal(false, errors)).toContain('More errors')
+    expect(withJournal(true, errors)).not.toContain('More errors')
+    expect(withJournal(true, errors)).toContain('Only part of the journal')
+    expect(withJournal(true, errors)).not.toContain('serverAssistant.')
+  })
+
+  it('requires explicit sharing and clears consent when the provider or permission changes', () => {
+    const draft = { ...draftFrom(snapshot), localSchedule: true, reviewHours: '2' }
+    expect(settingsRequest(draft).settings.review).toEqual({ enabled: true, everyHours: 2, share: false })
+    const sharing = { ...draft, shareReview: true }
+    expect(settingsRequest(sharing).settings.review.share).toBe(true)
+    expect(settingsRequest({ ...sharing, enabled: false }).settings.review.share).toBe(false)
+    expect(changeScope(sharing, 'server:read', []).shareReview).toBe(false)
+    expect(changeProvider(sharing, { ...provider, id: 'alternative' }).shareReview).toBe(false)
   })
 
   it('displays external text as text, links findings to evidence and keeps actions in the review tab', () => {

@@ -200,6 +200,13 @@ fn drift_answer(head: &str) -> Option<(u16, String)> {
 }
 
 fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
+    if head.starts_with("GET /host/assistant/review ") {
+        let report = json!({
+            "checks":{"memory":{"state":"warning","value":12.5,"affected":null,"omitted":0}},
+            "journal":{"partial":false,"groups":{"web":{"previous":1,"current":4,"critical":2}}}
+        });
+        return Some((200, report.to_string()));
+    }
     if !head.starts_with("POST /host/assistant/complete ") {
         return None;
     }
@@ -27825,7 +27832,19 @@ async fn server_assistant_is_opt_in_scoped_and_waits_for_a_single_decision() {
     let ep = EntryPoint::Xwhm;
     let router = build_router(fix.base_state.with_entry_point(ep));
     let path = "/api/server/assistant";
-    let (_, reseller, _, _) = sign_in(&fix, ep, "resellera");
+    let review = "/api/server/assistant/review";
+    let (_, reseller, csrf, _) = sign_in(&fix, ep, "resellera");
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        review,
+        reseller.as_deref().unwrap(),
+        csrf.as_deref(),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _) = authed_request(
         &router,
         ep,
@@ -27850,6 +27869,21 @@ async fn server_assistant_is_opt_in_scoped_and_waits_for_a_single_decision() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(initial["keyConfigured"], false);
     assert_eq!(initial["settings"]["enabled"], false);
+    assert_eq!(initial["settings"]["review"]["share"], false);
+    assert_eq!(initial["reviews"], json!([]));
+    let (status, _) = call(Method::POST, review, Some(json!({"path":"arbitrary"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, local) = call(Method::POST, review, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        local["review"]["report"]["journal"]["groups"]["web"]["current"],
+        4
+    );
+    let (status, initial) = call(Method::GET, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["reviews"][0], local["review"]);
+    assert_eq!(initial["spend"]["requests"], 0);
+    assert_eq!(initial["history"], json!([]));
     let setup = "/api/server/assistant/settings";
     let run_path = "/api/server/assistant/run";
     let decision = "/api/server/assistant/decision";

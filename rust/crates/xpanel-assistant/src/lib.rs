@@ -15,6 +15,7 @@ pub mod gate;
 pub mod prompt;
 pub mod provider;
 pub mod redact;
+pub mod review;
 pub mod run;
 pub mod settings;
 pub mod specialty;
