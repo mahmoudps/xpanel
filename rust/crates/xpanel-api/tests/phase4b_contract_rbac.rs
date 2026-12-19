@@ -525,6 +525,10 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         fs::write(dir.join(format!("{id}.tar.gz")), &archive).unwrap();
                         let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": 1_766_140_000 });
                         Box::leak(got.to_string().into_boxed_str())
+                    } else if head.starts_with("POST /transfers/cpanel-imports/")
+                        && head.contains(r#""cleanup":["#)
+                    {
+                        r#"{"home":{"files":2,"compared":true},"cleanupTrashId":"ba6f5f00-3c88-49e5-bcd3-536deae92ea0","certificates":[]}"#
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
                         r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[],"dkimKept":["bobshop.example.test"]}"#
                     } else if head.starts_with("GET /accounts/alice/git ") {
@@ -15451,7 +15455,18 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     use base64::Engine as _;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let archive = cpanel_archive();
+    let mut archive = cpanel_archive();
+    let mut home = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o600);
+    let message = b"Subject: main inbox\n";
+    header.set_size(message.len() as u64);
+    home.append_data(&mut header, "cpmove-bob/homedir/mail/new/77", &message[..])
+        .unwrap();
+    archive.extend(home.into_inner().unwrap().finish().unwrap());
     let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": "bobimp" });
 
     // RBAC: a reseller cannot import accounts, and nothing is saved.
@@ -15545,6 +15560,15 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(review["source"], json!("bob"));
     assert_eq!(review["targetUsername"], json!("bobimp"));
     assert_eq!(review["conflicts"], json!([]));
+    let inbox = review["plan"]["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mainInbox"] == true)
+        .unwrap();
+    assert_eq!(inbox["address"], "bob@bobshop.example.test");
+    assert_eq!(inbox["passwordResetRequired"], true);
+    assert!(inbox.get("authString").is_none());
     assert!(
         review["unmapped"]
             .as_array()
@@ -15732,10 +15756,18 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         .unwrap();
     assert!(dev.services.ftp && !dev.services.email);
     assert_eq!(dev.ftp_dir, "public_html/dev");
+    let main = boxes
+        .iter()
+        .find(|u| u.login == "bob@bobshop.example.test")
+        .unwrap();
+    assert!(main.services.email && !main.services.ftp && !main.services.webdisk);
+    assert_eq!(main.mailbox_quota_mb, made[0].default_mailbox_quota_mb);
+    assert_ne!(hash(&main.login), hash("sales@bobshop.example.test"));
+    assert!(done["result"].get("_mainInbox").is_none());
     assert!(
         !boxes
             .iter()
-            .any(|u| u.login.starts_with("out@") || u.login.starts_with("bob"))
+            .any(|u| u.login.starts_with("out@") || (u.login.starts_with("bob") && u.services.ftp))
     );
     let zone = store.get_zone("bobshop.example.test").unwrap().unwrap();
     assert!(
@@ -15766,8 +15798,8 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let log = agent_log(&fix);
     assert!(log.contains("POST /state/apply "), "{log}");
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"sha256":"{}","username":"bobimp"}}"#,
-        hex::encode(Sha256::digest(&archive))
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"mainInbox":{{"address":"bob@bobshop.example.test","id":"{}"}},"sha256":"{}","username":"bobimp"}}"#,
+        main.id, hex::encode(Sha256::digest(&archive))
     )), "{log}");
     assert!(log.contains(r#"POST /accounts/bobimp/leech-protection HTTP/1.1 {"op":"apply","path":"public_html/members"}"#), "{log}");
 
@@ -15805,7 +15837,10 @@ fn hestia_archive() -> Vec<u8> {
         e.finish().unwrap()
     }
     let hash = format!("$6$saltsalt${}", "a".repeat(86));
-    let site = tar_of(&[("./public_html/index.php", b"<?php echo 1;")]);
+    let site = tar_of(&[
+        ("./public_html/index.php", b"<?php echo 1;"),
+        ("./stats/source.html", b"statistics"),
+    ]);
     let mail = tar_of(&[("info/cur/1", b"Subject: hi\n")]);
     let accounts = format!(
         "ACCOUNT='info' ALIAS='' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
@@ -15820,7 +15855,7 @@ fn hestia_archive() -> Vec<u8> {
         ("./mail/hes.example.test/accounts.tar.gz", &gz(&mail)),
         ("./db/hes_wp/hestia/db.conf", b"DB='hes_wp' DBUSER='hes_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql'\n"),
         ("./db/hes_wp/hes_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
-        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
+        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\nID='3' RECORD='webmail' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
     ])
 }
 
@@ -15894,15 +15929,27 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
         "a password hash never reaches a page"
     );
 
+    let rows = review["plan"]["cleanup"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let dns = rows
+        .iter()
+        .position(|row| row["kind"] == "dns-record")
+        .unwrap();
+    let (st, _) = call(Method::PATCH,item.clone(),Some(json!({
+        "expectedRevision":review["revision"],"action":"import","planId":fix.global_plan_id,"cleanup":[rows.len()]
+    }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, started) = call(
         Method::PATCH,
         item.clone(),
-        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id })),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id, "cleanup":[dns] })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
     let done = wait_for("imported").await;
     assert_eq!(done["state"], json!("imported"), "{done}");
+    assert!(done["result"]["cleanupTrashId"].is_string());
+    assert_eq!(done["plan"]["cleanup"][dns]["selected"], true);
 
     let store = &fix.base_state.store;
     let acc = store
@@ -15951,8 +15998,9 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
             .any(|r| r.name == "@" && r.content == acc.ipv4),
         "the old address becomes this server's: {zone:?}"
     );
+    assert!(!zone.records.iter().any(|r| r.name == "webmail"));
     assert!(agent_log(&fix).contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"cleanup":[{{"kind":"dns-record","target":"webmail.hes.example.test A"}}],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
         hex::encode(Sha256::digest(&archive))
     )));
 }

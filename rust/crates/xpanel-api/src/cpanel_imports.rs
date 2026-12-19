@@ -3,6 +3,8 @@
 //! and, once the account is saved and applied, restores its home, databases and certificates
 //! (`/restore`). A failed import removes only the account it created.
 
+mod cleanup;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -116,6 +118,9 @@ fn revision(rec: &Value) -> String {
 
 fn project(rec: &Value) -> Value {
     let mut out = rec.clone();
+    if let Some(result) = out["result"].as_object_mut() {
+        result.remove("_mainInbox");
+    }
     // A password hash stays in the record for the build and never reaches a page.
     for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
         for user in out["plan"][list].as_array_mut().into_iter().flatten() {
@@ -723,7 +728,13 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let body = &params["body"];
     only_keys(
         body,
-        &["expectedRevision", "action", "planId", "planFromSource"],
+        &[
+            "expectedRevision",
+            "action",
+            "planId",
+            "planFromSource",
+            "cleanup",
+        ],
     )?;
     let from_source = body.get("planFromSource") == Some(&json!(true));
     let chosen = body["planId"].as_str();
@@ -752,6 +763,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             "only a reviewed import that is not running can be imported",
         ));
     }
+    cleanup::select(&mut rec["plan"], body)?;
     let plan = rec["plan"].clone();
     if let Some(c) = conflicts(store, &plan)?.first() {
         return Err(unchanged(
@@ -1141,25 +1153,52 @@ fn build(
             .map_or_else(|| mailbox_hash.clone(), str::to_owned)
     };
     let mailboxes = list(&plan["mailboxes"]);
+    let mut main_inbox = Value::Null;
     for m in &mailboxes {
+        let main = m["mainInbox"] == true;
         let ftp_dir = m["ftpDir"].as_str();
-        store.create_service_user(
+        let quota = if main {
+            let quota = store
+                .get_plan(&account.plan_id)?
+                .ok_or_else(|| unchanged(ErrorCode::NotFound, "plan not found"))?
+                .default_mailbox_quota_mb;
+            let bytes = m["mailboxBytes"]
+                .as_u64()
+                .ok_or_else(|| invalid("the main inbox does not match the reviewed mailbox"))?;
+            if !quota.fits(0, bytes.div_ceil(1024 * 1024)) {
+                return Err(unchanged(
+                    ErrorCode::LimitExceeded,
+                    "the main inbox exceeds the available mailbox quota",
+                ));
+            }
+            quota
+        } else {
+            limit_of(&m["quotaMb"])
+        };
+        let mailbox = store.create_service_user(
             &NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
-                password_hash: hash_of(m),
+                password_hash: if main {
+                    crate::auth::hash_service_password(&crate::auth::random_token_b64url(32))
+                } else {
+                    hash_of(m)
+                },
                 services: ServiceUserServices {
                     email: true,
                     ftp: ftp_dir.is_some(),
                     webdisk: false,
                 },
-                mailbox_quota_mb: limit_of(&m["quotaMb"]),
+                mailbox_quota_mb: quota,
                 ftp_dir: ftp_dir.unwrap_or_default().to_owned(),
                 webdisk_read_only: None,
             },
             &opts,
         )?;
+        if main {
+            main_inbox = json!({"address":mailbox.login,"id":mailbox.id});
+        }
     }
     let ftp_accounts = list(&plan["ftpAccounts"]);
     for f in &ftp_accounts {
@@ -1214,6 +1253,7 @@ fn build(
         "databases": databases.keys().collect::<Vec<_>>(),
         "databaseUsers": users.len(),
         "mailboxes": mailboxes.len(),
+        "_mainInbox": main_inbox,
         "zones": zones,
         "cronJobsPaused": cron.len(),
         "phpFallback": php_missing(&plan["domains"], observed),
@@ -1237,6 +1277,7 @@ pub(crate) fn import_zones(
         .map(|s| s.settings.nameservers)
         .unwrap_or_default();
     let source_ip = plan["account"]["sourceIp"].as_str();
+    let skip = cleanup::skipped_records(plan)?;
     let mut out = Vec::new();
     for zone in plan["dnsZones"].as_array().into_iter().flatten() {
         let name = zone["zone"].as_str().unwrap_or_default().to_owned();
@@ -1254,7 +1295,10 @@ pub(crate) fn import_zones(
             ));
         }
         let mut records = Vec::new();
-        for r in zone["records"].as_array().into_iter().flatten() {
+        for (index, r) in zone["records"].as_array().into_iter().flatten().enumerate() {
+            if skip.contains(&(name.as_str(), index)) {
+                continue;
+            }
             let kind = r["type"].as_str().unwrap_or_default();
             if kind == "NS" && r["name"] == "@" && !nameservers.is_empty() {
                 continue;
@@ -1342,6 +1386,7 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
         rec["state"] = json!("imported");
         rec["result"]["certificates"] = json!(bound);
         rec["result"]["home"] = restored["home"].clone();
+        rec["result"]["cleanupTrashId"] = restored["cleanupTrashId"].clone();
         rec["result"]["dkimKept"] = match &restored["dkimKept"] {
             Value::Array(a) => json!(a),
             _ => json!([]),
@@ -1385,6 +1430,18 @@ fn certificate_choices(plan: &Value) -> Vec<Value> {
     out
 }
 
+/// The service mailbox identity stays private and stable across subsequent syncs.
+fn restore_request(rec: &Value, request: Value, delta: bool) -> Value {
+    let mut request = cleanup::restore(&rec["plan"], request, delta);
+    if let Some(inbox) = rec["result"].get("_mainInbox").filter(|v| v.is_object()) {
+        request["mainInbox"] = inbox.clone();
+        if delta {
+            request["delta"] = json!(true);
+        }
+    }
+    request
+}
+
 /// Restores the archive into the account the import created, then records the result. Any
 /// failure removes that account, so a retry starts clean.
 pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String) {
@@ -1420,14 +1477,32 @@ async fn restore_steps(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(json!({
-                "username": username,
-                "sha256": rec["sha256"],
-                "databases": databases,
-                "certificates": certificate_choices(plan),
-            })),
+            Some(restore_request(
+                &rec,
+                json!({
+                    "username": username,
+                    "sha256": rec["sha256"],
+                    "databases": databases,
+                    "certificates": certificate_choices(plan),
+                }),
+                false,
+            )),
         )
         .await?;
+    if plan["cleanup"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["selected"] == true)
+        && !restored["cleanupTrashId"]
+            .as_str()
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "the account trash receipt is missing",
+        ));
+    }
     let mut applied = 0;
     for folder in plan["leechProtection"].as_array().into_iter().flatten() {
         state
@@ -1556,18 +1631,23 @@ async fn sync_steps(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(json!({
-                "username": plan["account"]["username"],
-                "sha256": got["sha256"],
-                "databases": databases,
-                "certificates": [],
-            })),
+            Some(restore_request(
+                &rec,
+                json!({
+                    "username": plan["account"]["username"],
+                    "sha256": got["sha256"],
+                    "databases": databases,
+                    "certificates": [],
+                }),
+                true,
+            )),
         )
         .await?;
     Ok(json!({
         "at": crate::session::now_iso_utc(),
         "changedSince": rec["sourceFetchedAt"],
         "home": restored["home"],
+        "cleanupTrashId": restored["cleanupTrashId"],
         "databases": restored["databases"],
     }))
 }

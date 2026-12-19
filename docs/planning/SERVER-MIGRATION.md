@@ -227,8 +227,8 @@ sections listed in section 7 (plans and packages move with their accounts).
   `/etc/opendkim/keys/<domain>/moved.json` (root, 0600), and OpenDKIM's reconcile, the only writer of the signing
   tables, takes it in place of a key it made meanwhile. A domain without a usable key gets a new one, and the review
   names it.
-- cPanel and CloudLinux internals (`.cagefs`, the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the
-  empty `psql` folder, `addons`) are left out quietly or with one line each, so the review lists what needs a decision.
+- cPanel internals (the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the empty `psql` folder,
+  `addons`) are skipped. The archive review lists the source panel directories that can be moved to Trash.
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
   move saved here, only when that account still has the id the run recorded, and moves the account again; an account
   of that name with another id is never touched and the retry refuses it.
@@ -312,6 +312,47 @@ DKIM record is listed only where the key does not move (HestiaCP's key moves, so
 `ftp`, `mail`, `pop` and `smtp` are not listed: an address that was the source's becomes this server's, and this
 server answers those services. These panels choose PHP in their own web server configuration, not in `.htaccess`, so
 their readers list no `htaccess-block` item.
+
+
+### Import the cPanel account inbox
+
+Regular messages in the account's own `mail/{cur,new,tmp}` or Maildir++ folders such as `mail/.Sent/cur`
+get a served mailbox. The review shows the address, message count and a password reset notice. The first
+choice is the source username at the primary domain, even if the destination account has a different name.
+An existing domain mailbox, mail directory or FTP login keeps its address. In that case the reader tries
+`<user>-inbox`, then numbered alternatives. A group import requires reviewing this choice for each affected
+archive. An empty inbox uses no mailbox slot.
+
+The new login is email-only. It gets an independent random password and the hosting plan's default mailbox
+quota. Set a new password after importing. The account mailbox cap and remaining quota must cover the import.
+The agent checks the mailbox identity and ownership again before every restore or sync. Deleted or replaced
+mailboxes, linked destination directories and insufficient space stop the operation. Messages have private
+permissions and unique Maildir names that preserve the flags and timestamps. Server indexes are kept out of
+the new store. A later sync adds changed messages under new names, so a changed copy can appear alongside
+the first one.
+
+### Review and apply cleanup
+
+The archive review lists source-only data with every candidate initially checked. Clear any item to keep it.
+For group imports, review the choices on each affected archive first. On `PATCH /api/transfers/cpanel-imports/{id}`
+with action `import`, send `cleanup` as the zero-based indices of the checked rows in `plan.cleanup` for the
+supplied `expectedRevision`. An empty list keeps everything. The server requires a choice when rows exist and
+rejects stale revisions, duplicate indices and unknown rows. It takes all paths and record identities from the
+inspected archive.
+
+The cPanel reader offers old service DNS records, domain validation TXT records and name servers tied to the old
+address. Website and ordinary mail addresses still move to the destination IP. It also offers `.cpanel`, `.cphorde`,
+`.softaculous`, `.cagefs`, `.trash`, an empty `public_html/cgi-bin`, PHP configuration with the MultiPHP generated
+marker and complete cPanel PHP handler blocks in `.htaccess`. Ambiguous markers, custom PHP files and CGI folders
+with content stay in place. As with other managed files, PHP configuration and handlers above 64 KiB stay unread.
+A source `.trash` kept by the operator receives a unique `.source-trash-*` directory so it cannot change the
+destination's own Trash metadata.
+
+Selected records stay out of the new zones. The agent checks the archive digest and selected rows again, stages
+the original files and `dns.json` in a private folder, then compares the extracted home and moves the folder to
+the account's Trash using its confined file helper. Restore that folder from File Manager to recover the originals.
+A missing Trash receipt fails the import. Sync reuses the approved file choices for changed content and leaves DNS
+alone.
 
 Each panel has a synthetic archive test of its plan beside its reader; `a_hestia_backup_is_read_by_its_layout_and_
 imported_through_the_same_review` in `xpanel-api/tests/phase4b_contract_rbac.rs` imports a HestiaCP backup end to end

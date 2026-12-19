@@ -25,10 +25,12 @@ use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::ports::{AccountRecord, DatabaseRecord};
 
+mod cleanup;
 mod cyberpanel;
 mod directadmin;
 mod formats;
 mod hestia;
+mod inbox;
 mod plesk;
 
 /// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
@@ -793,6 +795,12 @@ struct ReadState {
     /// The source server's own name, from `meta/hostname`.
     source_hostname: Option<String>,
     maildirs: BTreeSet<String>,
+    inbox_messages: u64,
+    inbox_bytes: u64,
+    cleanup: Vec<Value>,
+    cleanup_index: BTreeMap<(String, String), usize>,
+    cgi_dir: bool,
+    cgi_used: bool,
     valiases: BTreeMap<String, String>,
     vfilters: BTreeMap<String, usize>,
     certs: BTreeMap<String, String>,
@@ -849,6 +857,10 @@ impl ReadState {
 pub struct Sink {
     home: tar::Builder<flate2::write::GzEncoder<std::fs::File>>,
     sql_dir: PathBuf,
+    cleanup: cleanup::Selection,
+    inbox: Option<inbox::Inbox>,
+    trash: Option<String>,
+    old_trash: String,
 }
 
 impl Sink {
@@ -858,7 +870,14 @@ impl Sink {
             flate2::Compression::fast(),
         ));
         home.mode(tar::HeaderMode::Complete);
-        Self { home, sql_dir }
+        Self {
+            home,
+            sql_dir,
+            cleanup: cleanup::Selection::default(),
+            inbox: None,
+            trash: None,
+            old_trash: format!(".source-trash-{}", uuid::Uuid::new_v4().simple()),
+        }
     }
 
     pub fn finish(self) -> Result<()> {
@@ -1003,13 +1022,12 @@ fn home_exclusion(rel: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// `mail/<domain>/<local>/...` is a mailbox store; `mail/cur|new|tmp` is the default inbox.
-fn note_mail_store(s: &mut ReadState, home_rel: &str, path: &str) {
+fn note_mail_store(s: &mut ReadState, home_rel: &str) {
     let mut seg = home_rel.split('/');
     let (Some("mail"), Some(domain), Some(local)) = (seg.next(), seg.next(), seg.next()) else {
         return;
     };
     if matches!(domain, "cur" | "new" | "tmp") {
-        s.warn_once("main-inbox", "main-inbox-not-imported", "the cPanel default account inbox (~/mail/cur, new, tmp) was copied but no mailbox serves it; create one and move the messages if they are needed", Some(path));
         return;
     }
     let address = format!(
@@ -1041,7 +1059,7 @@ fn on_home(
     s: &mut ReadState,
     e: HomeEntry<'_>,
     body: &mut impl Read,
-    sink: Option<&mut Sink>,
+    mut sink: Option<&mut Sink>,
 ) -> Result<()> {
     static AUTH: OnceLock<Regex> = OnceLock::new();
     let rel = e.rel;
@@ -1075,9 +1093,11 @@ fn on_home(
         }
         return Ok(());
     }
-    if let Some((code, message)) = home_exclusion(rel) {
+    if let Some((code, message)) = home_exclusion(rel)
+        && !matches!(code, "cpanel-internal" | "cagefs-internal")
+    {
         s.unstored.insert(rel.to_owned());
-        if matches!(rel, ".my.cnf" | ".cpanel" | ".cagefs" | "access-logs") {
+        if matches!(rel, ".my.cnf" | "access-logs") {
             s.warn_once(code, code, message, Some(e.path));
         }
         return Ok(());
@@ -1100,7 +1120,7 @@ fn on_home(
     }
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let folder = parent_dir(rel);
-    if e.kind == Kind::File && name == ".leechprotect-conf" {
+    if e.kind == Kind::File && name == ".leechprotect-conf" && !rel.starts_with("mail/") {
         // cPanel's settings for the folder move into the xPanel Leech Protection record.
         s.unstored.insert(rel.to_owned());
         if let Some(t) = text_of(s, body, LEECH_CONF_CAP, e.path)? {
@@ -1108,10 +1128,14 @@ fn on_home(
         }
         return Ok(());
     }
-    let mut replaced: Option<Vec<u8>> = None;
-    // shortcut: a larger .htaccess is copied unread, since xPanel manages none above 64 KiB either.
-    if e.kind == Kind::File && name == ".htaccess" && e.size <= HTACCESS_CAP {
-        let read = read_capped(body, HTACCESS_CAP)?.unwrap_or_default();
+    let mut replaced = if rel.starts_with("mail/") {
+        None
+    } else {
+        s.panel_home(&e, body, sink.as_deref_mut())?
+    };
+    if name == ".htaccess"
+        && let Some(read) = replaced.take()
+    {
         match parse_leech_htaccess(&read) {
             LeechHtaccess::Unreadable => {
                 s.warn("leech-protection-unreadable", format!("{folder} has a Leech Protection rule in a form this import does not read; set Leech Protection again after the import"), Some(e.path));
@@ -1129,7 +1153,8 @@ fn on_home(
             LeechHtaccess::None => replaced = Some(read),
         }
     }
-    note_mail_store(s, rel, e.path);
+    s.note_inbox(&e);
+    note_mail_store(s, rel);
     let link = linked.or_else(|| e.link.clone());
     store_home(s, &e, link, replaced, body, sink)
 }
@@ -1144,7 +1169,6 @@ fn store_home(
     body: &mut impl Read,
     sink: Option<&mut Sink>,
 ) -> Result<()> {
-    let rel = e.rel;
     match e.kind {
         Kind::Dir => s.directories += 1,
         Kind::Symlink => s.symlinks += 1,
@@ -1154,8 +1178,17 @@ fn store_home(
     let Some(sink) = sink else {
         return Ok(());
     };
+    let (dest, mode) = match sink.inbox_path(s, e) {
+        Some(destination) => (destination, 0o600),
+        None => (sink.destination(s, e.rel)?, e.mode & 0o777),
+    };
+    let rel = dest.as_str();
+    let link = match (e.kind, link) {
+        (Kind::Hardlink, Some(path)) => Some(sink.destination(s, &path)?),
+        (_, link) => link,
+    };
     let mut h = tar::Header::new_gnu();
-    h.set_mode(e.mode & 0o777);
+    h.set_mode(mode);
     h.set_mtime(e.mtime);
     h.set_size(0);
     let w = &mut sink.home;
@@ -2827,8 +2860,13 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         );
     }
     let zones = build_zones(&mut s, &own);
+    s.panel_records(&zones);
+    if s.cgi_dir && !s.cgi_used {
+        s.clean("file", "public_html/cgi-bin", "empty cPanel CGI directory");
+    }
     let mut mailboxes = build_mailboxes(&mut s, &own);
     let ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
+    s.add_inbox(&primary, &mut mailboxes, &ftp_accounts)?;
     if mailboxes
         .iter()
         .chain(&ftp_accounts)
@@ -2922,7 +2960,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
             let tag = match w["code"].as_str().unwrap_or("") {
                 "cron-paused" => "paused",
                 "password-not-kept" => "reset",
-                "main-inbox-not-imported" | "filters-not-imported" => "partial",
+                "filters-not-imported" => "partial",
                 _ => "skipped",
             };
             let mut item = json!({ "tag": tag, "code": w["code"], "message": w["message"] });
@@ -2942,6 +2980,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
     unmapped.extend(leech_refused);
     let plan = json!({
         "format": s.format,
+        "cleanup": s.cleanup,
         "topDir": s.top,
         "sourceUsername": s.source_user,
         "account": account,
@@ -3062,16 +3101,26 @@ struct RestoreRequest {
     sha256: String,
     databases: Vec<(String, String)>,
     certificates: Vec<(usize, String)>,
+    cleanup: cleanup::Selection,
+    inbox: Option<inbox::Inbox>,
 }
 
 fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
     let obj = body
         .as_object()
         .ok_or_else(|| invalid("a JSON object is required"))?;
-    if obj
-        .keys()
-        .any(|k| !["username", "sha256", "databases", "certificates"].contains(&k.as_str()))
-    {
+    if obj.keys().any(|k| {
+        ![
+            "username",
+            "sha256",
+            "databases",
+            "certificates",
+            "cleanup",
+            "delta",
+            "mainInbox",
+        ]
+        .contains(&k.as_str())
+    }) {
         return Err(invalid("unsupported restore fields"));
     }
     let sha256 = obj
@@ -3114,7 +3163,14 @@ fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
             _ => return Err(invalid("invalid certificate mapping")),
         }
     }
+    let delta = match body.get("delta") {
+        None => false,
+        Some(Value::Bool(v)) => *v,
+        _ => return Err(invalid("invalid cleanup selection")),
+    };
     Ok(RestoreRequest {
+        inbox: None,
+        cleanup: cleanup::Selection::parse(&list("cleanup")?, delta)?,
         sha256,
         databases,
         certificates,
@@ -3125,15 +3181,25 @@ fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
 /// MariaDB user confined to its database, and the chosen certificates through the SSL store.
 pub async fn restore(
     executor: &LinuxHostExecutor,
-    state_root: &Path,
+    store: &crate::state_store::FileDesiredStateStore,
     id: &str,
     account: &AccountRecord,
     databases: &[DatabaseRecord],
     body: &Value,
+    files: Option<&crate::staging::ConfinedStagingFiles<'_>>,
 ) -> Result<Value> {
+    use crate::staging::StagingFiles;
     let acc = &account.account;
     let user = acc.username.clone();
-    let req = parse_restore(body, &user)?;
+    let state_root = store.root_dir();
+    let mut req = parse_restore(body, &user)?;
+    req.inbox = inbox::Inbox::resolve(store, executor, account, body).await?;
+    let unavailable = || {
+        crate::error::host_gated("the confined account file helper is not installed on this server")
+    };
+    if !req.cleanup.empty() && files.is_none() {
+        return Err(unavailable());
+    }
     let (path, mut f) = open_archive(state_root, id)?;
     if sha256_of(&mut f)?.1 != req.sha256 {
         return Err(xpanel_err(
@@ -3160,7 +3226,12 @@ pub async fn restore(
             path: stage.to_string_lossy().into_owned(),
         })
         .await;
-    result
+    let (mut value, trash) = result?;
+    if let Some(folder) = trash {
+        let trash_id = files.ok_or_else(unavailable)?.trash(&folder).await?;
+        value["cleanupTrashId"] = json!(trash_id);
+    }
+    Ok(value)
 }
 
 async fn restore_in(
@@ -3171,7 +3242,7 @@ async fn restore_in(
     account: &AccountRecord,
     databases: &[DatabaseRecord],
     req: &RestoreRequest,
-) -> Result<Value> {
+) -> Result<(Value, Option<String>)> {
     let acc = &account.account;
     let user = acc.username.clone();
     let stage_s = stage.to_string_lossy().into_owned();
@@ -3195,7 +3266,9 @@ async fn restore_in(
     let home_tar = stage.join("home.tar.gz");
     let home_s = home_tar.to_string_lossy().into_owned();
     let (archive_path, target, home_path) = (archive.to_path_buf(), user.clone(), home_tar.clone());
-    let read = tokio::task::spawn_blocking(move || {
+    let selection = req.cleanup.clone();
+    let inbox = req.inbox.clone();
+    let (read, trash) = tokio::task::spawn_blocking(move || {
         let out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -3204,6 +3277,8 @@ async fn restore_in(
             .open(&home_path)
             .map_err(io_err)?;
         let mut sink = Sink::new(out, sql_dir);
+        sink.cleanup = selection;
+        sink.inbox = inbox;
         let read = formats::read_path(
             &archive_path,
             Some(&target),
@@ -3211,8 +3286,11 @@ async fn restore_in(
             Some(&mut sink),
             &now_iso(),
         )?;
+        sink.verify_inbox(&read.plan)?;
+        sink.finish_cleanup(&read.plan)?;
+        let trash = sink.trash.take();
         sink.finish()?;
-        Ok::<_, xpanel_core::XpanelError>(read)
+        Ok::<_, xpanel_core::XpanelError>((read, trash))
     })
     .await
     .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"))??;
@@ -3325,12 +3403,15 @@ async fn restore_in(
             dkim.push(domain.clone());
         }
     }
-    Ok(json!({
-        "home": { "files": read.plan["home"]["files"], "directories": read.plan["home"]["directories"], "bytes": read.plan["home"]["bytes"], "compared": true },
-        "databases": loaded,
-        "certificates": certificates,
-        "dkimKept": dkim,
-    }))
+    Ok((
+        json!({
+            "home": { "files": read.plan["home"]["files"], "directories": read.plan["home"]["directories"], "bytes": read.plan["home"]["bytes"], "compared": true },
+            "databases": loaded,
+            "certificates": certificates,
+            "dkimKept": dkim,
+        }),
+        trash,
+    ))
 }
 
 #[cfg(test)]
@@ -3783,6 +3864,200 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
                 .any(|u| u["tag"] == "paused" && u["code"] == "cron-paused")
         );
         assert!(read.unmapped.iter().any(|u| u["tag"] == "reset"));
+    }
+
+    type StagedHome = (Value, BTreeMap<String, Vec<u8>>, Option<String>);
+
+    fn staged_home(data: &[u8], choices: &[Value], delta: bool) -> Result<StagedHome> {
+        staged_with_inbox(data, choices, delta, None)
+    }
+
+    fn staged_with_inbox(
+        data: &[u8],
+        choices: &[Value],
+        delta: bool,
+        inbox: Option<&str>,
+    ) -> Result<StagedHome> {
+        use nix::sys::memfd::{MFdFlags, memfd_create};
+        use std::io::Seek;
+        let mut file =
+            std::fs::File::from(memfd_create("import-test", MFdFlags::MFD_CLOEXEC).unwrap());
+        let mut sink = Sink::new(file.try_clone().unwrap(), PathBuf::new());
+        sink.cleanup = cleanup::Selection::parse(choices, delta)?;
+        sink.inbox = inbox.map(inbox::Inbox::fixture);
+        let read = read_archive(data, Some("bobby"), Limits::default(), Some(&mut sink), NOW)?;
+        sink.verify_inbox(&read.plan)?;
+        sink.finish_cleanup(&read.plan)?;
+        let trash = sink.trash.take();
+        sink.finish()?;
+        file.rewind().unwrap();
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let mut home = BTreeMap::new();
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut bytes = vec![];
+            entry.read_to_end(&mut bytes).unwrap();
+            assert!(home.insert(name, bytes).is_none());
+        }
+        Ok((read.plan, home, trash))
+    }
+
+    #[test]
+    fn main_inbox_is_served_on_the_original_address_even_when_the_account_is_renamed() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/homedir/mail/cur/17:2,RS", b"read"),
+            Item::File("cpmove-bob/homedir/mail/new/88", b"new"),
+            Item::File("cpmove-bob/homedir/mail/.Sent/cur/90:2,S", b"sent"),
+            Item::File("cpmove-bob/homedir/mail/dovecot.index", b"metadata"),
+        ]);
+        assert!(staged_home(&data, &[], false).is_err());
+        let (plan, home, _) =
+            staged_with_inbox(&data, &[], false, Some("bob@bob.example")).unwrap();
+        assert_eq!(plan["account"]["username"], "bobby");
+        let mailbox = &plan["mailboxes"][0];
+        assert_eq!(mailbox["address"], "bob@bob.example");
+        assert_eq!(mailbox["mainInbox"], true);
+        assert_eq!(mailbox["messageCount"], 3);
+        assert_eq!(mailbox["mailboxBytes"], 11);
+        assert_eq!(mailbox["passwordResetRequired"], true);
+        assert!(mailbox.get("authString").is_none());
+        for (folder, flags, data) in [
+            ("cur", ":2,RS", "read"),
+            ("new", "", "new"),
+            (".Sent/cur", ":2,S", "sent"),
+        ] {
+            assert!(home.iter().any(|(path, bytes)| {
+                path.starts_with(&format!("mail/bob.example/bob/{folder}/"))
+                    && path.ends_with(flags)
+                    && bytes == data.as_bytes()
+            }));
+        }
+        assert!(!home.contains_key("mail/cur/17:2,RS"));
+        assert!(!home.contains_key("mail/bob.example/bob/dovecot.index"));
+    }
+
+    #[test]
+    fn main_inbox_does_not_replace_an_existing_mailbox_or_unclaimed_maildir() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File(
+                "cpmove-bob/homedir/etc/bob.example/passwd",
+                b"bob:x:1:1::/home/bob/mail/bob.example/bob:/home/bob\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/mail/bob.example/bob/new/7",
+                b"domain mailbox",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/mail/bob.example/bob-inbox/new/7",
+                b"unclaimed",
+            ),
+            Item::File("cpmove-bob/homedir/mail/new/7", b"main"),
+        ]);
+        assert!(staged_with_inbox(&data, &[], false, Some("bob@bob.example")).is_err());
+        let (plan, home, _) =
+            staged_with_inbox(&data, &[], false, Some("bob-inbox-2@bob.example")).unwrap();
+        assert_eq!(plan["mailboxes"][1]["address"], "bob-inbox-2@bob.example");
+        assert_eq!(home["mail/bob.example/bob/new/7"], b"domain mailbox");
+        assert_eq!(home["mail/bob.example/bob-inbox/new/7"], b"unclaimed");
+        assert!(home.iter().any(
+            |(key, value)| key.starts_with("mail/bob.example/bob-inbox-2/new/") && value == b"main"
+        ));
+    }
+
+    #[test]
+    fn reviewed_cleanup_keeps_recoverable_originals_and_does_not_remove_customer_settings() {
+        let rules = b"Options -Indexes\r\n# php -- BEGIN cPanel-generated handler, do not edit\nSetHandler x\n# php -- END cPanel-generated handler, do not edit\nRewriteEngine On\n";
+        let zone = b"$TTL 14400\n@ 86400 IN SOA ns1.bob.example. admin.bob.example. 2026010101 3600 1800 1209600 86400\n@ 86400 IN NS ns1.bob.example.\n@ 86400 IN NS ns2.example.net.\n@ 14400 IN A 192.0.2.5\nns1 14400 IN A 192.0.2.5\ncpanel 14400 IN A 192.0.2.5\nmail 14400 IN A 192.0.2.5\n_cpanel-dcv 14400 IN TXT \"test\"\n";
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/dnszones/bob.example.db", zone),
+            Item::File("cpmove-bob/homedir/.cpanel/cache", b"old"),
+            Item::File("cpmove-bob/homedir/.trash/item", b"keep"),
+            Item::File("cpmove-bob/homedir/public_html/.htaccess", rules),
+            Item::File(
+                "cpmove-bob/homedir/public_html/.user.ini",
+                b"; cPanel-generated php ini directives, do not edit\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/php.ini",
+                b"memory_limit = 512M",
+            ),
+            Item::Dir("cpmove-bob/homedir/public_html/cgi-bin"),
+        ]);
+        let (plan, kept, trash) = staged_home(&data, &[], false).unwrap();
+        assert!(trash.is_none());
+        assert_eq!(kept["public_html/.htaccess"], rules);
+        assert!(kept.keys().any(|name| name.starts_with(".source-trash-")));
+        assert!(!kept.contains_key(".trash/item"));
+        let choices = plan["cleanup"].as_array().unwrap();
+        for target in [
+            ".cpanel",
+            ".trash",
+            "public_html/.htaccess",
+            "public_html/.user.ini",
+            "public_html/cgi-bin",
+            "cpanel.bob.example A",
+            "_cpanel-dcv.bob.example TXT",
+            "ns1.bob.example A",
+            "bob.example NS ns1.bob.example",
+        ] {
+            assert!(
+                choices
+                    .iter()
+                    .any(|item| item["target"] == target && item["selected"] == true),
+                "{target} missing from {choices:?}"
+            );
+        }
+        let (_, home, trash) = staged_home(&data, choices, false).unwrap();
+        let group = trash.unwrap();
+        assert_eq!(
+            home["public_html/.htaccess"],
+            b"Options -Indexes\r\nRewriteEngine On\n"
+        );
+        assert_eq!(home[&format!("{group}/files/public_html/.htaccess")], rules);
+        assert_eq!(home[&format!("{group}/files/.trash/item")], b"keep");
+        assert_eq!(home[&format!("{group}/files/.cpanel/cache")], b"old");
+        assert!(!home.contains_key("public_html/.user.ini"));
+        assert_eq!(home["public_html/php.ini"], b"memory_limit = 512M");
+        let records: Vec<Value> =
+            serde_json::from_slice(&home[&format!("{group}/dns.json")]).unwrap();
+        assert_eq!(records.len(), 4, "{records:?}");
+        assert!(!records.iter().any(|r| r["record"]["name"] == "mail"));
+        assert!(
+            staged_home(
+                &data,
+                &[json!({"kind":"file","target":"public_html/php.ini"})],
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn incomplete_handlers_used_cgi_folders_and_edited_ini_files_stay_in_place() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File(
+                "cpmove-bob/homedir/public_html/.htaccess",
+                b"# php -- BEGIN cPanel-generated handler, do not edit\nkeep",
+            ),
+            Item::Dir("cpmove-bob/homedir/public_html/cgi-bin"),
+            Item::File("cpmove-bob/homedir/public_html/cgi-bin/app", b"app"),
+            Item::File("cpmove-bob/homedir/public_html/php.ini", b"custom"),
+        ]);
+        let (plan, home, trash) = staged_home(
+            &data,
+            &[json!({"kind":"file","target":"public_html/php.ini"})],
+            true,
+        )
+        .unwrap();
+        assert_eq!(plan["cleanup"], json!([]));
+        assert!(trash.is_none());
+        assert_eq!(home["public_html/php.ini"], b"custom");
+        assert_eq!(home["public_html/cgi-bin/app"], b"app");
     }
 
     #[test]
