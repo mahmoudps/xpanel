@@ -2589,7 +2589,7 @@ mod tests {
         let script = WORKER_SCRIPT.replacen(".syncfs\n", ".absent_syncfs\n", 1);
         assert_ne!(script, WORKER_SCRIPT, "the syncfs lookup was found");
         let (home, acc, d) = sandbox_home();
-        let runner = Runner::Local(home.clone());
+        let runner = Runner::Local(home.to_path_buf());
         let t = target(&acc, &d, "").unwrap();
         std::fs::write(home.join("public_html/index.php"), b"original").unwrap();
         let before = runner.observe(&t, None).await.unwrap();
@@ -2621,6 +2621,5 @@ mod tests {
         let after = runner.observe(&t, None).await.unwrap();
         assert_eq!(after["recoveryRequired"], false, "{after}");
         assert_eq!(after["revision"], before["revision"]);
-        let _ = std::fs::remove_dir_all(&home);
     }
 }
