@@ -309,7 +309,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       page={page}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: t('common.refresh'),
         icon: <RefreshCw className="size-4" />,
@@ -686,7 +686,7 @@ export function LogsPage({ surface, section, page }: WorkspacePageProps) {
       loading={domainsLoading}
       skeletonMode="table"
       error={domainsError ? { message: domainsError } : error}
-      onRetry={() => { if (domainsError) void reloadDomains(); else void loadTab() }}
+      onRetry={domainsError ? reloadDomains : loadTab}
       primaryAction={{
         label: t('common.refresh'),
         icon: <RefreshCw className="size-4" />,
@@ -1092,7 +1092,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       page={page}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: t('common.refresh'),
         icon: <RefreshCw className="size-4" />,

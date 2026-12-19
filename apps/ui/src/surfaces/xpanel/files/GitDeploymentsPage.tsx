@@ -574,7 +574,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       {loading ? (
         <FilesTableLoading rows={4} columns={3} />
       ) : loadError ? (
-        <FilesLoadError error={loadError} onRetry={() => { void loadGitList() }} />
+        <FilesLoadError error={loadError} onRetry={loadGitList} />
       ) : (
         <>
           <DataTable

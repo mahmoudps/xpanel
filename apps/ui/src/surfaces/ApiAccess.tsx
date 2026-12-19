@@ -1,4 +1,4 @@
-import { Copy, KeyRound, Plus, ShieldOff } from 'lucide-react'
+import { KeyRound, Plus, ShieldOff } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import {
   Bdi,
@@ -6,6 +6,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CodeBlock,
   ConfirmDialog,
   DataTable,
   Dialog,
@@ -13,12 +14,15 @@ import {
   ErrorState,
   Field,
   Input,
+  LiveReadState,
+  PageHeader,
   Select,
   Skeleton,
   StatusBadge,
   Switch,
   useToast,
   type DataTableColumn,
+  type PageHeaderProps,
 } from '../components/index.ts'
 import { ApiError, apiGet, apiPost } from '../lib/api-client.ts'
 import { formatDateTime } from '../lib/formatters.ts'
@@ -55,15 +59,19 @@ const splitList = (text: string) => text.split(/[\s,]+/).map((s) => s.trim()).fi
 /** Scoped API tokens of the signed-in owner, and how to connect the API, the SDK and MCP. */
 export function ApiAccessPanel({
   surface,
+  header,
+  sectionTitle,
   canManage = true,
 }: {
   readonly surface: 'account' | 'server' | 'mailbox'
+  readonly header?: Pick<PageHeaderProps, 'title' | 'breadcrumbs'>
+  readonly sectionTitle?: string
   /** False when the plan or session lets the owner see tokens but not issue or revoke them. */
   readonly canManage?: boolean
 }) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const { data, loading, error, reload } = useLiveResource((signal) =>
+  const { data, loading, error, stale, reload } = useLiveResource((signal) =>
     apiGet<TokensView>('/api/auth/api-tokens', { signal }),
   )
 
@@ -80,7 +88,19 @@ export function ApiAccessPanel({
   const [revoking, setRevoking] = useState<TokenRow | null>(null)
 
   const role = data?.role ?? null
+  const createAction = {
+    label: t('apiAccess.create'),
+    icon: <Plus className="size-4" aria-hidden="true" />,
+    onClick: () => setOpen(true),
+    disabled: loading || stale || !role || !canManage,
+  }
   const roleLabel = role ? t(`apiAccess.role.${role}`) : '—'
+  const roleNote = (
+    <p className="min-w-0 max-w-md text-[13px] leading-(--ds-lh-13) text-text-2 wrap-anywhere">
+      {t('apiAccess.roleNote', { role: roleLabel })}
+    </p>
+  )
+  const sectionHeading = sectionTitle && <h2 className="text-[16px] font-semibold wrap-anywhere">{sectionTitle}</h2>
   const origin = typeof window === 'undefined' ? '' : window.location.origin
   const openapi = {
     account: '/api/account/developer/openapi',
@@ -205,21 +225,32 @@ export function ApiAccessPanel({
   const snippets = [
     {
       id: 'curl',
+      language: 'Shell',
       title: t('apiAccess.snippet.curl'),
-      code: `curl -H "Authorization: Bearer $XPANEL_TOKEN" ${origin}/api/access`,
+      code: ['curl -H "Authorization: Bearer $XPANEL_TOKEN" \\', `  "${origin}/api/access"`].join('\n'),
     },
     {
       id: 'sdk',
+      language: 'TypeScript',
       title: t('apiAccess.snippet.sdk'),
       code: [
         "import { createClient } from '@xpanel/sdk'",
         '',
-        `const api = createClient({ surface: '${surface}', baseUrl: '${origin}', token: process.env.XPANEL_TOKEN })`,
+        'const token = process.env.XPANEL_TOKEN',
+        "if (!token) throw new Error('Set XPANEL_TOKEN')",
+        '',
+        'const api = createClient({',
+        `  surface: '${surface}',`,
+        `  baseUrl: '${origin}',`,
+        '  token,',
+        '})',
+        '',
         "const access = await api.call('access.get')",
       ].join('\n'),
     },
     {
       id: 'mcp',
+      language: 'JSON',
       title: t('apiAccess.snippet.mcp'),
       code: JSON.stringify(
         { mcpServers: { xpanel: { type: 'http', url: `${origin}/api/mcp`, headers: { Authorization: 'Bearer ${XPANEL_TOKEN}' } } } },
@@ -229,38 +260,53 @@ export function ApiAccessPanel({
     },
     {
       id: 'stdio',
+      language: 'Shell',
       title: t('apiAccess.snippet.stdio'),
       code: surface === 'server' ? 'xpanel-mcp server' : 'xpanel-mcp account',
     },
-  ].filter((item) => item.id !== 'stdio' || (role !== 'team' && surface !== 'mailbox'))
+  ].filter((item) => item.id !== 'stdio' || (surface !== 'mailbox' && (role === 'root' || role === 'reseller' || role === 'user')))
 
   return (
-    <div className="space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <p className="text-[14px] text-text-2">{t('apiAccess.roleNote', { role: roleLabel })}</p>
-        <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => setOpen(true)} disabled={loading || !role || !canManage}>
-          {t('apiAccess.create')}
-        </Button>
-      </div>
-
+    <div className="min-w-0 space-y-6">
+      {header && (
+        <PageHeader
+          {...header}
+          statusPill={!loading && <LiveReadState state={error || stale || !data ? 'unavailable' : 'verified'} />}
+          primaryAction={createAction}
+        />
+      )}
+      {(loading || error || stale || !data) && sectionHeading}
       {loading ? (
         <Skeleton heightClass="h-56" />
-      ) : error ? (
+      ) : error || stale || !data ? (
         <ErrorState
-          message={error instanceof Error ? error.message : t('states.errorDefaultBody')}
+          message={stale ? t('states.stale') : error instanceof Error ? error.message : t('states.errorDefaultBody')}
           unknownOutcome={error instanceof ApiError && error.unknownOutcome}
-          onRetry={() => void reload()}
+          onRetry={reload}
         />
       ) : (
         <DataTable
-          rows={[...(data?.tokens ?? [])]}
+          rows={data.tokens}
           columns={columns}
           getRowId={(r) => r.id}
           getRowLabel={(r) => r.name}
+          searchable={data.tokens.length > 1}
+          toolbarExtra={
+            <>
+              {sectionHeading || roleNote}
+              {!header && (
+                <Button variant="primary" size="sm" leadingIcon={createAction.icon} onClick={createAction.onClick} disabled={createAction.disabled}>
+                  {createAction.label}
+                </Button>
+              )}
+            </>
+          }
           emptyTitle={t('apiAccess.emptyTitle')}
           emptyDescription={t('apiAccess.emptyBody')}
+          scrollRegionLabel={sectionTitle ?? header?.title ?? t('apiAccess.title')}
         />
       )}
+      {sectionTitle && !loading && !error && !stale && data && roleNote}
 
       <Card>
         <CardHeader
@@ -273,13 +319,8 @@ export function ApiAccessPanel({
           }
         />
         <CardBody>
-          <div className="grid gap-6 lg:grid-cols-2">
-            {snippets.map((s) => (
-              <section key={s.id} aria-labelledby={`api-snippet-${s.id}`} className="space-y-2">
-                <h3 id={`api-snippet-${s.id}`} className="text-[14px] font-medium text-text-1">{s.title}</h3>
-                <pre dir="ltr" className="ds-code text-[12px] whitespace-pre-wrap break-all">{s.code}</pre>
-              </section>
-            ))}
+          <div className="grid min-w-0 grid-cols-1 gap-4">
+            {snippets.map(({ id, ...snippet }) => <CodeBlock key={id} {...snippet} />)}
           </div>
         </CardBody>
       </Card>
@@ -295,7 +336,7 @@ export function ApiAccessPanel({
               variant="primary"
               leadingIcon={<KeyRound className="size-4" />}
               loading={busy}
-              disabled={!name.trim() || scopes.length === 0 || !/^\d+$/.test(days) || Number(days) < 1 || Number(days) > 365
+              disabled={createAction.disabled || !name.trim() || scopes.length === 0 || !/^\d+$/.test(days) || Number(days) < 1 || Number(days) > 365
                 || Boolean(accounts.trim() && splitList(accounts).length === 0)
                 || Boolean(domains.trim() && splitList(domains).length === 0)
                 || Boolean(ips.trim() && splitList(ips).length === 0)}
@@ -359,24 +400,12 @@ export function ApiAccessPanel({
         }}
         title={t('apiAccess.secretTitle')}
         footer={
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              variant="secondary"
-              leadingIcon={<Copy className="size-4" />}
-              onClick={() => {
-                void navigator.clipboard?.writeText(secret ?? '')
-                pushToast({ tone: 'ok', title: t('apiAccess.copied') })
-              }}
-            >
-              {t('apiAccess.copy')}
-            </Button>
-            <Button variant="primary" onClick={() => setSecret(null)}>{t('common.close')}</Button>
-          </div>
+          <Button variant="primary" onClick={() => setSecret(null)}>{t('common.close')}</Button>
         }
       >
         <div className="space-y-4 text-[14px]">
           <p className="text-text-2">{t('apiAccess.secretBody')}</p>
-          <pre dir="ltr" className="ds-code text-[13px] break-all whitespace-pre-wrap">{secret ?? ''}</pre>
+          {secret && <CodeBlock title={t('apiAccess.column.name')} language="Bearer" code={secret} />}
         </div>
       </Dialog>
 

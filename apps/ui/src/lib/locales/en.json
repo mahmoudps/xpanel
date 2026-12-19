@@ -1,5 +1,7 @@
 {
   "common": {
+    "discard": "Discard",
+    "typeTarget": "Type the target shown above to confirm",
     "appName": "xPanel",
     "save": "Save",
     "cancel": "Cancel",
@@ -162,6 +164,13 @@
     "poweredBy": "Powered by xPanel"
   },
   "states": {
+    "stale": "This view could not be refreshed. Reload the latest data before continuing.",
+    "discardEdits": "Discard unsaved edits?",
+    "accessRequired": "You need permission to open this page",
+    "accessReview": "Ask your account administrator to review your access to this tool.",
+    "reloadPage": "Reload page",
+    "undoUnconfirmed": "Could not verify the undo",
+    "trendRange": "First {first}, last {last}, low {low}, high {high}",
     "verified": "Verified",
     "hostGated": "Host-gated",
     "unavailable": "Unavailable",
@@ -195,6 +204,7 @@
     "scrollRegionLabel": "Data table"
   },
   "cron": {
+    "fieldCount": "Enter the five schedule fields in order.",
     "presetLabel": "Schedule preset",
     "custom": "Custom expression",
     "everyMinute": "Every minute",
@@ -636,7 +646,7 @@
   },
   "live": {
     "changedUnderneath": "These settings changed on the server while you were editing. Saving now is refused until you load the latest values.",
-    "loadLatest": "Load latest"
+    "loadLatest": "Discard edits and load latest"
   },
   "phpAssign": {
     "domain": "Domain",
@@ -855,6 +865,7 @@
     "title": "API & integrations",
     "copy": "Copy",
     "copied": "Copied",
+    "copyFailed": "Could not copy. Select the text and copy it manually.",
     "roleNote": "A new token inherits your role ({role}). You can limit what it can do, where it works and when it expires.",
     "create": "Create API token",
     "createButton": "Create token",
@@ -915,7 +926,7 @@
     },
     "snippet": {
       "curl": "Check the token",
-      "sdk": "TypeScript SDK",
+      "sdk": "Create the client",
       "mcp": "MCP client over HTTP",
       "stdio": "MCP on this server (stdio)"
     }

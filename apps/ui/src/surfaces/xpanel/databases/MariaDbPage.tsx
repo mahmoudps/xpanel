@@ -917,7 +917,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={loadError.message}
           unknownOutcome={loadError.unknownOutcome}
-          onRetry={() => { void loadWorkspace() }}
+          onRetry={loadWorkspace}
         />
       )}
 

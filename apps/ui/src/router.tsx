@@ -36,7 +36,7 @@ function BootFallback() {
 function WorkspaceFallback() {
   return (
     <div className="space-y-6" aria-busy="true">
-      <Skeleton heightClass="h-12" widthClass="w-72" />
+      <Skeleton heightClass="h-12" widthClass="w-72 max-w-full" />
       <TableSkeleton rows={5} columns={4} />
     </div>
   )
@@ -52,7 +52,7 @@ function ForbiddenView({ title }: { readonly title: string }) {
         statusPill={<StatusBadge tone="bad" label="403" />}
       />
       <Card>
-        <ErrorState message={t('states.errorDefaultBody')} />
+        <ErrorState title={t('states.accessRequired')} message={t('states.accessReview')} />
       </Card>
     </div>
   )

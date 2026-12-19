@@ -148,7 +148,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadLanguagePrefs() }}
+          onRetry={loadLanguagePrefs}
         />
       ) : prefs ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">

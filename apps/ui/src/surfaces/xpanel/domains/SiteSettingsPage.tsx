@@ -1028,9 +1028,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            void loadWorkspace()
-          }}
+          onRetry={loadWorkspace}
         />
       ) : loading && !workspace ? (
         <div className="space-y-4">

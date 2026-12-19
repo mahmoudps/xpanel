@@ -583,9 +583,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => {
-            void loadData()
-          }}
+          onRetry={loadData}
         />
       ) : (
         <DataTable
@@ -840,7 +838,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         {setupLoading ? (
           <TableSkeleton rows={3} columns={2} />
         ) : setupError ? (
-          <ErrorState message={setupError} onRetry={() => { if (setupLogin) void openClientSetup(setupLogin) }} />
+          <ErrorState message={setupError} onRetry={() => { if (setupLogin) return openClientSetup(setupLogin) }} />
         ) : setupData ? (
           <div className="space-y-6">
             <Card className="space-y-3">
@@ -964,7 +962,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         {diskLoading ? (
           <TableSkeleton rows={4} columns={3} />
         ) : diskError ? (
-          <ErrorState message={diskError.message} hostGated={diskError.hostGated} onRetry={() => { if (diskLogin) void openDiskUsage(diskLogin) }} />
+          <ErrorState message={diskError.message} hostGated={diskError.hostGated} onRetry={() => { if (diskLogin) return openDiskUsage(diskLogin) }} />
         ) : diskData ? (
           <div className="space-y-4">
             {typeof diskData.totalBytes === 'number' && (

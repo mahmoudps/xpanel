@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CodeBlock,
   ConfirmDialog,
   DataTable,
   ErrorState,
@@ -32,6 +33,7 @@ import {
   formatCount,
   formatTimestamp,
   usePageIdentity,
+  type ParsedErrorInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
@@ -188,7 +190,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
 
   const [savingPrefs, setSavingPrefs] = useState(false)
   const [runningPreflight, setRunningPreflight] = useState(false)
-  const [preflightOutput, setPreflightOutput] = useState<string | null>(null)
+  const [preflightOutput, setPreflightOutput] = useState<string | ParsedErrorInfo | null>(null)
   const [confirmStartOpen, setConfirmStartOpen] = useState(false)
   const [rollbackTarget, setRollbackTarget] = useState<GenerationRow | null>(null)
   const [reconciling, setReconciling] = useState(false)
@@ -253,7 +255,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
-      setPreflightOutput(parsed.message)
+      setPreflightOutput(parsed)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
         title: bi(locale, 'Preflight failed', 'فشل الفحص التمهيدي'),
@@ -614,10 +616,10 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         <p className="text-[13px] text-text-2">{upgradePlan.reason}</p>
                       ) : null}
 
-                      {preflightOutput ? (
-                        <pre dir="ltr" className="ds-code text-[12px] max-h-[240px] overflow-auto whitespace-pre-wrap">
-                          {preflightOutput}
-                        </pre>
+                      {typeof preflightOutput === 'string' ? (
+                        <CodeBlock title={bi(locale, 'Upgrade preflight', 'فحص ما قبل الترقية')} language="JSON" code={preflightOutput} />
+                      ) : preflightOutput ? (
+                        <ErrorState message={preflightOutput.message} unknownOutcome={preflightOutput.unknownOutcome} />
                       ) : null}
                     </CardBody>
                     <CardFooter className="flex flex-wrap items-center gap-3">

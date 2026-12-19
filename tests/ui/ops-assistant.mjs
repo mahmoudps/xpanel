@@ -276,6 +276,13 @@ async function auditSizes(page, language, theme, name) {
       }
     })
     const mode = `${language} ${theme} ${name} ${width}px`
+    if (name === 'Summary' || name === 'الملخص') {
+      const positions = await page.locator('main dl').first().locator('dt').evaluateAll(nodes =>
+        nodes.slice(0, 3).map(node => Math.round(node.getBoundingClientRect().top)))
+      assert.equal(positions.length, 3, mode)
+      assert.equal(positions[0], positions[1], mode)
+      if (width <= 390) assert.ok(positions[2] > positions[0], mode)
+    }
     if (width <= 390) assert.ok(searchHeight >= 44, mode)
     if (width <= 390 && name !== 'Firewall') {
       // The Arabic web font used to push just the last tab onto a new row after first paint.

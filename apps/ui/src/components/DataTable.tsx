@@ -1,7 +1,8 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
+import { Bdi, IsolatedText } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { EmptyState } from './EmptyState.tsx'
 import { Pagination } from './Pagination.tsx'
@@ -69,7 +70,9 @@ export function DataTable<T>({
   emptyAction,
   className = '',
 }: DataTableProps<T>) {
-  const { locale, t } = useI18n()
+  const { locale, dir, t } = useI18n()
+  const tableId = useId()
+  const tableLabel = scrollRegionLabel || columns[0]?.header || t('table.scrollRegionLabel')
   const [query, setQuery] = useState('')
   const [sortCol, setSortCol] = useState<string | null>(null)
   const [sortDir, setSortDir] = useState<SortDirection>('asc')
@@ -80,6 +83,9 @@ export function DataTable<T>({
   const scroller = useRef<HTMLDivElement>(null)
   const anchor = useRef<string | null>(null)
   const sortable = columns.filter(col => col.sortValue)
+  // Quantities share the physical right edge in both languages. Text follows the reader.
+  const alignment = (column: DataTableColumn<T>) =>
+    (column.numeric ? dir === 'ltr' : column.align === 'end') ? 'text-end' : 'text-start'
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -115,10 +121,17 @@ export function DataTable<T>({
   const allVisibleSelected = visibleRowIds.length > 0 && visibleRowIds.every(id => selectedIds.has(id))
   const someVisibleSelected = !allVisibleSelected && visibleRowIds.some(id => selectedIds.has(id))
   const selectionScope = matchingSelection?.scope
-  const rowIdSet = useMemo(() => new Set(filtered.map(getRowId)), [filtered, getRowId])
+  const rowIdSet = useMemo(() => new Set(selectable ? filtered.map(getRowId) : []), [filtered, getRowId, selectable])
   const selectedRows = useMemo(() => selectable ? filtered.filter(r => selectedIds.has(getRowId(r))) : [], [filtered, selectedIds, getRowId, selectable])
 
   const canSelectMatches = selectable && selectedRows.length < filtered.length
+  const count = formatNumber(selectedRows.length, locale)
+  const selectionLabel = t('table.selectedCount', { count })
+
+  // If a refresh removes the last page, do not jump back when new rows arrive.
+  useEffect(() => {
+    if (page !== currentPage) setPage(currentPage)
+  }, [page, currentPage])
 
   useEffect(() => {
     if (selectionScope === undefined) return
@@ -158,7 +171,8 @@ export function DataTable<T>({
 
   const clearSearch = () => {
     changeQuery('')
-    search.current?.focus()
+    if (searchable) search.current?.focus()
+    else scroller.current?.focus()
   }
 
   const toggleSort = (colId: string) => {
@@ -201,6 +215,7 @@ export function DataTable<T>({
           toggleRows(visibleRowIds, e.target.checked)
         }}
         aria-label={t('table.selectAll')}
+        aria-controls={tableId}
         className="size-4 accent-accent cursor-pointer"
       />
     </label>
@@ -223,6 +238,8 @@ export function DataTable<T>({
               <input
                 ref={search}
                 type="search"
+                autoComplete="off"
+                aria-controls={tableId}
                 value={query}
                 onChange={e => changeQuery(e.target.value)}
                 onKeyDown={e => {
@@ -240,7 +257,7 @@ export function DataTable<T>({
                 <button
                   type="button"
                   onClick={clearSearch}
-                  aria-label={t('common.clear')}
+                  aria-label={`${t('common.clear')} — ${searchPlaceholder ?? t('table.searchPlaceholder')}`}
                   className="absolute inset-e-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-control text-muted hover:text-text cursor-pointer"
                 >
                   <X className="size-3.5" aria-hidden="true" />
@@ -260,6 +277,7 @@ export function DataTable<T>({
               <select
                 className="ds-input min-w-0"
                 aria-label={t('table.sortColumn')}
+                aria-controls={tableId}
                 value={sortCol ?? ''}
                 onChange={e => {
                   setSortCol(e.target.value || null)
@@ -273,6 +291,7 @@ export function DataTable<T>({
               <Button
                 iconOnly
                 disabled={!sortCol}
+                aria-controls={tableId}
                 aria-label={sortDir === 'asc' ? t('table.descending') : t('table.ascending')}
                 onClick={() => sortCol && toggleSort(sortCol)}
               >
@@ -284,15 +303,18 @@ export function DataTable<T>({
       )}
 
       {selectedRows.length > 0 && (
-        <div className="ds-bulk-bar" data-bulk-bar="true" role="region" aria-label={t('table.selectedCount', { count: formatNumber(selectedRows.length, locale) })}>
-          <div className="flex items-center gap-3">
-            <span role="status" className="text-[13px] leading-[20px] font-semibold text-accent tabular-nums">
-              {t('table.selectedCount', { count: formatNumber(selectedRows.length, locale) })}
+        <div className="ds-bulk-bar" data-bulk-bar="true" role="region" aria-label={selectionLabel}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[13px] leading-[var(--ds-lh-13)] font-semibold text-accent tabular-nums">
+              <IsolatedText text={selectionLabel} tokens={[count]} />
             </span>
             <Button
               variant="ghost"
               size="sm"
-              onClick={clearSelection}
+              onClick={() => {
+                clearSelection()
+                scroller.current?.focus()
+              }}
             >
               {t('table.clearSelection')}
             </Button>
@@ -301,9 +323,12 @@ export function DataTable<T>({
             <Button
               size="sm"
               aria-disabled={!canSelectMatches}
-              onClick={canSelectMatches ? () => setSelectedIds(rowIdSet) : undefined}
+              onClick={canSelectMatches ? () => {
+                anchor.current = null
+                setSelectedIds(rowIdSet)
+              } : undefined}
             >
-              <span>{matchingSelection.label} (<bdi dir="ltr">{formatNumber(filtered.length, locale)}</bdi>)</span>
+              <span>{matchingSelection.label} (<Bdi>{formatNumber(filtered.length, locale)}</Bdi>)</span>
             </Button>
           )}
           {(bulkContent || bulkActions.length > 0) && (
@@ -324,14 +349,19 @@ export function DataTable<T>({
         </div>
       )}
 
+      {selectable && (
+        <span role="status" aria-atomic="true" className="sr-only">
+          {selectedRows.length ? selectionLabel : ''}
+        </span>
+      )}
       <div
         ref={scroller}
         role="region"
         tabIndex={0}
-        aria-label={scrollRegionLabel ?? t('table.scrollRegionLabel')}
+        aria-label={scrollRegionLabel ?? `${t('table.scrollRegionLabel')} — ${tableLabel}`}
         className="ds-table-wrap"
       >
-        <table className="ds-table ds-table-records">
+        <table id={tableId} aria-label={tableLabel} className="ds-table ds-table-records">
           <thead>
             <tr>
               {selectable && (
@@ -342,7 +372,7 @@ export function DataTable<T>({
               {columns.map((col) => {
                 const isSorted = sortCol === col.id
                 const ariaSort = isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined
-                const alignClass = col.align === 'end' || col.numeric ? 'text-end' : 'text-start'
+                const alignClass = alignment(col)
                 return (
                   <th
                     key={col.id}
@@ -355,9 +385,9 @@ export function DataTable<T>({
                         type="button"
                         onClick={() => toggleSort(col.id)}
                         aria-label={t('table.sortBy', { column: col.header })}
-                        className="inline-flex items-center min-h-6 gap-1.5 font-semibold text-text-2 hover:text-text cursor-pointer"
+                        className={`inline-flex items-center min-h-6 gap-2 font-semibold cursor-pointer ${isSorted ? 'text-accent' : 'text-text-2 hover:text-text'}`}
                       >
-                        <span>{col.header}</span>
+                        <span className={alignClass === 'text-end' ? 'order-last' : undefined}>{col.header}</span>
                         {isSorted ? (
                           sortDir === 'asc' ? (
                             <ArrowUp className="size-3.5 text-accent" aria-hidden="true" />
@@ -426,8 +456,9 @@ export function DataTable<T>({
                     )}
                     {columns.map((col, idx) => {
                       const mobileRole = col.mobileRole ?? (idx === 0 ? 'primary' : col.numeric ? 'metric' : idx === 1 ? 'secondary' : 'detail')
-                      const alignClass = col.align === 'end' || col.numeric ? 'text-end' : 'text-start'
+                      const alignClass = alignment(col)
                       const numClass = col.numeric ? 'tabular-nums' : ''
+                      const content = col.cell(row)
                       return (
                         <td
                           key={col.id}
@@ -437,7 +468,8 @@ export function DataTable<T>({
                           {mobileRole !== 'primary' && mobileRole !== 'actions' && (
                             <span className="ds-table-field">{col.header}</span>
                           )}
-                          {col.cell(row)}
+                          {col.numeric && (typeof content === 'string' || typeof content === 'number')
+                            ? <Bdi>{content}</Bdi> : content}
                         </td>
                       )
                     })}
@@ -450,6 +482,7 @@ export function DataTable<T>({
       </div>
 
       <Pagination
+        controls={tableId}
         page={currentPage}
         pageSize={pageSize}
         total={sorted.length}

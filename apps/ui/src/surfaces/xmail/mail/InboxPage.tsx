@@ -1,5 +1,6 @@
 import {
   Archive,
+  ArrowLeft,
   ChevronRight,
   Download,
   FileText,
@@ -8,7 +9,6 @@ import {
   Forward,
   Image as ImageIcon,
   Inbox,
-  Mail,
   Paperclip,
   PenSquare,
   Reply,
@@ -21,7 +21,6 @@ import {
   ShieldCheck,
   Star,
   Trash2,
-  X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -114,6 +113,11 @@ function folderIconFor(folder: string) {
   }
 }
 
+function appendPage(rows: readonly MailMessageSummary[], incoming: readonly MailMessageSummary[]) {
+  const seen = new Set(rows.map(m => m.uid))
+  return [...rows, ...incoming.filter(m => !seen.has(m.uid))]
+}
+
 function senderInitials(fromName?: string, fromAddr?: string): string {
   const source = (fromName || fromAddr || '?').trim()
   const parts = source.split(/\s+/).filter(Boolean)
@@ -151,7 +155,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
   const seenReports = useRef(new Set<string>())
   const [messages, setMessages] = useState<readonly MailMessageSummary[]>([])
-  const [totalMessages, setTotalMessages] = useState<number>(0)
+  const [totalMessages, setTotalMessages] = useState<number | null>(null)
   const [hasMore, setHasMore] = useState<boolean>(false)
   const [nextOffset, setNextOffset] = useState<number | null>(null)
   const [canMove, setCanMove] = useState<boolean>(false)
@@ -159,7 +163,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
   const [listLoading, setListLoading] = useState<boolean>(true)
   const [loadingOlder, setLoadingOlder] = useState<boolean>(false)
-  const [listError, setListError] = useState<{ message: string; uncertain: boolean; hostGated: boolean } | null>(null)
+  const [listError, setListError] = useState<{ message: string; hostGated: boolean; query?: string } | null>(null)
 
   const [filterMode, setFilterMode] = useState<MailListFilter>('all')
   const [searchInput, setSearchInput] = useState<string>(initialQuery)
@@ -172,10 +176,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   } | null>(null)
 
   const [selectedUids, setSelectedUids] = useState<ReadonlySet<number>>(() => new Set())
-  const [activeUid, setActiveUid] = useState<number | null>(() => {
-    if (initialUidParam && /^[1-9]\d*$/.test(initialUidParam)) return Number(initialUidParam)
-    return null
-  })
+  const [activeUid, setActiveUid] = useState<number | null>(null)
   const [activeMessage, setActiveMessage] = useState<MailMessageDetail | null>(null)
   const [readerLoading, setReaderLoading] = useState<boolean>(false)
   const [readerError, setReaderError] = useState<{ message: string; hostGated: boolean } | null>(null)
@@ -197,9 +198,14 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     | null
   >(null)
 
+  const listPane = useRef<HTMLElement>(null)
+  const readerPane = useRef<HTMLElement>(null)
+  const searchField = useRef<HTMLInputElement>(null)
   const listGenerationRef = useRef(0)
   const readGenerationRef = useRef(0)
-  const timeZone = me?.personalPreferences?.timeZone ?? null
+  const pageSize = contextData?.preferences?.messagesPerPage ?? PAGE_LIMIT
+  const dateFormat = contextData?.preferences?.dateFormat
+  const timeZone = dateFormat === 'utc' ? 'UTC' : dateFormat ?? me?.personalPreferences?.timeZone
   const activeMailbox = contextData?.mailbox || authMailbox || ''
 
   const openMessageByUid = useCallback(
@@ -213,8 +219,9 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       setReaderLoading(true)
       setReaderError(null)
       setAttachments(null)
+      setAttachmentsLoading(false)
       setAttachmentsError(null)
-      setQuickReplyText('')
+      if (!options?.allowRemoteImages) setQuickReplyText('')
 
       try {
         let detail: MailMessageDetail
@@ -232,7 +239,10 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         if (token !== readGenerationRef.current) return
         setActiveMessage(detail)
         setMessages(prev =>
-          prev.map(item => (item.uid === uid ? { ...item, unread: detail.unread, flagged: detail.flagged, readReceipt: detail.readReceipt ?? null } : item)),
+          prev.map(item => item.uid === uid && item.uidValidity === detail.uidValidity
+            ? { ...item, unread: detail.unread, flagged: detail.flagged, readReceipt: detail.readReceipt ?? null,
+                attachments: detail.attachments ?? item.attachments }
+            : item),
         )
 
         if (detail.attachments && detail.attachments.length > 0 && detail.uidValidityObserved && detail.uidValidity) {
@@ -261,20 +271,34 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     [locale, t],
   )
 
+  // A folder or server search owns both the visible rows and the reader. A late read
+  // (or a manifest for its attachments) cannot fill a different folder.
+  const resetReader = useCallback(() => {
+    readGenerationRef.current++
+    setActiveUid(null)
+    setActiveMessage(null)
+    setReaderError(null)
+    setReaderLoading(false)
+    setSelectedUids(new Set())
+  }, [])
+
   const loadFolder = useCallback(
-    async (folder: string, preserveSelection = false) => {
+    async (folder: string, preserveSelection = false, requestedUid?: number) => {
       const token = ++listGenerationRef.current
-      setListLoading(true)
+      setListLoading(!preserveSelection)
+      setLoadingOlder(false)
       setListError(null)
       setServerSearchState(null)
-      if (!preserveSelection) {
-        setSelectedUids(new Set())
-      }
+      if (!preserveSelection) resetReader()
 
       try {
-        const res = await fetchFolderMessages(folder, 0, PAGE_LIMIT)
+        const res = await fetchFolderMessages(folder, 0, pageSize)
         if (token !== listGenerationRef.current) return
-        const messagesList = Array.isArray(res.messages) ? res.messages : []
+        if (!Array.isArray(res.messages)) throw new Error(t('states.errorDefaultBody'))
+        const messagesList = res.messages
+        if (preserveSelection) {
+          setSelectedUids(prev => new Set(messagesList.filter(m => prev.has(m.uid)).map(m => m.uid)))
+        }
         const reports = newDisplayReports(res, seenReports.current)
         if (reports > 0) {
           pushToast({
@@ -284,16 +308,16 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
           })
         }
         setMessages(messagesList)
-        setTotalMessages(res.total ?? messagesList.length)
+        setTotalMessages(res.total ?? null)
         setHasMore(res.hasMore === true)
         setNextOffset(res.nextOffset ?? null)
         setCanMove(res.capabilities?.move === true)
         setCanFlag(res.capabilities?.flag === true)
 
-        const targetUid =
+        const targetUid = requestedUid ?? (
           preserveSelection && activeUid && messagesList.some(m => m.uid === activeUid)
-            ? activeUid
-            : messagesList[0]?.uid ?? null
+            ? activeUid : messagesList[0]?.uid ?? null
+        )
 
         // A refresh keeps the open message: its body never changes on the server, and its flags
         // come with the list row.
@@ -306,24 +330,19 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         } else if (targetUid !== null) {
           void openMessageByUid(targetUid, folder)
         } else {
-          setActiveUid(null)
-          setActiveMessage(null)
+          resetReader()
         }
       } catch (err) {
         if (token !== listGenerationRef.current) return
-        const uncertain = isUncertainApiError(err)
-        const msg =
-          err instanceof ApiError && err.status === 503
-            ? mailText(locale, 'handoffMailUnavailable')
-            : err instanceof Error
-              ? err.message
-              : t('states.errorDefaultBody')
-        setListError({ message: msg, uncertain, hostGated: err instanceof ApiError && err.hostGated })
+        setListError({
+          message: err instanceof Error ? err.message : t('states.errorDefaultBody'),
+          hostGated: err instanceof ApiError && err.hostGated,
+        })
       } finally {
         if (token === listGenerationRef.current) setListLoading(false)
       }
     },
-    [activeUid, locale, openMessageByUid, pushToast, t],
+    [activeUid, locale, openMessageByUid, pageSize, pushToast, resetReader, t],
   )
 
   const runServerSearch = useCallback(
@@ -336,7 +355,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       const token = ++listGenerationRef.current
       if (!cursor) {
         setListLoading(true)
-        setSelectedUids(new Set())
+        setServerSearchState(null)
+        resetReader()
       } else {
         setLoadingOlder(true)
       }
@@ -346,7 +366,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         const res = await searchMailbox({
           query: q,
           folder,
-          limit: PAGE_LIMIT,
+          limit: Math.min(pageSize, 50),
           cursor,
         })
         if (token !== listGenerationRef.current) return
@@ -355,7 +375,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
           uidValidity: res.context.uidValidity,
           uidValidityObserved: true,
         }))
-        setMessages(prev => (cursor ? [...prev, ...withValidity] : withValidity))
+        setMessages(prev => (cursor ? appendPage(prev, withValidity) : withValidity))
         setTotalMessages(res.page.totalMatches)
         setHasMore(res.page.nextCursor !== null)
         setNextOffset(null)
@@ -378,7 +398,11 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       } catch (err) {
         if (token !== listGenerationRef.current) return
         const msg = err instanceof Error ? err.message : t('states.errorDefaultBody')
-        setListError({ message: msg, uncertain: isUncertainApiError(err), hostGated: err instanceof ApiError && err.hostGated })
+        if (cursor) {
+          pushToast({ title: t('states.errorDefaultTitle'), description: msg, tone: 'bad' })
+        } else {
+          setListError({ message: msg, hostGated: err instanceof ApiError && err.hostGated, query: q })
+        }
       } finally {
         if (token === listGenerationRef.current) {
           setListLoading(false)
@@ -386,24 +410,29 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         }
       }
     },
-    [loadFolder, openMessageByUid, t],
+    [loadFolder, openMessageByUid, pageSize, pushToast, resetReader, t],
   )
 
+  const metadataReady = meta !== null
   useEffect(() => {
+    if (!metadataReady) return
+    setFilterMode('all')
+    setSearchInput(initialQuery)
     if (initialQuery.trim()) {
       void runServerSearch(initialQuery, activeFolder)
     } else {
-      void loadFolder(activeFolder)
+      const requestedUid = initialUidParam && /^[1-9]\d*$/.test(initialUidParam) ? Number(initialUidParam) : undefined
+      void loadFolder(activeFolder, false, requestedUid)
     }
-    // Run on folder route change only; initialQuery handled on initial mount or explicit search.
+    // Reload on navigation, never on a row selection or a change to the input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFolder])
+  }, [activeFolder, initialQuery, initialUidParam, metadataReady])
 
   // The list keeps its own state machine (pages, server search, open message), so live changes
   // refetch it through the shared refresh controller instead of a resource.
   const refreshListRef = useRef<() => Promise<void> | void>(() => {})
   refreshListRef.current = () => {
-    if (actionBusy || listLoading || uncertainOutcome || serverSearchState?.active) return
+    if (actionBusy || listLoading || loadingOlder || uncertainOutcome || serverSearchState?.active || listError?.query) return
     return loadFolder(activeFolder, true)
   }
   useEffect(
@@ -419,6 +448,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const selectFolder = (folder: string) => {
     setSearchInput('')
     setFilterMode('all')
+    if (folder === activeFolder && !initialQuery && !initialUidParam) void loadFolder(folder)
     navigate(`/mail/inbox?folder=${encodeURIComponent(folder)}`)
   }
 
@@ -429,25 +459,25 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       return
     }
     if (nextOffset === null) return
+    const token = ++listGenerationRef.current
     setLoadingOlder(true)
     try {
-      const res = await fetchFolderMessages(activeFolder, nextOffset, PAGE_LIMIT)
-      const incoming = Array.isArray(res.messages) ? res.messages : []
-      setMessages((prev) => {
-        const seen = new Set(prev.map(m => m.uid))
-        return [...prev, ...incoming.filter(m => !seen.has(m.uid))]
-      })
+      const res = await fetchFolderMessages(activeFolder, nextOffset, pageSize)
+      if (token !== listGenerationRef.current) return
+      if (!Array.isArray(res.messages)) throw new Error(t('states.errorDefaultBody'))
+      setMessages(prev => appendPage(prev, res.messages))
       setTotalMessages(res.total ?? totalMessages)
       setHasMore(res.hasMore === true)
       setNextOffset(res.nextOffset ?? null)
     } catch (err) {
+      if (token !== listGenerationRef.current) return
       pushToast({
         title: t('states.errorDefaultTitle'),
         description: err instanceof Error ? err.message : undefined,
         tone: 'bad',
       })
     } finally {
-      setLoadingOlder(false)
+      if (token === listGenerationRef.current) setLoadingOlder(false)
     }
   }
 
@@ -512,15 +542,13 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     })
   }, [filterMode, messages, searchInput, serverSearchState?.active])
 
-  const cappedVisibleMessages = useMemo(() => visibleMessages.slice(0, PAGE_LIMIT), [visibleMessages])
-
   const allVisibleSelected =
-    cappedVisibleMessages.length > 0 && cappedVisibleMessages.every(m => selectedUids.has(m.uid))
+    visibleMessages.length > 0 && visibleMessages.every(m => selectedUids.has(m.uid))
 
   const toggleSelectAll = (checked: boolean) => {
     setSelectedUids((prev) => {
       const next = new Set(prev)
-      for (const msg of cappedVisibleMessages) {
+      for (const msg of visibleMessages) {
         if (checked) next.add(msg.uid)
         else next.delete(msg.uid)
       }
@@ -617,6 +645,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       const res = await reportSpamOrHam(msg.uid, activeFolder, destination, msg.uidValidity)
       if (res.unknownOutcome || res.verificationRequired) {
         setUncertainOutcome(true)
+        return
       }
       await Promise.all([loadMeta(), loadFolder(activeFolder)])
       pushToast({
@@ -775,7 +804,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
   const handleQuickReply = async (event: FormEvent) => {
     event.preventDefault()
-    if (!activeMessage || quickReplySending || !quickReplyText.trim()) return
+    if (!activeMessage || quickReplySending || uncertainOutcome || !quickReplyText.trim()) return
     const rawSubject = activeMessage.subject.trim()
     const replySubject = /^re:/i.test(rawSubject) ? rawSubject : `Re: ${rawSubject || mailText(locale, 'noSubject')}`
     setQuickReplySending(true)
@@ -812,7 +841,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     }
     const usedBytes = contextData?.quotaUsedBytes ?? usedMb * 1024 * 1024
     const usedLabel = formatMailBytes(usedBytes, locale)
-    if (limitMb === 'unlimited' || limitMb === null || limitMb === undefined) {
+    if (limitMb == null) return { text: usedLabel, pct: null }
+    if (limitMb === 'unlimited') {
       return { text: `${usedLabel} · ${mailText(locale, 'quotaUnlimited')}`, pct: null }
     }
     const limitBytes = limitMb * 1024 * 1024
@@ -823,18 +853,21 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     }
   }, [contextData, locale])
 
+  const listReady = !listLoading && !listError
+  const refresh = useCallback(() => {
+    const query = listError?.query ?? serverSearchState?.query
+    void loadMeta()
+    return query ? runServerSearch(query, activeFolder) : loadFolder(activeFolder, listReady)
+  }, [activeFolder, listError?.query, listReady, loadFolder, loadMeta, runServerSearch, serverSearchState?.query])
+
   const secondaryHeaderActions = useMemo(() => {
     const items: ActionMenuItem[] = [
       {
         id: 'refresh',
         label: mailText(locale, 'refresh'),
         icon: <RotateCw className="size-4" />,
-        onSelect: () => {
-          setUncertainOutcome(false)
-          void loadMeta()
-          if (serverSearchState?.active) void runServerSearch(serverSearchState.query, activeFolder)
-          else void loadFolder(activeFolder, true)
-        },
+        disabled: listLoading || actionBusy || loadingOlder,
+        onSelect: () => void refresh(),
       },
       {
         id: 'folders',
@@ -851,14 +884,29 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         label: activeFolder === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk'),
         icon: <Trash2 className="size-4" />,
         destructive: true,
+        disabled: !listReady || uncertainOutcome || actionBusy,
         onSelect: () => setConfirmPermanentDelete({ kind: 'empty', folder: activeFolder }),
       })
     }
     return items
-  }, [activeFolder, loadFolder, loadMeta, locale, navigate, runServerSearch, serverSearchState])
+  }, [actionBusy, activeFolder, listLoading, listReady, loadingOlder, locale, navigate, refresh, uncertainOutcome])
 
   const activeFolderUnread =
     folderEntries.allTargetFolders.find(item => item.folder === activeFolder)?.unread ?? null
+  const showReader = listReady && activeUid !== null
+  const partialAttachments = filterMode === 'attachments' && messages.some(row => row.attachments == null)
+  const filtered = Boolean(searchInput.trim() || serverSearchState?.active || filterMode !== 'all')
+  const clearSearch = () => {
+    setSelectedUids(new Set())
+    setSearchInput('')
+    if (serverSearchState?.active || listError?.query || listLoading) void loadFolder(activeFolder)
+    searchField.current?.focus()
+  }
+  const backToList = () => {
+    const target = listPane.current?.querySelector<HTMLButtonElement>('li button[aria-current]') ?? searchField.current
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: 'center' })
+  }
 
   return (
     <div className="space-y-4">
@@ -868,7 +916,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         statusPill={
           activeMailbox ? (
             <StatusBadge
-              tone={uncertainOutcome ? 'warn' : 'ok'}
+              tone={uncertainOutcome ? 'warn' : 'neutral'}
               label={activeMailbox}
             />
           ) : undefined
@@ -896,10 +944,9 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         />
       )}
 
-      {/* 3-Pane xMail Workbench */}
-      <div className="rounded-card border border-line bg-surface shadow-[var(--shadow)] overflow-hidden">
+      <div className="@container/mail rounded-card border border-line bg-surface shadow-[var(--shadow)] overflow-hidden">
         {/* Mobile folder switcher */}
-        <div className="lg:hidden border-b border-line p-3 bg-subtle flex flex-wrap items-center gap-2">
+        <div className={`${showReader ? '@min-[64rem]/mail:hidden' : ''} border-b border-line p-3 bg-subtle flex flex-wrap items-center gap-2`}>
           <label htmlFor="xmail-mobile-folder" className="text-[13px] leading-[20px] font-medium text-text-2">
             {mailText(locale, 'folders')}
           </label>
@@ -907,7 +954,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             id="xmail-mobile-folder"
             value={activeFolder}
             onChange={(e) => selectFolder(e.target.value)}
-            className="ds-input flex-1 min-w-0 sm:min-w-[160px]"
+            className="ds-input flex-1 min-w-0 max-w-sm"
           >
             {folderEntries.allTargetFolders.map(item => (
               <option key={item.folder} value={item.folder}>
@@ -918,14 +965,16 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
           </select>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-[216px_minmax(0,360px)_minmax(0,1fr)] xl:grid-cols-[224px_minmax(0,390px)_minmax(0,1fr)] min-h-[560px]">
+        <div className={`grid grid-cols-1 items-start ${showReader
+          ? '@min-[46rem]/mail:grid-cols-[minmax(0,42%)_minmax(0,1fr)] @min-[64rem]/mail:grid-cols-[13rem_minmax(0,32%)_minmax(0,1fr)]'
+          : ''}`}>
           {/* Pane 1: Folders Sidebar */}
           <aside
             aria-label={mailText(locale, 'folders')}
-            className="hidden lg:flex flex-col border-e border-line bg-subtle p-3 gap-4"
+            className={`hidden ${showReader ? '@min-[64rem]/mail:flex' : ''} flex-col border-e border-line bg-subtle p-3 gap-4 self-stretch`}
           >
             <div>
-              <h2 className="px-2 pb-2 text-[12px] leading-[18px] font-semibold uppercase tracking-wide text-muted">
+              <h2 className="px-2 pb-2 text-[12px] leading-[18px] font-semibold text-text-2">
                 {mailText(locale, 'systemFolders')}
               </h2>
               <ul className="p-0 list-none space-y-1">
@@ -945,10 +994,10 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                       >
                         <span className="inline-flex items-center gap-2 min-w-0">
                           {folderIconFor(item.folder)}
-                          <span className="truncate">{item.label}</span>
+                          <bdi className="wrap-anywhere">{item.label}</bdi>
                         </span>
                         {item.unread !== null && item.unread > 0 ? (
-                          <span className="rounded-pill bg-accent-fill text-on-accent px-2 py-0.5 text-[11px] leading-[16px] font-semibold tabular-nums">
+                          <span className="rounded-pill bg-accent-fill text-on-accent px-2 py-0.5 text-[12px] leading-[18px] font-semibold tabular-nums">
                             <Bdi>{formatMailCount(item.unread, locale)}</Bdi>
                           </span>
                         ) : item.total !== null && item.total > 0 ? (
@@ -965,7 +1014,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
             {folderEntries.customList.length > 0 && (
               <div className="border-t border-line pt-3">
-                <h2 className="px-2 pb-2 text-[12px] leading-[18px] font-semibold uppercase tracking-wide text-muted">
+                <h2 className="px-2 pb-2 text-[12px] leading-[18px] font-semibold text-text-2">
                   {mailText(locale, 'customFolders')}
                 </h2>
                 <ul className="p-0 list-none space-y-1">
@@ -985,10 +1034,10 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         >
                           <span className="inline-flex items-center gap-2 min-w-0">
                             {folderIconFor(item.folder)}
-                            <span className="truncate">{item.label}</span>
+                            <bdi className="wrap-anywhere">{item.label}</bdi>
                           </span>
                           {item.unread !== null && item.unread > 0 && (
-                            <span className="rounded-pill bg-accent-fill text-on-accent px-2 py-0.5 text-[11px] leading-[16px] font-semibold tabular-nums">
+                            <span className="rounded-pill bg-accent-fill text-on-accent px-2 py-0.5 text-[12px] leading-[18px] font-semibold tabular-nums">
                               <Bdi>{formatMailCount(item.unread, locale)}</Bdi>
                             </span>
                           )}
@@ -1000,7 +1049,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
               </div>
             )}
 
-            <div className="mt-auto border-t border-line pt-3 space-y-2 px-2">
+            <div className="border-t border-line pt-3 space-y-2 px-2">
               <div className="flex items-center justify-between gap-2 text-[12px] leading-[18px]">
                 <span className="font-semibold text-text-2">{mailText(locale, 'quota')}</span>
               </div>
@@ -1026,154 +1075,127 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             </div>
           </aside>
 
-          {/* Pane 2: Message List */}
           <section
+            ref={listPane}
             aria-label={mailFolderLabel(activeFolder, locale)}
-            className="flex flex-col border-b lg:border-b-0 lg:border-e border-line min-w-0"
+            className="@container/list min-w-0"
           >
-            {/* List Toolbar */}
-            <div className="p-3 border-b border-line space-y-2 bg-surface">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleSelected}
-                      onChange={(e) => toggleSelectAll(e.target.checked)}
-                      aria-label={mailText(locale, 'selectAllMessages')}
-                      className="size-4 accent-accent cursor-pointer"
-                    />
-                  </label>
-                  <h2 className="text-[16px] leading-[24px] font-semibold text-text truncate">
-                    {mailFolderLabel(activeFolder, locale)}
-                  </h2>
-                  {activeFolderUnread !== null && activeFolderUnread > 0 && (
-                    <StatusBadge
-                      tone="info"
-                      label={mailText(locale, 'unreadCount', { count: formatMailCount(activeFolderUnread, locale) })}
-                    />
-                  )}
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  iconOnly
-                  aria-label={mailText(locale, 'refresh')}
-                  disabled={listLoading || actionBusy}
-                  onClick={() => {
-                    if (serverSearchState?.active) void runServerSearch(serverSearchState.query, activeFolder)
-                    else void loadFolder(activeFolder, true)
-                  }}
-                >
-                  <RotateCw className={`size-4 ${listLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                </Button>
-              </div>
-
+            <div className="flex flex-wrap items-center gap-2 p-3 border-b border-line">
+              {listReady && visibleMessages.length > 0 && (
+                <label className="inline-flex items-center justify-center size-11 sm:size-8 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={event => toggleSelectAll(event.target.checked)}
+                    aria-label={mailText(locale, 'selectAllMessages')}
+                    className="size-4 accent-accent cursor-pointer"
+                  />
+                </label>
+              )}
               <form
                 role="search"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  void runServerSearch(searchInput, activeFolder)
+                onSubmit={event => {
+                  event.preventDefault()
+                  if (!listLoading && searchInput.trim()) void runServerSearch(searchInput, activeFolder)
                 }}
-                className="flex items-center gap-2"
+                className="flex min-w-0 flex-1 max-w-2xl items-center gap-2"
               >
-                <div className="relative flex-1 min-w-0">
-                  <Search
-                    className="pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 size-4 text-muted"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    value={searchInput}
-                    onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder={mailText(locale, 'searchPlaceholder')}
-                    aria-label={mailText(locale, 'searchPlaceholder')}
-                    className="ds-input ds-input--search"
-                  />
-                  {searchInput && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearchInput('')
-                        if (serverSearchState?.active) void loadFolder(activeFolder)
-                      }}
-                      aria-label={mailText(locale, 'clearSearch')}
-                      className="absolute inset-e-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-control text-muted hover:text-text cursor-pointer"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
+                <input
+                  ref={searchField}
+                  type="search"
+                  value={searchInput}
+                  onChange={event => {
+                    if (!event.target.value) clearSearch()
+                    else {
+                      setSelectedUids(new Set())
+                      setSearchInput(event.target.value)
+                    }
+                  }}
+                  placeholder={mailText(locale, 'searchPlaceholder')}
+                  aria-label={mailText(locale, 'searchPlaceholder')}
+                  className="ds-input min-w-0 flex-1"
+                />
                 <Button
                   type="submit"
                   variant="secondary"
                   size="sm"
                   iconOnly
                   aria-label={mailText(locale, 'searchSubmit')}
+                  title={mailText(locale, 'searchSubmit')}
                   disabled={listLoading || !searchInput.trim()}
                 >
                   <Search className="size-4" aria-hidden="true" />
                 </Button>
               </form>
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                aria-label={mailText(locale, 'refresh')}
+                title={mailText(locale, 'refresh')}
+                disabled={listLoading || actionBusy || loadingOlder}
+                onClick={() => void refresh()}
+              >
+                <RotateCw className={`size-4 ${listLoading ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+              </Button>
 
-              <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('common.filter')}>
-                {(
-                  [
+              {listReady && (messages.length > 0 || filtered) && (
+                <div className="grid basis-full min-w-0 grid-cols-6 @min-[27rem]/list:grid-cols-[auto_auto_auto_auto_auto] gap-1 rounded-control bg-subtle p-1" role="group" aria-label={t('common.filter')}>
+                  {([
                     ['all', mailText(locale, 'filterAll')],
                     ['unread', mailText(locale, 'filterUnread')],
                     ['starred', mailText(locale, 'filterStarred')],
                     ['attachments', mailText(locale, 'filterAttachments')],
                     ['reports', mailText(locale, 'filterReports')],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={filterMode === key}
-                    onClick={() => setFilterMode(key)}
-                    className={`min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-0 px-2.5 py-1 rounded-pill text-[12px] leading-[18px] font-medium cursor-pointer transition-colors ${
-                      filterMode === key
-                        ? 'bg-accent-soft text-accent font-semibold border border-accent-line'
-                        : 'bg-subtle text-text-2 border border-line hover:text-text'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+                  ] as const).map(([key, label], index) => (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={filterMode === key}
+                      onClick={() => {
+                        setSelectedUids(new Set())
+                        setFilterMode(key)
+                      }}
+                      className={`${index < 3 ? 'col-span-2' : 'col-span-3'} @min-[27rem]/list:col-span-1 min-w-0 min-h-11 sm:min-h-8 px-1 py-1 rounded-control border text-[13px] leading-(--ds-lh-13) font-medium cursor-pointer wrap-anywhere transition-colors ${
+                        filterMode === key
+                          ? 'bg-accent-soft text-accent font-semibold border-accent-line'
+                          : 'border-transparent text-text-2 hover:bg-surface hover:text-text'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {serverSearchState?.active && (
-              <div className="px-3 py-2 bg-info-soft border-b border-info-line flex items-center justify-between gap-2 text-[12px] leading-[18px] text-text">
-                <span>
+            {listReady && partialAttachments && visibleMessages.length > 0 && (
+              <p role="status" className="p-3 text-sm text-text-2">{mailText(locale, 'attachmentCoverage')}</p>
+            )}
+            {listReady && serverSearchState?.active && (
+              <div className="px-3 py-2 bg-info-soft border-b border-info-line flex flex-wrap items-center gap-2 text-[13px] leading-(--ds-lh-13) text-text">
+                <span role="status" className="min-w-0 grow basis-40 wrap-anywhere">
                   {mailText(locale, 'searchResultsBanner', {
                     folder: mailFolderLabel(activeFolder, locale),
                     query: serverSearchState.query,
                     count: formatMailCount(serverSearchState.totalMatches, locale),
                   })}
                 </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setSearchInput('')
-                    void loadFolder(activeFolder)
-                  }}
-                >
+                <Button variant="ghost" size="sm" onClick={clearSearch}>
                   {mailText(locale, 'clearSearch')}
                 </Button>
               </div>
             )}
 
             {/* Contextual Bulk Bar — mounted ONLY when >= 1 message is selected */}
-            {selectedUids.size > 0 && (
+            {listReady && selectedUids.size > 0 && (
               <div
                 data-bulk-bar="true"
                 className="ds-bulk-bar px-3 py-2"
                 role="region"
                 aria-label={t('table.selectedCount', { count: formatMailCount(selectedUids.size, locale) })}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[12px] leading-[18px] font-semibold text-accent tabular-nums">
                     {t('table.selectedCount', { count: formatMailCount(selectedUids.size, locale) })}
                   </span>
@@ -1217,9 +1239,9 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             )}
 
             {/* List Body */}
-            <div className="flex-1 overflow-y-auto min-h-[260px] max-h-[620px]">
+            <div className="overflow-y-auto max-h-[48dvh] @min-[46rem]/mail:max-h-[65dvh]">
               {listLoading ? (
-                <div className="p-4 space-y-3 min-h-[260px]" aria-busy="true">
+                <div className="p-4 space-y-3" aria-busy="true">
                   {Array.from({ length: 3 }, (_, i) => (
                     <div key={i} className="space-y-2 border-b border-line pb-3">
                       <Skeleton heightClass="h-4" widthClass="w-3/5" />
@@ -1229,49 +1251,31 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   ))}
                 </div>
               ) : listError ? (
-                <div className="p-4 min-h-[260px]">
+                <div className="p-4">
                   <ErrorState
-                    unknownOutcome={listError.uncertain}
                     hostGated={listError.hostGated}
                     message={listError.message}
-                    onRetry={() => {
-                      if (serverSearchState?.active) void runServerSearch(serverSearchState.query, activeFolder)
-                      else void loadFolder(activeFolder)
-                    }}
+                    onRetry={refresh}
                   />
                 </div>
-              ) : cappedVisibleMessages.length === 0 ? (
-                <div className="min-h-[260px] flex flex-col justify-center">
-                  <EmptyState
-                    title={
-                      messages.length === 0
-                        ? mailText(locale, 'emptyFolderTitle', { folder: mailFolderLabel(activeFolder, locale) })
-                        : mailText(locale, 'emptyFilterTitle')
-                    }
-                    description={
-                      messages.length === 0
-                        ? mailText(locale, 'emptyFolderBody')
-                        : mailText(locale, 'emptyFilterBody')
-                    }
-                    action={
-                      messages.length > 0 ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setFilterMode('all')
-                            setSearchInput('')
-                          }}
-                        >
-                          {t('common.clearAll')}
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                </div>
+              ) : visibleMessages.length === 0 ? (
+                <EmptyState
+                  title={partialAttachments ? mailText(locale, 'attachmentsUnconfirmed') : filtered
+                    ? mailText(locale, 'emptyFilterTitle')
+                    : mailText(locale, 'emptyFolderTitle', { folder: mailFolderLabel(activeFolder, locale) })}
+                  description={mailText(locale, partialAttachments ? 'attachmentCoverage' : filtered ? 'emptyFilterBody' : 'emptyFolderBody')}
+                  action={filtered ? (
+                    <Button variant="secondary" size="sm" onClick={() => {
+                      setFilterMode('all')
+                      clearSearch()
+                    }}>
+                      {t('common.clearAll')}
+                    </Button>
+                  ) : undefined}
+                />
               ) : (
                 <ul className="p-0 list-none divide-y divide-line" aria-label={mailFolderLabel(activeFolder, locale)}>
-                  {cappedVisibleMessages.map((msg) => {
+                  {visibleMessages.map((msg) => {
                     const isCurrent = activeUid === msg.uid
                     const isChecked = selectedUids.has(msg.uid)
                     const isStarred = msg.flagged === true
@@ -1316,6 +1320,9 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         <button
                           type="button"
                           onClick={() => {
+                            // Only an explicit row choice moves focus. Background refresh never scrolls.
+                            readerPane.current?.focus({ preventScroll: true })
+                            readerPane.current?.scrollIntoView({ block: 'start' })
                             void openMessageByUid(
                               msg.uid,
                               activeFolder,
@@ -1325,12 +1332,12 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           aria-current={isCurrent ? 'true' : undefined}
                           className="flex-1 min-w-0 text-start px-2 py-1 rounded-control cursor-pointer space-y-0.5 focus-visible:outline-2"
                         >
-                          <div className="flex items-center justify-between gap-2 min-w-0">
-                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                            <span className="inline-flex items-center gap-1.5 min-w-0 grow basis-24">
                               {msg.unread && (
                                 <span
                                   className="size-2 rounded-pill bg-accent-fill shrink-0"
-                                  aria-label={mailText(locale, 'unreadLabel')}
+                                  role="img" aria-label={mailText(locale, 'unreadLabel')}
                                 />
                               )}
                               <span
@@ -1341,7 +1348,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                                 <Bdi>{displayName}</Bdi>
                               </span>
                             </span>
-                            <span className="inline-flex items-center gap-1 shrink-0 text-[12px] leading-[18px] text-muted tabular-nums">
+                            <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-[12px] leading-[18px] text-muted tabular-nums">
                               {hasAttachments && (
                                 <Paperclip className="size-3.5 shrink-0" aria-label={mailText(locale, 'attachmentClip')} />
                               )}
@@ -1376,34 +1383,44 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
               )}
             </div>
 
-            {/* List Footer */}
-            <div className="mt-auto px-3 py-2 border-t border-line bg-subtle flex items-center justify-between gap-2 text-[12px] leading-[18px] text-muted">
-              <span className="tabular-nums">
-                <Bdi>
-                  {mailText(locale, 'showingRange', {
-                    shown: formatMailCount(cappedVisibleMessages.length, locale),
-                    total: formatMailCount(totalMessages, locale),
-                  })}
-                </Bdi>
-              </span>
-              {hasMore && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  loading={loadingOlder}
-                  onClick={() => void handleLoadOlder()}
-                >
-                  {mailText(locale, 'loadOlder')}
-                </Button>
-              )}
-            </div>
+            {listReady && (totalMessages !== null || hasMore) && (
+              <div className="px-3 py-2 border-t border-line bg-subtle flex flex-wrap items-center gap-2 text-[13px] leading-(--ds-lh-13) text-text-2">
+                {totalMessages !== null && (
+                  <span role="status" className="grow tabular-nums">
+                    {mailText(locale, 'showingRange', {
+                      shown: formatMailCount(visibleMessages.length, locale),
+                      total: formatMailCount(totalMessages, locale),
+                    })}
+                  </span>
+                )}
+                {activeFolderUnread !== null && activeFolderUnread > 0 && (
+                  <StatusBadge tone="info" label={mailText(locale, 'unreadCount', { count: formatMailCount(activeFolderUnread, locale) })} />
+                )}
+                {hasMore && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={loadingOlder}
+                    onClick={() => void handleLoadOlder()}
+                  >
+                    {mailText(locale, 'loadOlder')}
+                  </Button>
+                )}
+              </div>
+            )}
           </section>
 
-          {/* Pane 3: Message Reader */}
-          <article
-            aria-label={activeMessage?.subject || mailText(locale, 'noSelectionTitle')}
-            className="flex flex-col min-w-0 bg-surface"
+          {showReader && <article
+            ref={readerPane}
+            tabIndex={-1}
+            aria-label={readerLoading ? t('common.loading') : activeMessage?.subject || mailText(locale, 'noSubject')}
+            className="@container/reader min-w-0 scroll-mt-20 border-line border-t @min-[46rem]/mail:border-t-0 @min-[46rem]/mail:border-s wrap-anywhere focus-visible:-outline-offset-2"
           >
+            <div className="px-3 pt-2 @min-[46rem]/mail:hidden">
+              <Button variant="ghost" size="sm" leadingIcon={<ArrowLeft className="size-4 rtl:-scale-x-100" />} onClick={backToList}>
+                {mailText(locale, 'backToList')}
+              </Button>
+            </div>
             {readerLoading ? (
               <div className="p-6 space-y-4" aria-busy="true">
                 <Skeleton heightClass="h-8" widthClass="w-3/4" />
@@ -1416,23 +1433,17 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   message={readerError.message}
                   hostGated={readerError.hostGated}
                   onRetry={() => {
-                    if (activeUid !== null) void openMessageByUid(activeUid, activeFolder)
+                    if (activeUid !== null) return openMessageByUid(activeUid, activeFolder, {
+                      searchUidValidity: serverSearchState?.uidValidity,
+                    })
                   }}
                 />
               </div>
-            ) : !activeMessage ? (
-              <div className="flex-1 flex items-center justify-center p-6">
-                <EmptyState
-                  icon={<Mail className="size-5" />}
-                  title={mailText(locale, 'noSelectionTitle')}
-                  description={mailText(locale, 'noSelectionBody')}
-                />
-              </div>
-            ) : (
+            ) : activeMessage ? (
               <div className="flex flex-col flex-1 min-w-0">
                 {/* Reader Toolbar */}
                 <div
-                  role="toolbar"
+                  role="group"
                   aria-label={t('common.actions')}
                   className="px-4 py-2.5 border-b border-line flex flex-wrap items-center gap-2 bg-subtle"
                 >
@@ -1533,7 +1544,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     </Button>
                   )}
 
-                  <div className="ms-auto flex items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     {canMove && activeFolder === 'Trash' && (
                       <Button
                         variant="secondary"
@@ -1548,7 +1559,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     <Button
                       variant="danger"
                       size="sm"
-                      disabled={actionBusy || uncertainOutcome || activeMessage.uidValidityObserved !== true}
+                      disabled={actionBusy || uncertainOutcome || (!canMove && activeFolder !== 'Trash') || activeMessage.uidValidityObserved !== true}
                       leadingIcon={<Trash2 className="size-4" />}
                       onClick={() => void handleDeleteSingle(activeMessage)}
                     >
@@ -1560,7 +1571,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 </div>
 
                 {/* Headers */}
-                <header className="p-6 border-b border-line space-y-4">
+                <header className="p-4 @min-[30rem]/reader:p-6 border-b border-line space-y-4">
                   <h2 dir="auto" className="text-[20px] leading-[26px] font-semibold text-text break-words">
                     {activeMessage.subject || mailText(locale, 'noSubject')}
                   </h2>
@@ -1585,22 +1596,22 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         </span>
                       </div>
 
-                      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[13px] leading-[20px]">
-                        <div className="space-y-0.5 min-w-0">
+                      <dl className="grid grid-cols-1 @min-[27rem]/reader:grid-cols-2 gap-4 text-[13px] leading-(--ds-lh-13)">
+                        <div className="space-y-2 min-w-0">
                           <dt className="text-muted">{mailText(locale, 'to')}</dt>
                           <dd className="font-mono text-text-2 break-all">
                             <Bdi>{activeMessage.to || '—'}</Bdi>
                           </dd>
                         </div>
                         {activeMessage.cc && (
-                          <div className="space-y-0.5 min-w-0">
+                          <div className="space-y-2 min-w-0">
                             <dt className="text-muted">{mailText(locale, 'cc')}</dt>
                             <dd className="font-mono text-text-2 break-all">
                               <Bdi>{activeMessage.cc}</Bdi>
                             </dd>
                           </div>
                         )}
-                        <div className="space-y-0.5 min-w-0">
+                        <div className="space-y-2 min-w-0">
                           <dt className="text-muted">{mailText(locale, 'received')}</dt>
                           <dd className="text-text-2 tabular-nums">
                             <span data-ds-ts="true">
@@ -1608,7 +1619,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                             </span>
                           </dd>
                         </div>
-                        <div className="space-y-0.5 min-w-0">
+                        <div className="space-y-2 min-w-0">
                           <dt className="text-muted">{mailText(locale, 'size')}</dt>
                           <dd className="text-text-2 tabular-nums">
                             <Bdi>{formatMailBytes(activeMessage.sizeBytes, locale)}</Bdi>
@@ -1625,7 +1636,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 {activeMessage.hasRemoteImages && activeMessage.remoteImages === undefined && (
                   <div
                     role="note"
-                    className="mx-6 mt-4 rounded-card border border-info-line bg-info-soft px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] leading-[20px] text-text"
+                    className="mx-4 @min-[30rem]/reader:mx-6 mt-4 rounded-card border border-info-line bg-info-soft px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] leading-[20px] text-text"
                   >
                     <span className="inline-flex items-center gap-2 min-w-0">
                       <ImageIcon className="size-4 text-info shrink-0" aria-hidden="true" />
@@ -1644,7 +1655,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 )}
 
                 {activeMessage.remoteImages && activeMessage.remoteImages.length > 0 && (
-                  <div className="mx-6 mt-4 flex flex-wrap gap-3">
+                  <div className="mx-4 @min-[30rem]/reader:mx-6 mt-4 flex flex-wrap gap-3">
                     {activeMessage.remoteImages.map((img, idx) => (
                       <img
                         key={`${img.src}-${idx}`}
@@ -1659,13 +1670,13 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 )}
 
                 {activeMessage.remoteImages && activeMessage.remoteImages.length === 0 && (
-                  <p className="mx-6 mt-4 text-[13px] leading-[20px] text-muted" role="status">
+                  <p className="mx-4 @min-[30rem]/reader:mx-6 mt-4 text-[13px] leading-[20px] text-muted" role="status">
                     {mailText(locale, 'noSafeRemoteImages')}
                   </p>
                 )}
 
                 {/* Message Plain Text Body */}
-                <div className="p-6 flex-1">
+                <div className="p-4 @min-[30rem]/reader:p-6">
                   <div
                     dir="auto"
                     className="whitespace-pre-wrap break-words text-[14px] leading-[22px] text-text max-w-[72ch]"
@@ -1679,7 +1690,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   (attachments && attachments.length > 0)) && (
                   <section
                     aria-label={mailText(locale, 'attachmentsHeading')}
-                    className="px-6 pb-6 space-y-3 border-t border-line pt-4"
+                    className="p-4 @min-[30rem]/reader:p-6 space-y-3 border-t border-line"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-[14px] leading-[22px] font-semibold text-text">
@@ -1700,12 +1711,19 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           loading={attachmentsLoading}
                           onClick={() => {
                             if (!activeMessage.uidValidity) return
+                            const token = readGenerationRef.current
                             setAttachmentsLoading(true)
                             setAttachmentsError(null)
                             fetchAttachmentManifest(activeMessage.uid, activeFolder, activeMessage.uidValidity)
-                              .then(res => setAttachments(res.attachments))
-                              .catch(err => setAttachmentsError(err instanceof Error ? err.message : t('states.errorDefaultBody')))
-                              .finally(() => setAttachmentsLoading(false))
+                              .then(res => {
+                                if (token === readGenerationRef.current) setAttachments(res.attachments)
+                              })
+                              .catch(err => {
+                                if (token === readGenerationRef.current) setAttachmentsError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
+                              })
+                              .finally(() => {
+                                if (token === readGenerationRef.current) setAttachmentsLoading(false)
+                              })
                           }}
                         >
                           {mailText(locale, 'readAttachments')}
@@ -1717,7 +1735,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
                     {attachments && attachments.length > 0 ? (
                       <>
-                        <ul className="p-0 list-none grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <ul className="p-0 list-none grid grid-cols-1 @min-[34rem]/reader:grid-cols-2 gap-3">
                           {attachments.map((item) => {
                             const expired = Date.parse(item.expiresAt) <= Date.now()
                             return (
@@ -1759,7 +1777,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           {activeMessage.attachments.map((item, idx) => (
                             <li
                               key={`${item.name}-${idx}`}
-                              className="inline-flex items-center gap-2 rounded-control border border-line bg-subtle px-3 py-1.5 text-[13px] leading-[20px] text-text-2"
+                              className="inline-flex flex-wrap min-w-0 items-center gap-2 rounded-control border border-line bg-subtle px-3 py-1.5 text-[13px] leading-[20px] text-text-2"
                             >
                               <Paperclip className="size-3.5 text-muted shrink-0" aria-hidden="true" />
                               <Bdi>{item.name}</Bdi>
@@ -1777,7 +1795,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                 {/* Quick Reply */}
                 <section
                   aria-label={mailText(locale, 'quickReply')}
-                  className="p-6 border-t border-line bg-subtle"
+                  className="p-4 @min-[30rem]/reader:p-6 border-t border-line bg-subtle"
                 >
                   <form onSubmit={(e) => void handleQuickReply(e)} className="space-y-3">
                     <label
@@ -1814,7 +1832,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                         variant="primary"
                         size="sm"
                         loading={quickReplySending}
-                        disabled={quickReplySending || !quickReplyText.trim()}
+                        disabled={quickReplySending || uncertainOutcome || !quickReplyText.trim()}
                         leadingIcon={<Send className="size-4" />}
                       >
                         {quickReplySending ? mailText(locale, 'sendingReply') : mailText(locale, 'sendReply')}
@@ -1823,8 +1841,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   </form>
                 </section>
               </div>
-            )}
-          </article>
+            ) : null}
+          </article>}
         </div>
       </div>
 

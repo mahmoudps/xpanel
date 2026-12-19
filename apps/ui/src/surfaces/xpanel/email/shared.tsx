@@ -12,6 +12,7 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import type { ActionMenuItem } from '../../../components/ActionMenu.tsx'
 import type { CapabilityState } from '../../../lib/types.ts'
 import type { DomainItem, WorkspacePageProps } from './types.ts'
+import { computeQuotaPercent, QuotaTrack } from '../general/shared.tsx'
 
 export interface EmailTx {
   readonly locale: 'en' | 'ar'
@@ -117,50 +118,22 @@ export interface QuotaBarProps {
 
 export function QuotaBar({ usedMb, quotaMb, label }: QuotaBarProps) {
   const { locale, tx } = useEmailTx()
-  const isUnlimited = quotaMb === 'unlimited'
-  const quotaValue = typeof quotaMb === 'number' ? quotaMb : 0
-  const usedValue = usedMb ?? 0
-  const percent = !isUnlimited && quotaValue > 0 && usedMb !== null
-    ? Math.min(100, Math.max(0, Math.round((usedValue / quotaValue) * 100)))
-    : 0
-  const fillClass = percent >= 90 ? 'fill-bad' : percent >= 75 ? 'fill-warn' : 'fill-accent'
+  const { t } = useI18n()
+  const percent = computeQuotaPercent(usedMb, quotaMb)
 
   return (
-    <div className="min-w-[140px] space-y-1.5">
-      <div className="flex items-center justify-between gap-2 text-[12px] leading-[18px] tabular-nums">
-        <span className="text-text-2">
-          {usedMb !== null ? (
-            <Bdi>
-              {formatNumber(usedValue, locale, { maximumFractionDigits: 1 })} MiB
-            </Bdi>
-          ) : (
-            <span className="text-muted">{tx('Allocated', 'المخصّص')}</span>
-          )}
+    <div className="min-w-0 sm:min-w-36 space-y-2 wrap-anywhere">
+      <div className="text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
+        <span className="font-semibold text-text">
+          {typeof usedMb === 'number' && Number.isFinite(usedMb) && usedMb >= 0
+            ? <Bdi>{formatNumber(usedMb, locale, { maximumFractionDigits: 1 })} MiB</Bdi>
+            : t('common.unavailable')}
         </span>
-        <span className="font-medium text-text">
-          {isUnlimited ? (
-            tx('Unlimited', 'غير محدود')
-          ) : (
-            <Bdi>{formatNumber(quotaValue, locale)} MiB</Bdi>
-          )}
-        </span>
+        {' / '}
+        {quotaMb === 'unlimited' ? tx('Unlimited', 'غير محدود')
+          : <Bdi>{formatNumber(quotaMb, locale)} MiB</Bdi>}
       </div>
-      {!isUnlimited && (
-        <svg
-          viewBox="0 0 100 6"
-          className="ds-chart block w-full h-1.5 rounded-pill overflow-hidden"
-          role="progressbar"
-          aria-label={label}
-          aria-valuenow={usedMb !== null ? percent : 0}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          <rect x="0" y="0" width="100" height="6" rx="3" className="fill-sunken" />
-          {percent > 0 && (
-            <rect x="0" y="0" width={percent} height="6" rx="3" className={fillClass} />
-          )}
-        </svg>
-      )}
+      <QuotaTrack label={label} percent={percent} />
     </div>
   )
 }

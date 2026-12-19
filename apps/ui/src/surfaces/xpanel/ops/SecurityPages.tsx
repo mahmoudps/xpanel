@@ -291,7 +291,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
       loading={loading && !data}
       skeletonMode="table"
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: tr(locale, 'Install certificate', 'تثبيت شهادة'),
         icon: <Plus className="size-4" />,
@@ -540,7 +540,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
       error={error}
       onRetry={() => {
         setError(null)
-        void load().then(() => setTargetRevision(null))
+        return load().then(() => setTargetRevision(null))
       }}
     >
       {data && (
@@ -826,7 +826,7 @@ export function CertificateFilesPage({ surface, section, page }: WorkspacePagePr
       loading={loading && !data}
       skeletonMode="table"
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: tab === 'keys'
           ? tr(locale, 'Generate key', 'إنشاء مفتاح')
@@ -1174,7 +1174,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
       page={page}
       loading={loading && !summary}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
     >
       {summary && (
         <div className="space-y-6">
@@ -1547,7 +1547,7 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
       page={page}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: t('common.refresh'),
         icon: <RefreshCw className="size-4" />,
@@ -1629,7 +1629,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
       loading={loading && !data}
       skeletonMode="table"
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: tr(locale, 'Block an address', 'حظر عنوان'),
         icon: <Plus className="size-4" />,
@@ -1791,7 +1791,7 @@ export function HotlinkProtectionPage({ surface, section, page }: WorkspacePageP
       capability={view && !view.capabilities.canSave ? 'host-gated' : 'verified'}
       loading={domainsLoading || (loading && !view)}
       error={domainsError ? { message: domainsError } : error}
-      onRetry={() => { if (domainsError) void reloadDomains(); else void loadDirective() }}
+      onRetry={domainsError ? reloadDomains : loadDirective}
     >
       {view && (
         <Card>
@@ -2063,7 +2063,7 @@ export function LeechProtectionSection() {
       />
       <CardBody className="space-y-4">
       {loading && !data && <TableSkeleton rows={3} columns={4} />}
-      {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => { void load() }} />}
+      {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={load} />}
       {data && !data.capabilities.canSave && (
         <EmptyState
           title={tr(locale, 'Leech protection is unavailable on this server', 'الحماية من مشاركة الحسابات غير متاحة على هذا الخادم')}
@@ -2295,7 +2295,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
       page={page}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: tr(locale, 'Add SSH key', 'إضافة مفتاح SSH'),
         icon: <KeyRound className="size-4" />,
@@ -2539,7 +2539,7 @@ export function VirusScannerPage({ surface, section, page }: WorkspacePageProps)
       capability={data?.engine.state === 'read' && data.jobsAvailable ? 'verified' : 'host-gated'}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: tr(locale, 'Start scan', 'بدء الفحص'),
         icon: <ShieldCheck className="size-4" />,

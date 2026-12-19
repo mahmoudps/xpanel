@@ -1,8 +1,9 @@
-import { Copy, Plus, RefreshCw, ShieldAlert } from 'lucide-react'
+import { Plus, RefreshCw, ShieldAlert } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -729,34 +730,9 @@ export function PhpPage(props: WorkspacePageProps) {
                       </CardBody>
                     </Card>
 
-                    <Card className="lg:col-span-5">
-                      <CardHeader
-                        title={bi(locale, 'Preview', 'معاينة')}
-                        actions={
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            leadingIcon={<Copy className="size-4" />}
-                            disabled={!iniPreviewText}
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(iniPreviewText)
-                                pushToast({ title: bi(locale, 'Copied to clipboard.', 'تم النسخ إلى الحافظة.'), tone: 'info' })
-                              } catch {
-                                pushToast({ title: bi(locale, 'Clipboard unavailable.', 'الحافظة غير متاحة.'), tone: 'warn' })
-                              }
-                            }}
-                          >
-                            {bi(locale, 'Copy', 'نسخ')}
-                          </Button>
-                        }
-                      />
-                      <CardBody>
-                        <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
-                          {iniPreviewText || '—'}
-                        </pre>
-                      </CardBody>
-                    </Card>
+                    <div className="min-w-0 lg:col-span-5">
+                      <CodeBlock title={bi(locale, 'INI preview', 'معاينة INI')} language="INI" code={iniPreviewText} />
+                    </div>
                   </div>
                 ),
               },

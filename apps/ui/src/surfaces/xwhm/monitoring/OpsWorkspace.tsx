@@ -365,7 +365,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
 
   return <div ref={workspace} className="space-y-4">
     {message && <p role="status">{message}</p>}
-    <Tabs className="max-sm:[&>[role=tablist]]:grid max-sm:[&>[role=tablist]]:grid-cols-2 max-sm:[&>[role=tablist]]:items-stretch max-sm:[&>[role=tablist]>button]:px-2"
+    <Tabs
       value={tab} onValueChange={value => { selectTab(value); setMessage('') }} items={[
       { value: 'summary', label: text('Summary', 'الملخص'), content: children(hermesPanel()) },
       { value: 'policies', label: policyTitle, content: policyTable },

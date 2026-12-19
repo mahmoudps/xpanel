@@ -203,6 +203,21 @@ carries, the token list (scopes, reach, last use, expiry), creation (name, expir
 resellers, domains for account and server roles, scopes per resource or the whole role), revocation, the OpenAPI link and snippets for curl, the SDK, MCP
 over HTTP and, for principals with shell access, MCP over stdio. The secret is shown once.
 
+### Copying an example
+
+Each example has a language label, a focusable left-to-right code pane and its own Copy button.
+On a narrow screen, focus the pane and scroll horizontally to inspect long lines. The line numbers
+are outside the sample. Copy preserves quotes, indentation and line breaks. It never runs the example.
+The confirmation follows a successful clipboard write. If the browser denies access, select the code
+and copy it manually. The token dialog uses the same explicit copy action. Pasting a real token
+into a shared clipboard or chat can expose the account.
+
+The examples reference XPANEL_TOKEN. They never substitute a token from the dialog. Configure
+the environment variable in the calling application. For MCP, use the secret interpolation
+mechanism supported by the client. A literal placeholder does not authenticate a request.
+Run `node tests/ui/code-block.mjs` after building the interface to exercise the clipboard and
+direction checks on local fixtures.
+
 ## 7. How others do it, and what was taken
 
 | System | Shape | Taken / left |

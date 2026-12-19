@@ -75,7 +75,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
   const sectionTitle = tSection(surface, section.id, section.name)
 
   const [activeTab, setActiveTab] = useState('calendars')
-  const { data, loading, error, reload: loadAll } = useLiveResource(async () => {
+  const { data, loading, error, stale, reload: loadAll } = useLiveResource(async () => {
     const [cals, groups, dav] = await Promise.all([
       fetchCalendarsWorkspace(),
       fetchContactGroups().catch(() => null),
@@ -504,7 +504,7 @@ export function CalendarContactSettingsPage({ surface, section, page }: Workspac
       <PageHeader
         title={pageTitle}
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
-        statusPill={<LiveReadState state={capabilityState} />}
+        statusPill={!loading && <LiveReadState state={stale ? 'unavailable' : capabilityState} detail={stale ? t('states.stale') : undefined} />}
         primaryAction={{
           label: pt('settings.createCalendar'),
           icon: <Plus className="size-4" />,

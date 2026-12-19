@@ -76,7 +76,7 @@ export function AccountInfo() {
     return (
       <section className="tg-panel" aria-labelledby="tg-info-general">
         <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
-        <ErrorState message={error} onRetry={() => void load()} />
+        <ErrorState message={error} onRetry={() => load()} />
       </section>
     )
   }
@@ -113,7 +113,7 @@ export function AccountInfo() {
 
       <section className="tg-panel" aria-labelledby="tg-info-general">
         <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
-        <dl className="tg-facts">
+        <dl className="tg-facts tg-facts--account">
           <div className="tg-fact">
             <dt>{t('toolsGrid.info.currentUser')}</dt>
             <dd><Bdi>{data.account.username}</Bdi></dd>
@@ -160,7 +160,7 @@ export function AccountInfo() {
             return (
               <li key={row.id} className="tg-stat">
                 <span id={labelId} className="tg-stat__label">{row.label}</span>
-                <span className="tg-stat__value">
+                <span className="tg-stat__value" dir={row.used !== null && typeof row.limit === 'number' ? 'ltr' : undefined}>
                   {row.used === null ? <span className="tg-stat__pending">{used}</span> : <Bdi>{used}</Bdi>}
                   {limit !== null && (
                     <span className="tg-stat__limit"> / {row.limit === 'unlimited' ? limit : <Bdi>{limit}</Bdi>}</span>

@@ -315,9 +315,7 @@ export function EmailArchivePage(props: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => {
-            void loadArchive()
-          }}
+          onRetry={loadArchive}
         />
       ) : (
         <DataTable

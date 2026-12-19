@@ -88,7 +88,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
 
   const handleSendInstructions = async (e: FormEvent) => {
     e.preventDefault()
-    if (sending) return
+    if (sending || targetForm.changedUnderneath) return
     const trimmed = targetEmail.trim()
     if (!trimmed) {
       setSendError(bi(locale, 'Enter a recipient email address.', 'أدخل عنوان بريد إلكتروني مستلم.'))
@@ -270,7 +270,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                         <LiveFormNotice form={targetForm} />
                         {sendError && <ErrorState message={sendError} />}
                         <div className="flex flex-wrap items-end gap-3">
-                          <div className="flex-1 min-w-[220px]">
+                          <div className="min-w-0 grow basis-56">
                             <Field label={bi(locale, 'Recipient email', 'البريد المستلم')} required>
                               {({ id }) => (
                                 <Input
@@ -289,7 +289,7 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                             variant="primary"
                             leadingIcon={<Send className="size-4" />}
                             loading={sending}
-                            disabled={sending || !mailSetup.hostname}
+                            disabled={sending || targetForm.changedUnderneath || !mailSetup.hostname}
                           >
                             {bi(locale, 'Send instructions', 'إرسال التعليمات')}
                           </Button>

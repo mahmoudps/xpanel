@@ -56,10 +56,12 @@ function Measurements({ report }: { report: Report }) {
   function item(id: Check, label: string, value: ReactNode, observed: Time, step: string) {
     const reason = report.checks[id]
     const [tone, verdict] = reasons[reason] ?? reasons.unknown
-    return <div key={id} className="min-w-0 space-y-2">
+    const resource = id === 'disk' || id === 'memory'
+    const span = id === 'api' || id === 'agent' ? 'xl:col-span-3' : 'xl:col-span-2'
+    return <div key={id} className={`min-w-0 space-y-2 wrap-anywhere ${resource ? '' : 'col-span-2 sm:col-span-1'} ${span}`}>
       <dt className="font-medium text-text">{label}</dt>
       <dd className="space-y-2 text-sm text-text-2">
-        <div>{value}</div>
+        <div className={resource ? 'text-xl font-semibold tabular-nums text-text' : undefined}>{value}</div>
         {observed !== s.measuredAt && <div>{text('Measured', 'وقت القياس')} {time(observed)}</div>}
         <StatusBadge tone={tone} label={verdict} />
         {reason !== 'ok' && <p>{step}</p>}
@@ -68,7 +70,7 @@ function Measurements({ report }: { report: Report }) {
   }
   return <Card>
     <CardHeader title={text('Measurements and review steps', 'القياسات وخطوات المراجعة')} />
-    <dl className="grid gap-6 pt-4 sm:grid-cols-2 xl:grid-cols-3">
+    <dl className="grid grid-cols-2 items-start gap-x-4 gap-y-6 pt-4 xl:grid-cols-6">
       {item('disk', text('Root disk', 'قرص النظام'), percent(s.diskPercent), s.resourcesAt,
         text('Review the disk usage breakdown before freeing space.', 'راجع توزيع استخدام القرص قبل إخلاء مساحة.'))}
       {item('memory', text('Memory', 'الذاكرة'), percent(s.memoryPercent), s.resourcesAt,
@@ -116,7 +118,7 @@ export default function OpsAssistantPage() {
     {report && <OpsWorkspace report={report} reload={reload}>{addon =>
       <div className="space-y-6">
         <Measurements report={report} />
-        <div className="grid items-start gap-6 lg:grid-cols-[2fr_3fr]">
+        <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
           <Card className="space-y-2">
             <h2 className="text-lg font-semibold">{text('Local interpretation', 'التفسير المحلي')}</h2>
             <p className="break-words">{report.explanation ?? text('Explanation unavailable. The measurements and rules still apply.', 'التفسير غير متاح. تبقى القياسات ونتائج القواعد ظاهرة.')}</p>

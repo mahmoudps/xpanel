@@ -71,7 +71,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
   const viewerZone = useMemo(() => resolveViewerTimezone(), [])
   const todayDay = useMemo(() => todayDayNumber(), [])
 
-  const { data: workspace, loading, error, reload: loadWorkspace } = useLiveResource(() => fetchCalendarsWorkspace())
+  const { data: workspace, loading, error, stale, reload: loadWorkspace } = useLiveResource(() => fetchCalendarsWorkspace())
   const loadError: { readonly message: string; readonly unknownOutcome: boolean; readonly hostGated: boolean } | null = !error
     ? null
     : error instanceof ApiError
@@ -322,7 +322,7 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
-        statusPill={<LiveReadState state={capabilityState} />}
+        statusPill={!loading && <LiveReadState state={stale ? 'unavailable' : capabilityState} detail={stale ? t('states.stale') : undefined} />}
         primaryAction={{
           label: pt('cal.newEvent'),
           icon: <Plus className="size-4" />,
@@ -399,9 +399,9 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                 </div>
 
                 <div
-                  role="tablist"
+                  role="group"
                   aria-label={pageTitle}
-                  className="inline-flex items-center rounded-control border border-line bg-subtle p-0.5"
+                  className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-control border border-line bg-subtle p-1"
                 >
                   {(['month', 'week', 'agenda'] as const).map((mode) => {
                     const active = viewMode === mode
@@ -415,10 +415,9 @@ export function CalendarPage({ surface, section, page }: WorkspaceViewProps) {
                       <button
                         key={mode}
                         type="button"
-                        role="tab"
-                        aria-selected={active}
+                        aria-pressed={active}
                         onClick={() => setViewMode(mode)}
-                        className={`min-h-[36px] sm:min-h-[32px] px-3 rounded-control text-[13px] leading-[20px] font-medium cursor-pointer transition-colors ${
+                        className={`min-h-11 sm:min-h-8 px-2 rounded-control text-[13px] leading-[20px] font-medium cursor-pointer transition-colors ${
                           active
                             ? 'bg-surface text-accent font-semibold shadow-xs'
                             : 'text-text-2 hover:text-text'

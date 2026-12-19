@@ -106,6 +106,14 @@ interface FileTextPayload {
   readonly mtime: string
 }
 
+type EditorCharset = 'UTF-8' | 'ISO-8859-1' | 'US-ASCII'
+type EditorChange = EditorCharset | 'close'
+
+export function matchesEditorRead(path: string, value: FileTextPayload | null, expected?: string): boolean {
+  return value?.path === path && typeof value.content === 'string' && Boolean(value.mtime)
+    && (expected === undefined || value.content === expected)
+}
+
 interface FileBytesPayload {
   readonly path: string
   readonly contentBase64: string
@@ -247,12 +255,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const [shareResultUrl, setShareResultUrl] = useState<string | null>(null)
 
   // In-app Code Editor Drawer state
-  const [editorOpen, setEditorOpen] = useState(false)
+  const [editorEntry, setEditorEntry] = useState<FileEntry | null>(null)
+  const [discardChange, setDiscardChange] = useState<EditorChange | null>(null)
+  const editorRequest = useRef(0)
   const [editorLoading, setEditorLoading] = useState(false)
   const [editorSaving, setEditorSaving] = useState(false)
   const [editorBaseline, setEditorBaseline] = useState<FileTextPayload | null>(null)
   const [editorDraft, setEditorDraft] = useState('')
-  const [editorCharset, setEditorCharset] = useState<'UTF-8' | 'ISO-8859-1' | 'US-ASCII'>('UTF-8')
+  const [editorCharset, setEditorCharset] = useState<EditorCharset>('UTF-8')
   const [editorFallbackUtf8, setEditorFallbackUtf8] = useState(false)
   const [editorWrap, setEditorWrap] = useState(false)
   const [editorPreviewMode, setEditorPreviewMode] = useState(false)
@@ -353,7 +363,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
   const readFileTextForCharset = useCallback(async (
     path: string,
-    charset: 'UTF-8' | 'ISO-8859-1' | 'US-ASCII',
+    charset: EditorCharset,
   ): Promise<FileTextPayload> => {
     if (charset === 'UTF-8') {
       return callFilesApi<FileTextPayload>({ op: 'read', path })
@@ -381,7 +391,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     }
   }, [callFilesApi, locale])
 
-  const openCodeEditor = useCallback(async (entry: FileEntry, charsetOverride?: 'UTF-8' | 'ISO-8859-1' | 'US-ASCII') => {
+  const openCodeEditor = useCallback(async (entry: FileEntry, charsetOverride?: EditorCharset) => {
     if (entry.kind !== 'file') return
     if (entry.sizeBytes > FILE_MAX_EDIT_BYTES) {
       pushToast({
@@ -392,25 +402,49 @@ export function FileManagerPage(props: WorkspacePageProps) {
       return
     }
     const charset = charsetOverride ?? editorCharset
-    setEditorOpen(true)
+    const request = ++editorRequest.current
+    if (!charsetOverride) {
+      setEditorBaseline(null)
+      setEditorDraft('')
+    }
+    setEditorEntry(entry)
     setEditorLoading(true)
     setEditorError(null)
     setEditorConflict(null)
     setEditorPreviewMode(false)
     try {
       const payload = await readFileTextForCharset(entry.path, charset)
+      if (request !== editorRequest.current) return
+      if (!matchesEditorRead(entry.path, payload)) throw new Error(t('states.errorDefaultBody'))
+      setEditorCharset(charset)
       setEditorBaseline(payload)
       setEditorDraft(payload.content)
       setCursorLineCol({ line: 1, col: 1 })
     } catch (err) {
-      setEditorError(formatApiError(err, locale).message)
+      if (request === editorRequest.current) setEditorError(formatApiError(err, locale).message)
     } finally {
-      setEditorLoading(false)
+      if (request === editorRequest.current) setEditorLoading(false)
     }
-  }, [editorCharset, locale, pushToast, readFileTextForCharset])
+  }, [editorCharset, locale, pushToast, readFileTextForCharset, t])
+
+  const changeEditor = (change: EditorChange, confirmed = false) => {
+    if (!editorEntry || editorSaving) return
+    if (editorDirty && !confirmed) {
+      setDiscardChange(change)
+      return
+    }
+    if (change !== 'close') return openCodeEditor(editorEntry, change)
+    ++editorRequest.current
+    setEditorEntry(null)
+    setEditorBaseline(null)
+    setEditorDraft('')
+    setFindOpen(false)
+    setFindQuery('')
+    setReplaceQuery('')
+  }
 
   const handleSaveEditor = useCallback(async () => {
-    if (!editorBaseline || editorSaving || editorLoading) return
+    if (!editorBaseline || !editorDirty || editorSaving || editorLoading) return
     if (editorDraftBytes > FILE_MAX_EDIT_BYTES) {
       setEditorError(bi(locale, 'Content exceeds the 1.0 MiB UTF-8 editor limit.', 'المحتوى يتجاوز حد 1.0 MiB بترميز UTF-8.'))
       return
@@ -434,7 +468,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     try {
       // Pre-save mtime and content conflict check before issuing write
       const latest = await readFileTextForCharset(editorBaseline.path, editorCharset)
-      if (latest.mtime !== editorBaseline.mtime || latest.content !== editorBaseline.content) {
+      if (!matchesEditorRead(editorBaseline.path, latest, editorBaseline.content) || latest.mtime !== editorBaseline.mtime) {
         setEditorConflict(
           bi(
             locale,
@@ -449,8 +483,12 @@ export function FileManagerPage(props: WorkspacePageProps) {
           ? { op: 'put-bytes', path: editorBaseline.path, contentBase64: bytesToBase64(singleByte), overwrite: true, mode: FILE_MAX_MODE }
           : { op: 'write', path: editorBaseline.path, content: editorDraft, overwrite: true, mode: FILE_MAX_MODE },
       )
-      if (savedCharset !== editorCharset) setEditorCharset(savedCharset)
       const verified = await readFileTextForCharset(editorBaseline.path, savedCharset)
+      if (!matchesEditorRead(editorBaseline.path, verified, editorDraft)) {
+        setEditorConflict(t('states.unknownOutcomeBody'))
+        return
+      }
+      setEditorCharset(savedCharset)
       setEditorBaseline(verified)
       setEditorDraft(verified.content)
       pushToast({
@@ -466,6 +504,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
     }
   }, [
     editorBaseline,
+    editorDirty,
+    t,
     editorSaving,
     editorLoading,
     editorDraftBytes,
@@ -1298,7 +1338,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           {loading ? (
             <FilesTableLoading rows={6} columns={5} />
           ) : loadError ? (
-            <FilesLoadError error={loadError} onRetry={() => { void loadDirectory() }} />
+            <FilesLoadError error={loadError} onRetry={loadDirectory} />
           ) : (
             <DataTable
               rows={entries}
@@ -1685,19 +1725,19 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
       {/* In-App Monospace Code Editor Drawer */}
       <DialogPrimitive.Root
-        open={editorOpen}
+        open={!!editorEntry}
         onOpenChange={(open) => {
-          if (!open && !editorSaving) setEditorOpen(false)
+          if (!open) void changeEditor('close')
         }}
       >
         <DialogPrimitive.Portal>
           <DialogPrimitive.Overlay className="ds-overlay" />
-          <DialogPrimitive.Content className="fixed inset-y-0 inset-e-0 z-[90] w-[min(96vw,820px)] max-h-dvh flex flex-col bg-surface text-text border-s border-line p-6 shadow-[var(--shadow)]">
+          <DialogPrimitive.Content className="fixed inset-y-0 inset-e-0 z-[80] w-[min(96vw,820px)] max-h-dvh flex flex-col overflow-y-auto overscroll-contain bg-surface text-text border-s border-line p-4 sm:p-6 shadow-[var(--shadow)]">
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-line">
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <DialogPrimitive.Title className="text-[18px] leading-[24px] font-semibold text-text truncate">
-                    <Bdi className="font-mono">{editorBaseline?.path ?? ''}</Bdi>
+                  <DialogPrimitive.Title className="text-[18px] leading-[24px] font-semibold text-text min-w-0 wrap-anywhere">
+                    <Bdi className="font-mono">{editorEntry?.path ?? ''}</Bdi>
                   </DialogPrimitive.Title>
                   <StatusBadge tone="info" label={editorLang} />
                   {editorDirty && <StatusBadge tone="warn" label={bi(locale, 'Unsaved', 'غير محفوظ')} />}
@@ -1712,15 +1752,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
                       {' · '}
                       {bi(locale, `Ln ${formatNumber(cursorLineCol.line, locale)}, Col ${formatNumber(cursorLineCol.col, locale)}`, `السطر ${formatNumber(cursorLineCol.line, locale)}، العمود ${formatNumber(cursorLineCol.col, locale)}`)}
                     </>
-                  ) : (
-                    t('common.loading')
-                  )}
+                  ) : editorLoading ? t('common.loading') : t('common.unavailable')}
                 </DialogPrimitive.Description>
               </div>
               <DialogPrimitive.Close asChild>
                 <button
                   type="button"
                   aria-label={t('common.close')}
+                  disabled={editorSaving}
                   className="ds-btn ds-btn--ghost ds-btn--sm ds-btn--icon shrink-0"
                 >
                   <X className="size-4" aria-hidden="true" />
@@ -1735,6 +1774,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   variant={findOpen ? 'primary' : 'secondary'}
                   size="sm"
                   leadingIcon={<Search className="size-3.5" />}
+                  aria-expanded={findOpen}
+                  disabled={!editorBaseline || editorLoading}
                   onClick={() => setFindOpen(prev => !prev)}
                 >
                   {bi(locale, 'Find & replace', 'بحث واستبدال')}
@@ -1743,6 +1784,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   variant={editorWrap ? 'primary' : 'secondary'}
                   size="sm"
                   leadingIcon={<WrapText className="size-3.5" />}
+                  aria-pressed={editorWrap}
+                  disabled={!editorBaseline || editorLoading}
                   onClick={() => setEditorWrap(prev => !prev)}
                 >
                   {bi(locale, 'Wrap', 'التفاف')}
@@ -1750,6 +1793,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                 <Button
                   variant={editorPreviewMode ? 'primary' : 'secondary'}
                   size="sm"
+                  disabled={!editorBaseline || editorLoading}
                   onClick={() => setEditorPreviewMode(prev => !prev)}
                 >
                   {editorPreviewMode ? bi(locale, 'Edit', 'تحرير') : bi(locale, 'Highlight view', 'عرض ملوّن')}
@@ -1760,23 +1804,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   <Select
                     value={editorCharset}
                     ariaLabel={bi(locale, 'Character set', 'الترميز')}
-                    onValueChange={(next) => {
-                      const val = next as 'UTF-8' | 'ISO-8859-1' | 'US-ASCII'
-                      setEditorCharset(val)
-                      if (editorBaseline) {
-                        void openCodeEditor(
-                          {
-                            name: leafName(editorBaseline.path),
-                            path: editorBaseline.path,
-                            kind: 'file',
-                            sizeBytes: editorBaseline.sizeBytes,
-                            mode: FILE_MAX_MODE,
-                            mtime: editorBaseline.mtime,
-                          },
-                          val,
-                        )
-                      }
-                    }}
+                    disabled={editorLoading || editorSaving}
+                    onValueChange={next => void changeEditor(next as EditorCharset)}
                     options={[
                       { value: 'UTF-8', label: 'UTF-8' },
                       { value: 'ISO-8859-1', label: 'ISO-8859-1' },
@@ -1825,7 +1854,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   variant="secondary"
                   size="sm"
                   leadingIcon={<Replace className="size-3.5" />}
-                  disabled={!findQuery}
+                  disabled={!findQuery || editorSaving || editorLoading || !editorBaseline}
                   onClick={() => {
                     if (!findQuery) return
                     const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -1842,17 +1871,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                 <ErrorState
                   title={bi(locale, 'File modified on disk', 'تم تعديل الملف على القرص')}
                   message={editorConflict}
-                  onRetry={() => {
-                    if (!editorBaseline) return
-                    void openCodeEditor({
-                      name: leafName(editorBaseline.path),
-                      path: editorBaseline.path,
-                      kind: 'file',
-                      sizeBytes: editorBaseline.sizeBytes,
-                      mode: FILE_MAX_MODE,
-                      mtime: editorBaseline.mtime,
-                    })
-                  }}
+                  onRetry={() => changeEditor(editorCharset)}
                   retryLabel={bi(locale, 'Reload server copy', 'إعادة تحميل نسخة الخادم')}
                 />
               </div>
@@ -1864,10 +1883,10 @@ export function FileManagerPage(props: WorkspacePageProps) {
               </div>
             )}
 
-            <div className="flex-1 min-h-0 mt-3 rounded-card border border-line bg-sunken overflow-hidden flex">
+            <div className="flex-1 min-h-44 mt-3 rounded-card border border-line bg-sunken overflow-hidden flex">
               {editorLoading ? (
-                <div className="p-6 text-[13px] text-muted">{t('common.loading')}</div>
-              ) : editorPreviewMode ? (
+                <div role="status" className="p-4 text-[13px] text-muted">{t('common.loading')}</div>
+              ) : !editorBaseline ? null : editorPreviewMode ? (
                 <div className="flex-1 overflow-auto p-4 font-mono text-[13px] leading-[20px] text-text" dir="ltr">
                   {editorLines.map((line, idx) => (
                     <div key={idx} className="flex gap-4">
@@ -1889,6 +1908,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                     ref={editorTextareaRef}
                     aria-label={bi(locale, 'File contents', 'محتوى الملف')}
                     value={editorDraft}
+                    readOnly={editorSaving}
                     dir="ltr"
                     spellCheck={false}
                     wrap={editorWrap ? 'soft' : 'off'}
@@ -1909,7 +1929,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                         void handleSaveEditor()
                       }
                     }}
-                    className="flex-1 w-full resize-none border-0 bg-transparent p-3 font-mono text-[13px] leading-[20px] text-text focus:outline-none"
+                    className="flex-1 min-w-0 resize-none border-0 bg-transparent p-3 font-mono text-[16px] sm:text-[13px] leading-[20px] text-text focus-visible:-outline-offset-2"
                   />
                 </>
               )}
@@ -1920,23 +1940,13 @@ export function FileManagerPage(props: WorkspacePageProps) {
                 variant="ghost"
                 size="sm"
                 leadingIcon={<RefreshCw className="size-3.5" />}
-                disabled={!editorBaseline || editorLoading || editorSaving}
-                onClick={() => {
-                  if (!editorBaseline) return
-                  void openCodeEditor({
-                    name: leafName(editorBaseline.path),
-                    path: editorBaseline.path,
-                    kind: 'file',
-                    sizeBytes: editorBaseline.sizeBytes,
-                    mode: FILE_MAX_MODE,
-                    mtime: editorBaseline.mtime,
-                  })
-                }}
+                disabled={editorLoading || editorSaving}
+                onClick={() => void changeEditor(editorCharset)}
               >
                 {bi(locale, 'Reload', 'إعادة تحميل')}
               </Button>
-              <div className="flex items-center gap-2">
-                <Button variant="secondary" onClick={() => setEditorOpen(false)} disabled={editorSaving}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="secondary" onClick={() => void changeEditor('close')} disabled={editorSaving}>
                   {t('common.close')}
                 </Button>
                 <Button
@@ -1955,6 +1965,15 @@ export function FileManagerPage(props: WorkspacePageProps) {
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
+      <ConfirmDialog
+        open={discardChange !== null}
+        onOpenChange={open => { if (!open) setDiscardChange(null) }}
+        title={t('states.discardEdits')}
+        description={editorEntry?.path ?? ''}
+        confirmLabel={t('common.discard')}
+        destructive
+        onConfirm={() => { if (discardChange) return changeEditor(discardChange, true) }}
+      />
     </div>
   )
 }

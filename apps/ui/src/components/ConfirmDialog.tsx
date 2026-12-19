@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ApiError } from '../lib/api-client.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Bdi } from './Bdi.tsx'
@@ -20,7 +20,19 @@ export interface ConfirmDialogProps {
   readonly onConfirm: () => Promise<void> | void
 }
 
-export function ConfirmDialog({
+export function confirmationMatches(required: boolean, target: string | undefined, typed: string): boolean {
+  return !required || (Boolean(target?.trim()) && typed === target)
+}
+
+export function requiresReview(error: unknown): boolean {
+  return error instanceof ApiError && (error.unknownOutcome || error.verificationRequired || error.stateChanged)
+}
+
+export function ConfirmDialog(props: ConfirmDialogProps) {
+  return props.open ? <Confirmation key={props.targetLabel} {...props} /> : null
+}
+
+function Confirmation({
   open,
   onOpenChange,
   title,
@@ -32,32 +44,31 @@ export function ConfirmDialog({
   onConfirm,
 }: ConfirmDialogProps) {
   const { t } = useI18n()
+  const targetId = useId()
+  const active = useRef(true)
   const [typed, setTyped] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<{ readonly message: string; readonly unknownOutcome: boolean } | null>(null)
 
   useEffect(() => {
-    if (!open) {
-      setTyped('')
-      setPending(false)
-      setError(null)
-    }
-  }, [open])
+    active.current = true
+    return () => { active.current = false }
+  }, [])
 
-  const targetMatches = !requireTypedTarget || !targetLabel || typed.trim() === targetLabel.trim()
-  const target = <Bdi className="[overflow-wrap:anywhere]">{targetLabel}</Bdi>
+  const hasTarget = Boolean(targetLabel?.trim())
+  const canConfirm = !pending && !error?.unknownOutcome && confirmationMatches(requireTypedTarget, targetLabel, typed)
 
   const handleConfirm = async () => {
-    if (pending || !targetMatches) return
+    if (!canConfirm) return
     setPending(true)
     setError(null)
     try {
       await onConfirm()
-      onOpenChange(false)
+      // The parent can switch targets or close the dialog while a request is in flight.
+      if (active.current) onOpenChange(false)
     } catch (err) {
       const message = err instanceof Error ? err.message : t('states.errorDefaultBody')
-      const unknownOutcome = err instanceof ApiError ? err.unknownOutcome : false
-      setError({ message, unknownOutcome })
+      setError({ message, unknownOutcome: requiresReview(err) })
     } finally {
       setPending(false)
     }
@@ -66,22 +77,26 @@ export function ConfirmDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => {
-        if (!pending) onOpenChange(next)
-      }}
+      onOpenChange={onOpenChange}
+      busy={pending}
       title={title}
       description={description}
       footer={
         <>
-          <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={pending}>
-            {t('common.cancel')}
+          <Button
+            variant="secondary"
+            data-dialog-initial={requireTypedTarget && hasTarget ? undefined : true}
+            onClick={() => onOpenChange(false)}
+            disabled={pending}
+          >
+            {error?.unknownOutcome ? t('common.close') : t('common.cancel')}
           </Button>
           <Button
             variant={destructive ? 'danger' : 'primary'}
             onClick={() => {
               void handleConfirm()
             }}
-            disabled={pending || !targetMatches}
+            disabled={!canConfirm}
             loading={pending}
           >
             {confirmLabel ?? t('common.confirm')}
@@ -90,26 +105,30 @@ export function ConfirmDialog({
       }
     >
       <div className="space-y-4">
-        {targetLabel && (
-          <div className="rounded-control bg-subtle border border-line px-3 py-2 text-[13px] leading-[20px] font-mono text-text">
-            {target}
+        {hasTarget && (
+          <div id={targetId} className="rounded-control bg-subtle border border-line px-3 py-2 text-[13px] leading-(--ds-lh-13) font-mono text-text">
+            <Bdi className="whitespace-pre-wrap wrap-anywhere">{targetLabel}</Bdi>
           </div>
         )}
-        {requireTypedTarget && targetLabel && (
-          <Field label={target}>
+        {requireTypedTarget && !hasTarget && <ErrorState message={t('common.unavailable')} />}
+        {requireTypedTarget && hasTarget && (
+          <Field label={t('common.typeTarget')} required>
             {({ id }) => (
               <Input
                 id={id}
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
-                disabled={pending}
-                placeholder={targetLabel}
+                disabled={pending || error?.unknownOutcome}
+                aria-describedby={targetId}
+                autoComplete="off"
+                required
                 technicalLtr
-                autoFocus
+                data-dialog-initial
               />
             )}
           </Field>
         )}
+        {pending && <p role="status" className="text-[13px] text-text-2">{t('common.pending')}</p>}
         {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
       </div>
     </Dialog>

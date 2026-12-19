@@ -7,6 +7,7 @@ const EN_STRINGS = {
   // General & Navigation
   compose: 'Compose',
   backToInbox: 'Back to Inbox',
+  backToList: 'Back to messages',
   refresh: 'Refresh',
   mailbox: 'Mailbox',
   quota: 'Mailbox quota',
@@ -36,6 +37,8 @@ const EN_STRINGS = {
   filterUnread: 'Unread',
   filterStarred: 'Starred',
   filterAttachments: 'Attachments',
+  attachmentsUnconfirmed: 'No confirmed attachments in this view',
+  attachmentCoverage: 'Some messages have no attachment details in the list. Open a message to check its attachments.',
   filterReports: 'Display reports',
   newDisplayReport: 'New display report',
   reportCount: 'New reports in this inbox · {count}. Open each report to check the Sent copy.',
@@ -70,7 +73,6 @@ const EN_STRINGS = {
   emptyFilterBody: 'No messages match the current search or filter.',
   noSelectionTitle: 'Select a message',
   noSelectionBody: 'Choose a message from the list to read its headers, body, and attachments.',
-  handoffMailUnavailable: 'This mailbox was opened via account handoff without its IMAP password. Sign in directly with the mailbox address to read messages.',
 
   // Reader Toolbar & Actions
   reply: 'Reply',
@@ -272,6 +274,7 @@ type MailStringKey = keyof typeof EN_STRINGS
 const AR_STRINGS: Record<MailStringKey, string> = {
   compose: 'رسالة جديدة',
   backToInbox: 'العودة إلى الوارد',
+  backToList: 'العودة إلى قائمة الرسائل',
   refresh: 'تحديث',
   mailbox: 'صندوق البريد',
   quota: 'مساحة التخزين',
@@ -299,6 +302,8 @@ const AR_STRINGS: Record<MailStringKey, string> = {
   filterUnread: 'غير المقروءة',
   filterStarred: 'المميزة بنجمة',
   filterAttachments: 'بمرفقات',
+  attachmentsUnconfirmed: 'لا توجد مرفقات مؤكدة في هذا العرض',
+  attachmentCoverage: 'لا تتوفر تفاصيل المرفقات لبعض الرسائل في القائمة. افتح الرسالة للتحقق من مرفقاتها.',
   filterReports: 'تقارير العرض',
   newDisplayReport: 'وصل تقرير عرض',
   reportCount: 'عدد التقارير الجديدة في الوارد {count}. افتح التقرير لمطابقته مع المُرسَلات.',
@@ -333,7 +338,6 @@ const AR_STRINGS: Record<MailStringKey, string> = {
   emptyFilterBody: 'لا توجد رسائل تطابق نص البحث أو التصفية الحالية.',
   noSelectionTitle: 'اختر رسالة',
   noSelectionBody: 'اختر رسالة من القائمة لقراءة الترويسات والمحتوى والمرفقات.',
-  handoffMailUnavailable: 'تم فتح صندوق البريد عبر تمرير الجلسة بدون كلمة مرور IMAP. سجّل الدخول بعنوان البريد مباشرة لقراءة الرسائل.',
 
   reply: 'رد',
   replyAll: 'رد على الكل',

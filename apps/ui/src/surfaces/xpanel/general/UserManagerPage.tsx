@@ -347,7 +347,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadUsers() }}
+          onRetry={loadUsers}
         />
       ) : (
         <>

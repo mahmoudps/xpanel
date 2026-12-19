@@ -23,7 +23,8 @@ import {
   type DataTableColumn,
   type WizardStep,
 } from '../../../components/index.ts'
-import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useWizardReview } from '../../../components/Wizard.tsx'
+import { ApiError, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
@@ -125,10 +126,19 @@ export default function ServerRolePage(props: WorkspacePageProps) {
   const setDnsServer = (value: 'powerdns' | 'disabled') => daemonsForm.set('dnsServer', value)
   const setFtpServer = (value: 'pure-ftpd' | 'disabled') => daemonsForm.set('ftpServer', value)
 
-  const [dryRunPlan, setDryRunPlan] = useState<string[]>([])
+  const { preflightKey, publish, review } = useWizardReview<RoleReviewResponse>(
+    profile, optionalRoles, profileForm.values.revision, roleData?.revision,
+  )
+  const canApply = Boolean(review && !review.noChanges && !profileForm.changedUnderneath
+    && review.revision && review.revision === profileForm.values.revision && review.revision === roleData?.revision)
+  const dryRunPlan = !review ? [] : review.noChanges
+    ? [bi(locale, 'This is the current configuration.', 'هذا هو الإعداد الحالي.')]
+    : review.changes.length === 0
+      ? [bi(locale, 'Only the saved profile changes.', 'سيتغير ملف الإعدادات المحفوظ فقط.')]
+      : review.changes.map(c => `${c.change === 'enable' ? '+' : '-'} ${stateLabel(locale, c.role)}`)
   const [submittingProfile, setSubmittingProfile] = useState(false)
   const [savingDaemons, setSavingDaemons] = useState(false)
-  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
+  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
 
   const handleProfileChange = (nextProfile: ServerProfileId) => {
     setProfile(nextProfile)
@@ -143,19 +153,18 @@ export default function ServerRolePage(props: WorkspacePageProps) {
     })
   }
 
-  const handlePreflight = async (): Promise<{ readonly ok: boolean; readonly message: string }> => {
+  const handlePreflight = async (signal: AbortSignal): Promise<{ readonly ok: boolean; readonly message: string }> => {
     const res = await apiPost<RoleReviewResponse>('/api/server/role-profile/review', {
       profile,
       optional: optionalRoles,
-    })
-    // The saved selection: there is nothing to apply.
-    if (res.noChanges) {
-      setDryRunPlan([bi(locale, 'This is the current configuration.', 'هذا هو الإعداد الحالي.')])
-      return { ok: false, message: bi(locale, 'No service changes needed', 'لا توجد تغييرات خدمات مطلوبة') }
+    }, { signal })
+    if (!res.revision || res.revision !== profileForm.values.revision || profileForm.changedUnderneath) {
+      return { ok: false, message: bi(locale, 'Settings changed. Reload the current profile.', 'تغيّرت الإعدادات. أعِد تحميل الملف الحالي.') }
     }
-    setDryRunPlan(res.changes.length === 0
-      ? [bi(locale, 'Only the saved profile changes; no service changes.', 'يتغير الملف المحفوظ فقط؛ دون تغييرات في الخدمات.')]
-      : res.changes.map((c) => `${c.change === 'enable' ? '+' : '-'} ${stateLabel(locale, c.role)}`))
+    publish(signal, res)
+    if (res.noChanges) {
+      return { ok: false, message: bi(locale, 'This is the current configuration.', 'هذا هو الإعداد الحالي.') }
+    }
     return {
       ok: true,
       message: res.changes.length === 0
@@ -165,24 +174,27 @@ export default function ServerRolePage(props: WorkspacePageProps) {
   }
 
   const handleSubmitProfile = async () => {
-    if (!roleData) return
+    if (!roleData || !canApply || !review || submittingProfile) return
     setSubmittingProfile(true)
     setJobProgress({
       status: 'running',
       message: bi(locale, 'Applying server role profile…', 'جارٍ تطبيق ملف أدوار الخادم…'),
-      percent: 50,
     })
     try {
-      await apiPut('/api/server/role-profile', {
+      const saved = await apiPut<{ revision: string; savedOnly: readonly unknown[] }>('/api/server/role-profile', {
         profile,
         optional: optionalRoles,
-        expectedRevision: profileForm.values.revision,
+        expectedRevision: review.revision,
       })
+      if (!saved?.revision || !Array.isArray(saved.savedOnly)) {
+        throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
+      }
       profileForm.markSaved()
       setJobProgress({
         status: 'succeeded',
-        message: bi(locale, 'Server role profile saved and queued for host reconciliation.', 'تم حفظ ملف أدوار الخادم وإضافته للمزامنة.'),
-        percent: 100,
+        message: saved.savedOnly.length
+          ? bi(locale, 'Profile saved. Manage the remaining services in Service Manager.', 'حُفظ ملف الأدوار. أدِر الخدمات المتبقية من مدير الخدمات.')
+          : bi(locale, 'Server role profile saved.', 'حُفظ ملف أدوار الخادم.'),
       })
       pushToast({
         tone: 'ok',
@@ -191,10 +203,10 @@ export default function ServerRolePage(props: WorkspacePageProps) {
       await loadAll()
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
-      setJobProgress({ status: 'failed', message: parsed.message })
+      setJobProgress({ status: parsed.unknownOutcome ? 'warning' : 'failed', message: parsed.message })
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: bi(locale, 'Role profile update failed', 'فشل تحديث ملف الأدوار'),
+        title: parsed.unknownOutcome ? t('states.unknownOutcomeTitle') : bi(locale, 'Role profile update failed', 'فشل تحديث ملف الأدوار'),
         description: parsed.message,
       })
     } finally {
@@ -389,12 +401,13 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                     { label: bi(locale, 'DNS daemon', 'خدمة DNS'), value: dnsServer === 'powerdns' ? <Bdi>PowerDNS</Bdi> : stateLabel(locale, dnsServer) },
                     { label: bi(locale, 'FTP daemon', 'خدمة FTP'), value: ftpServer === 'pure-ftpd' ? <Bdi>Pure-FTPd</Bdi> : stateLabel(locale, ftpServer) },
                   ]}
-                  preflightKey={`${profile}:${optionalRoles.join(',')}`}
+                  preflightKey={preflightKey}
+                  submitDisabled={!canApply}
                   onPreflight={handlePreflight}
                   dryRunPlan={dryRunPlan}
                   jobProgress={jobProgress}
                   submitLabel={bi(locale, 'Apply role profile', 'تطبيق ملف الأدوار')}
-                  onSubmit={() => void handleSubmitProfile()}
+                  onSubmit={handleSubmitProfile}
                   submitting={submittingProfile}
                 />
               ),

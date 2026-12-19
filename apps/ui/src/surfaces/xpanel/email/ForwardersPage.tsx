@@ -430,9 +430,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => {
-            void loadAll()
-          }}
+          onRetry={loadAll}
         />
       ) : (
         <Tabs

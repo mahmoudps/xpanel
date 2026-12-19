@@ -248,9 +248,7 @@ export function SitePublisherPage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            void loadDomains()
-          }}
+          onRetry={loadDomains}
         />
       ) : (loading && !workspace) || (viewLoading && !publisherView && !viewLoadError) ? (
         // The first publisher read settles the header's status line too, so the wizard waits for it.

@@ -66,7 +66,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
   const { theme, density, setTheme, setDensity, setLanguage } = useAuth()
   const { pushToast } = useToast()
 
-  const { data, loading, error, reload: loadPreferences } = useLiveResource(async (signal) => {
+  const { data, loading, error, stale, reload: loadPreferences } = useLiveResource(async (signal) => {
     const [prefsRes, settingsRes] = await Promise.all([
       apiGet<MailboxPreferencesView>('/api/webmail/preferences', { signal }),
       apiGet<MailboxSettingsView>('/api/webmail/mailbox-settings', { signal }).catch(() => null),
@@ -153,7 +153,12 @@ export function PreferencesPage(props: WorkspacePageProps) {
 
   const handleSave = async (e?: FormEvent) => {
     e?.preventDefault()
-    if (saving || !prefsView) return
+    if (saving || !prefsView || stale || prefsForm.changedUnderneath) return
+    if (newNotifyAddress.trim()) {
+      setNotifyError(bi(locale, 'Add or clear the address before saving.', 'أضف العنوان أو امسحه قبل الحفظ.'))
+      document.getElementById('mail-notification-address')?.focus()
+      return
+    }
     setSaving(true)
     setSaveError(null)
     try {
@@ -194,7 +199,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={
-          prefsView ? (
+          prefsView && !stale && !loading && !loadError ? (
             <StatusBadge
               tone={prefsView.review ? 'warn' : 'ok'}
               label={
@@ -208,7 +213,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
         primaryAction={{
           label: saving ? t('common.saving') : t('common.save'),
           icon: <Save className="size-4" />,
-          disabled: loading || Boolean(loadError) || saving,
+          disabled: loading || Boolean(loadError) || stale || prefsForm.changedUnderneath || saving,
           onClick: () => {
             void handleSave()
           },
@@ -221,6 +226,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
         <SettingsLoadError error={loadError} onRetry={() => { void loadPreferences() }} />
       ) : prefsView ? (
         <form className="space-y-6" onSubmit={(e) => { void handleSave(e) }} noValidate>
+          {stale && <ErrorState tone="warn" message={t('states.stale')} onRetry={loadPreferences} />}
           <LiveFormNotice form={prefsForm} />
           {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
 
@@ -392,18 +398,28 @@ export function PreferencesPage(props: WorkspacePageProps) {
                     />
                   </div>
 
-                  {notifyError && <ErrorState message={notifyError} />}
-
                   <div className="space-y-3 pt-2 border-t border-line">
                     <div className="flex flex-wrap items-end gap-2">
-                      <div className="flex-1 min-w-[220px]">
-                        <Field label={bi(locale, 'Notification email addresses (up to 5)', 'عناوين إشعارات الدخول (حتى 5)')}>
-                          {({ id }) => (
+                      <div className="min-w-0 grow basis-56">
+                        <Field id="mail-notification-address" error={notifyError ?? undefined}
+                          label={bi(locale, 'Notification email addresses (up to 5)', 'عناوين إشعارات الدخول (حتى 5)')}>
+                          {({ id, invalid, describedBy }) => (
                             <Input
                               id={id}
+                              aria-invalid={invalid || undefined}
+                              aria-describedby={describedBy}
                               type="email"
                               value={newNotifyAddress}
-                              onChange={e => setNewNotifyAddress(e.target.value)}
+                              onChange={event => {
+                                setNotifyError(null)
+                                setNewNotifyAddress(event.target.value)
+                              }}
+                              onKeyDown={event => {
+                                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                  event.preventDefault()
+                                  addNotifyAddress()
+                                }
+                              }}
                               placeholder="alerts@example.com"
                               technicalLtr
                               disabled={saving}
@@ -420,7 +436,7 @@ export function PreferencesPage(props: WorkspacePageProps) {
                       <ul className="p-0 list-none divide-y divide-line">
                         {notifyAddresses.map(addr => (
                           <li key={addr} className="flex items-center justify-between gap-2 py-2">
-                            <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>
+                            <Bdi className="min-w-0 grow wrap-anywhere font-mono text-[13px] leading-(--ds-lh-13) text-text">{addr}</Bdi>
                             <Button
                               variant="ghost"
                               size="sm"

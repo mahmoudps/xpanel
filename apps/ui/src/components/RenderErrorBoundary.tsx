@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
+import { Button } from './Button.tsx'
 import { ErrorState } from './ErrorState.tsx'
 
 interface RenderErrorBoundaryProps {
@@ -22,10 +23,6 @@ export class RenderErrorBoundary extends Component<RenderErrorBoundaryProps, Ren
     return { failed: true }
   }
 
-  override componentDidCatch(error: unknown): void {
-    console.error('A page failed to render', error)
-  }
-
   override render(): ReactNode {
     return this.state.failed ? <RenderFailure /> : this.props.children
   }
@@ -34,8 +31,11 @@ export class RenderErrorBoundary extends Component<RenderErrorBoundaryProps, Ren
 function RenderFailure() {
   const { t } = useI18n()
   return (
-    <div className="p-6">
-      <ErrorState message={t('states.errorDefaultBody')} onRetry={() => window.location.reload()} />
+    <div className="mx-auto max-w-2xl p-4 sm:p-6">
+      <ErrorState
+        message={t('states.errorDefaultBody')}
+        action={<Button autoFocus onClick={() => window.location.reload()}>{t('states.reloadPage')}</Button>}
+      />
     </div>
   )
 }

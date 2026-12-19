@@ -425,7 +425,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
       ) : loadError ? (
         // Keep the five-row skeleton's height so the error does not pull the leech card up.
         <div className="min-h-[236px]">
-          <FilesLoadError error={loadError} onRetry={() => { void loadDirectories() }} />
+          <FilesLoadError error={loadError} onRetry={loadDirectories} />
         </div>
       ) : (
         <DataTable

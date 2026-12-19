@@ -256,7 +256,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => void loadAll()}
+          onRetry={loadAll}
         />
       ) : (
         <div className="space-y-6">
@@ -274,12 +274,12 @@ export default function WhmcsPage(props: WorkspacePageProps) {
               {
                 id: 'endpoint',
                 label: bi(locale, 'Provisioning endpoint', 'نقطة نهاية التزويد'),
-                value: '/api/integrations/whmcs',
+                value: <Bdi className="block wrap-anywhere font-mono text-sm">/api/integrations/whmcs</Bdi>,
               },
               {
                 id: 'token-hint',
                 label: bi(locale, 'Active token', 'الرمز النشط'),
-                value: data?.token?.hint ?? bi(locale, 'Not issued', 'غير مصدر'),
+                value: data?.token?.hint ? <Bdi className="font-mono text-sm">{data.token.hint}</Bdi> : bi(locale, 'Not issued', 'لم يُصدر بعد'),
                 helper: data?.token?.createdAt ? formatTimestamp(data.token.createdAt, locale) : undefined,
               },
               {
@@ -386,15 +386,15 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                     <Card className="lg:col-span-5">
                       <CardHeader title={bi(locale, 'Credentials & module package', 'بيانات الاعتماد ووحدة الربط')} />
                       <CardBody className="space-y-4 text-[14px]">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="grid min-w-0 gap-2 wrap-anywhere">
                           <span className="text-text-2">{bi(locale, 'API identifier', 'معرّف API')}</span>
                           <span className="font-mono"><Bdi>{data?.apiIdentifier ?? '—'}</Bdi></span>
                         </div>
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="grid min-w-0 gap-2 wrap-anywhere">
                           <span className="text-text-2">{bi(locale, 'Provisioning path', 'مسار التزويد')}</span>
                           <span className="font-mono text-[13px]"><Bdi>/api/integrations/whmcs</Bdi></span>
                         </div>
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="grid min-w-0 gap-2 wrap-anywhere">
                           <span className="text-text-2">{bi(locale, 'Token hint', 'تلميح الرمز')}</span>
                           <span className="font-mono"><Bdi>{data?.token?.hint ?? '—'}</Bdi></span>
                         </div>
