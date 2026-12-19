@@ -32,7 +32,9 @@ use crate::ctr_policy::{
     CtrPolicy, REGISTRIES_CONF, assert_trusted_image, check_feed_url, import_catalog,
     is_trusted_image, parse_policy, policy_revision, read_catalog, read_policy, write_policy,
 };
+use crate::dns_host::HostRun;
 use crate::error::{xpanel_err, xpanel_err_detail};
+use crate::executor::CommandResult;
 use crate::host_jobs::{JobPlan, JobStep, Verify};
 use crate::ports::{AccountRecord, LiveEventScope, StateSnapshot, now_iso_millis_utc, now_iso_utc};
 use crate::routes::AgentAppState;
@@ -1224,6 +1226,78 @@ fn stack_rows(
         .collect()
 }
 
+fn stale_pause(result: &CommandResult) -> bool {
+    const MESSAGE: &str = r#"invalid internal status, try resetting the pause process with "podman system migrate": could not find any running process: no such process"#;
+    let message = result.stderr.trim();
+    !result.ok
+        && result.code > 0
+        && result.stdout.trim().is_empty()
+        && message.strip_prefix("Error: ").unwrap_or(message) == MESSAGE
+}
+
+/// Migration stops running containers. Refuse even a single account process (including an
+/// unmanaged conmon), a partial process list or any managed workload due to start.
+async fn repair_idle_store<R: HostRun>(
+    run: &R,
+    acc: &AccountRecord,
+    registry: &RuntimeRegistry,
+) -> Result<Option<CommandResult>> {
+    if registry.containers.iter().any(|c| c.enabled) || registry.stacks.iter().any(|s| s.enabled) {
+        return Ok(None);
+    }
+    let processes = run.run(strings(&["/usr/bin/ps", "-e", "-o", "uid="])).await;
+    if !processes.ok
+        || !processes.stderr.is_empty()
+        || processes.stdout.len() >= crate::executor::DEFAULT_MAX_OUTPUT_BYTES
+        || !processes.stdout.ends_with('\n')
+        || !processes.stdout.lines().any(|line| line.trim() == "0")
+        || !processes.stdout.lines().all(|line| {
+            line.trim()
+                .parse::<u32>()
+                .is_ok_and(|uid| uid != acc.account.uid)
+        })
+    {
+        return Ok(None);
+    }
+    let repair = run.run(podman(acc, &["system", "migrate"])?).await;
+    tracing::info!(
+        uid = acc.account.uid,
+        ok = repair.ok,
+        "Podman stale pause recovery"
+    );
+    if !repair.ok {
+        return Ok(None);
+    }
+    Ok(Some(
+        run.run(podman_argv(acc, &read_tail("containers"))?).await,
+    ))
+}
+
+/// Only the first store read can trigger maintenance. Take the normal lifecycle admission
+/// and recheck under the runtime write lock. An operation already holding it cannot recurse.
+async fn retry_stale_pause(
+    state: &AgentAppState,
+    acc: &AccountRecord,
+    registry: &RuntimeRegistry,
+) -> Result<Option<CommandResult>> {
+    let Ok(_guard) = WRITES.try_lock() else {
+        return Ok(None);
+    };
+    let Ok(_writer) = crate::routes::acquire_writer_admission(state).await else {
+        return Ok(None);
+    };
+    let user = &acc.account.username;
+    let snapshot = state.store.read_snapshot()?;
+    if !state.jobs.is_idle()
+        || account_of(&snapshot, user)? != acc
+        || feature_disabled(&snapshot, acc, CONTAINERS_FEATURE)
+        || read_registry(state.store.root_dir(), user)? != *registry
+    {
+        return Ok(None);
+    }
+    repair_idle_store(state.executor.as_ref(), acc, registry).await
+}
+
 async fn read_scope(state: &AgentAppState, acc: &AccountRecord) -> Result<Scope> {
     let registry = read_registry(state.store.root_dir(), &acc.account.username)?;
     let runtime_revision = crate::account_runtime::revision(&registry);
@@ -1266,24 +1340,37 @@ async fn read_scope(state: &AgentAppState, acc: &AccountRecord) -> Result<Scope>
         "stats",
         "dangling",
     ] {
-        let res = state
-            .executor
-            .run_command(&podman_argv(acc, &read_tail(read))?)
-            .await;
-        out.push(match res {
-            Ok(r) if r.ok => Some(r.stdout),
-            Ok(r) => {
-                task_limit |= hit_task_limit(&r.stderr);
-                // The page says only "Not read"; the reason goes to the agent's log.
-                let reason: String = r.stderr.trim().chars().take(300).collect();
-                tracing::warn!(account = %acc.account.username, read, reason, "a Podman read failed");
-                None
-            }
-            Err(e) => {
-                tracing::warn!(account = %acc.account.username, read, error = %e.message, "a Podman read failed");
-                None
-            }
-        });
+        let query = podman_argv(acc, &read_tail(read))?;
+        let mut result = state.executor.run(query).await;
+        if read == "containers"
+            && stale_pause(&result)
+            && let Some(retry) = retry_stale_pause(state, acc, &scope.registry).await?
+        {
+            result = retry;
+        }
+        if result.ok {
+            out.push(Some(result.stdout));
+            continue;
+        }
+        let reason = if stale_pause(&result) {
+            "stale-pause"
+        } else if hit_task_limit(&result.stderr) {
+            task_limit = true;
+            "account-task-limit"
+        } else {
+            "engine-unreachable"
+        };
+        tracing::warn!(
+            uid = acc.account.uid,
+            read,
+            reason,
+            code = result.code,
+            "a Podman read failed"
+        );
+        if read != "stats" {
+            break;
+        }
+        out.push(None);
     }
     let [list, images, networks, volumes, stats, dangling] =
         <[Option<String>; 6]>::try_from(out).unwrap_or_default();
@@ -3221,6 +3308,155 @@ mod tests {
         assert!(!hit_task_limit("Error: cannot connect to Podman socket"));
     }
     use crate::account_runtime::tests::account;
+
+    fn command(ok: bool, output: &str) -> CommandResult {
+        CommandResult {
+            ok,
+            code: if ok { 0 } else { 125 },
+            stdout: if ok { output.to_owned() } else { String::new() },
+            stderr: if ok { String::new() } else { output.to_owned() },
+        }
+    }
+
+    #[test]
+    fn only_a_missing_rootless_pause_process_permits_recovery() {
+        let missing = r#"Error: invalid internal status, try resetting the pause process with "podman system migrate": could not find any running process: no such process"#;
+        assert!(stale_pause(&command(false, &format!("{missing}\n"))));
+        for other in [
+            missing.replace("no such process", "permission denied"),
+            format!("warning\n{missing}"),
+            format!("{missing}\npthread_create failed"),
+            "Error: try podman system migrate".to_owned(),
+        ] {
+            assert!(!stale_pause(&command(false, &other)));
+        }
+        let mut partial = command(false, missing);
+        partial.stdout = "[]".into();
+        assert!(!stale_pause(&partial));
+        let mut timeout = command(false, missing);
+        timeout.code = -1;
+        assert!(!stale_pause(&timeout));
+    }
+
+    struct PodmanHost {
+        answers: std::sync::Mutex<std::vec::IntoIter<CommandResult>>,
+        calls: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+
+    impl PodmanHost {
+        fn new(answers: Vec<CommandResult>) -> Self {
+            Self {
+                answers: std::sync::Mutex::new(answers.into_iter()),
+                calls: Default::default(),
+            }
+        }
+    }
+
+    impl HostRun for PodmanHost {
+        async fn run(&self, argv: Vec<String>) -> CommandResult {
+            self.calls.lock().unwrap().push(argv);
+            self.answers
+                .lock()
+                .unwrap()
+                .next()
+                .expect("unexpected command")
+        }
+
+        async fn read(&self, _: &str) -> Option<String> {
+            panic!("unexpected file read")
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_pause_migrates_only_in_the_idle_account_and_retries_once() {
+        let acc = account();
+        let registry = RuntimeRegistry::default();
+        for success in [true, false] {
+            let retry = command(success, if success { "[]" } else { "still unavailable" });
+            let host = PodmanHost::new(vec![
+                command(true, "    0\n 1200\n"),
+                command(true, ""),
+                retry.clone(),
+            ]);
+            assert_eq!(
+                repair_idle_store(&host, &acc, &registry).await.unwrap(),
+                Some(retry)
+            );
+            assert_eq!(
+                *host.calls.lock().unwrap(),
+                vec![
+                    strings(&["/usr/bin/ps", "-e", "-o", "uid="]),
+                    podman(&acc, &["system", "migrate"]).unwrap(),
+                    podman(&acc, &["ps", "--all", "--format", "json"]).unwrap(),
+                ]
+            );
+        }
+        let failed = PodmanHost::new(vec![command(true, "0\n"), command(false, "failed")]);
+        assert!(
+            repair_idle_store(&failed, &acc, &registry)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_pause_never_migrates_a_busy_or_unverified_store() {
+        let acc = account();
+        let mut registry = RuntimeRegistry::default();
+        for result in [
+            command(true, "0\n 1001\n"),
+            command(true, ""),
+            command(true, "0\n 10"),
+            command(true, "0\nunknown\n"),
+            command(false, "process table unavailable"),
+        ] {
+            let host = PodmanHost::new(vec![result]);
+            assert!(
+                repair_idle_store(&host, &acc, &registry)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let host = PodmanHost::new(Vec::new());
+        registry
+            .containers
+            .push(crate::account_runtime::ContainerRecord {
+                name: "app".into(),
+                image: "app".into(),
+                env: Default::default(),
+                publish: None,
+                mounts: Vec::new(),
+                enabled: true,
+                updated_at: String::new(),
+            });
+        assert!(
+            repair_idle_store(&host, &acc, &registry)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        registry.containers.clear();
+        registry.stacks.push(StackRecord {
+            name: "stack".into(),
+            yaml: String::new(),
+            env: String::new(),
+            notes: String::new(),
+            app: None,
+            enabled: true,
+            updated_at: String::new(),
+            restart: Default::default(),
+            networks: Vec::new(),
+            limits: StackLimits::default(),
+        });
+        assert!(
+            repair_idle_store(&host, &acc, &registry)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn account_podman_runs_as_the_account_in_its_sandbox() {
