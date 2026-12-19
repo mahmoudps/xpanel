@@ -3747,7 +3747,12 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
     view["logBytes"] = detail.get("logBytes").cloned().unwrap_or_else(|| json!(0));
     view["failureClass"] = detail.get("failureClass").cloned().unwrap_or(Value::Null);
     view["verification"] = detail.get("verification").cloned().unwrap_or(Value::Null);
-    view["cancelRequested"] = json!(false);
+    view["cancelRequested"] = json!(
+        detail
+            .get("cancelRequested")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    );
     if let Some(d) = view["detail"].as_object_mut() {
         d.remove("log");
     }

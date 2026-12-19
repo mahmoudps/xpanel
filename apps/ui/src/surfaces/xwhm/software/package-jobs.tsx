@@ -1,0 +1,216 @@
+import { useEffect, useRef, useState } from 'react'
+import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
+import { Dialog } from '../../../components/Dialog.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { formatPercent } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { jobStatusBadge } from '../monitoring/i18n.ts'
+import type { HostJobLogPayload, HostJobView } from '../monitoring/types.ts'
+
+export interface PackageJob {
+  readonly id: string
+  readonly action: 'install' | 'remove'
+  readonly phase: 'queued' | 'starting' | 'download' | 'transaction' | 'verifying'
+  readonly progress: number | null
+  readonly cancelRequested: boolean
+}
+
+export type ReviewChange = (action: PackageJob['action'], id: string, names?: readonly string[]) => void
+
+interface Bundle {
+  readonly id: string
+  readonly name: string
+  readonly packages: readonly string[]
+  readonly installed: readonly { readonly name: string; readonly versions: readonly string[] }[]
+}
+
+/** The two operations have separate selections. Only missing packages start selected. */
+export function BundlePackages({ row, disabled, review }: {
+  readonly row: Bundle
+  readonly disabled: boolean
+  readonly review: ReviewChange
+}) {
+  const { t } = useI18n()
+  const versions = new Map(row.installed.map(pkg => [pkg.name, pkg.versions.join(', ')]))
+  const missing = row.packages.filter(name => !versions.has(name))
+  const [checked, setChecked] = useState<readonly string[]>(missing)
+  const install = checked.filter(name => !versions.has(name))
+  const remove = checked.filter(name => versions.has(name))
+  return (
+    <details className="text-start">
+      <summary className="cursor-pointer rounded-control font-semibold text-accent py-2">
+        {t('softwareCenter.choose')}
+      </summary>
+      <fieldset className="mt-2 grid gap-4" disabled={disabled}>
+        <legend className="sr-only">{row.name}</legend>
+        {row.packages.map(name => (
+          <label key={name} className="flex items-center gap-2 min-h-[44px] cursor-pointer">
+            <input
+              type="checkbox"
+              className="size-4 accent-accent shrink-0"
+              checked={checked.includes(name)}
+              onChange={event => {
+                const selected = event.currentTarget.checked
+                setChecked(list => selected ? [...list, name] : list.filter(pkg => pkg !== name))
+              }}
+            />
+            <span className="grid gap-2 min-w-0 wrap-anywhere">
+              <Bdi className="font-mono">{name}</Bdi>
+              <span className="text-[13px] text-muted">
+                {versions.has(name) ? <>{t('softwareCenter.installed')} <Bdi>{versions.get(name)}</Bdi></> : t('softwareCenter.missing')}
+              </span>
+            </span>
+          </label>
+        ))}
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button size="sm" variant="primary" disabled={!install.length} onClick={() => review('install', row.id, install)}>
+            {install.length === missing.length ? t('softwareCenter.complete') : t('softwareCenter.installSelected')}
+          </Button>
+          <Button size="sm" variant="danger" disabled={!remove.length} onClick={() => review('remove', row.id, remove)}>
+            {t('softwareCenter.removeSelected')}
+          </Button>
+        </div>
+      </fieldset>
+    </details>
+  )
+}
+
+/** Pipe output can arrive between durable job notifications. Allow only one timed read in flight. */
+export function usePackageRefresh(running: boolean, reload: () => Promise<void>) {
+  useEffect(() => {
+    if (!running) return
+    let stopped = false
+    const refresh = async () => {
+      if (!document.hidden) await reload()
+      if (!stopped) timer = window.setTimeout(refresh, 2000)
+    }
+    let timer = window.setTimeout(refresh, 2000)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [running, reload])
+}
+
+export function PackageProgress({ job }: { readonly job: PackageJob }) {
+  const { locale, t } = useI18n()
+  const phases = {
+    queued: t('common.pending'),
+    starting: t('softwareCenter.starting'),
+    download: t('softwareCenter.downloading'),
+    transaction: job.action === 'install' ? t('softwareCenter.installing') : t('softwareCenter.removing'),
+    verifying: t('softwareCenter.verifying'),
+  }
+  const label = job.cancelRequested ? t('softwareCenter.cancelling') : phases[job.phase]
+  return (
+    <div role="status" className="grid gap-2 text-[13px] font-medium text-text">
+      <span>{label} {job.progress !== null && <Bdi className="tabular-nums">{formatPercent(job.progress, locale)}</Bdi>}</span>
+      <progress className="w-full max-w-36 h-2 accent-accent" aria-label={label} max={100} value={job.progress ?? undefined} />
+    </div>
+  )
+}
+
+export function PackageControls({ job, name, disabled, onLog, reload }: {
+  readonly job: PackageJob
+  readonly name: string
+  readonly disabled: boolean
+  readonly onLog: (jobId: string) => void
+  readonly reload: () => Promise<void>
+}) {
+  const { t } = useI18n()
+  const [confirm, setConfirm] = useState(false)
+  const canCancel = !job.cancelRequested && job.phase !== 'verifying'
+  return (
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button size="sm" onClick={() => onLog(job.id)}>{t('softwareCenter.logs')}</Button>
+      {canCancel && (
+        <Button size="sm" variant="danger" disabled={disabled} onClick={() => setConfirm(true)}>
+          {t('common.cancel')}
+        </Button>
+      )}
+      <ConfirmDialog
+        open={confirm && canCancel}
+        onOpenChange={setConfirm}
+        title={t('softwareCenter.cancelTitle')}
+        description={t('softwareCenter.cancelBody')}
+        targetLabel={name}
+        confirmLabel={t('softwareCenter.stop')}
+        destructive
+        onConfirm={async () => {
+          await apiPost(`/api/jobs/${encodeURIComponent(job.id)}/cancel`)
+          await reload()
+        }}
+      />
+    </div>
+  )
+}
+
+export function PackageLogs({ id, onClose }: { readonly id: string; readonly onClose: () => void }) {
+  const { t, locale } = useI18n()
+  const tail = useRef<HTMLPreElement>(null)
+  const following = useRef(true)
+  const { data, error, stale, reload } = useLiveResource(async signal => {
+    const path = `/api/jobs/${encodeURIComponent(id)}`
+    const { job } = await apiGet<{ job: HostJobView }>(path, { signal })
+    const log = await apiGet<HostJobLogPayload>(`${path}/log`, { signal })
+    return { job, text: log.text }
+  }, { topics: ['job'], deps: [id, locale] })
+  usePackageRefresh(!data || data.job.status === 'queued' || data.job.status === 'running', reload)
+  useEffect(() => {
+    if (tail.current && following.current) tail.current.scrollTop = tail.current.scrollHeight
+  }, [data?.text])
+  return (
+    <Dialog open onOpenChange={open => { if (!open) onClose() }} title={t('softwareCenter.logs')} description={t('softwareCenter.logDescription')}>
+      <div className="grid gap-4">
+        {(error || stale) && <ErrorState message={error?.message ?? t('softwareCenter.stale')} onRetry={() => void reload()} />}
+        {data && (
+          <>
+            <div className="flex items-center gap-2">
+              <StatusBadge {...jobStatusBadge(data.job.status, locale)} />
+              {data.job.referenceCode && <Bdi className="font-mono">{data.job.referenceCode}</Bdi>}
+            </div>
+            {data.text ? (
+              <pre
+                dir="ltr"
+                tabIndex={0}
+                ref={tail}
+                onScroll={event => {
+                  const el = event.currentTarget
+                  following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16
+                }}
+                className="rounded-control bg-code text-code-text max-h-80 overflow-auto p-4 font-mono text-[13px] whitespace-pre-wrap wrap-anywhere"
+              >{data.text}</pre>
+            ) : <p>{t('softwareCenter.emptyLog')}</p>}
+          </>
+        )}
+        {!data && !error && <p role="status">{t('common.loading')}</p>}
+      </div>
+    </Dialog>
+  )
+}
+
+/** Keep the submitted outcome accessible when the row returns to its observed package state. */
+export function PackageResult({ id, onLog }: { readonly id: string; readonly onLog: (jobId: string) => void }) {
+  const { t, locale } = useI18n()
+  const { data, error, stale, reload } = useLiveResource(
+    signal => apiGet<{ job: HostJobView }>(`/api/jobs/${encodeURIComponent(id)}`, { signal }),
+    { topics: ['job'], deps: [id, locale] },
+  )
+  const job = data?.job
+  usePackageRefresh(job?.status === 'queued' || job?.status === 'running', reload)
+  if (error || stale) return <ErrorState message={error?.message ?? t('softwareCenter.stale')} onRetry={() => void reload()} />
+  if (!job) return null
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-4">
+      <StatusBadge {...jobStatusBadge(job.status, locale)} />
+      <span className="wrap-anywhere"><IsolatedText text={job.summary} tokens={job.summaryValues} /></span>
+      {job.referenceCode && <Bdi className="font-mono">{job.referenceCode}</Bdi>}
+      <Button size="sm" onClick={() => onLog(id)}>{t('softwareCenter.logs')}</Button>
+    </div>
+  )
+}

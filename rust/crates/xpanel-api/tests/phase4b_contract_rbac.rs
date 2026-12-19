@@ -7197,12 +7197,13 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let rev = "a".repeat(64);
     let php = json!({ "operation": "install-version", "version": "8.4", "expectedRevision": rev });
-    let pkg = json!({ "action": "install", "componentIds": ["git"], "expectedRevision": rev });
+    let pkg = json!({ "action": "install", "componentIds": ["zip-tools"], "packageNames": ["unzip"], "expectedRevision": rev });
     let (_, rcookie, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rcookie, rcsrf) = (rcookie.unwrap(), rcsrf.unwrap());
     let before = agent_log(&fix);
     for (path, body) in [
         ("/api/server/php/manage/apply", php.clone()),
+        ("/api/server/software-center/preview", pkg.clone()),
         ("/api/server/software-center/apply", pkg.clone()),
         ("/api/server/software/distro-packages/apply", pkg.clone()),
         (
@@ -7242,6 +7243,7 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
     assert_eq!(st, StatusCode::OK);
     for (path, body) in [
         ("/api/server/php/manage/apply", php),
+        ("/api/server/software-center/preview", pkg.clone()),
         ("/api/server/software-center/apply", pkg.clone()),
         ("/api/server/software/distro-packages/apply", pkg),
     ] {
@@ -7267,6 +7269,15 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
         "{log}"
     );
     assert!(log.contains(r#""operation":"install-version""#), "{log}");
+    assert!(
+        log.contains("POST /host/software-center/preview HTTP"),
+        "{log}"
+    );
+    assert_eq!(
+        log.matches(r#""packageNames":["unzip"]"#).count(),
+        3,
+        "{log}"
+    );
     assert!(
         log.contains("POST /host/software-center/apply HTTP"),
         "{log}"

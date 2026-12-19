@@ -114,6 +114,28 @@ xpanel-ctl releases prune --apply     # remove them (root, under the lifecycle w
 
 The prune fails closed: if any record disagrees or cannot be read, nothing is removed and a stable `RELEASE_RETENTION_*` code names the reason. It waits up to 15 seconds for the writer lock, which the API and agent hold shared while they serve a request; after that it reports `RELEASE_RETENTION_BUSY`.
 
+## Software center
+
+Root can review software, runtime and module changes in xWHM. Expand **Choose packages** on
+a partial component to see installed versions and missing packages. **Complete install** selects
+the missing packages by default. Check individual packages to install fewer or remove installed
+ones. Review the requested names, changes and additional removals before confirming. Resource
+estimates describe the whole component.
+
+`GET /api/server/software-center` returns the installed package revision and each component's
+`activeJob` or null. Both `POST /api/server/software-center/preview` and `/apply` accept `action`,
+`componentIds`, `expectedRevision` and optionally `packageNames` (distinct names from exactly
+one selected component). Apply rechecks the revision, catalog, package protections and any
+`acceptExtraRemovals` fingerprint. An overlapping queued or running change returns a conflict.
+
+The progress bar follows each download or transaction phase reported by APT or DNF. Where
+the manager reports no percentage, the bar stays indeterminate. The final job result requires
+a successful package inventory check. **Logs** reads the last 64 KiB of filtered package events
+from `GET /api/jobs/{id}/log`. The agent omits free-form installer output and repository URLs.
+**Cancel** sends `POST /api/jobs/{id}/cancel`. Queued jobs skip execution. A running manager
+receives an interrupt and can finish a critical transaction. Check the final job status and
+installed versions before retrying. Cancellation does not undo changes already made.
+
 ## Account applications
 
 Node.js, Python and Ruby apps (account owner, *Applications*) and Go and Java projects (root, xWHM *Application projects*) are saved per account in `state/accounts/<username>/runtime.json`. Each enabled entry compiles into three units: `xpanel-app-<user>-<app>.service` runs the app as the account with the per-account slice and sandbox, `xpanel-appproxy-<user>-<app>.socket` is the root-owned front socket `/run/xpanel-app-proxy/<user>-<app>.sock` (group of the nginx user, `0660`), and `xpanel-appproxy-<user>-<app>.service` runs `systemd-socket-proxyd` as the account. The account's nginx site routes the app's domain path to the front socket. Environment values are in `/etc/xpanel/accounts/<user>/runtime/<app>.env` (`0600`, root; see [State layout](STATE-LAYOUT.md#generated-configuration-of-each-account)). Stopping or removing an app removes its units through the generation diff; a change that fails the configuration tests is undone and answers `CONFIG_TEST_FAILED`.
