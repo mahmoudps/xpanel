@@ -1,9 +1,6 @@
-//! The server firewall: operator rules, prefix lists, a staged draft and the confirm-or-revert
-//! window. Every change is validated, saved to `firewall.json`, applied by the agent (one
-//! generation, `nft -c -f` as its config test, then an atomic `nft -f`), and recorded as a pending
-//! change. Unless the saving session confirms it within [`CONFIRM_WINDOW_SECS`], the last
-//! confirmed rules are restored and applied again, so a change that cuts the operator off undoes
-//! itself. A host that refuses the generation gets the previous rules back at once.
+//! One confirm-or-revert window for firewall rules and traffic protection. Rules stay in
+//! `firewall.json` and traffic policy stays in `sec-flood.json`. The durable pending record
+//! keeps the previous settings until the operator confirms or the host verifies the rollback.
 
 use std::collections::BTreeSet;
 
@@ -16,11 +13,13 @@ use uuid::Uuid;
 use xpanel_core::{ErrorCode, XpanelError};
 use xpanel_db::NewAuditEntry;
 use xpanel_state::types::{
-    FirewallPendingChange, FirewallRule, FirewallState, PrefixList, StoredFirewallState,
+    FirewallPendingChange, FirewallRule, FirewallState, PrefixList, SecFloodPolicy,
+    StoredFirewallState,
 };
 use xpanel_state::validate::{
-    FirewallPorts, firewall_policy, firewall_revision, validate_firewall_rule_set,
-    validate_prefix_list, validate_stored_firewall_state,
+    FirewallPorts, firewall_policy, firewall_revision, panel_config_revision,
+    validate_firewall_rule_set, validate_prefix_list, validate_sec_flood_policy,
+    validate_stored_firewall_state,
 };
 use xpanel_state::{MutationOptions, StateStore, now_iso_utc};
 
@@ -90,6 +89,52 @@ fn pending(store: &StateStore) -> Result<Option<FirewallPendingChange>, ApiError
         .server_settings()
         .read_if_exists(PENDING_REL)
         .map_err(xp)
+}
+
+fn write_pending(store: &StateStore, record: &FirewallPendingChange) -> Result<(), ApiError> {
+    store
+        .server_settings()
+        .write_json_with_mode(PENDING_REL, record, 0o600)
+        .map_err(xp)
+}
+
+fn kind(record: &FirewallPendingChange) -> &'static str {
+    if record.previous_flood.is_some() {
+        "flood"
+    } else {
+        "rules"
+    }
+}
+
+fn flood_revision(policy: &SecFloodPolicy) -> String {
+    panel_config_revision("flood", &json!(policy))
+}
+
+fn flood_policy(store: &StateStore) -> Result<SecFloodPolicy, ApiError> {
+    Ok(store
+        .get_sec_flood()
+        .map_err(xp)?
+        .map(|r| r.policy)
+        .unwrap_or_default())
+}
+
+fn flood_view(store: &StateStore, preview: Option<&SecFloodPolicy>) -> Result<Value, ApiError> {
+    let saved = store.get_sec_flood().map_err(xp)?;
+    let policy = preview
+        .cloned()
+        .or_else(|| saved.as_ref().map(|r| r.policy.clone()))
+        .unwrap_or_default();
+    let mut out = crate::format_sec_record_view("flood", saved, SecFloodPolicy::default);
+    if preview.is_some() {
+        out["policy"] = json!(policy);
+        out["dryRun"] = json!(true);
+    }
+    out["effective"] = json!(policy.effective());
+    out["pending"] = json!(pending(store)?.map(|p| json!({
+        "id": p.id, "deadline": p.deadline, "kind": kind(&p)
+    })));
+    out["confirmWindowSeconds"] = json!(CONFIRM_WINDOW_SECS);
+    Ok(out)
 }
 
 /// A change still inside its confirm window; SSH changes wait for it.
@@ -184,7 +229,7 @@ fn view(store: &StateStore, client_ip: Option<&str>) -> Result<Value, ApiError> 
         "enabled": state.enabled,
         "blockPing": state.block_ping,
         "session": { "ip": client_ip },
-        "pending": pending.map(|p| json!({ "id": p.id, "deadline": p.deadline, "actor": p.actor })),
+        "pending": pending.map(|p| json!({ "id": p.id, "deadline": p.deadline, "actor": p.actor, "kind": kind(&p) })),
         "confirmWindowSeconds": CONFIRM_WINDOW_SECS,
         "staged": staged,
     }))
@@ -355,7 +400,7 @@ async fn audit(state: &AppState, actor: &str, action: &str, detail: Value, ok: b
         .as_object()
         .map(|m| m.clone().into_iter().collect())
         .unwrap_or_default();
-    let _ = state
+    if let Err(e) = state
         .emit_audit(
             NewAuditEntry {
                 actor: actor.to_owned(),
@@ -372,16 +417,26 @@ async fn audit(state: &AppState, actor: &str, action: &str, detail: Value, ok: b
             },
             None,
         )
-        .await;
+        .await
+    {
+        tracing::error!(error = %e.code, action, "firewall audit write failed");
+    }
 }
 
-async fn apply_on_host(
-    state: &AppState,
-    caller: Option<&CallerContext>,
-) -> Result<Value, ApiError> {
-    state
+async fn apply_on_host(state: &AppState, caller: Option<&CallerContext>) -> Result<(), ApiError> {
+    let applied = state
         .forward_agent_json(caller, Method::POST, "/state/apply", Some(json!({})))
-        .await
+        .await?;
+    if !matches!(applied["status"].as_str(), Some("applied" | "noop"))
+        || applied["verificationRequired"] == true
+        || applied["rolledBack"] == true
+    {
+        return Err(ApiError::new(
+            ErrorCode::ServiceUnavailable,
+            "the host did not verify the firewall generation",
+        ));
+    }
+    Ok(())
 }
 
 enum RevertOutcome {
@@ -390,53 +445,72 @@ enum RevertOutcome {
     Missing,
 }
 
-/// Restores the last confirmed rules when the pending change `id` is still the live one.
+/// A process can stop after restoring the file but before reapplying it. In that case the
+/// saved revision already matches the previous one and the host still needs to acknowledge it.
 async fn revert(state: &AppState, id: &str, reason: &str) -> Result<RevertOutcome, ApiError> {
     let store = state.store.clone();
     let id_owned = id.to_owned();
-    let outcome = blocking(move || {
+    let (outcome, change_kind) = blocking(move || {
         let Some(p) = pending(&store)?.filter(|p| p.id == id_owned) else {
-            return Ok(RevertOutcome::Missing);
+            return Ok((RevertOutcome::Missing, ""));
         };
-        let current = firewall_revision(&load(&store)?);
-        let outcome = if current == p.applied_revision {
-            store
-                .save_firewall_state(&stored_of(&p.previous), &MutationOptions::default())
-                .map_err(xp)?;
-            RevertOutcome::Reverted
+        let outcome = if let Some(previous) = &p.previous_flood {
+            let current = flood_policy(&store)?;
+            if current == *previous {
+                RevertOutcome::Reverted
+            } else if flood_revision(&current) == p.applied_revision {
+                store.save_sec_flood(previous).map_err(xp)?;
+                RevertOutcome::Reverted
+            } else {
+                RevertOutcome::Superseded
+            }
         } else {
-            RevertOutcome::Superseded
+            let current = load(&store)?;
+            if current == p.previous {
+                RevertOutcome::Reverted
+            } else if firewall_revision(&current) == p.applied_revision {
+                store
+                    .save_firewall_state(&stored_of(&p.previous), &MutationOptions::default())
+                    .map_err(xp)?;
+                RevertOutcome::Reverted
+            } else {
+                RevertOutcome::Superseded
+            }
         };
-        store.server_settings().remove(PENDING_REL).map_err(xp)?;
-        Ok(outcome)
+        Ok((outcome, kind(&p)))
     })
     .await?;
-    let action = match outcome {
+    match outcome {
         RevertOutcome::Reverted => {
             let applied = apply_on_host(state, None).await;
             audit(
                 state,
                 "system",
                 "firewall.change.reverted",
-                json!({ "id": id, "reason": reason, "applied": applied.is_ok(),
+                json!({ "id": id, "kind": change_kind, "reason": reason, "applied": applied.is_ok(),
                     "error": applied.as_ref().err().map(crate::audit_error) }),
                 applied.is_ok(),
             )
             .await;
             applied?;
-            return Ok(outcome);
         }
-        RevertOutcome::Superseded => "firewall.change.superseded",
+        RevertOutcome::Superseded => {
+            audit(
+                state,
+                "system",
+                "firewall.change.superseded",
+                json!({ "id": id, "kind": change_kind, "reason": reason }),
+                true,
+            )
+            .await;
+        }
         RevertOutcome::Missing => return Ok(outcome),
-    };
-    audit(
-        state,
-        "system",
-        action,
-        json!({ "id": id, "reason": reason }),
-        true,
-    )
-    .await;
+    }
+    state
+        .store
+        .server_settings()
+        .remove(PENDING_REL)
+        .map_err(xp)?;
     Ok(outcome)
 }
 
@@ -457,9 +531,16 @@ fn schedule_revert(state: &AppState, id: String, deadline: &str) {
     let state = state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
-        let _guard = FIREWALL_LOCK.lock().await;
-        if let Err(e) = revert(&state, &id, "not-confirmed").await {
-            tracing::error!(error = %e.message, "firewall auto-revert failed");
+        loop {
+            let result = {
+                let _guard = FIREWALL_LOCK.lock().await;
+                revert(&state, &id, "not-confirmed").await
+            };
+            match result {
+                Ok(_) => break,
+                Err(e) => tracing::error!(error = %e.code, "firewall auto-revert failed"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
         }
     });
 }
@@ -469,6 +550,143 @@ pub fn resume_pending(state: &AppState) {
     if let Ok(Some(p)) = pending(&state.store) {
         schedule_revert(state, p.id, &p.deadline);
     }
+}
+
+/// The record starts expired. An interruption before the host verifies the change causes
+/// immediate recovery on restart. Only a verified generation opens a confirmation window.
+async fn apply_pending(
+    state: &AppState,
+    caller: &CallerContext,
+    mut record: FirewallPendingChange,
+    action: &str,
+) -> Result<FirewallPendingChange, ApiError> {
+    let activated = async {
+        apply_on_host(state, Some(caller)).await?;
+        record.deadline = now_plus(CONFIRM_WINDOW_SECS);
+        write_pending(&state.store, &record)
+    }
+    .await;
+    if let Err(host) = activated {
+        let reverted = matches!(
+            revert(state, &record.id, "apply-failed").await,
+            Ok(RevertOutcome::Reverted)
+        );
+        if !reverted {
+            schedule_revert(state, record.id.clone(), &now_iso_utc());
+        }
+        audit(
+            state,
+            caller.username(),
+            action,
+            json!({ "id": record.id, "kind": kind(&record), "applied": false, "reverted": reverted,
+                "error": crate::audit_error(&host) }),
+            false,
+        )
+        .await;
+        let message = if reverted {
+            "the host refused the firewall change and the previous settings were restored"
+        } else {
+            "the firewall change failed and the host has not verified recovery"
+        };
+        let mut err = ApiError::new(ErrorCode::ServiceUnavailable, message);
+        err.detail.insert("reverted".to_owned(), json!(reverted));
+        err.detail
+            .insert("stateChanged".to_owned(), json!(!reverted));
+        return Err(err);
+    }
+    schedule_revert(state, record.id.clone(), &record.deadline);
+    Ok(record)
+}
+
+async fn flood_change(
+    state: &AppState,
+    caller: &CallerContext,
+    ip: Option<&str>,
+    body: &Value,
+    reset: bool,
+) -> Result<Value, ApiError> {
+    if reset {
+        reject_unknown(body, &["expectedRevision", "dryRun"])?;
+    } else {
+        reject_unknown(body, &["expectedRevision", "policy", "dryRun"])?;
+    }
+    let dry_run = match body.get("dryRun") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(invalid("dryRun must be a boolean")),
+    };
+    let expected = expected_revision(body, true)?;
+    let previous = flood_policy(&state.store)?;
+    check_revision(&flood_revision(&previous), expected.as_deref())?;
+    let proposal = if reset {
+        SecFloodPolicy::default()
+    } else {
+        serde_json::from_value(body["policy"].clone())
+            .map_err(|_| invalid("invalid flood policy"))?
+    };
+    let next = validate_sec_flood_policy(&proposal).map_err(xp)?;
+    if dry_run {
+        return flood_view(&state.store, Some(&next));
+    }
+    let record = FirewallPendingChange {
+        id: Uuid::new_v4().to_string(),
+        deadline: now_iso_utc(),
+        actor: caller.username().to_owned(),
+        session_ip: ip.unwrap_or("unknown").to_owned(),
+        applied_revision: flood_revision(&next),
+        previous: load(&state.store)?,
+        previous_flood: Some(previous),
+    };
+    let action = if reset {
+        "firewall.flood.reset"
+    } else {
+        "firewall.flood.updated"
+    };
+    state
+        .emit_audit(
+            NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "firewall.flood.requested".to_owned(),
+                target: "firewall".to_owned(),
+                detail: [
+                    ("id".to_owned(), json!(record.id)),
+                    ("reset".to_owned(), json!(reset)),
+                    ("previousRevision".to_owned(), json!(expected)),
+                    ("revision".to_owned(), json!(record.applied_revision)),
+                ]
+                .into(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: ip.map(str::to_owned),
+            },
+            None,
+        )
+        .await?;
+    // Persist recovery before the new policy can be observed by any host apply.
+    write_pending(&state.store, &record)?;
+    if let Err(e) = state.store.save_sec_flood(&next) {
+        schedule_revert(state, record.id.clone(), &record.deadline);
+        audit(
+            state,
+            caller.username(),
+            action,
+            json!({ "id": record.id, "applied": false, "error": e.code.as_str() }),
+            false,
+        )
+        .await;
+        return Err(xp(e));
+    }
+    let active = apply_pending(state, caller, record, action).await?;
+    audit(
+        state,
+        caller.username(),
+        action,
+        json!({ "id": active.id, "previousRevision": expected, "revision": active.applied_revision,
+            "confirmBy": active.deadline, "enabled": next.enabled }),
+        true,
+    )
+    .await;
+    flood_view(&state.store, None)
 }
 
 struct Change {
@@ -488,15 +706,13 @@ async fn apply(
     change: Change,
 ) -> Result<Value, ApiError> {
     let store = state.store.clone();
-    let id = Uuid::new_v4().to_string();
-    let deadline = now_plus(CONFIRM_WINDOW_SECS);
     let actor = caller.username().to_owned();
     let session_ip = client_ip.unwrap_or("unknown").to_owned();
-    let (id_c, deadline_c, actor_c) = (id.clone(), deadline.clone(), actor.clone());
+    let actor_c = actor.clone();
     let next_rules = change.rules.clone();
     let next_lists = change.prefix_lists.clone();
     let policy = change.policy;
-    let before = blocking(move || {
+    let (before, record) = blocking(move || {
         let current = load(&store)?;
         check_revision(&firewall_revision(&current), expected.as_deref())?;
         let (enabled, block_ping) = policy.unwrap_or((current.enabled, current.block_ping));
@@ -515,43 +731,26 @@ async fn apply(
             .save_firewall_state(&next, &MutationOptions::default())
             .map_err(xp)?;
         let record = FirewallPendingChange {
-            id: id_c,
-            deadline: deadline_c,
+            id: Uuid::new_v4().to_string(),
+            deadline: now_iso_utc(),
             actor: actor_c,
             session_ip,
             applied_revision: firewall_revision(&firewall_policy(saved)),
             previous,
+            previous_flood: None,
         };
-        store
-            .server_settings()
-            .write_json_with_mode(PENDING_REL, &record, 0o600)
-            .map_err(xp)?;
-        Ok(current)
+        if let Err(err) = write_pending(&store, &record) {
+            store
+                .save_firewall_state(&stored_of(&current), &MutationOptions::default())
+                .map_err(xp)?;
+            return Err(err);
+        }
+        Ok((current, record))
     })
     .await?;
-
-    if let Err(host) = apply_on_host(state, Some(caller)).await {
-        let reverted = matches!(
-            revert(state, &id, "apply-failed").await,
-            Ok(RevertOutcome::Reverted)
-        );
-        audit(
-            state,
-            &actor,
-            change.action,
-            json!({ "applied": false, "reverted": reverted, "error": crate::audit_error(&host) }),
-            false,
-        )
-        .await;
-        let mut err = ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
-            "the host refused the new firewall generation; the previous rules were restored",
-        );
-        err.detail.insert("reverted".to_owned(), json!(reverted));
-        err.detail.insert("reason".to_owned(), json!(host.message));
-        return Err(err);
-    }
-    schedule_revert(state, id.clone(), &deadline);
+    let active = apply_pending(state, caller, record, change.action).await?;
+    let id = active.id;
+    let deadline = active.deadline;
     let store = state.store.clone();
     let ip = client_ip.map(str::to_owned);
     let (mut out, after) =
@@ -582,7 +781,7 @@ async fn apply(
     Ok(out)
 }
 
-/// `GET /api/firewall`, `/api/firewall/export` and `/api/firewall/staged`.
+/// Firewall, staged rules, exports and traffic protection share the same recovery barrier.
 pub(crate) async fn read(
     state: &AppState,
     client_ip: Option<String>,
@@ -593,6 +792,7 @@ pub(crate) async fn read(
     let store = state.store.clone();
     let op = op.to_owned();
     blocking(move || match op.as_str() {
+        "flood" => flood_view(&store, None),
         "export" => Ok(export_bundle(&load(&store)?)),
         "staged" => Ok(json!({ "staged": view(&store, client_ip.as_deref())?["staged"] })),
         _ => view(&store, client_ip.as_deref()),
@@ -600,7 +800,7 @@ pub(crate) async fn read(
     .await
 }
 
-/// Every firewall mutation; answers the firewall view plus the change's confirmation.
+/// Serialize each mutation through host application, audit and recovery scheduling.
 pub(crate) async fn mutate(
     state: &AppState,
     caller: &CallerContext,
@@ -608,10 +808,43 @@ pub(crate) async fn mutate(
     op: &str,
     params: Value,
 ) -> Result<(StatusCode, Value), ApiError> {
-    let _guard = FIREWALL_LOCK.lock().await;
+    // A disconnected HTTP client must not cancel an in-flight save or disarm its timer.
+    let guard = FIREWALL_LOCK.lock().await;
+    let (state, caller, op) = (state.clone(), caller.clone(), op.to_owned());
+    tokio::spawn(async move {
+        let _guard = guard;
+        mutate_locked(&state, &caller, client_ip, &op, params).await
+    })
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::ServiceUnavailable, "firewall worker failed"))?
+}
+
+async fn mutate_locked(
+    state: &AppState,
+    caller: &CallerContext,
+    client_ip: Option<String>,
+    op: &str,
+    params: Value,
+) -> Result<(StatusCode, Value), ApiError> {
     expire(state).await?;
     let body = params.get("body").cloned().unwrap_or(json!({}));
     let ip = client_ip.as_deref();
+    let flood = matches!(op, "flood.update" | "flood.reset");
+    if op != "confirm"
+        && let Some(open) = pending(&state.store)?
+        && (flood || open.previous_flood.is_some())
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Conflict,
+            "confirm the pending firewall change or wait for recovery before changing traffic protection",
+        ));
+    }
+    if flood {
+        return Ok((
+            StatusCode::OK,
+            flood_change(state, caller, ip, &body, op == "flood.reset").await?,
+        ));
+    }
     let current = load(&state.store)?;
     let revision = firewall_revision(&current);
     let ok = |v: Value| Ok((StatusCode::OK, v));
@@ -625,24 +858,32 @@ pub(crate) async fn mutate(
             let store = state.store.clone();
             let id_c = id.to_owned();
             let confirmed = blocking(move || {
-                if pending(&store)?.is_some_and(|p| p.id == id_c) {
-                    store.server_settings().remove(PENDING_REL).map_err(xp)?;
-                    return Ok(true);
-                }
-                Ok(false)
+                let Some(record) =
+                    pending(&store)?.filter(|p| p.id == id_c && !deadline_passed(&p.deadline))
+                else {
+                    return Ok(None);
+                };
+                let revision = if record.previous_flood.is_some() {
+                    flood_revision(&flood_policy(&store)?)
+                } else {
+                    firewall_revision(&load(&store)?)
+                };
+                check_revision(&revision, Some(&record.applied_revision))?;
+                store.server_settings().remove(PENDING_REL).map_err(xp)?;
+                Ok(Some(kind(&record)))
             })
             .await?;
-            if !confirmed {
+            let Some(change_kind) = confirmed else {
                 return Err(ApiError::unchanged(
                     ErrorCode::NotFound,
                     "no pending firewall change has this id; it was confirmed, reverted or replaced",
                 ));
-            }
+            };
             audit(
                 state,
                 caller.username(),
                 "firewall.change.confirmed",
-                json!({ "id": id }),
+                json!({ "id": id, "kind": change_kind }),
                 true,
             )
             .await;

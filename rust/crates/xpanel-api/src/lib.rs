@@ -143,10 +143,10 @@ use xpanel_state::{
     NewAccount, NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList,
     NewPlan, NewReseller, NewServiceUser, PanelBrandingFields, PanelGatePolicy,
     PanelSettingsFields, PhpSettings, Plan, PlanPatch, ResellerAclList, ResellerOversell,
-    ResellerPatch, SecCompilerAccessPolicy, SecFloodPolicy, SecPanelAccessPolicy, SecWafPolicy,
-    SecWafSites, ServerIpEntry, ServerSettings, ServiceUserPatch, ServiceUserServices,
-    SignInPolicy, StateStore, StateStoreConfig, StoredCertificate, StoredServiceUser, TeamMember,
-    TeamMemberStatus, now_iso_utc,
+    ResellerPatch, SecCompilerAccessPolicy, SecPanelAccessPolicy, SecWafPolicy, SecWafSites,
+    ServerIpEntry, ServerSettings, ServiceUserPatch, ServiceUserServices, SignInPolicy, StateStore,
+    StateStoreConfig, StoredCertificate, StoredServiceUser, TeamMember, TeamMemberStatus,
+    now_iso_utc,
 };
 
 pub use agent_client::AgentClient;
@@ -4104,14 +4104,6 @@ fn build_sec_waf_sites_response(store: &StateStore) -> xpanel_core::Result<Value
     ))
 }
 
-fn build_sec_flood_response(store: &StateStore) -> xpanel_core::Result<Value> {
-    Ok(format_sec_record_view(
-        "flood",
-        store.get_sec_flood()?,
-        SecFloodPolicy::default,
-    ))
-}
-
 fn build_sec_compiler_response(store: &StateStore) -> xpanel_core::Result<Value> {
     let rec = store.get_sec_compiler_access()?;
     let mut base = format_sec_record_view("compiler-access", rec, SecCompilerAccessPolicy::default);
@@ -5775,7 +5767,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             match path {
                 "waf" => build_sec_waf_response(store)?,
                 "waf/sites" => build_sec_waf_sites_response(store)?,
-                "flood" => build_sec_flood_response(store)?,
                 "compiler" | "compiler-access" => build_sec_compiler_response(store)?,
                 "panel-access" => build_sec_panel_access_response(store, client_addr)?,
                 "sign-in" | "sign-in-policy" => build_sign_in_response(store, client_addr)?,
@@ -10380,36 +10371,6 @@ fn dispatch_store_mutate(
                         Some(saved),
                         SecWafSites::default,
                     ))
-                }
-                "flood" | "flood/reset" => {
-                    let cur = build_sec_flood_response(store)?;
-                    if path == "flood" {
-                        check_cas_hex(
-                            params,
-                            cur.get("revision").and_then(Value::as_str).unwrap_or(""),
-                            "flood policy changed; reload before saving",
-                        )?;
-                    }
-                    let pol: SecFloodPolicy = if path == "flood/reset" {
-                        SecFloodPolicy::default()
-                    } else {
-                        serde_json::from_value(inner).map_err(|e| {
-                            XpanelError::new(
-                                ErrorCode::Validation,
-                                format!("invalid flood policy: {e}"),
-                            )
-                        })?
-                    };
-                    let saved = store.save_sec_flood(&pol)?;
-                    let mut out =
-                        format_sec_record_view("flood", Some(saved), SecFloodPolicy::default);
-                    if let Some(obj) = out.as_object_mut() {
-                        obj.insert(
-                            "reconcile".to_owned(),
-                            Value::String("requested".to_owned()),
-                        );
-                    }
-                    Ok(out)
                 }
                 "compiler" | "compiler-access" => {
                     let cur = build_sec_compiler_response(store)?;

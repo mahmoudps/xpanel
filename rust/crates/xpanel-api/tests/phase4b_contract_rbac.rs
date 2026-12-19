@@ -787,6 +787,15 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                                 .to_string()
                                 .into_boxed_str(),
                         )
+                    } else if head.starts_with("POST /state/apply ") {
+                        let marker = drop_log.with_file_name("unverified-apply");
+                        if marker.exists() {
+                            fs::rename(&marker, marker.with_file_name("unverified-apply-seen"))
+                                .unwrap();
+                            r#"{"status":"unknown"}"#
+                        } else {
+                            r#"{"status":"applied","ok":true}"#
+                        }
                     } else if head.starts_with("POST /host/mail/queue/drain ") {
                         // Postfix still holds two messages for the account (`mail-queue-stuck`).
                         if drop_log.with_file_name("mail-queue-stuck").exists() {
@@ -8565,6 +8574,286 @@ fn state_applies(fix: &TestFixture) -> usize {
         .lines()
         .filter(|l| l.starts_with("POST /state/apply "))
         .count()
+}
+
+#[tokio::test]
+async fn firewall_flood_preview_confirmation_and_recovery_share_one_window() {
+    const FLOOD: &str = "/api/server/sec/flood";
+    const RESET: &str = "/api/server/sec/flood/reset";
+    const CONFIRM: &str = "/api/firewall/confirm";
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let call = |method: Method, path: &'static str, body: Option<Value>| {
+        let (router, cookie, csrf) = (&router, &cookie, &csrf);
+        async move {
+            let (st, out) =
+                authed_request(router, ep, method, path, cookie, Some(csrf), body).await;
+            (st, data(out))
+        }
+    };
+    let (st, original) = call(Method::GET, FLOOD, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let revision = &original["revision"];
+    let policy = json!({"enabled":true, "adaptive":true, "connectionsPerAddress":100});
+    let save = json!({"expectedRevision":revision, "policy":policy});
+    let mut preview = save.clone();
+    preview["dryRun"] = json!(true);
+    let (st, proposed) = call(Method::PUT, FLOOD, Some(preview)).await;
+    assert_eq!(st, StatusCode::OK, "{proposed}");
+    assert_eq!(proposed["dryRun"], true);
+    assert_eq!(proposed["policy"]["connectionsPerAddress"], 100);
+    assert_eq!(proposed["effective"]["connectionsPerAddress"], 100);
+    assert!(
+        proposed["effective"]["webRequestsPerSecond"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(proposed["policy"]["webRequestsPerSecond"].is_null());
+    assert_eq!(&proposed["revision"], revision);
+    assert_eq!(proposed["confirmWindowSeconds"], 120);
+    assert!(proposed["pending"].is_null());
+
+    for (method, path, body, expected) in [
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"policy":policy}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (Method::POST, RESET, json!({}), StatusCode::BAD_REQUEST),
+        (
+            Method::POST,
+            RESET,
+            json!({"expectedRevision":revision, "policy":policy}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"expectedRevision":revision, "policy":policy, "dryRun":1}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"expectedRevision":revision, "policy":{"enabled":true,"connectionsPerAddress":0}, "dryRun":true}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"expectedRevision":revision, "policy":{"enabled":true,"adaptive":true,"extra":1}}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            FLOOD,
+            json!({"expectedRevision":"0".repeat(64), "policy":policy, "dryRun":true}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            Method::POST,
+            RESET,
+            json!({"expectedRevision":"0".repeat(64)}),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (st, _) = call(method, path, Some(body)).await;
+        assert_eq!(st, expected, "{path}");
+    }
+    assert!(fix.base_state.store.get_sec_flood().unwrap().is_none());
+    assert_eq!(state_applies(&fix), 0);
+
+    let (st, saved) = call(Method::PUT, FLOOD, Some(save.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    assert_eq!(saved["effective"], proposed["effective"]);
+    assert_eq!(saved["pending"]["kind"], "flood");
+    assert_eq!(state_applies(&fix), 1);
+    let (_, rules) = call(Method::GET, "/api/firewall", None).await;
+    assert_eq!(rules["pending"]["kind"], "flood");
+    assert_eq!(rules["pending"]["id"], saved["pending"]["id"]);
+    let rule = json!({"enabled":true, "blockPing":true, "expectedRevision":rules["revision"]});
+    let (st, _) = call(Method::PUT, "/api/firewall/policy", Some(rule.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let reset = json!({"expectedRevision":saved["revision"]});
+    let (st, _) = call(Method::POST, RESET, Some(reset.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(state_applies(&fix), 1);
+
+    let (st, ack) = call(
+        Method::POST,
+        CONFIRM,
+        Some(json!({"id":saved["pending"]["id"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ack["confirmed"], true);
+    assert!(ack["pending"].is_null());
+    assert_eq!(
+        call(Method::PUT, FLOOD, Some(save)).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let (st, preview) = call(
+        Method::POST,
+        RESET,
+        Some(json!({"expectedRevision":saved["revision"],"dryRun":true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(preview["policy"], original["policy"]);
+    assert_eq!(state_applies(&fix), 1);
+    let (st, reset_view) = call(Method::POST, RESET, Some(reset.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reset_view["policy"], original["policy"]);
+    assert_eq!(state_applies(&fix), 2);
+
+    // Advance the durable deadline instead of sleeping. A fresh reader must recover it.
+    let rel = "server/firewall/pending.json";
+    let mut pending = saved_json(&fix, rel);
+    assert_eq!(pending["previousFlood"], saved["policy"]);
+    pending["deadline"] = json!("2000-01-01T00:00:00Z");
+    fs::write(fix._sandbox.root.join(rel), pending.to_string()).unwrap();
+    let (st, reverted) = call(Method::GET, FLOOD, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reverted["revision"], saved["revision"]);
+    assert_eq!(reverted["policy"], saved["policy"]);
+    assert!(reverted["pending"].is_null());
+    assert_eq!(state_applies(&fix), 3);
+    let (st, _) = call(
+        Method::POST,
+        CONFIRM,
+        Some(json!({"id":reset_view["pending"]["id"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // A reply without an applied or unchanged generation is also a failed apply.
+    fs::write(fix._sandbox.root.join("unverified-apply"), "").unwrap();
+    let (st, _) = call(Method::POST, RESET, Some(reset.clone())).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(state_applies(&fix), 5);
+    let (_, recovered) = call(Method::GET, FLOOD, None).await;
+    assert_eq!(recovered["revision"], saved["revision"]);
+    assert!(recovered["pending"].is_null());
+    let (st, changed) = call(Method::PUT, "/api/firewall/policy", Some(rule)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(changed["pending"]["kind"], "rules");
+    let (_, flood) = call(Method::GET, FLOOD, None).await;
+    assert_eq!(flood["pending"]["kind"], "rules");
+    assert_eq!(
+        call(Method::POST, RESET, Some(reset)).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let db = fix.base_state.db.as_ref().unwrap();
+    let entries = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    for action in [
+        "firewall.flood.requested",
+        "firewall.flood.updated",
+        "firewall.flood.reset",
+        "firewall.change.confirmed",
+        "firewall.change.reverted",
+    ] {
+        assert!(
+            entries.iter().any(|entry| entry.action == action),
+            "{action}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn firewall_flood_denies_other_surfaces_and_unregistered_actions() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let path = "/api/server/sec/flood";
+    let reset = "/api/server/sec/flood/reset";
+    for (ep, user) in [(ep, "resellera"), (EntryPoint::Xpanel, "alice")] {
+        let service = build_router(fix.base_state.with_entry_point(ep));
+        let (_, cookie, csrf, _) = sign_in(&fix, ep, user);
+        for (method, target) in [
+            (Method::GET, path),
+            (Method::PUT, path),
+            (Method::POST, reset),
+        ] {
+            let (st, _) = authed_request(
+                &service,
+                ep,
+                method,
+                target,
+                cookie.as_deref().unwrap(),
+                csrf.as_deref(),
+                Some(json!({})),
+            )
+            .await;
+            assert!(
+                matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+                "{st}"
+            );
+        }
+    }
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    for (method, target) in [
+        (Method::POST, path),
+        (Method::DELETE, path),
+        (Method::GET, reset),
+        (Method::PUT, reset),
+        (Method::DELETE, reset),
+        (Method::PUT, "/api/server/sec/flood/other"),
+        (Method::POST, "/api/server/security-tools/flood"),
+        (Method::DELETE, "/api/server/sec/security-tools/flood"),
+    ] {
+        let (st, _) = authed_request(
+            &router,
+            ep,
+            method,
+            target,
+            cookie.as_deref().unwrap(),
+            csrf.as_deref(),
+            Some(json!({})),
+        )
+        .await;
+        assert!(
+            matches!(st, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED),
+            "{target}: {st}"
+        );
+    }
+    assert_eq!(state_applies(&fix), 0);
+    assert!(!agent_log(&fix).contains("/host/security-tools/"));
+    assert!(fix.base_state.store.get_sec_flood().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn firewall_flood_keeps_recovery_until_the_host_verifies_the_previous_policy() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let cookie = cookie.unwrap();
+    let path = "/api/server/sec/flood";
+    let (_, original) = authed_request(&router, ep, Method::GET, path, &cookie, None, None).await;
+    let original = data(original);
+    let failure = fix._sandbox.root.join("ols-config-test-fails");
+    fs::write(&failure, "").unwrap();
+    let (st, res) = authed_request(&router, ep, Method::PUT, path, &cookie, csrf.as_deref(),
+        Some(json!({"expectedRevision":original["revision"],"policy":{"enabled":true,"adaptive":true}}))).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(res["details"]["reverted"], false);
+    let pending = saved_json(&fix, "server/firewall/pending.json");
+    assert!(pending["previousFlood"].is_object());
+    assert_eq!(pending["previousFlood"], original["policy"]);
+    fs::rename(&failure, failure.with_file_name("apply-available")).unwrap();
+    let (st, restored) = authed_request(&router, ep, Method::GET, path, &cookie, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let restored = data(restored);
+    assert_eq!(restored["revision"], original["revision"]);
+    assert!(restored["pending"].is_null());
+    assert!(state_applies(&fix) >= 3);
 }
 
 #[tokio::test]
