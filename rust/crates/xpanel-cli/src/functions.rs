@@ -5377,6 +5377,22 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         POST,
         "/api/transfers/cpanel-imports/ssh/packages/import",
     ),
+    f(
+        "transfers",
+        "cpanel_imports_ssh_settings_review",
+        POST,
+        "/api/transfers/cpanel-imports/ssh/settings",
+    ),
+    f(
+        "transfers",
+        "cpanel_imports_ssh_settings_apply",
+        POST,
+        "/api/transfers/cpanel-imports/ssh/settings/apply",
+    ),
+    f("server", "tuning_get", GET, "/api/server/tuning"),
+    f("server", "tuning_plan", POST, "/api/server/tuning/plan"),
+    f("server", "tuning_apply", POST, "/api/server/tuning/apply"),
+    f("server", "tuning_revert", POST, "/api/server/tuning/revert"),
     f("upgrade", "get", GET, "/api/upgrade"),
     f("upgrade", "status_list", GET, "/api/upgrade/status"),
     f(

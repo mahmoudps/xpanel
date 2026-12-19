@@ -325,7 +325,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (825). */
+/** Operations of the xWHM server API (831). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -1099,6 +1099,10 @@ export const serverOperations = {
   "server.trusted_proxies_get": {"method":"GET","path":"/api/server/trusted-proxies/{rest}","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: trusted proxies get"},
   "server.trusted_proxies_list": {"method":"GET","path":"/api/server/trusted-proxies","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: trusted proxies list"},
   "server.trusted_proxies_update": {"method":"PUT","path":"/api/server/trusted-proxies","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: trusted proxies update"},
+  "server.tuning_apply": {"method":"POST","path":"/api/server/tuning/apply","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: tuning apply"},
+  "server.tuning_get": {"method":"GET","path":"/api/server/tuning","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: tuning get"},
+  "server.tuning_plan": {"method":"POST","path":"/api/server/tuning/plan","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: tuning plan"},
+  "server.tuning_revert": {"method":"POST","path":"/api/server/tuning/revert","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: tuning revert"},
   "server.tweak_settings_get": {"method":"GET","path":"/api/server/tweak-settings","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: tweak settings get"},
   "server.tweak_settings_update": {"method":"PUT","path":"/api/server/tweak-settings","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: tweak settings update"},
   "server.update_preferences_get": {"method":"GET","path":"/api/server/update-preferences","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: update preferences get"},
@@ -1128,6 +1132,8 @@ export const serverOperations = {
   "transfers.cpanel_imports_ssh_accounts_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/accounts","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh accounts create"},
   "transfers.cpanel_imports_ssh_packages_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/packages","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh packages create"},
   "transfers.cpanel_imports_ssh_packages_import_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/packages/import","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh packages import create"},
+  "transfers.cpanel_imports_ssh_settings_apply": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/settings/apply","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh settings apply"},
+  "transfers.cpanel_imports_ssh_settings_review": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/settings","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh settings review"},
   "transfers.cpanel_imports_update": {"method":"PATCH","path":"/api/transfers/cpanel-imports/{id}","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports update"},
   "transfers.credentials_create": {"method":"POST","path":"/api/transfers/credentials","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: credentials create"},
   "transfers.credentials_delete": {"method":"DELETE","path":"/api/transfers/credentials/{id}","scope":"lifecycle:write","effect":"destructive","idempotent":true,"roles":["root"],"summary":"Transfers: credentials delete"},

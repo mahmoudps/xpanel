@@ -18,6 +18,7 @@ import RestoreFilesPage from './RestoreFilesPage.tsx'
 import ScheduledTasksPage from './ScheduledTasksPage.tsx'
 import ServerNodesPage from './ServerNodesPage.tsx'
 import ServerRolePage from './ServerRolePage.tsx'
+import ServerTuningPage from './ServerTuningPage.tsx'
 import SetupServerPage from './SetupServerPage.tsx'
 import TerminalPage from './TerminalPage.tsx'
 import TrustedProxiesPage from './TrustedProxiesPage.tsx'
@@ -27,6 +28,7 @@ import type { WorkspacePageProps } from './shared.tsx'
 
 // The transfer pages and backup destinations load on their own, keeping this section's chunk
 // within its budget.
+const AssistantPage = lazy(() => import('./AssistantPage.tsx'))
 const TransferToolPage = lazy(() => import('./TransferToolPage.tsx'))
 const ServerMigrationPage = lazy(() => import('./ServerMigrationPage.tsx'))
 const BackupDestinationsPage = lazy(() => import('./BackupDestinationsPage.tsx'))
@@ -35,6 +37,7 @@ export type { WorkspacePageProps } from './shared.tsx'
 
 export {
   ApiTokensPage,
+  AssistantPage,
   BackupDestinationsPage,
   BackupsPage,
   BrandingPage,
@@ -55,6 +58,7 @@ export {
   ServerMigrationPage,
   ServerNodesPage,
   ServerRolePage,
+  ServerTuningPage,
   SetupServerPage,
   TerminalPage,
   TrustedProxiesPage,
@@ -72,7 +76,7 @@ export const whmServerPanelPages: Record<string, ComponentType<WorkspacePageProp
   'convert-addon': ConvertAddonPage,
   'server-migration': ServerMigrationPage,
 
-  // Server (10)
+  // Server (11)
   terminal: TerminalPage,
   'file-sharing': FileSharingPage,
   setup: SetupServerPage,
@@ -82,6 +86,8 @@ export const whmServerPanelPages: Record<string, ComponentType<WorkspacePageProp
   'scheduled-tasks': ScheduledTasksPage,
   'server-nodes': ServerNodesPage,
   'server-role': ServerRolePage,
+  'server-tuning': ServerTuningPage,
+  'server-assistant': AssistantPage,
   upgrade: UpgradePage,
 
   // Panel (10)

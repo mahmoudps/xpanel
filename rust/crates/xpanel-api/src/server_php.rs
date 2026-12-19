@@ -1,4 +1,4 @@
-//! Server PHP settings kept in the desired state: the default version, per-account version
+//! Server PHP settings kept in the desired state: the default version, per-domain version
 //! assignment, server php.ini values, PHP-FPM pool defaults and function exceptions. The agent
 //! renders them into every account pool and tests each pool with `php-fpm -t`; `store_mutate`
 //! applies the change before the reply is sent. Host observation (installed versions and the
@@ -72,12 +72,12 @@ fn save(store: &StateStore, next: &ServerSettings, opts: &MutationOptions) -> Re
     store.save_server_settings(next, None, opts).map(|_| ())
 }
 
-fn built_in_pool() -> FpmSettings {
+pub(crate) fn built_in_pool() -> FpmSettings {
     serde_json::from_value(json!(xpanel_os::FpmSettings::default()))
         .expect("the built-in FPM settings are valid")
 }
 
-fn default_version(settings: Option<&ServerSettings>) -> String {
+pub(crate) fn default_version(settings: Option<&ServerSettings>) -> String {
     settings
         .and_then(|s| s.default_php_version.clone())
         .unwrap_or_else(|| RELEASE_DEFAULT_VERSION.to_owned())
@@ -484,14 +484,79 @@ pub fn default_version_put(
     })))
 }
 
-/// Moves every PHP domain of one account to a version the host has PHP-FPM for.
+/// The PHP domains an assignment names: `domains` (names) or every PHP domain of `account`,
+/// exactly one of the two.
+fn assignment_targets(
+    store: &StateStore,
+    obj: &Map<String, Value>,
+) -> Result<Vec<xpanel_state::Domain>> {
+    match (obj.get("domains"), obj.get("account")) {
+        (Some(names), None) => {
+            let names = names
+                .as_array()
+                .filter(|list| !list.is_empty())
+                .ok_or_else(|| {
+                    err(
+                        ErrorCode::Validation,
+                        "domains must list at least one domain",
+                    )
+                })?;
+            let wanted = names
+                .iter()
+                .map(|n| {
+                    n.as_str()
+                        .map(|n| n.trim().to_ascii_lowercase())
+                        .filter(|n| !n.is_empty())
+                        .ok_or_else(|| err(ErrorCode::Validation, "domains must be domain names"))
+                })
+                .collect::<Result<BTreeSet<String>>>()?;
+            let mut by_name: BTreeMap<String, xpanel_state::Domain> = store
+                .list_domains(None)?
+                .into_iter()
+                .map(|d| (d.name.clone(), d))
+                .collect();
+            wanted
+                .into_iter()
+                .map(|name| {
+                    let domain = by_name.remove(&name).ok_or_else(|| {
+                        err(ErrorCode::NotFound, format!("domain {name} not found"))
+                    })?;
+                    if domain.site_type != SiteType::Php {
+                        return Err(err(
+                            ErrorCode::Validation,
+                            format!("domain {name} does not run PHP"),
+                        ));
+                    }
+                    Ok(domain)
+                })
+                .collect()
+        }
+        (None, Some(_)) => {
+            let account = store
+                .get_account(str_field(obj, "account")?)?
+                .ok_or_else(|| err(ErrorCode::NotFound, "account not found"))?;
+            Ok(store
+                .list_domains(Some(&account.id))?
+                .into_iter()
+                .filter(|d| d.site_type == SiteType::Php)
+                .collect())
+        }
+        _ => Err(err(
+            ErrorCode::Validation,
+            "send either domains or account, exactly one",
+        )),
+    }
+}
+
+/// Moves the named PHP domains, or every PHP domain of one account, to a version the host has
+/// PHP-FPM for. Domains already on that version are left as they are.
 pub fn assign(
     store: &StateStore,
     body: &Value,
     observed: &Value,
     opts: &MutationOptions,
 ) -> Result<Value> {
-    let obj = only(body, &["account", "version", "expectedRevision"])?;
+    let obj = only(body, &["domains", "account", "version", "expectedRevision"])?;
     bound_to_host(obj, observed)?;
     let version = assert_php_version(str_field(obj, "version")?)?;
     if !fpm_installed(observed, version) {
@@ -500,12 +565,11 @@ pub fn assign(
             "install PHP-FPM for this version before assigning it",
         ));
     }
-    let account = store
-        .get_account(str_field(obj, "account")?)?
-        .ok_or_else(|| err(ErrorCode::NotFound, "account not found"))?;
     let mut changed = Vec::new();
-    for domain in store.list_domains(Some(&account.id))? {
-        if domain.site_type != SiteType::Php || domain.php.version == version {
+    let mut unchanged = Vec::new();
+    for domain in assignment_targets(store, obj)? {
+        if domain.php.version == version {
+            unchanged.push(domain.name);
             continue;
         }
         let mut php = domain.php.clone();
@@ -521,9 +585,9 @@ pub fn assign(
         changed.push(domain.name);
     }
     Ok(applied(json!({
-        "account": account.username,
         "version": version,
         "changed": changed,
+        "unchanged": unchanged,
     })))
 }
 

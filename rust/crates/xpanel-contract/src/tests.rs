@@ -75,12 +75,16 @@ fn concrete(path: &str) -> String {
 /// Routes outside the contract: mailbox credentials and interactive security, `/api/auth/*`
 /// refuses bearer credentials, the public hooks (health, branding, webhooks, DDNS, handoffs,
 /// shares) authenticate with their own secrets or none, and `/api/mcp` is the MCP endpoint
-/// that serves this contract.
+/// that serves this contract. Assistant management requires an interactive root session.
 fn excluded(file: &str, path: &str) -> bool {
     file == "hooks.rs"
         || (file == "xmail.rs" && !authz::mailbox_token_route(path))
         || path.starts_with("/api/auth/")
         || path == "/api/mcp"
+        || matches!(
+            path,
+            "/api/server/assistant" | "/api/server/assistant/{action}"
+        )
 }
 
 #[test]

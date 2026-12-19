@@ -11,12 +11,14 @@ pub mod agent_client;
 mod announcements;
 mod api_platform;
 mod api_shell;
+mod assistant;
 pub mod auth;
 pub mod cli_socket;
 pub mod config;
 mod config_as_code;
 mod config_cluster;
 pub(crate) mod cpanel_imports;
+mod cpanel_settings;
 pub mod csrf;
 mod default_index;
 mod demo_mode;
@@ -63,10 +65,13 @@ mod server_nodes;
 mod server_php;
 mod server_settings;
 mod server_ssh;
+mod server_tuning;
 pub mod session;
 mod site_software;
 pub(crate) mod site_staging;
 pub mod terminal_ws;
+#[cfg(test)]
+pub(crate) mod test_dir;
 mod theme_packages;
 mod token_access;
 mod transfer_preflight;
@@ -2316,9 +2321,13 @@ impl AppState {
                         format!("server/{}", server_databases::PMA_FILE),
                     )?))
                 }
-                _ if op_owned == "server.settings.put" => Some(StateUndo::Settings(Box::new(
-                    server_settings::Undo::before(&store)?,
-                ))),
+                _ if op_owned == "server.settings.put"
+                    || op_owned == "transfers.cpanel_settings.apply" =>
+                {
+                    Some(StateUndo::Settings(Box::new(
+                        server_settings::Undo::before(&store)?,
+                    )))
+                }
                 _ => None,
             };
             let res = dispatch_store_mutate(&store, &caller_c, &op_owned, &prepared)?;
@@ -2334,6 +2343,7 @@ impl AppState {
         if let Some(obj) = res.as_object_mut() {
             obj.remove("_initialPasswordHash");
             obj.remove("_forcePasswordChange");
+            obj.remove("_movedPasswordHash");
             obj.remove("_servicePasswordHash");
             obj.remove("_linkHash");
             obj.remove("_linkExpiresAt");
@@ -2670,8 +2680,8 @@ impl AppState {
                 }
             }
             "transfers.cpanel_imports.import" => {
-                // Nobody knows this password: the owner sets new ones for the account and its
-                // mailboxes, since cPanel passwords are never imported.
+                // Nobody knows this password: it stands in for the account and the mailboxes whose
+                // cPanel hash the archive does not hold, and the owner sets new ones for them.
                 let unknown = crate::auth::random_token_b64url(32);
                 let hashed = hash_password_argon2id(&unknown).await?;
                 if let Some(obj) = params.as_object_mut() {
@@ -2742,9 +2752,13 @@ impl AppState {
                     let aid = acc_id.to_owned();
                     let ph = pw_hash.to_owned();
                     let force = res.get("_forcePasswordChange").and_then(Value::as_bool);
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let moved = res
+                        .get("_movedPasswordHash")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let made = tokio::task::spawn_blocking(move || {
                         if find_principal_by_username(&db, &uname)?.is_none() {
-                            xpanel_db::repos::principals::create_principal(
+                            let p = xpanel_db::repos::principals::create_principal(
                                 &db,
                                 &CreatePrincipalInput {
                                     id: None,
@@ -2756,10 +2770,18 @@ impl AppState {
                                     disabled: false,
                                 },
                             )?;
+                            if let Some(h) = moved {
+                                xpanel_db::repos::principals::set_moved_password_hash(
+                                    &db, &p.id, &h,
+                                )?;
+                            }
                         }
                         Ok::<_, XpanelError>(())
                     })
                     .await;
+                    if let Ok(Err(e)) = made {
+                        tracing::warn!(op, error = %e.message, "the account's panel login was not saved");
+                    }
                 }
             }
             "accounts.delete" => {
@@ -6353,6 +6375,7 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
         "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
+        "transfers.cpanel_settings.apply" => cpanel_settings::apply(store, params, &opts),
         "transfers.accounts.import" => transfer_runs::import_account(store, params),
         "transfers.live.freeze" => live_transfer::freeze(store, params, &opts),
         "transfers.live.cutover" => live_transfer::cutover(store, params, &opts),
@@ -11622,6 +11645,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
     spawn_job_watch(base_state.clone(), shutdown_rx.clone());
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);
+    assistant::schedule(&base_state, shutdown_rx.clone());
 
     let shared_make_svc =
         build_router(base_state.clone()).into_make_service_with_connect_info::<SocketAddr>();

@@ -299,8 +299,7 @@ mod tests {
 
     #[test]
     fn runs_are_recorded_with_next_run_and_errors() {
-        let dir = std::env::temp_dir().join(format!("xpanel-sched-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-sched");
         let path = dir.join("schedulers.json");
         let at = datetime!(2026-12-16 04:00 UTC);
         record_run(&path, "bandwidth", 300, at, &Ok("collected".to_owned())).unwrap();
@@ -327,6 +326,5 @@ mod tests {
         assert!(dq["lastSuccessAt"].is_null());
         let se = rows.iter().find(|r| r["id"] == "site-expiry").unwrap();
         assert!(se["lastRunAt"].is_null());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

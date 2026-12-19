@@ -114,42 +114,42 @@ export default function ProcessesPage(props: WorkspacePageProps) {
 
   const procColumns = useMemo<DataTableColumn<ProcessView>[]>(() => [
     {
-      id: 'pid',
-      header: 'PID',
-      numeric: true,
+      id: 'process',
+      header: pick(locale, 'Process', 'العملية'),
       cell: (row) => (
-        <div>
-          <div className="font-mono font-semibold text-text tabular-nums"><Bdi>{row.pid}</Bdi></div>
-          <div className="text-[12px] text-muted font-mono"><Bdi>{row.comm}</Bdi></div>
+        <div className="min-w-0">
+          <div className="font-mono font-semibold text-text truncate"><Bdi>{row.comm}</Bdi></div>
+          <div className="text-[12px] text-muted">
+            PID <Bdi className="font-mono tabular-nums">{row.pid}</Bdi> · <Bdi className="font-mono">{row.stat}</Bdi> · {formatDuration(row.elapsedSeconds, locale)}
+          </div>
         </div>
       ),
-      sortValue: (row) => row.pid,
+      sortValue: (row) => row.comm,
       mobileRole: 'primary',
     },
     {
       id: 'owner',
       header: pick(locale, 'User / Account', 'المستخدم / الحساب'),
       cell: (row) => (
-        <div className="font-mono text-[13px]">
-          <div className="text-text"><Bdi>{row.account ?? row.user}</Bdi></div>
-          <div className="text-[12px] text-muted"><Bdi>{row.stat}</Bdi> · {formatDuration(row.elapsedSeconds, locale)}</div>
-        </div>
+        <div className="font-mono text-[13px] text-text"><Bdi>{row.account ?? row.user}</Bdi></div>
       ),
       sortValue: (row) => row.account ?? row.user,
       mobileRole: 'secondary',
     },
     {
       id: 'cpu',
-      header: 'CPU / RSS',
+      header: 'CPU',
       numeric: true,
-      cell: (row) => (
-        <div className="tabular-nums text-[13px]">
-          <div>{formatPercent(row.cpuPercent, locale, 1)}</div>
-          <div className="text-[12px] text-muted">{formatBytes(row.rssBytes, locale)}</div>
-        </div>
-      ),
+      cell: (row) => <span className="tabular-nums text-[13px]">{formatPercent(row.cpuPercent, locale, 1)}</span>,
       sortValue: (row) => row.cpuPercent,
       mobileRole: 'metric',
+    },
+    {
+      id: 'memory',
+      header: pick(locale, 'Memory', 'الذاكرة'),
+      numeric: true,
+      cell: (row) => <span className="tabular-nums text-[13px]">{formatBytes(row.rssBytes, locale)}</span>,
+      sortValue: (row) => row.rssBytes,
     },
     {
       id: 'actions',

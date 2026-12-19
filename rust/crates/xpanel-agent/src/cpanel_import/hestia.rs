@@ -1,0 +1,701 @@
+//! HestiaCP user backups (`<user>.<date>.tar`, written by `v-backup-user`; VestaCP's keep its
+//! configuration under `vesta/`). A plain tar of `KEY='value'` records and, per item, a nested
+//! `.tar.zst` or `.tar.gz`: `web/<domain>/domain_data` is `~/web/<domain>`,
+//! `mail/<domain>/accounts` is `~/mail/<domain>`, `user_dir/<name>` is `~/<name>`, and
+//! `db/<db>/<db>.mysql.sql.*` is a dump; `dns/<domain>/hestia/<domain>.conf` holds the records.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+
+use serde_json::{Value, json};
+use xpanel_core::Result;
+
+use super::formats::{
+    AccountFacts, Entry, Walk, account_json, add_domain, caps_of, crypt_hash, db_user,
+    forwarders_json, home_rel, join, name_account, parent_of, password_notices, php_of,
+    quoted_pairs,
+};
+use super::{
+    Kind, MB, Planned, ReadResult, build_databases, build_mailboxes, clip, invalid, is_address,
+    is_domain,
+};
+
+type Record = BTreeMap<String, String>;
+
+#[derive(Default)]
+struct Hestia {
+    user: Record,
+    login: Option<String>,
+    web: BTreeMap<String, Record>,
+    mail: BTreeMap<String, Record>,
+    accounts: BTreeMap<String, Vec<Record>>,
+    dkim: BTreeMap<String, String>,
+    dbs: BTreeMap<String, Record>,
+    certs: BTreeMap<String, String>,
+    chains: BTreeMap<String, String>,
+    cron: Option<String>,
+    dns: BTreeMap<String, Vec<Record>>,
+}
+
+fn nested_name(name: &str, stem: &str) -> bool {
+    name.strip_prefix(stem)
+        .is_some_and(|x| x == ".tar.zst" || x == ".tar.gz")
+}
+
+fn domain_dir(w: &mut Walk<'_>, raw: &str, path: &str) -> Option<String> {
+    let d = raw.to_ascii_lowercase();
+    if is_domain(&d) {
+        return Some(d);
+    }
+    w.s.warn_once(
+        &format!("domain:{d}"),
+        "domain-skipped",
+        format!("invalid domain {}", clip(&d, 100)),
+        Some(path),
+    );
+    None
+}
+
+/// The entries of a nested archive go below `base` in the new home.
+fn into_home(
+    w: &mut Walk<'_>,
+    body: &mut dyn Read,
+    base: String,
+    first: Option<String>,
+) -> Result<()> {
+    w.nested(body, &mut |w, e, body| {
+        if let Some(f) = &first
+            && e.path != *f
+            && !e.path.starts_with(&format!("{f}/"))
+        {
+            w.s.warn(
+                "unsupported-item",
+                format!("{} is not imported", clip(&e.path, 80)),
+                Some(&e.path),
+            );
+            return Ok(());
+        }
+        let rel = join(&base, &e.path);
+        let map = |t: &str| Some(join(&base, t));
+        w.home(&rel, e, body, &map)
+    })
+}
+
+fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Result<()> {
+    if e.kind != Kind::File {
+        return Ok(());
+    }
+    let seg: Vec<&str> = e.path.split('/').collect();
+    let path = e.path.as_str();
+    match seg.as_slice() {
+        ["hestia" | "vesta", "user.conf"] => {
+            if let Some(t) = w.text(body, super::META_CAP, path)? {
+                h.user = quoted_pairs(&t);
+            }
+        }
+        ["pam", "passwd"] => {
+            if let Some(t) = w.text(body, super::META_CAP, path)? {
+                h.login = t
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split(':').next())
+                    .map(str::to_owned);
+            }
+        }
+        ["web", d, "hestia" | "vesta", name] => {
+            let Some(d) = domain_dir(w, d, path) else {
+                return Ok(());
+            };
+            if *name == "web.conf" {
+                if let Some(t) = w.text(body, super::META_CAP, path)? {
+                    h.web.insert(d, quoted_pairs(&t));
+                }
+            } else if *name == format!("{d}.crt") {
+                if let Some(p) = w.pem(body, path)? {
+                    h.certs.insert(d, p);
+                }
+            } else if *name == format!("{d}.ca") {
+                if let Some(p) = w.pem(body, path)? {
+                    h.chains.insert(d, p);
+                }
+            } else if *name == format!("{d}.key")
+                && let Some(p) = w.pem(body, path)?
+            {
+                w.s.keys.insert(path.to_owned(), p);
+            }
+        }
+        ["web", d, name] if nested_name(name, "domain_data") => {
+            if let Some(d) = domain_dir(w, d, path) {
+                into_home(w, body, format!("web/{d}"), None)?;
+            }
+        }
+        ["mail", d, "hestia" | "vesta", name] => {
+            let Some(d) = domain_dir(w, d, path) else {
+                return Ok(());
+            };
+            let Some(t) = w.text(body, super::META_CAP, path)? else {
+                return Ok(());
+            };
+            if *name == "mail.conf" {
+                h.mail.insert(d, quoted_pairs(&t));
+            } else if *name == format!("{d}.conf") {
+                let lines = t.lines().filter(|l| !l.trim().is_empty()).map(quoted_pairs);
+                h.accounts.insert(d, lines.collect());
+            } else if *name == format!("{d}.pem") && t.contains("PRIVATE KEY-----") {
+                h.dkim.insert(d, t);
+            }
+        }
+        ["mail", d, name] if nested_name(name, "accounts") => {
+            if let Some(d) = domain_dir(w, d, path) {
+                into_home(w, body, format!("mail/{d}"), None)?;
+            }
+        }
+        ["db", db, "hestia" | "vesta", "db.conf"] => {
+            if let Some(t) = w.text(body, super::META_CAP, path)? {
+                h.dbs.insert((*db).to_owned(), quoted_pairs(&t));
+            }
+        }
+        ["db", db, name] => {
+            for suffix in [".mysql.sql.zst", ".mysql.sql.gz"] {
+                if name.strip_suffix(suffix) == Some(*db) {
+                    return w.dump(db, path, &mut super::formats::unpacked(body)?, true);
+                }
+            }
+            if name.contains(".pgsql.sql.") {
+                w.s.warn_once(
+                    "psql",
+                    "postgresql-unsupported",
+                    "PostgreSQL databases are not supported",
+                    Some(path),
+                );
+            }
+        }
+        // The records HestiaCP restores from; `conf/<domain>.db` is only written when this
+        // server ran the zone, and is rendered from these.
+        ["dns", d, "hestia" | "vesta", name] => {
+            if let Some(d) = domain_dir(w, d, path)
+                && *name == format!("{d}.conf")
+                && let Some(t) = w.text(body, super::META_CAP, path)?
+            {
+                h.dns.insert(d, t.lines().map(quoted_pairs).collect());
+            }
+        }
+        ["cron", "cron.conf"] => h.cron = w.text(body, super::META_CAP, path)?,
+        ["user_dir", name] => {
+            let stem = name
+                .strip_suffix(".tar.zst")
+                .or_else(|| name.strip_suffix(".tar.gz"))
+                .filter(|s| !s.is_empty());
+            match stem {
+                Some(stem) => into_home(w, body, String::new(), Some(stem.to_owned()))?,
+                None => w.s.warn(
+                    "unsupported-item",
+                    format!("{} is not imported", clip(path, 80)),
+                    Some(path),
+                ),
+            }
+        }
+        // The server's own templates, vhost files, copies of records read above, and logs.
+        ["hestia" | "vesta" | "pam" | "cron" | ".zstd", ..]
+        | ["web" | "mail" | "db" | "dns", ..] => {}
+        _ => w.s.warn_once(
+            &format!("top:{}", seg[0]),
+            "unsupported-item",
+            format!("{} is not imported", clip(seg[0], 80)),
+            Some(path),
+        ),
+    }
+    Ok(())
+}
+
+pub(super) fn read(
+    src: Box<dyn Read + '_>,
+    mut w: Walk<'_>,
+    target: Option<&str>,
+    now_iso: &str,
+) -> Result<ReadResult> {
+    w.leftover = leftover;
+    let mut h = Hestia::default();
+    w.tar(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
+    finish(h, w, target, now_iso)
+}
+
+fn list(raw: Option<&String>, sep: char) -> Vec<String> {
+    raw.map(|r| {
+        r.split(sep)
+            .map(|x| x.trim().to_ascii_lowercase())
+            .filter(|x| !x.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn finish(h: Hestia, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result<ReadResult> {
+    let source = h
+        .login
+        .clone()
+        .filter(|l| !l.is_empty())
+        .ok_or_else(|| invalid("the archive has no account name"))?;
+    name_account(&mut w.s, "hestia", &source, target)?;
+    let s = &mut w.s;
+    let old_home = format!("/home/{source}");
+
+    // Every domain with a site, mail or DNS; parents before their subdomains.
+    let mut names: BTreeSet<String> = h.web.keys().cloned().collect();
+    names.extend(h.mail.keys().cloned());
+    names.extend(h.dns.keys().cloned());
+    let mut ordered: Vec<String> = names.into_iter().collect();
+    ordered.sort_by_key(|d| (d.matches('.').count(), d.clone()));
+    let primary = ordered
+        .iter()
+        .find(|d| h.web.contains_key(*d))
+        .or(ordered.first())
+        .cloned()
+        .ok_or_else(|| invalid("the archive has no valid main domain"))?;
+    if ordered.len() > 1 {
+        s.warn(
+            "primary-domain-chosen",
+            format!("{primary} is the main domain here; HestiaCP names none"),
+            None,
+        );
+    }
+    let mut domains = Vec::new();
+    for d in std::iter::once(&primary).chain(ordered.iter().filter(|d| **d != primary)) {
+        let web = h.web.get(d);
+        let root = web
+            .and_then(|w| w.get("CUSTOM_DOCROOT"))
+            .filter(|r| !r.is_empty())
+            .map(|r| home_rel(r, &old_home).unwrap_or_else(|| r.clone()))
+            .unwrap_or_else(|| format!("web/{d}/public_html"));
+        if web.is_none() {
+            s.warn(
+                "domain-without-site",
+                format!("{d} has no website at the source; it gets an empty site here"),
+                None,
+            );
+        }
+        let php = web.and_then(|w| w.get("BACKEND")).and_then(|b| php_of(b));
+        let (kind, parent) = if *d == primary {
+            ("primary", None)
+        } else {
+            match parent_of(&domains, d) {
+                Some(p) => ("subdomain", Some(p)),
+                None => ("addon", None),
+            }
+        };
+        add_domain(s, &mut domains, d, kind, parent.as_deref(), &root, php);
+        if let Some(planned) = domains.iter_mut().find(|p| p.name == *d) {
+            planned.server_aliases = list(web.and_then(|w| w.get("ALIAS")), ',')
+                .into_iter()
+                .filter(|a| is_domain(a) || a.strip_prefix("*.").is_some_and(is_domain))
+                .collect();
+        }
+    }
+    let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
+
+    let u = &h.user;
+    if u.get("MD5").is_some_and(|m| !m.is_empty()) {
+        s.warn(
+            "password-not-kept",
+            "the account password is not imported; a reset is required",
+            None,
+        );
+    }
+    let account = account_json(
+        s,
+        &primary,
+        AccountFacts {
+            contact: u.get("CONTACT").cloned(),
+            plan: u.get("PACKAGE").cloned(),
+            ip: h.web.get(&primary).and_then(|w| w.get("IP")).cloned(),
+            disk_quota_mb: super::limit_of(u.get("DISK_QUOTA").map(String::as_str)),
+            bandwidth_mb: super::limit_of(u.get("BANDWIDTH").map(String::as_str)),
+            caps: caps_of(
+                u,
+                &[("MAIL_ACCOUNTS", "mailboxes"), ("DATABASES", "databases")],
+            ),
+        },
+    );
+
+    let (databases, db_map) = build_databases(s);
+    let mut grouped: BTreeMap<String, (Option<String>, super::formats::DbGrants)> = BTreeMap::new();
+    for (dir, conf) in &h.dbs {
+        if conf.get("TYPE").is_some_and(|t| t != "mysql") {
+            continue;
+        }
+        let (Some(db), Some(user)) = (db_map.get(dir), conf.get("DBUSER")) else {
+            continue;
+        };
+        let entry = grouped.entry(user.clone()).or_default();
+        entry.0 = entry.0.take().or_else(|| conf.get("MD5").cloned());
+        entry.1.push((db.clone(), vec!["ALL".to_owned()]));
+    }
+    let db_users: Vec<Value> = grouped
+        .into_iter()
+        .filter_map(|(user, (hash, grants))| {
+            db_user(s, &user, &["localhost".to_owned()], grants, hash.as_deref())
+        })
+        .collect();
+
+    let mut zones = Vec::new();
+    for (d, records) in &h.dns {
+        if !own.contains(d) {
+            s.warn(
+                "zone-skipped",
+                format!("zone {} is not a domain of this account", clip(d, 100)),
+                None,
+            );
+            continue;
+        }
+        let records = records
+            .iter()
+            .filter(|r| r.get("SUSPENDED").is_none_or(|v| v != "yes"))
+            .map(|r| xpanel_os::types::RecordInput {
+                zone: d.clone(),
+                name: r.get("RECORD").cloned().unwrap_or_else(|| "@".to_owned()),
+                record_type: r
+                    .get("TYPE")
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_ascii_uppercase(),
+                ttl: r.get("TTL").and_then(|t| t.parse().ok()).unwrap_or(3600),
+                content: r.get("VALUE").cloned().unwrap_or_default(),
+                priority: r.get("PRIORITY").and_then(|p| p.parse().ok()),
+            })
+            .collect();
+        zones.push(super::formats::zone_from_records(s, d, records));
+    }
+
+    for (d, accounts) in &h.accounts {
+        for a in accounts {
+            let Some(local) = a.get("ACCOUNT").map(|l| l.to_ascii_lowercase()) else {
+                continue;
+            };
+            s.mail_passwd
+                .entry(d.clone())
+                .or_default()
+                .push(local.clone());
+            let quota = a
+                .get("QUOTA")
+                .and_then(|q| q.parse::<u64>().ok())
+                .unwrap_or(0);
+            s.mail_quota
+                .entry(d.clone())
+                .or_default()
+                .insert(local.clone(), quota * MB);
+            if let Some(hash) = a.get("MD5").and_then(|m| crypt_hash(m)) {
+                s.mail_shadow
+                    .entry(d.clone())
+                    .or_default()
+                    .insert(local, hash);
+            }
+        }
+    }
+    let mut mailboxes = build_mailboxes(s, &own);
+
+    let mut ftp_accounts = Vec::new();
+    for (d, conf) in &h.web {
+        let users = list(conf.get("FTP_USER"), ':');
+        let hashes: Vec<&str> = conf
+            .get("FTP_MD5")
+            .map_or(Vec::new(), |m| m.split(':').collect());
+        let paths: Vec<&str> = conf
+            .get("FTP_PATH")
+            .map_or(Vec::new(), |p| p.split(':').collect());
+        for (i, user) in users.iter().enumerate() {
+            let name = user.strip_prefix(&format!("{source}_")).unwrap_or(user);
+            let login = format!("{name}@{d}");
+            s.warn(
+                "ftp-account-renamed",
+                format!(
+                    "FTP account {} signs in as {} here",
+                    clip(user, 64),
+                    clip(&login, 100)
+                ),
+                None,
+            );
+            let sub = paths.get(i).copied().unwrap_or_default().trim_matches('/');
+            let rel = home_rel(&format!("{old_home}/web/{d}/{sub}"), &old_home);
+            let hash = hashes.get(i).and_then(|h| crypt_hash(h));
+            super::add_ftp(
+                s,
+                &own,
+                &mut mailboxes,
+                &mut ftp_accounts,
+                &login,
+                rel,
+                hash,
+            );
+        }
+    }
+    let logins: Vec<&Value> = mailboxes.iter().chain(&ftp_accounts).collect();
+    password_notices(s, &db_users, &logins);
+
+    let mut mail = Vec::new();
+    for (d, accounts) in &h.accounts {
+        if !own.contains(d) {
+            continue;
+        }
+        let mut list_: Vec<(String, Vec<String>)> = Vec::new();
+        for a in accounts {
+            let Some(local) = a.get("ACCOUNT").map(|l| l.to_ascii_lowercase()) else {
+                continue;
+            };
+            let fwd = list(a.get("FWD"), ',');
+            if !fwd.is_empty() {
+                list_.push((local.clone(), fwd));
+            }
+            for alias in list(a.get("ALIAS"), ',') {
+                list_.push((alias, vec![format!("{local}@{d}")]));
+            }
+        }
+        let catchall = h
+            .mail
+            .get(d)
+            .and_then(|m| m.get("CATCHALL"))
+            .map(|c| c.trim().to_ascii_lowercase())
+            .filter(|c| !c.is_empty());
+        let default = match catchall {
+            Some(c) if is_address(&c) => json!({ "kind": "forward", "to": [c] }),
+            Some(c) => {
+                s.warn("default-address-skipped", format!("default address for {d} ({}) is not imported; unknown recipients are rejected", clip(&c, 100)), None);
+                json!({ "kind": "reject" })
+            }
+            None => json!({ "kind": "reject" }),
+        };
+        mail.push(forwarders_json(s, d, list_, default));
+    }
+
+    for (d, pem) in h.dkim {
+        let conf = h.mail.get(&d);
+        if conf.and_then(|c| c.get("DKIM")).is_some_and(|v| v == "yes") {
+            let selector = conf
+                .and_then(|c| c.get("DKIM_SELECTOR"))
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .unwrap_or_else(|| "mail".to_owned());
+            s.dkim.insert(d, (selector, pem));
+        }
+    }
+    for (d, cert) in h.certs {
+        let pem = match h.chains.get(&d) {
+            Some(ca) => format!("{}\n{ca}", cert.trim_end()),
+            None => cert,
+        };
+        s.certs.insert(format!("web/{d}/hestia/{d}.crt"), pem);
+    }
+    if let Some(text) = &h.cron {
+        let lines: Vec<String> = text
+            .lines()
+            .map(quoted_pairs)
+            .filter(|r| r.contains_key("CMD"))
+            .map(|r| {
+                let f = |k: &str| r.get(k).cloned().unwrap_or_default();
+                let cmd = f("CMD").replace("%quote%", "'").replace("%dots%", ":");
+                format!(
+                    "{} {} {} {} {} {cmd}",
+                    f("MIN"),
+                    f("HOUR"),
+                    f("DAY"),
+                    f("MONTH"),
+                    f("WDAY")
+                )
+            })
+            .collect();
+        s.cron = Some(lines.join("\n"));
+    }
+    w.dns_leftovers(
+        &zones,
+        &[("webmail", &["A", "AAAA", "CNAME"], super::formats::WEBMAIL)],
+    );
+    let planned = Planned {
+        account,
+        domains,
+        databases,
+        db_users,
+        remote: Vec::new(),
+        zones,
+        mailboxes,
+        ftp_accounts,
+        mail,
+    };
+    w.finish(planned, now_iso)
+}
+
+/// HestiaCP's own items in the home.
+fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
+    match rel.split('/').collect::<Vec<_>>().as_slice() {
+        ["web", d, "document_errors", ..] => Some((
+            format!("web/{d}/document_errors"),
+            "HestiaCP's default error pages; this server shows its own",
+        )),
+        ["web", d, "stats", ..] => Some((
+            format!("web/{d}/stats"),
+            "HestiaCP's statistics pages; this server makes its own",
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::formats::tests::{Item, codes, gz, plan_of, tar_of, zst};
+
+    #[test]
+    fn reads_a_hestia_backup_into_a_plan() {
+        let hash = format!("$6$salt${}", "c".repeat(86));
+        let site = tar_of(&[
+            Item::Dir("./public_html"),
+            Item::File("./public_html/index.php", b"<?php echo 1;"),
+            Item::File("./document_errors/404.html", b"x"),
+            Item::Symlink("./public_html/up", "../../../../etc"),
+        ]);
+        let mail = tar_of(&[Item::File("info/cur/1", b"Subject: hi\n")]);
+        // HestiaCP packs each entry of the home on its own.
+        let bashrc = tar_of(&[Item::File(".bashrc", b"x")]);
+        let my_cnf = tar_of(&[Item::File(".my.cnf", b"[client]")]);
+        let web_conf = format!(
+            "DOMAIN='bob.example' IP='192.0.2.7' ALIAS='www.bob.example' CUSTOM_DOCROOT='' FTP_USER='bob_deploy' FTP_MD5='{hash}' FTP_PATH='/public_html' BACKEND='PHP-8_2' SUSPENDED='no'\n"
+        );
+        let accounts = format!(
+            "ACCOUNT='info' ALIAS='sales' AUTOREPLY='no' FWD='boss@other.example' FWD_ONLY='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\nACCOUNT='old' ALIAS='' FWD='' MD5='{{BLF-CRYPT}}$2y$05$abc' QUOTA='unlimited'\n"
+        );
+        let zone = b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.bob.example.' SUSPENDED='no' TIME='10:00:00' DATE='2026-12-19' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\nID='3' RECORD='www' TYPE='CNAME' PRIORITY='' VALUE='bob.example.' SUSPENDED='no'\nID='4' RECORD='webmail' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no'\nID='5' RECORD='@' TYPE='MX' PRIORITY='10' VALUE='mail.bob.example.' SUSPENDED='no'\nID='6' RECORD='@' TYPE='TXT' PRIORITY='' VALUE='\"v=spf1 a mx -all\"' SUSPENDED='no'\nID='7' RECORD='old' TYPE='A' PRIORITY='' VALUE='192.0.2.9' SUSPENDED='yes'\n";
+        let archive = tar_of(&[
+            Item::Dir("./"),
+            Item::File("./.zstd", b""),
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"NAME='Bob'\nPACKAGE='default'\nCONTACT='Bob@Bob.Example'\nMD5='$6$x$y'\nDISK_QUOTA='2048'\nBANDWIDTH='unlimited'\nMAIL_ACCOUNTS='50'\nDATABASES='5'\n"),
+            Item::File("./web/bob.example/hestia/web.conf", web_conf.as_bytes()),
+            Item::File("./web/bob.example/domain_data.tar.zst", &zst(&site)),
+            Item::File("./web/blog.bob.example/hestia/web.conf", b"DOMAIN='blog.bob.example' CUSTOM_DOCROOT='/home/bob/web/bob.example/public_html/blog' BACKEND='default'\n"),
+            Item::File("./mail/bob.example/hestia/mail.conf", b"DOMAIN='bob.example' DKIM='yes' DKIM_SELECTOR='mail' CATCHALL='info@bob.example'\n"),
+            Item::File("./mail/bob.example/hestia/bob.example.conf", accounts.as_bytes()),
+            Item::File("./mail/bob.example/hestia/bob.example.pem", b"-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----\n"),
+            Item::File("./mail/bob.example/accounts.tar.gz", &gz(&mail)),
+            Item::File("./db/bob_wp/hestia/db.conf", b"DB='bob_wp' DBUSER='bob_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql' CHARSET='utf8mb4'\n"),
+            Item::File("./db/bob_wp/bob_wp.mysql.sql.zst", &zst(b"CREATE TABLE t (id int);\n")),
+            Item::File("./dns/bob.example/hestia/bob.example.conf", zone),
+            Item::File("./cron/cron.conf", b"JOB='1' MIN='*/5' HOUR='*' DAY='*' MONTH='*' WDAY='*' CMD='php /home/bob/web/bob.example/public_html/cron.php %dots% x' SUSPENDED='no'\n"),
+            Item::File("./user_dir/.bashrc.tar.zst", &zst(&bashrc)),
+            Item::File("./user_dir/.my.cnf.tar.zst", &zst(&my_cnf)),
+        ]);
+        let read = plan_of(&archive).unwrap();
+        let plan = &read.plan;
+        assert_eq!(plan["format"], "hestia");
+        assert_eq!(plan["sourceUsername"], "bob");
+        let acc = &plan["account"];
+        assert_eq!(acc["primaryDomain"], "bob.example");
+        assert_eq!(acc["contactEmail"], "bob@bob.example");
+        assert_eq!(acc["sourcePlan"], "default");
+        assert_eq!(acc["sourceIp"], "192.0.2.7");
+        assert_eq!(acc["diskQuotaMb"], 2048);
+        assert_eq!(acc["caps"]["mailboxes"], 50);
+        let d = plan["domains"].as_array().unwrap();
+        assert_eq!(d[0]["docRoot"], "web/bob.example/public_html");
+        assert_eq!(d[0]["phpVersion"], "8.2");
+        assert_eq!(d[0]["serverAliases"][0], "www.bob.example");
+        assert_eq!(d[1]["name"], "blog.bob.example");
+        assert_eq!(d[1]["kind"], "subdomain");
+        assert_eq!(d[1]["docRoot"], "web/bob.example/public_html/blog");
+        assert_eq!(plan["databases"][0]["name"], "bob_wp");
+        let u = &plan["dbUsers"][0];
+        assert_eq!(u["authString"], "*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9");
+        assert_eq!(u["grants"][0]["database"], "bob_wp");
+        let m = plan["mailboxes"].as_array().unwrap();
+        let info = m
+            .iter()
+            .find(|x| x["address"] == "info@bob.example")
+            .unwrap();
+        assert_eq!(info["quotaMb"], 100);
+        assert_eq!(info["hasMaildir"], true);
+        assert_eq!(info["passwordResetRequired"], false);
+        let old = m
+            .iter()
+            .find(|x| x["address"] == "old@bob.example")
+            .unwrap();
+        assert_eq!(old["passwordResetRequired"], true);
+        assert_eq!(plan["ftpAccounts"][0]["login"], "deploy@bob.example");
+        assert_eq!(
+            plan["ftpAccounts"][0]["ftpDir"],
+            "web/bob.example/public_html"
+        );
+        assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], false);
+        let fw = &plan["mail"][0];
+        assert_eq!(fw["defaultAddress"]["to"][0], "info@bob.example");
+        assert!(
+            fw["forwarders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["local"] == "sales")
+        );
+        assert_eq!(plan["dnsZones"][0]["zone"], "bob.example");
+        let records = plan["dnsZones"][0]["records"].as_array().unwrap();
+        assert_eq!(
+            records.len(),
+            6,
+            "a suspended record stays behind: {records:?}"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| r["type"] == "MX" && r["priority"] == 10)
+        );
+        assert_eq!(
+            plan["dnsZones"][0]["sourceNameservers"][0],
+            "ns1.bob.example"
+        );
+        assert_eq!(
+            plan["cronJobs"][0]["command"],
+            "php /home/bob/web/bob.example/public_html/cron.php : x"
+        );
+        assert_eq!(read.dkim["bob.example"].0, "mail");
+        assert_eq!(plan["home"]["files"], 4);
+        let cleanup: Vec<(String, String)> = plan["cleanup"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .inspect(|c| assert_eq!(c["selected"], true))
+            .map(|c| {
+                (
+                    c["kind"].as_str().unwrap().to_owned(),
+                    c["target"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            cleanup,
+            [
+                (
+                    "file".to_owned(),
+                    "web/bob.example/document_errors".to_owned()
+                ),
+                ("dns-record".to_owned(), "webmail.bob.example A".to_owned())
+            ]
+        );
+
+        let c = codes(plan);
+        for code in [
+            "symlink-escape",
+            "credentials-file-skipped",
+            "ftp-account-renamed",
+            "password-not-kept",
+            "cron-paused",
+            "primary-domain-chosen",
+        ] {
+            assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
+        }
+    }
+
+    #[test]
+    fn a_hestia_backup_without_its_account_name_is_refused() {
+        let archive = tar_of(&[Item::File("./hestia/user.conf", b"PACKAGE='default'\n")]);
+        assert!(
+            plan_of(&archive)
+                .unwrap_err()
+                .message
+                .contains("no account name")
+        );
+    }
+}

@@ -11,7 +11,7 @@ export interface WizardStep {
   readonly title: string
   readonly description?: ReactNode
   readonly content: ReactNode
-  readonly validate?: () => boolean
+  readonly validate?: () => boolean | Promise<boolean>
 }
 
 export interface WizardSummaryEntry {
@@ -47,6 +47,7 @@ export function Wizard({
   submitting = false,
 }: WizardProps) {
   const { locale, t } = useI18n()
+  const [checking, setChecking] = useState(false)
   const [stepIndex, setStepIndex] = useState(0)
   const [preflightState, setPreflightState] = useState<{
     status: 'idle' | 'checking' | 'ok' | 'warn'
@@ -84,9 +85,16 @@ export function Wizard({
   const isFirst = stepIndex === 0
   const isLast = stepIndex === steps.length - 1
 
-  const handleNext = () => {
-    if (activeStep?.validate && !activeStep.validate()) return
-    setStepIndex(prev => Math.min(steps.length - 1, prev + 1))
+  const advance = async () => {
+    if (checking || submitting || !activeStep) return
+    setChecking(true)
+    try {
+      if (activeStep.validate && !(await activeStep.validate())) return
+      if (isLast) await onSubmit()
+      else setStepIndex(prev => Math.min(steps.length - 1, prev + 1))
+    } finally {
+      setChecking(false)
+    }
   }
 
   return (
@@ -115,6 +123,7 @@ export function Wizard({
               <li key={step.id}>
                 <button
                   type="button"
+                  disabled={checking || submitting || idx > stepIndex}
                   onClick={() => {
                     if (idx <= stepIndex) setStepIndex(idx)
                   }}
@@ -145,7 +154,7 @@ export function Wizard({
             {activeStep.description && (
               <p className="mt-1 text-[13px] leading-[20px] text-muted">{activeStep.description}</p>
             )}
-            <div className="mt-4">{activeStep.content}</div>
+            <div className="mt-4" inert={checking}>{activeStep.content}</div>
 
             {isLast && dryRunPlan.length > 0 && (
               <div className="mt-6 rounded-control bg-subtle border border-line p-4 space-y-2">
@@ -186,7 +195,7 @@ export function Wizard({
                   variant="secondary"
                   leadingIcon={<ChevronLeft className="size-4 rtl:-scale-x-100" />}
                   onClick={() => setStepIndex(prev => Math.max(0, prev - 1))}
-                  disabled={submitting}
+                  disabled={submitting || checking}
                 >
                   {t('common.back')}
                 </Button>
@@ -195,19 +204,18 @@ export function Wizard({
                 <Button
                   variant="primary"
                   trailingIcon={<ChevronRight className="size-4 rtl:-scale-x-100" />}
-                  onClick={handleNext}
+                  onClick={advance}
+                  loading={checking}
+                  disabled={submitting || checking}
                 >
                   {t('common.next')}
                 </Button>
               ) : (
                 <Button
                   variant="primary"
-                  loading={submitting}
-                  disabled={submitting}
-                  onClick={() => {
-                    if (activeStep.validate && !activeStep.validate()) return
-                    void onSubmit()
-                  }}
+                  loading={submitting || checking}
+                  disabled={submitting || checking}
+                  onClick={advance}
                 >
                   {submitLabel ?? t('common.finish')}
                 </Button>

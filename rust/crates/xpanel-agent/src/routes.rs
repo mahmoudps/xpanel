@@ -163,7 +163,9 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         // Host info, telemetry, health & limits
         .route("/host/drift", get(host_drift_handler))
         .route("/host/info", get(host_info_handler))
+        .route("/host/tuning/profile", get(host_tuning_profile_handler))
         .route("/host/server-health", get(host_server_health_handler))
+        .route("/host/assistant/complete", post(assistant_complete))
         .route(
             "/host/monitoring-alerts/evaluate",
             post(host_alerts_evaluate_handler),
@@ -1014,6 +1016,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(transfers_cpanel_packages_handler),
         )
         .route(
+            "/transfers/cpanel-settings",
+            post(transfers_cpanel_settings_handler),
+        )
+        .route(
             "/transfers/source-call",
             post(transfers_source_call_handler),
         )
@@ -1580,6 +1586,23 @@ async fn host_info_handler(
     .await
 }
 
+async fn host_tuning_profile_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let profile = crate::host_tuning::profile(&state)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &profile))
+    })
+    .await
+}
+
 async fn host_server_health_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -1591,6 +1614,25 @@ async fn host_server_health_handler(
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let report = crate::server_health::evaluate(&state).await;
         Ok(json_no_store(StatusCode::OK, &report))
+    })
+    .await
+}
+
+async fn assistant_complete(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let request = parse_json_value(&body, &uri)?;
+    with_route_timeout(250_000, uri.path().to_string(), async move {
+        let reply = crate::assistant::complete(&request)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &reply))
     })
     .await
 }
@@ -10605,6 +10647,23 @@ async fn transfers_cpanel_packages_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
+/// Reads a cPanel source's own server settings over the pinned SSH connection.
+async fn transfers_cpanel_settings_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::cpanel_fetch::server_settings(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
 /// Runs pkgacct on a cPanel source over the pinned SSH connection and stores its archive.
 async fn transfers_cpanel_fetch_handler(
     State(state): State<Arc<AgentAppState>>,
@@ -11658,8 +11717,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_account_scope_and_db_dump_fail_closed() {
-        let dir = std::env::temp_dir().join(format!("xpanel-route-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-route-test");
         let (state, _raw_db) = test_state(&dir);
         let uid = unsafe { libc::geteuid() };
         let mut allowed_uids = BTreeSet::new();
@@ -11719,13 +11777,11 @@ mod tests {
             panic!("cross-account database dump must fail closed");
         };
         assert_eq!(dump_err.err.code, ErrorCode::Forbidden);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn antivirus_scans_are_jobs_and_remediation_needs_a_reported_file() {
-        let dir = std::env::temp_dir().join(format!("xpanel-av-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-av-test");
         let (state, _raw_db) = test_state(&dir);
         let call = |method: &'static str, path: &'static str, body: serde_json::Value| {
             let state = state.clone();
@@ -11811,13 +11867,11 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn host_tools_endpoints_return_valid_json_and_guard_init_pid() {
-        let dir = std::env::temp_dir().join(format!("xpanel-tools-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-tools-test");
         let (state, _raw_db) = test_state(&dir);
 
         // 1. security-tools GET & PUT across all newly backed sections
@@ -12054,8 +12108,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(after_del["rows"].as_array().unwrap().len(), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reads this host's container engine and package manager (`docker`, `apt-get -s upgrade`):
@@ -12093,9 +12145,7 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_account_folders_and_usage_enforce_account_or_root_scope() {
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-folders-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-folders-test");
         let (state, raw_db) = test_state(&dir);
 
         let bob_home = dir.join("bob_home");
@@ -12254,8 +12304,6 @@ mod tests {
         .await
         .unwrap_or_else(|e| panic!("root allowed on global folders: {}", e.err));
         assert_eq!(root_resp.status(), StatusCode::OK);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -12277,11 +12325,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_account_cleanup_rejects_system_paths_reserved_names_and_low_uids() {
-        let dir = std::env::temp_dir().join(format!(
-            "xpanel-cleanup-guard-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-cleanup-guard-test");
         let (state, _raw_db) = test_state(&dir);
 
         let uid = unsafe { libc::geteuid() };
@@ -12401,8 +12445,6 @@ mod tests {
         assert_eq!(conflict_err.err.code, ErrorCode::Conflict);
         // A cleanup that passes the guards runs systemctl, psql, userdel and rm on the real host, so
         // it is proven by the native account deletion journey, not here.
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -12422,9 +12464,7 @@ mod tests {
 
     #[tokio::test]
     async fn watchdog_settings_are_root_only_revisioned_and_saved_to_their_file() {
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-watchdog-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-watchdog-test");
         let (state, raw_db) = test_state(&dir);
         raw_db
             .with_conn(|conn| {
@@ -12513,6 +12553,5 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(stale.err.code, ErrorCode::Conflict);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

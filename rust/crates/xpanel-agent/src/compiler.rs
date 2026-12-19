@@ -20,10 +20,10 @@ use xpanel_os::types::{
     ServerSettings, XpanelOsProfile,
 };
 use xpanel_os::web::{
-    NGINX_DEFAULT_ACCESS_LOG, NGINX_ERROR_LOG, NGINX_PANEL_ACCESS_LOG, NginxSiteOptions,
-    PanelRedirect, account_probe_paths, default_site_file, nginx_accounts_include_file,
-    nginx_config_test, nginx_edge_dirs, nginx_site_file, render_modsecurity_custom_rules,
-    render_modsecurity_main, render_nginx_main,
+    NGINX_DEFAULT_ACCESS_LOG, NGINX_ERROR_LOG, NGINX_LIMITS_DROPIN, NGINX_PANEL_ACCESS_LOG,
+    NginxSiteOptions, PanelRedirect, account_probe_paths, default_site_file,
+    nginx_accounts_include_file, nginx_config_test, nginx_edge_dirs, nginx_limits_dropin,
+    nginx_site_file, render_modsecurity_custom_rules, render_modsecurity_main, render_nginx_main,
 };
 use xpanel_os::web_backend::{
     ApacheMpmOptions, ApacheVhostOptions, FpmIniDefault, FpmPoolOptions, OlsAccountRender,
@@ -4332,6 +4332,23 @@ kernel.kptr_restrict = 2\n",
             edge_extras,
         ) {
             push_rendered(&mut files, nginx_main, "root", "root");
+        }
+        if let Ok(limits) = nginx_limits_dropin(settings) {
+            pre_actions.push(HostAction::EnsureDir {
+                path: "/etc/systemd/system/nginx.service.d".to_string(),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            push_rendered(&mut files, limits, "root", "root");
+            needs_daemon_reload = true;
+            post_actions.push(HostAction::RestartOnChange {
+                unit: "nginx.service".to_string(),
+                inputs: vec![NGINX_LIMITS_DROPIN.to_string()],
+            });
+        }
+        for f in xpanel_os::stock_awstats_files(&os_prof).unwrap_or_default() {
+            push_rendered(&mut files, f, "root", "root");
         }
         push_rendered(
             &mut files,

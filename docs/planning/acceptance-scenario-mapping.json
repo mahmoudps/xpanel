@@ -3127,8 +3127,8 @@
           "executionModel": "pure_primitive",
           "role": "supporting_assertions",
           "executionStatus": "not_run",
-          "testName": "resolves default home routes and bilingual EN/AR nav translation keys for all 200 pages and 27 sections",
-          "assertions": "Checks bilingual EN/AR navigation keys and surface route parity across all 200 canonical pages and 27 sections.",
+          "testName": "resolves default home routes and bilingual EN/AR nav translation keys for all 202 pages and 27 sections",
+          "assertions": "Checks bilingual EN/AR navigation keys and surface route parity across all 202 canonical pages and 27 sections.",
           "oracle": "Assertions compare resolved route and locale catalog entries against rust/crates/xpanel-core/src/catalog_manifest.json.",
           "limitations": "Unit parity assertions only; keyboard, contrast, WCAG 2.2 AA axe-core, and responsive geometry checks are executed via tests/ui/playwright-spa-smoke.mjs and scripts/design-qa-gates.mjs --browser."
         }

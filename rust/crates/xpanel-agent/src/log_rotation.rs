@@ -958,8 +958,8 @@ mod tests {
         .unwrap()
     }
 
-    fn setup() -> (PathBuf, RotationPaths, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("xpanel-rot-{}", uuid::Uuid::new_v4()));
+    fn setup() -> (crate::test_dir::TestDir, RotationPaths, PathBuf) {
+        let dir = crate::test_dir::TestDir::new("xpanel-rot");
         fs::create_dir_all(dir.join("state")).unwrap();
         let paths = RotationPaths {
             state: dir.join("log-rotation.json"),
@@ -1073,7 +1073,7 @@ mod tests {
 
     #[tokio::test]
     async fn rotates_once_a_day_after_counting_then_holds_the_counted_copy() {
-        let (dir, paths, log) = setup();
+        let (_dir, paths, log) = setup();
         let snap = snapshot(true);
         let host = FakeHost {
             calls: Mutex::new(vec![]),
@@ -1168,12 +1168,11 @@ mod tests {
             (Some(1), Some("archive_unverified"))
         );
         assert!(!paths.staging.join("alice/a.test-2026-12-15.gz").exists());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn a_failed_reopen_puts_the_log_back_and_an_unarchived_copy_is_deleted() {
-        let (dir, paths, log) = setup();
+        let (_dir, paths, log) = setup();
         let snap = snapshot(false);
         let id = identity(&log).unwrap().0;
         let failing = FakeHost {
@@ -1239,12 +1238,11 @@ mod tests {
         assert_eq!((run.deleted, run.held), (1, 0));
         assert!(!rotated(&log).exists());
         assert!(!part_dir_in(&paths.logs, "alice", Part::Held).exists());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn prune_removes_only_regular_logs_of_sites_gone_from_the_state() {
-        let dir = std::env::temp_dir().join(format!("xpanel-prune-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-prune");
         let logs = dir.join("nginx");
         fs::create_dir_all(logs.join("held/alice")).unwrap();
         let outside = dir.join("outside.txt");
@@ -1284,6 +1282,5 @@ mod tests {
         assert!(fs::symlink_metadata(logs.join("link.test.access.log")).is_ok());
         assert_eq!(fs::read(&outside).unwrap(), b"keep");
         assert!(logs.join("held/alice").is_dir());
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

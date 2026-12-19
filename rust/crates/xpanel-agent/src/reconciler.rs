@@ -2873,7 +2873,7 @@ mod tests {
 
     #[test]
     fn compile_generation_renders_cron_and_copies_rust_host_binaries() {
-        let dir = std::env::temp_dir().join(format!("xpanel-rec-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-rec-test");
         let bin_dir = dir.join("bin");
         let state_root = dir.join("state");
         fs::create_dir_all(&bin_dir).unwrap();
@@ -2944,7 +2944,6 @@ mod tests {
             HostAction::CopyFile { path, mode, .. }
             if path == crate::mail_ops::LIST_GATE_PROGRAM && *mode == 0o755
         )));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3250,8 +3249,7 @@ mod tests {
         };
 
         // Alice's IP Blocker list is refused by her sites only.
-        let state_root =
-            std::env::temp_dir().join(format!("xpanel-edge-test-{}", uuid::Uuid::new_v4()));
+        let state_root = crate::test_dir::TestDir::new("xpanel-edge-test");
         let extras = state_root.join(xpanel_state::paths::account_setting(
             "alice",
             xpanel_state::paths::AccountSetting::WebExtras,
@@ -3277,7 +3275,6 @@ mod tests {
             Some(&state_root),
             None,
         );
-        let _ = fs::remove_dir_all(&state_root);
         let compiled = compiled.expect("compile_desired_generation_for_root");
         let site = |user: &str| {
             compiled
@@ -3499,7 +3496,7 @@ mod tests {
 
         // Plus addressing saved by the mailbox joins its policy after the spam rules; settings
         // saved under another service user of the same address stay out.
-        let root = std::env::temp_dir().join(format!("xpanel-plus-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_dir::TestDir::new("xpanel-plus-test");
         let settings =
             crate::mail_ops::mailbox_state_dir(&root, &acc_a_id_routing, "info@alice.example.test");
         if settings.starts_with(&root) {
@@ -3548,7 +3545,6 @@ mod tests {
             assert!(plus.find("bad@x.test").unwrap() < tag);
             save("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
             assert!(!policy_with(&root).contains("subaddress"));
-            std::fs::remove_dir_all(&root).unwrap();
         }
 
         // With Sieve execute on the host, the moderated list reaches its hidden gate user, which
@@ -4049,7 +4045,7 @@ mod tests {
 
     #[test]
     fn saved_mail_policy_and_system_forwards_reach_main_cf_maps_and_aliases() {
-        let dir = std::env::temp_dir().join(format!("xpanel-mailx-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-mailx-test");
         let mailx = dir.join(xpanel_state::paths::SERVER_DIR).join("mailx");
         fs::create_dir_all(&mailx).unwrap();
         fs::create_dir_all(dir.join("server")).unwrap();
@@ -4076,7 +4072,6 @@ mod tests {
             None,
         )
         .expect("compile with a saved mail policy");
-        let _ = fs::remove_dir_all(&dir);
         let file = |path: &str| {
             compiled
                 .files
@@ -4111,8 +4106,7 @@ mod tests {
         use xpanel_core::{DomainKind, Limit, SiteType};
 
         let acc_id = "11111111-1111-4111-8111-111111111111";
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-archive-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-archive-test");
         let mailx = dir.join(xpanel_state::paths::SERVER_DIR).join("mailx");
         fs::create_dir_all(&mailx).unwrap();
         let archive = dir.join(xpanel_state::paths::account_setting(
@@ -4206,7 +4200,6 @@ mod tests {
         let compiled =
             compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None)
                 .expect("compile with an owner archive and routing");
-        let _ = fs::remove_dir_all(&dir);
         let file = |path: &str| {
             compiled
                 .files
@@ -4261,7 +4254,7 @@ mod tests {
         use xpanel_core::{ApacheMpm, DomainKind, Engine, Limit, SiteType};
         use xpanel_state::types::{DomainMailIpOverride, MailIpConfig, MailOutboundMode};
 
-        let dir = std::env::temp_dir().join(format!("xpanel-mail-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-mail-test");
         let boxtrapper = dir.join(xpanel_state::paths::account_mailbox_boxtrapper(
             "alice",
             "alice.example.test",
@@ -4400,7 +4393,6 @@ mod tests {
         let compiled =
             compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None)
                 .expect("compile_desired_generation_for_root");
-        let _ = fs::remove_dir_all(&dir);
         let file = |path: &str| {
             compiled
                 .files
@@ -4542,17 +4534,14 @@ mod tests {
     fn compile_firewall(
         firewall: serde_json::Value,
     ) -> xpanel_core::Result<super::CompiledGeneration> {
-        let dir = std::env::temp_dir().join(format!("xpanel-fw-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let out = compile_desired_generation_for_root(
+        let dir = crate::test_dir::TestDir::new("xpanel-fw-test");
+        compile_desired_generation_for_root(
             &firewall_snapshot(firewall),
             &test_os(),
             None,
             Some(&dir),
             None,
-        );
-        let _ = fs::remove_dir_all(&dir);
-        out
+        )
     }
 
     fn rule(id: &str, extra: serde_json::Value) -> serde_json::Value {
@@ -4740,7 +4729,7 @@ mod tests {
 
     #[test]
     fn a_firewall_swap_puts_running_auto_bans_back_right_after_nft_load() {
-        let dir = std::env::temp_dir().join(format!("xpanel-fw-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-fw-test");
         let tools = dir.join("server/security-tools");
         fs::create_dir_all(&tools).unwrap();
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -4764,7 +4753,6 @@ mod tests {
             None,
         )
         .unwrap();
-        let _ = fs::remove_dir_all(&dir);
         let execs: Vec<&Vec<String>> = compiled
             .post_actions
             .iter()
@@ -4860,7 +4848,7 @@ mod tests {
         use crate::ports::{ServerRecord, ServerSettingsRecord};
         use xpanel_core::{ApacheMpm, Engine};
 
-        let dir = std::env::temp_dir().join(format!("xpanel-net-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-net-test");
         let server = dir.join("server");
         fs::create_dir_all(&server).unwrap();
         let write = |name: &str, body: &str| fs::write(server.join(name), body).unwrap();
@@ -4939,7 +4927,6 @@ mod tests {
         assert!(
             compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None).is_err()
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -4955,7 +4942,6 @@ mod recovery_tests {
     use crate::ports::AgentDbPort;
     use crate::state_store::FileDesiredStateStore;
     use std::fs;
-    use std::path::PathBuf;
     use std::sync::Arc;
     use xpanel_core::{ErrorCode, OsFamily};
     use xpanel_db::Db;
@@ -4965,23 +4951,16 @@ mod recovery_tests {
     /// A previous generation `active`, a candidate after it, and two host files under a temp
     /// root: `a.conf` existed before the candidate (`old`), `b.conf` is new with it.
     struct Fixture {
-        dir: PathBuf,
+        dir: crate::test_dir::TestDir,
         raw_db: Db,
         rec: HostReconciler,
         active: u64,
         candidate: u64,
     }
 
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
-        }
-    }
-
     impl Fixture {
         async fn new(candidate_tested: bool) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("xpanel-recovery-{}", uuid::Uuid::new_v4()));
+            let dir = crate::test_dir::TestDir::new("xpanel-recovery");
             fs::create_dir_all(dir.join("host")).unwrap();
             let raw_db = Db::open_test().unwrap();
             let db: Arc<dyn AgentDbPort> = Arc::new(SqliteAgentDb::from_db(raw_db.clone(), None));

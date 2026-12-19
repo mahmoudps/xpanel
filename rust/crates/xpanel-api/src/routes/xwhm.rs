@@ -23,6 +23,8 @@ use xpanel_core::{Account, EntryPoint, ErrorCode, Principal};
 pub fn router() -> Router<AppState> {
     Router::new()
         // xWHM Overview, Summaries, Admin Preferences, Notifications, Search & Metrics
+        .route("/api/server/assistant", get(assistant_get))
+        .route("/api/server/assistant/{action}", post(assistant_post))
         .route("/api/server/overview", get(server_overview))
         .route("/api/resellers/usage", get(resellers_usage))
         .route(
@@ -58,6 +60,8 @@ pub fn router() -> Router<AppState> {
             get(server_settings_get).put(server_settings_put),
         )
         .route("/api/server/settings-index", get(server_settings_index))
+        .route("/api/server/tuning", get(server_tuning_get))
+        .route("/api/server/tuning/{action}", post(server_tuning_post))
         .route("/api/server/hostname", post(server_hostname_post))
         .route("/api/server/quotas/init", post(server_quotas_init))
         .route("/api/server/info", get(server_info_get))
@@ -492,6 +496,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/transfers/cpanel-imports/ssh/packages/import",
             post(transfers_cpanel_ssh_packages_import),
+        )
+        .route(
+            "/api/transfers/cpanel-imports/ssh/settings",
+            post(transfers_cpanel_ssh_settings),
+        )
+        .route(
+            "/api/transfers/cpanel-imports/ssh/settings/apply",
+            post(transfers_cpanel_ssh_settings_apply),
         )
         .route(
             "/api/transfers/cpanel-imports/{id}",
@@ -1054,6 +1066,62 @@ pub fn router() -> Router<AppState> {
             "/api/server/update-preferences",
             get(server_update_preferences_get).put(server_update_preferences_put),
         )
+}
+
+async fn assistant_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/assistant",
+        "server.assistant.read",
+    )
+    .await?;
+    if !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "interactive root access is required",
+        ));
+    }
+    Ok(json_response(crate::assistant::view(&state).await?))
+}
+
+async fn assistant_post(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/server/assistant/{action}");
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &path,
+        "server.assistant.write",
+    )
+    .await?;
+    if !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "interactive root access is required",
+        ));
+    }
+    let result = crate::assistant::post(
+        &state,
+        &caller,
+        &action,
+        Value::Object(parse_json_object(&body)?),
+    )
+    .await?;
+    Ok(json_response(result))
 }
 
 async fn require_root_admin(
@@ -1967,6 +2035,63 @@ async fn server_settings_put(
         .store_mutate(&caller, "server.settings.put", Value::Object(parsed))
         .await?;
     crate::server_network::ensure_primary_ipv4(&state, &caller).await?;
+    Ok(json_response(res))
+}
+
+/// `GET /api/server/tuning`: the configuration wizard's host profile, goals, plan and last run.
+async fn server_tuning_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/tuning",
+        "server.tuning.read",
+    )
+    .await?;
+    Ok(json_response(
+        crate::server_tuning::view(&state, &caller).await?,
+    ))
+}
+
+/// `POST /api/server/tuning/{plan|apply|revert}`.
+async fn server_tuning_post(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/server/tuning/{action}");
+    let label = match action.as_str() {
+        "plan" => "server.tuning.read",
+        "apply" | "revert" => "server.tuning.write",
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::NotFound,
+                "unknown tuning action",
+            ));
+        }
+    };
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &path,
+        label,
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = match action.as_str() {
+        "plan" => crate::server_tuning::plan_for(&state, &caller, &parsed).await?,
+        "apply" => crate::server_tuning::apply(&state, &caller, &parsed).await?,
+        _ => crate::server_tuning::revert(&state, &caller, &parsed).await?,
+    };
     Ok(json_response(res))
 }
 
@@ -8989,6 +9114,93 @@ async fn transfers_cpanel_ssh_packages_import(
             &caller,
             "transfers.cpanel_packages.import",
             json!({ "packages": chosen }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+/// A cPanel source's own settings, read over the pinned SSH connection, and this host's PHP.
+async fn cpanel_source_settings(
+    state: &AppState,
+    caller: &CallerContext,
+    source: Map<String, Value>,
+) -> Result<(Value, Value), ApiError> {
+    let settings = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/transfers/cpanel-settings",
+            Some(Value::Object(source)),
+        )
+        .await?;
+    // An unknown PHP state blocks the PHP item rather than guessing.
+    let observed = state
+        .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
+        .await
+        .unwrap_or(Value::Null);
+    Ok((settings, observed))
+}
+
+/// What a cPanel source's server settings would change here, each mapped or not.
+async fn transfers_cpanel_ssh_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/ssh/settings",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["host", "port", "hostKeyFingerprint"],
+        "reading cPanel server settings",
+    )?;
+    let (settings, observed) = cpanel_source_settings(&state, &caller, parsed).await?;
+    let mut res = crate::cpanel_settings::review(&state.store, &settings, &observed)
+        .map_err(ApiError::from_xpanel)?;
+    res["stateChanged"] = json!(false);
+    translate_texts(&mut res, &["reason"], reader_locale(&headers));
+    Ok(json_response(res))
+}
+
+/// Takes the chosen settings of a review, read again from the source and unchanged since.
+async fn transfers_cpanel_ssh_settings_apply(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/ssh/settings/apply",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let mut parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["host", "port", "hostKeyFingerprint", "digest", "items"],
+        "taking cPanel server settings",
+    )?;
+    let digest = parsed.remove("digest").unwrap_or(Value::Null);
+    let items = parsed.remove("items").unwrap_or(Value::Null);
+    let (settings, observed) = cpanel_source_settings(&state, &caller, parsed).await?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "transfers.cpanel_settings.apply",
+            json!({ "settings": settings, "_observedPhp": observed, "digest": digest, "items": items }),
         )
         .await?;
     Ok(json_response(res))

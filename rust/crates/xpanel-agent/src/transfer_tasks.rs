@@ -880,8 +880,7 @@ mod tests {
 
     #[test]
     fn a_download_is_kept_only_at_its_signed_size_and_digest() {
-        let dir = std::env::temp_dir().join(format!("xpanel-artifact-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-artifact");
         let path = dir.join("account.tar.gz.part");
         let data = b"archive bytes".to_vec();
         std::fs::write(&path, &data).unwrap();
@@ -910,7 +909,6 @@ mod tests {
         long.bytes += 1;
         assert!(verify_artifact(&path, &long).is_err());
         assert!(!path.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1086,8 +1084,8 @@ mod tests {
 
     #[tokio::test]
     async fn tasks_run_in_order_and_a_stale_task_reads_back_interrupted() {
-        let dir = std::env::temp_dir().join(format!("xpanel-tasks-{}", uuid::Uuid::new_v4()));
-        let root = dir.as_path();
+        let dir = crate::test_dir::TestDir::new("xpanel-tasks");
+        let root = &*dir;
         let task = submit(root, "fetch", "carol2", |id| async move {
             Ok(json!({ "id": id }))
         })
@@ -1135,6 +1133,5 @@ mod tests {
         std::fs::create_dir_all(root.join("incoming").join(&task.id)).unwrap();
         discard(root, &task.id).await.unwrap();
         assert!(!root.join("incoming").join(&task.id).exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

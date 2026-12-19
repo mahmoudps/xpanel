@@ -218,9 +218,8 @@ mod tests {
         }
     }
 
-    fn sandbox() -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-integrations-{}", uuid::Uuid::new_v4()));
+    fn sandbox() -> crate::test_dir::TestDir {
+        let dir = crate::test_dir::TestDir::new("xpanel-integrations");
         std::fs::create_dir_all(dir.join("server")).unwrap();
         dir
     }
@@ -278,7 +277,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
-        std::fs::remove_dir_all(ext).unwrap();
     }
 
     #[tokio::test]
@@ -313,6 +311,5 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "x-sentry-auth" && v.ends_with("sentry_key=0123456789abcdef"))
         );
-        std::fs::remove_dir_all(ext).unwrap();
     }
 }

@@ -998,26 +998,6 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    struct TempDirGuard(PathBuf);
-
-    impl TempDirGuard {
-        fn new(label: &str) -> Self {
-            let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-            let path = std::env::temp_dir().join(format!(
-                "xpanel-trust-test-{label}-{}-{seq}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).expect("create temp test dir");
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn sha256_matches_nist_vectors() {
         assert_eq!(
@@ -1036,8 +1016,8 @@ mod tests {
         assert_eq!(pins.len(), 1);
         pins[0].verify().expect("root pin verifies");
 
-        let guard = TempDirGuard::new("tmp-reject");
-        let err = verify_trusted_dir(&guard.0).expect_err("/tmp temp dir must not pass root trust");
+        let guard = crate::test_dir::TestDir::new("xpanel-trust-test-tmp-reject");
+        let err = verify_trusted_dir(&guard).expect_err("/tmp temp dir must not pass root trust");
         assert_eq!(err.code(), "TRUSTED_PARENT_DRIFT");
     }
 
@@ -1059,8 +1039,8 @@ mod tests {
 
     #[test]
     fn write_atomic_file_and_remove_atomic_if_exists_work_cleanly() {
-        let guard = TempDirGuard::new("atomic");
-        let target = guard.0.join("sample.conf");
+        let guard = crate::test_dir::TestDir::new("xpanel-trust-test-atomic");
+        let target = guard.join("sample.conf");
 
         write_atomic_file(&target, b"first\n", 0o600).expect("initial atomic write");
         assert_eq!(fs::read(&target).unwrap(), b"first\n");
@@ -1070,7 +1050,7 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"second\n");
         assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
 
-        let leftover_tmp = fs::read_dir(&guard.0)
+        let leftover_tmp = fs::read_dir(&guard)
             .unwrap()
             .filter_map(|e| e.ok())
             .any(|e| e.file_name().to_string_lossy().contains(".tmp"));
@@ -1082,9 +1062,9 @@ mod tests {
 
     #[test]
     fn write_atomic_file_rejects_unsafe_mode_and_symlink_target() {
-        let guard = TempDirGuard::new("symlink");
-        let real_file = guard.0.join("real");
-        let link_file = guard.0.join("link");
+        let guard = crate::test_dir::TestDir::new("xpanel-trust-test-symlink");
+        let real_file = guard.join("real");
+        let link_file = guard.join("link");
         write_atomic_file(&real_file, b"ok", 0o600).unwrap();
         symlink(&real_file, &link_file).unwrap();
 
@@ -1097,8 +1077,8 @@ mod tests {
 
     #[test]
     fn ensure_trusted_dir_creates_exact_mode_and_rejects_symlinks() {
-        let guard = TempDirGuard::new("dir");
-        let dir = guard.0.join("private");
+        let guard = crate::test_dir::TestDir::new("xpanel-trust-test-dir");
+        let dir = guard.join("private");
         let pin = ensure_trusted_dir(&dir, 0o700).expect("create trusted dir");
         assert_eq!(pin.mode, 0o700);
 
@@ -1111,7 +1091,7 @@ mod tests {
         assert_eq!(err_mode.code(), "MANAGED_DIRECTORY_UNTRUSTED");
 
         // Unsafe mode rejected.
-        let err_unsafe = ensure_trusted_dir(&guard.0.join("bad"), 0o777).unwrap_err();
+        let err_unsafe = ensure_trusted_dir(&guard.join("bad"), 0o777).unwrap_err();
         assert_eq!(err_unsafe.code(), "TRUSTED_MODE_INVALID");
     }
 

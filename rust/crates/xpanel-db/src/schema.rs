@@ -20,6 +20,7 @@ pub const ALL_STRICT_TABLES: &[&str] = &[
     "security_questions",
     "security_verified_ips",
     "external_identities",
+    "moved_password_hashes",
     "config_generations",
     "upgrades",
     "jobs",
@@ -93,8 +94,12 @@ pub const EMBEDDED_MIGRATION_SQLS: &[(&str, &str)] = &[
         include_str!("migrations/0008_identity_factors.sql"),
     ),
     (
-        "0009_api_token_accounts.sql",
-        include_str!("migrations/0009_api_token_accounts.sql"),
+        "0009_moved_password_hashes.sql",
+        include_str!("migrations/0009_moved_password_hashes.sql"),
+    ),
+    (
+        "0010_api_token_accounts.sql",
+        include_str!("migrations/0010_api_token_accounts.sql"),
     ),
     (
         "0011_api_token_subject.sql",

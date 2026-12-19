@@ -295,14 +295,12 @@ fn apply_and_verify_socket_security(
 #[cfg(test)]
 mod tests {
     use super::apply_and_verify_socket_security;
-    use std::fs;
     use std::os::unix::net::UnixListener;
     use xpanel_core::ErrorCode;
 
     #[test]
     fn unprivileged_socket_security_fails_closed_unless_dev_os_enabled() {
-        let dir = std::env::temp_dir().join(format!("xpanel-sock-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-sock-test");
         let sock_path = dir.join("agent.sock");
         let _listener = UnixListener::bind(&sock_path).unwrap();
         let euid = unsafe { libc::geteuid() };
@@ -313,7 +311,6 @@ mod tests {
 
             apply_and_verify_socket_security(&sock_path, egid, euid, true).unwrap();
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -323,8 +320,7 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         // SAFETY: no other test in this crate reads or writes this variable concurrently.
         unsafe { std::env::set_var("XPANEL_ALLOW_DEV_OS", "1") };
-        let dir = std::env::temp_dir().join(format!("xpanel-sock-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-sock-test");
         let sock = dir.join("agent.sock");
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
@@ -359,6 +355,5 @@ mod tests {
         );
         tx.send(true).unwrap();
         let _ = server.await;
-        let _ = fs::remove_dir_all(&dir);
     }
 }

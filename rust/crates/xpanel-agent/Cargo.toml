@@ -40,6 +40,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
+xpanel-assistant.workspace = true
 xpanel-core.workspace = true
 xpanel-db.workspace = true
 xpanel-lifecycle.workspace = true
@@ -49,6 +50,8 @@ xpanel-state.workspace = true
 flate2.workspace = true
 regex.workspace = true
 tar.workspace = true
+roxmltree.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 xpanel-os = { workspace = true, features = ["test-support"] }

@@ -1201,7 +1201,8 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
 
 pub fn db_grant_pattern(name: &str) -> Result<String> {
     static FULL_RE: OnceLock<Regex> = OnceLock::new();
-    let re = FULL_RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9]*_[A-Za-z0-9][A-Za-z0-9_]*$").unwrap());
+    let re =
+        FULL_RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9]*_[A-Za-z0-9][A-Za-z0-9_]*$").unwrap());
     if name.len() > DB_NAME_MAX || !re.is_match(name) {
         return Err(validation_err(
             "database name must look like <username>_<suffix> in letters, digits and _",

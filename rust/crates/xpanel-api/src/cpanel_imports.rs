@@ -30,7 +30,7 @@ pub(crate) const UPLOAD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_IMPORTS: usize = 100;
 /// The most accounts one SSH fetch queues.
 const MAX_BATCH: usize = 50;
-const CRON_COMMENT: &str = "Imported from cPanel; review before enabling";
+const CRON_COMMENT: &str = "Imported from the old server; review before enabling";
 
 /// Serializes every read-modify-write of the import records in this process.
 static DOC_LOCK: Mutex<()> = Mutex::new(());
@@ -123,6 +123,9 @@ fn project(rec: &Value) -> Value {
                 u.remove("authString");
             }
         }
+    }
+    if let Some(a) = out["plan"]["account"].as_object_mut() {
+        a.remove("authString");
     }
     out["revision"] = json!(revision(rec));
     out["running"] = json!(rec["id"].as_str().is_some_and(running));
@@ -219,9 +222,13 @@ pub(crate) fn create(
             (1..=255).contains(&f.len())
                 && !f.contains('/')
                 && !f.chars().any(char::is_control)
-                && (f.ends_with(".tar.gz") || f.ends_with(".tgz"))
+                && [".tar", ".tar.gz", ".tgz", ".tar.zst", ".tzst"]
+                    .iter()
+                    .any(|x| f.ends_with(x))
         })
-        .ok_or_else(|| invalid("filename must be a .tar.gz or .tgz file name"))?
+        .ok_or_else(|| {
+            invalid("filename must be a .tar, .tar.gz, .tgz, .tar.zst or .tzst file name")
+        })?
         .to_owned();
     let bytes = body["bytes"]
         .as_u64()
@@ -866,11 +873,18 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     set_running(&id, true);
     let projected = project(rec);
     write_all(store, &imports)?;
+    // The account keeps its cPanel password when the archive holds its SHA-512 hash: the login
+    // checks it beside a password nobody knows, and the first login stores it as argon2id.
+    let kept = plan["account"]["authString"]
+        .as_str()
+        .filter(|h| h.starts_with("{SHA512-CRYPT}$6$"))
+        .map(str::to_owned);
     Ok(json!({
         "account": Account::from(&account),
         "cpanelImport": projected,
+        "_forcePasswordChange": kept.is_none(),
         "_initialPasswordHash": params["_initialPasswordHash"],
-        "_forcePasswordChange": true,
+        "_movedPasswordHash": kept,
     }))
 }
 
@@ -906,16 +920,17 @@ fn plan_named(
         return Ok((p.id, None));
     }
     let acc = limits;
-    let features = store
-        .list_feature_lists(Some(None))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            unchanged(
-                ErrorCode::PreconditionFailed,
-                "this server has no feature list for a new plan",
-            )
-        })?;
+    // The feature list the package names when one of that name is here, else the first one.
+    let lists = store.list_feature_lists(Some(None))?;
+    let named = acc["featureList"]
+        .as_str()
+        .and_then(|n| lists.iter().position(|f| f.name.eq_ignore_ascii_case(n)));
+    let features = lists.into_iter().nth(named.unwrap_or(0)).ok_or_else(|| {
+        unchanged(
+            ErrorCode::PreconditionFailed,
+            "this server has no feature list for a new plan",
+        )
+    })?;
     // A value the archive does not state, or states in a form not read here, keeps the default.
     let read = |v: Option<&Value>, default: Limit| {
         v.and_then(|v| serde_json::from_value::<Limit>(v.clone()).ok())

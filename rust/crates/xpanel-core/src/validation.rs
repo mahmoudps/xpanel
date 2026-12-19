@@ -606,8 +606,8 @@ pub fn db_name(username: &str, suffix: &str) -> Result<String> {
         return Err(invalid("database name suffix is required"));
     }
     static SUFFIX_RE: OnceLock<Regex> = OnceLock::new();
-    let re =
-        SUFFIX_RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_]*$").expect("valid suffix re"));
+    let re = SUFFIX_RE
+        .get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_]*$").expect("valid suffix re"));
     if suffix.len() > DB_NAME_MAX || !re.is_match(suffix) {
         return Err(invalid(
             "database name suffix may contain only letters, digits and _, starting with a letter or digit",

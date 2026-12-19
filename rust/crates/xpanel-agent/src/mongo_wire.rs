@@ -742,8 +742,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_unix_socket_carries_the_same_op_msg() {
-        let dir = std::env::temp_dir().join(format!("xpanel-mongo-sock-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-mongo-sock");
         let path = dir.join("bootstrap.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let server = tokio::spawn(async move {
@@ -768,7 +767,6 @@ pub(crate) mod tests {
                 .err(),
             Some(MongoError::Unreachable)
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

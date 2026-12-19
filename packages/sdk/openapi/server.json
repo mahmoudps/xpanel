@@ -39388,6 +39388,200 @@
         "x-xpanel-scope": "server:write"
       }
     },
+    "/api/server/tuning": {
+      "get": {
+        "operationId": "server_tuning_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Server: tuning get",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "tuning_get",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
+      }
+    },
+    "/api/server/tuning/apply": {
+      "post": {
+        "operationId": "server_tuning_apply",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: tuning apply",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "tuning_apply",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/tuning/plan": {
+      "post": {
+        "operationId": "server_tuning_plan",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: tuning plan",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "tuning_plan",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/tuning/revert": {
+      "post": {
+        "operationId": "server_tuning_revert",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: tuning revert",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "tuning_revert",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
     "/api/server/tweak-settings": {
       "get": {
         "operationId": "server_tweak_settings_get",
@@ -40892,6 +41086,108 @@
         "x-xpanel-effect": "write",
         "x-xpanel-function": {
           "fn": "cpanel_imports_ssh_packages_import_create",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:write"
+      }
+    },
+    "/api/transfers/cpanel-imports/ssh/settings": {
+      "post": {
+        "operationId": "transfers_cpanel_imports_ssh_settings_review",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:write"
+            ]
+          }
+        ],
+        "summary": "Transfers: cpanel imports ssh settings review",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_ssh_settings_review",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:write"
+      }
+    },
+    "/api/transfers/cpanel-imports/ssh/settings/apply": {
+      "post": {
+        "operationId": "transfers_cpanel_imports_ssh_settings_apply",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:write"
+            ]
+          }
+        ],
+        "summary": "Transfers: cpanel imports ssh settings apply",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_ssh_settings_apply",
           "module": "transfers"
         },
         "x-xpanel-idempotent": false,

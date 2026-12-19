@@ -1274,9 +1274,15 @@ async fn read_scope(state: &AgentAppState, acc: &AccountRecord) -> Result<Scope>
             Ok(r) if r.ok => Some(r.stdout),
             Ok(r) => {
                 task_limit |= hit_task_limit(&r.stderr);
+                // The page says only "Not read"; the reason goes to the agent's log.
+                let reason: String = r.stderr.trim().chars().take(300).collect();
+                tracing::warn!(account = %acc.account.username, read, reason, "a Podman read failed");
                 None
             }
-            Err(_) => None,
+            Err(e) => {
+                tracing::warn!(account = %acc.account.username, read, error = %e.message, "a Podman read failed");
+                None
+            }
         });
     }
     let [list, images, networks, volumes, stats, dangling] =

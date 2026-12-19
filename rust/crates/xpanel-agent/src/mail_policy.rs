@@ -951,8 +951,7 @@ mod tests {
 
     #[test]
     fn blocked_countries_become_the_postfix_cidr_table_from_the_installed_database() {
-        let dir = std::env::temp_dir().join(format!("xpanel-country-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-country");
         let (db, source) = (dir.join("country.mmdb"), dir.join("source.json"));
         let mut policy = MailPolicy::default();
         policy.sections.insert(
@@ -1000,7 +999,6 @@ mod tests {
             "country".into(),
             mail_policy::parse("country", &json!({ "blocked": [] })).unwrap(),
         );
-        std::fs::remove_dir_all(&dir).unwrap();
         resolve_country(&mut policy, &db, &source).unwrap();
         assert!(policy.country.is_none());
     }
@@ -1100,8 +1098,8 @@ mod tests {
 
     #[test]
     fn malformed_saved_policy_stops_for_review() {
-        let dir = std::env::temp_dir().join(format!("xp-mailpolicy-{}", std::process::id()));
-        let store = xpanel_state::ServerSettingsStore::from_root(&dir);
+        let dir = crate::test_dir::TestDir::new("xpanel-mailpolicy");
+        let store = xpanel_state::ServerSettingsStore::from_root(dir.to_path_buf());
         store
             .write_json(
                 "mailx/marketing.json",
@@ -1116,7 +1114,6 @@ mod tests {
         store.remove("mailx/marketing.json").unwrap();
         let policy = read_saved(&dir, &StateSnapshot::default()).unwrap();
         assert_eq!(policy.sections.keys().collect::<Vec<_>>(), ["relay"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

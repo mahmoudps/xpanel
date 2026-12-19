@@ -199,6 +199,24 @@ fn drift_answer(head: &str) -> Option<(u16, String)> {
     })
 }
 
+fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
+    if !head.starts_with("POST /host/assistant/complete ") {
+        return None;
+    }
+    let content = if head.contains("tool_result") {
+        json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Review the proposed change."}]})
+    } else {
+        json!({"stop_reason":"tool_use","content":[{"type":"tool_use","id":"index","name":"change",
+            "input":{"operation":"server.search_index_rebuild_create","body":{},"reason":"Refresh the index."}}]})
+    };
+    let mut reply = content;
+    reply["usage"] = json!({"input_tokens":120,"output_tokens":30});
+    Some((
+        200,
+        json!({"status":200,"text":reply.to_string()}).to_string(),
+    ))
+}
+
 fn spawn_state_apply_stub(sock: PathBuf) {
     let listener = tokio::net::UnixListener::bind(&sock).expect("bind stub agent socket");
     let drop_log = sock.with_file_name("agent-drops.log");
@@ -212,9 +230,11 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     Some(a) => Some(a),
                     None => notifications_agent_answer(&drop_log, &head)
                         .or_else(|| ols_switch_agent_answer(&drop_log, &head))
+                        .or_else(|| tuning_agent_answer(&drop_log, &head))
                         .or_else(|| applications_agent_answer(&drop_log, &head))
                         .or_else(|| taken_mongodb_database_answer(&head))
                         .or_else(|| drift_answer(&head))
+                        .or_else(|| assistant_agent_answer(&head))
                         .or_else(|| quota_answer(&head)),
                 };
                 if let Some((status, body)) = answer {
@@ -350,6 +370,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.starts_with("POST /transfers/ssh-host-keys ")
                     || head.starts_with("POST /transfers/cpanel-accounts ")
                     || head.starts_with("POST /transfers/cpanel-packages ")
+                    || head.starts_with("POST /transfers/cpanel-settings ")
                     || head.starts_with("GET /host/monitoring/disk ")
                     || head.contains(" /accounts/alice/database-engines/phpmyadmin")
                     || head.starts_with("GET /accounts/alice/runtime/log?")
@@ -616,6 +637,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","tool":"dns"},"query":{"name":"example.com","type":"A"},"outcome":"completed","target":null,"result":{"status":"answer","records":["93.184.215.14"],"truncated":false},"observedAt":"2026-12-16T00:00:00.000Z"}"#
                     } else if head.starts_with("POST /transfers/cpanel-packages ") {
                         r#"{"packages":[{"name":"StandardPlan","diskQuotaMb":1024,"bandwidthMbMonth":"unlimited","caps":{},"featureList":"default"},{"name":"silver","diskQuotaMb":2048,"bandwidthMbMonth":"unlimited","caps":{"databases":5},"featureList":"default"}]}"#
+                    } else if head.starts_with("POST /transfers/cpanel-settings ") {
+                        r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
                         r#"{"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
@@ -774,6 +797,70 @@ fn spawn_state_apply_stub(sock: PathBuf) {
 
 /// A host whose OpenLiteSpeed configuration test fails (the `ols-config-test-fails` marker):
 /// the agent rolls the generation back and answers the apply with CONFIG_TEST_FAILED.
+/// The server tuning host profile (2 cores, 4 GiB) and the MariaDB tuning drop-in: an apply
+/// writes revision `rev-after`, a rollback puts `rev-before` back.
+fn tuning_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
+    let rev_file = drop_log.with_file_name("tuning-dropin.rev");
+    let revision = std::fs::read_to_string(&rev_file).unwrap_or_else(|_| "rev-before".into());
+    let log = |line: &str| {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(drop_log)
+            .ok()?;
+        std::io::Write::write_all(&mut f, line.as_bytes()).ok()
+    };
+    if head.starts_with("GET /host/tuning/profile ") {
+        let content = if revision == "rev-after" {
+            "[mysqld]\ninnodb_buffer_pool_size = 805306368\nslow_query_log = 1\n"
+        } else {
+            "[mysqld]\nslow_query_log = 1\n"
+        };
+        return Some((
+            200,
+            json!({
+                "cpu": { "cores": 2 },
+                "memory": { "totalBytes": 4_294_967_296u64, "availableBytes": 3_000_000_000u64, "swapTotalBytes": 0 },
+                "disks": { "root": { "mount": "/", "totalBytes": 85_899_345_920u64, "availableBytes": 64_424_509_440u64, "type": "ssd" } },
+                "os": { "name": "Test Linux", "kernel": "6.8.0", "virtualization": "kvm" },
+                "services": { "nginx": "active", "apache": "active", "mariadb": "active", "redis": "not-installed" },
+                "sysctl": { "vm.swappiness": 60, "net.core.somaxconn": 4096, "fs.file-max": 9_223_372_036_854_775_807u64 },
+                "journal": { "read": true, "systemMaxUse": null },
+                "database": {
+                    "state": "read",
+                    "variables": { "innodb_buffer_pool_size": 134_217_728u64, "max_connections": 151, "tmp_table_size": 16_777_216u64, "max_heap_table_size": 16_777_216u64, "table_open_cache": 2000 },
+                    "dropIn": { "revision": revision, "content": content, "rollbackAvailable": revision == "rev-after" }
+                }
+            })
+            .to_string(),
+        ));
+    }
+    if head.starts_with("POST /host/databases/tuning/apply ") {
+        let body = head.split("\r\n\r\n").nth(1).unwrap_or_default();
+        log(&format!("POST /host/databases/tuning/apply {body}\n"))?;
+        if !body.contains(&format!("\"expectedRevision\":\"{revision}\"")) {
+            return Some((
+                409,
+                json!({ "code": "CONFLICT", "message": "changed" }).to_string(),
+            ));
+        }
+        std::fs::write(&rev_file, "rev-after").ok()?;
+        return Some((
+            200,
+            json!({ "applied": true, "revision": "rev-after" }).to_string(),
+        ));
+    }
+    if head.starts_with("POST /host/databases/tuning/rollback ") {
+        log("POST /host/databases/tuning/rollback\n")?;
+        std::fs::write(&rev_file, "rev-before").ok()?;
+        return Some((
+            200,
+            json!({ "rolledBack": true, "revision": "rev-before" }).to_string(),
+        ));
+    }
+    None
+}
+
 fn ols_switch_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     if !head.starts_with("POST /state/apply ")
         || !drop_log.with_file_name("ols-config-test-fails").exists()
@@ -6762,6 +6849,48 @@ async fn server_php_settings_are_saved_bound_and_applied() {
         "8.3"
     );
 
+    // Named domains: exactly one of domains or account, every name a PHP domain, checked
+    // before anything is saved.
+    for (body, want) in [
+        (
+            json!({ "domains": ["foreign.example.test"], "account": "bob", "version": "8.2", "expectedRevision": "host-php-rev" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "version": "8.2", "expectedRevision": "host-php-rev" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "domains": [], "version": "8.2", "expectedRevision": "host-php-rev" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "domains": ["foreign.example.test", "missing.example.test"], "version": "8.2", "expectedRevision": "host-php-rev" }),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (st, res) = call(Method::POST, "/api/server/php/assign", Some(body)).await;
+        assert_eq!(st, want, "{res}");
+    }
+    assert_eq!(
+        store.list_domains(Some(&bob.id)).unwrap()[0].php.version,
+        "8.3",
+        "a refused list changes nothing"
+    );
+    let (st, assigned) = call(
+        Method::POST,
+        "/api/server/php/assign",
+        Some(json!({ "domains": ["FOREIGN.example.test", "alice.example.test"], "version": "8.2", "expectedRevision": "host-php-rev" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{assigned}");
+    assert_eq!(assigned["changed"], json!(["foreign.example.test"]));
+    assert_eq!(assigned["unchanged"], json!(["alice.example.test"]));
+    assert_eq!(
+        store.list_domains(Some(&bob.id)).unwrap()[0].php.version,
+        "8.2"
+    );
+
     // Pool defaults, with a revision check.
     let (_, summary) = call(Method::GET, "/api/server/php/pool-defaults", None).await;
     let pool = json!({ "mode": "dynamic", "maxChildren": 8, "startServers": 2, "minSpareServers": 1, "maxSpareServers": 4, "maxRequests": 1000, "processIdleTimeoutSec": 20 });
@@ -6814,7 +6943,7 @@ async fn server_php_settings_are_saved_bound_and_applied() {
 
     let log = agent_log(&fix);
     assert!(log.contains("GET /host/php/manage"), "{log}");
-    assert_eq!(log.matches("POST /state/apply").count(), 5, "{log}");
+    assert_eq!(log.matches("POST /state/apply").count(), 6, "{log}");
 }
 
 #[tokio::test]
@@ -6829,6 +6958,11 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
             Method::POST,
             "/api/server/php/assign",
             json!({ "account": "alice", "version": "8.2", "expectedRevision": "host-php-rev" }),
+        ),
+        (
+            Method::POST,
+            "/api/server/php/assign",
+            json!({ "domains": ["alice.example.test"], "version": "8.2", "expectedRevision": "host-php-rev" }),
         ),
         (Method::PUT, "/api/server/php/pool-defaults", json!({})),
         (Method::POST, "/api/server/php/ini/apply", json!({})),
@@ -15460,6 +15594,8 @@ fn cpanel_archive() -> Vec<u8> {
         ("cpmove-bob/mysql.sql-auth.json", br#"{"bob_wpuser":{"localhost":{"pass_hash":"2a31413242314132423141324231413242314132423141324231413242314132423141324231413242","auth_plugin":"mysql_native_password"}}}"#),
         ("cpmove-bob/dnszones/bobshop.example.test.db", b"$TTL 14400\n@ 86400 IN SOA ns1.old.example. admin.old.example. 2026010101 3600 1800 1209600 86400\n@ 86400 IN NS ns1.old.example.\n@ 14400 IN A 192.0.2.5\nwww 14400 IN CNAME bobshop.example.test.\n"),
         ("cpmove-bob/cron/bob", b"*/5 * * * * php /home/bob/public_html/cron.php\n"),
+        // The account password "Moved-pass-1" as SHA-512-crypt.
+        ("cpmove-bob/shadow", b"$6$saltsalt$IPC6xBb.nw2Vwc2uej.LVVtyrWr3bRaa7VU8aGyFcWUBgHTChB5oudLkgdukwu8molqCtZP2uKVgCbiboBZO/.\n"),
         ("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
         ("cpmove-bob/homedir/etc/bobshop.example.test/passwd", b"info:x:1:1::/home/bob/mail/bobshop.example.test/info:/home/bob\nsales:x:1:1::/home/bob/mail/bobshop.example.test/sales:/home/bob\n"),
         ("cpmove-bob/homedir/etc/bobshop.example.test/shadow", b"info:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:19000::::::\nsales:$1$md5$old:19000::::::\n"),
@@ -15647,6 +15783,26 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(done["result"]["leechProtectionApplied"], json!(1));
     assert_eq!(done["result"]["dkimKept"], json!(["bobshop.example.test"]));
     assert_eq!(done["result"]["phpFallback"], json!({}), "{done}");
+
+    // The account keeps its cPanel password; the first login stores it as argon2id.
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (st, _, _, body) =
+        login_portal(&xpanel, EntryPoint::Xpanel, "bobimp", "Moved-pass-2").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    let (st, _, _, body) =
+        login_portal(&xpanel, EntryPoint::Xpanel, "bobimp", "Moved-pass-1").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let db = fix.base_state.db.as_ref().expect("db present");
+    let p = xpanel_db::repos::principals::find_principal_by_username(db, "bobimp")
+        .unwrap()
+        .unwrap();
+    assert!(p.password_hash.starts_with("$argon2id$"));
+    assert!(!p.force_password_change);
+    assert!(
+        xpanel_db::repos::principals::moved_password_hash(db, &p.id)
+            .unwrap()
+            .is_none()
+    );
     let (st, refused) = call(
         Method::PATCH,
         item.clone(),
@@ -15764,7 +15920,7 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert!(!cron[0].enabled);
     assert_eq!(
         cron[0].comment,
-        "Imported from cPanel; review before enabling"
+        "Imported from the old server; review before enabling"
     );
     let leech = saved_json(
         &fix,
@@ -15798,6 +15954,177 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
     assert_eq!(ws["cpanelImports"], json!([]));
     assert!(store.get_account("bobimp").unwrap().is_some());
+}
+
+/// A HestiaCP account backup: a plain tar whose site and mail are archives of their own.
+fn hestia_archive() -> Vec<u8> {
+    fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for (path, data) in files {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, path, *data).unwrap();
+        }
+        b.into_inner().unwrap()
+    }
+    fn gz(data: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+    let hash = format!("$6$saltsalt${}", "a".repeat(86));
+    let site = tar_of(&[("./public_html/index.php", b"<?php echo 1;")]);
+    let mail = tar_of(&[("info/cur/1", b"Subject: hi\n")]);
+    let accounts = format!(
+        "ACCOUNT='info' ALIAS='' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
+    );
+    tar_of(&[
+        ("./pam/passwd", b"hes:x:1001:1001::/home/hes:/bin/bash\n"),
+        ("./hestia/user.conf", b"PACKAGE='default'\nCONTACT='owner@hes.example.test'\nDISK_QUOTA='2048'\nDATABASES='5'\n"),
+        ("./web/hes.example.test/hestia/web.conf", b"DOMAIN='hes.example.test' IP='192.0.2.7' ALIAS='www.hes.example.test' CUSTOM_DOCROOT='' BACKEND='PHP-8_2'\n"),
+        ("./web/hes.example.test/domain_data.tar.gz", &gz(&site)),
+        ("./mail/hes.example.test/hestia/mail.conf", b"DOMAIN='hes.example.test' DKIM='no'\n"),
+        ("./mail/hes.example.test/hestia/hes.example.test.conf", accounts.as_bytes()),
+        ("./mail/hes.example.test/accounts.tar.gz", &gz(&mail)),
+        ("./db/hes_wp/hestia/db.conf", b"DB='hes_wp' DBUSER='hes_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql'\n"),
+        ("./db/hes_wp/hes_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
+        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
+    ])
+}
+
+#[tokio::test]
+async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_review() {
+    use base64::Engine as _;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let archive = hestia_archive();
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (rc.unwrap(), rx);
+    let call = |method: Method, path: String, body: Option<Value>| {
+        let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
+        async move {
+            authed_request(
+                &whm,
+                EntryPoint::Xwhm,
+                method,
+                &path,
+                &cookie,
+                csrf.as_deref(),
+                body,
+            )
+            .await
+        }
+    };
+    let (st, refused) = call(
+        Method::POST,
+        "/api/transfers/cpanel-imports".into(),
+        Some(json!({ "filename": "hes.zip", "bytes": archive.len() })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    let (st, init) = call(
+        Method::POST,
+        "/api/transfers/cpanel-imports".into(),
+        Some(json!({ "filename": "hes.2026-12-19_10-00-00.tar", "bytes": archive.len(), "targetUsername": "hesimp" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{init}");
+    let id = init["cpanelImport"]["id"].as_str().unwrap().to_owned();
+    let item = format!("/api/transfers/cpanel-imports/{id}");
+    let data = base64::engine::general_purpose::STANDARD.encode(&archive);
+    let (st, put) = call(
+        Method::PUT,
+        item.clone(),
+        Some(json!({ "offset": 0, "data": data })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{put}");
+
+    let wait_for = |want: &'static str| async move {
+        for _ in 0..200 {
+            let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
+            let rec = ws["cpanelImports"][0].clone();
+            if rec["state"] == want || rec["state"] == "failed" {
+                return rec;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the import never reached {want}");
+    };
+    // The panel is read from the archive, not from its name.
+    let review = wait_for("review").await;
+    assert_eq!(review["state"], json!("review"), "{review}");
+    assert_eq!(review["plan"]["format"], json!("hestia"));
+    assert_eq!(review["source"], json!("hes"));
+    assert_eq!(review["targetUsername"], json!("hesimp"));
+    assert!(
+        !review.to_string().contains("saltsalt") && !review.to_string().contains("6BB4837E"),
+        "a password hash never reaches a page"
+    );
+
+    let (st, started) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{started}");
+    let done = wait_for("imported").await;
+    assert_eq!(done["state"], json!("imported"), "{done}");
+
+    let store = &fix.base_state.store;
+    let acc = store
+        .get_account("hesimp")
+        .unwrap()
+        .expect("imported account");
+    let site = store
+        .list_domains(Some(&acc.id))
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "hes.example.test")
+        .unwrap();
+    assert_eq!(
+        site.doc_root,
+        "/home/hesimp/web/hes.example.test/public_html"
+    );
+    assert_eq!(site.php.version, "8.2");
+    let dbs = store.list_databases(Some(&acc.id)).unwrap();
+    assert_eq!(
+        dbs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+        ["hesimp_wp"]
+    );
+    let snap = store.read_snapshot().unwrap();
+    let user = snap
+        .database_users
+        .iter()
+        .find(|u| u.name == "hesimp_wp")
+        .unwrap();
+    assert_eq!(
+        user.auth_string,
+        "*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9"
+    );
+    let stored = store.list_stored_service_users(Some(&acc.id)).unwrap();
+    let info = stored
+        .iter()
+        .find(|u| u.login == "info@hes.example.test")
+        .unwrap();
+    assert_eq!(
+        info.password_hash,
+        format!("{{SHA512-CRYPT}}$6$saltsalt${}", "a".repeat(86))
+    );
+    let zone = store.get_zone("hes.example.test").unwrap().unwrap();
+    assert!(
+        zone.records
+            .iter()
+            .any(|r| r.name == "@" && r.content == acc.ipv4),
+        "the old address becomes this server's: {zone:?}"
+    );
+    assert!(agent_log(&fix).contains(&format!(
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
+        hex::encode(Sha256::digest(&archive))
+    )));
 }
 
 #[tokio::test]
@@ -26997,6 +27324,185 @@ async fn account_and_reseller_lists_carry_measured_usage_from_the_host() {
 }
 
 #[tokio::test]
+async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_server_settings(&fix);
+    let root = whm_root(&fix).await;
+    let source = json!({
+        "host": "cp.example.test",
+        "port": 22,
+        "hostKeyFingerprint": "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc",
+    });
+    let path = "/api/transfers/cpanel-imports/ssh/settings";
+    let (st, review) = root(Method::POST, path.into(), Some(source.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{review}");
+    let items = review["items"].as_array().unwrap();
+    let row = |id: &str| {
+        items
+            .iter()
+            .find(|i| i["id"] == json!(id))
+            .unwrap_or_else(|| panic!("no item {id}: {review}"))
+            .clone()
+    };
+    let ns = row("nameservers");
+    assert_eq!(ns["here"], json!(["ns1.example.test", "ns2.example.test"]));
+    assert_eq!(
+        ns["value"],
+        json!(["ns1.source.example.test", "ns2.source.example.test"])
+    );
+    assert_eq!(ns["state"], json!("change"));
+    assert_eq!(row("adminEmail")["value"], json!("ops@source.example.test"));
+    assert_eq!(row("defaultTtl")["value"], json!(14400));
+    let php = row("defaultPhpVersion");
+    assert_eq!(
+        (php["here"].clone(), php["value"].clone()),
+        (json!("8.3"), json!("8.2"))
+    );
+    assert_eq!(php["state"], json!("change"), "this host runs PHP-FPM 8.2");
+    assert_eq!(row("sql.autotuneLimits")["state"], json!("same"));
+    assert_eq!(row("sql.innodbBufferPoolByRam")["value"], json!(true));
+    let mail_only = row("featureList:Mail Only");
+    assert_eq!(mail_only["here"], Value::Null, "a new list");
+    assert_eq!(mail_only["notMapped"], json!(["cpanelpro_images"]));
+    assert_eq!(
+        mail_only["value"],
+        json!([
+            "anonymous-ftp",
+            "database-wizard",
+            "ftp-accounts",
+            "mysql-databases",
+            "mysql-users"
+        ])
+    );
+    for (id, reason) in [
+        (
+            "featureList:disabled",
+            "here each plan's feature list does that",
+        ),
+        ("tweak:maxemailsperhour", "it does not hold mail back"),
+        ("tweak:skipboxtrapper", "this server has no equivalent"),
+        ("basic:HOST", "names the source server itself"),
+    ] {
+        let r = row(id);
+        assert_eq!(r["state"], json!("not-mapped"), "{r}");
+        assert!(r["reason"].as_str().unwrap().contains(reason), "{r}");
+    }
+
+    let apply = "/api/transfers/cpanel-imports/ssh/settings/apply";
+    let with = |digest: &Value, ids: Value| {
+        let mut b = source.clone();
+        b["digest"] = digest.clone();
+        b["items"] = ids;
+        b
+    };
+    let digest = review["digest"].clone();
+    for (body, want) in [
+        (with(&digest, json!([])), StatusCode::BAD_REQUEST),
+        (
+            with(&json!("0".repeat(64)), json!(["nameservers"])),
+            StatusCode::CONFLICT,
+        ),
+        (
+            with(&digest, json!(["tweak:maxemailsperhour"])),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+        (
+            with(&digest, json!(["sql.autotuneLimits"])),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+    ] {
+        let (st, out) = root(Method::POST, apply.into(), Some(body)).await;
+        assert_eq!(st, want, "{out}");
+    }
+    let store = test_store(&fix);
+    assert_eq!(
+        store
+            .get_server_settings()
+            .unwrap()
+            .unwrap()
+            .settings
+            .nameservers,
+        ["ns1.example.test", "ns2.example.test"],
+        "a refused take changes nothing"
+    );
+
+    let taken = json!([
+        "nameservers",
+        "defaultPhpVersion",
+        "sql.innodbBufferPoolByRam",
+        "featureList:Mail Only",
+        "featureList:default"
+    ]);
+    let (st, done) = root(
+        Method::POST,
+        apply.into(),
+        Some(with(&digest, taken.clone())),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["applied"], taken);
+    let saved = store.get_server_settings().unwrap().unwrap().settings;
+    assert_eq!(
+        saved.nameservers,
+        ["ns1.source.example.test", "ns2.source.example.test"]
+    );
+    assert_eq!(saved.default_php_version.as_deref(), Some("8.2"));
+    assert_eq!(
+        saved.admin_email, "admin@example.test",
+        "not chosen, not taken"
+    );
+    let lists = store.list_feature_lists(Some(None)).unwrap();
+    let list = |name: &str| lists.iter().find(|f| f.name == name).unwrap().clone();
+    assert!(
+        list("Mail Only")
+            .disabled
+            .contains(&"mysql-users".to_owned())
+    );
+    assert_eq!(
+        list("default").disabled,
+        ["file-manager", "file-text-editor"]
+    );
+
+    // The same review now finds what was taken already the same here.
+    let (_, again) = root(Method::POST, path.into(), Some(source.clone())).await;
+    for id in taken.as_array().unwrap() {
+        let r = again["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| &i["id"] == id)
+            .unwrap();
+        assert_eq!(r["state"], json!("same"), "{r}");
+    }
+    // The old digest no longer matches.
+    let (st, _) = root(
+        Method::POST,
+        apply.into(),
+        Some(with(&digest, json!(["adminEmail"]))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // A package naming a feature list that is here now makes its plan with that list.
+    let mut b = source.clone();
+    b["names"] = json!(["silver"]);
+    let (st, out) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/ssh/packages/import".into(),
+        Some(b),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let silver = store
+        .list_plans(Some(None))
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "silver")
+        .unwrap();
+    assert_eq!(silver.feature_list_id, list("default").id);
+}
+
+#[tokio::test]
 async fn cpanel_packages_are_listed_over_ssh_and_imported_as_plans() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let root = whm_root(&fix).await;
@@ -27066,6 +27572,168 @@ async fn cpanel_packages_are_listed_over_ssh_and_imported_as_plans() {
     assert_eq!(st, StatusCode::OK, "{again}");
     assert_eq!(again["existing"], json!(["silver"]));
     assert_eq!(again["stateChanged"], json!(false));
+}
+
+#[tokio::test]
+async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_server_settings(&fix);
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let call = |method: Method, path: &'static str, body: Option<Value>| {
+        let (router, cookie, csrf) = (&router, &cookie, &csrf);
+        async move {
+            let csrf = (method != Method::GET).then_some(csrf.as_str());
+            authed_request(router, EntryPoint::Xwhm, method, path, cookie, csrf, body).await
+        }
+    };
+    let (st, view) = call(Method::GET, "/api/server/tuning", None).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    assert_eq!(view["profile"]["cpu"]["cores"], json!(2));
+    assert_eq!(view["lastRun"], Value::Null);
+
+    let goals = json!({ "workload": "wordpress", "siteCount": 40, "safetyMarginPercent": 20 });
+    let (st, plan) = call(
+        Method::POST,
+        "/api/server/tuning/plan",
+        Some(json!({ "goals": goals })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    let row = |id: &str| {
+        plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == json!(id))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(row("nginx.workerConnections")["current"], json!(1024));
+    assert_eq!(row("nginx.workerConnections")["recommended"], json!(2048));
+    assert_eq!(row("nginx.workerConnections")["state"], json!("change"));
+    assert_eq!(row("db.innodbBufferPool")["recommended"], json!(768));
+    assert_eq!(row("kernel.swappiness")["state"], json!("advisory"));
+    let revision = plan["revision"].clone();
+
+    // A row that is only advice, a stale plan and a bad goal are refused before any change.
+    let apply = |items: Value, revision: Value| {
+        call(
+            Method::POST,
+            "/api/server/tuning/apply",
+            Some(json!({ "goals": goals, "items": items, "expectedRevision": revision })),
+        )
+    };
+    let (st, _) = call(
+        Method::POST,
+        "/api/server/tuning/apply",
+        Some(json!({"goals":goals, "extra":[], "expectedRevision":revision})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = apply(
+        json!(["nginx.workerConnections", "nginx.workerConnections"]),
+        revision.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = apply(json!(["kernel.swappiness"]), revision.clone()).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = apply(json!(["nginx.workerConnections"]), json!("stale")).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = call(Method::POST, "/api/server/tuning/plan", Some(json!({ "goals": { "workload": "wordpress", "siteCount": 0, "safetyMarginPercent": 20 } }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(!agent_log(&fix).contains("tuning/apply"));
+
+    let (st, run) = apply(
+        json!([
+            "nginx.workerConnections",
+            "php.maxChildren",
+            "db.innodbBufferPool"
+        ]),
+        revision,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{run}");
+    assert_eq!(run["items"].as_array().unwrap().len(), 3);
+    let saved = test_store(&fix)
+        .get_server_settings()
+        .unwrap()
+        .unwrap()
+        .settings;
+    assert_eq!(saved.nginx.worker_connections, 2048);
+    assert_eq!(
+        saved.nginx.worker_rlimit_nofile, 65535,
+        "a row not chosen keeps its value"
+    );
+    assert_eq!(saved.php_pool_defaults.as_ref().unwrap().max_children, 2);
+    let log = agent_log(&fix);
+    assert!(log.contains("POST /state/apply"));
+    // The drop-in keeps its other rows and gets the chosen one.
+    assert!(
+        log.contains("\"innodb_buffer_pool_size\":805306368"),
+        "{log}"
+    );
+    assert!(log.contains("\"slow_query_log\":1"), "{log}");
+
+    let (_, view) = call(Method::GET, "/api/server/tuning", None).await;
+    assert_eq!(view["lastRun"]["id"], run["id"]);
+    let (st, reverted) = call(
+        Method::POST,
+        "/api/server/tuning/revert",
+        Some(json!({ "expectedRevision": view["lastRun"]["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{reverted}");
+    assert!(reverted["reverted"]["at"].is_string());
+    let saved = test_store(&fix)
+        .get_server_settings()
+        .unwrap()
+        .unwrap()
+        .settings;
+    assert_eq!(saved.nginx.worker_connections, 1024);
+    assert_eq!(saved.php_pool_defaults.as_ref().unwrap().max_children, 4);
+    assert!(agent_log(&fix).contains("POST /host/databases/tuning/rollback"));
+    let (st, _) = call(
+        Method::POST,
+        "/api/server/tuning/revert",
+        Some(json!({ "expectedRevision": reverted["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+}
+
+#[tokio::test]
+async fn server_tuning_is_root_only() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (st, cookie, csrf, body) =
+        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let (st, _) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/server/tuning",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/server/tuning/apply",
+        &cookie,
+        Some(&csrf),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
 }
 
 async fn token_request(
@@ -27451,4 +28119,97 @@ async fn api_domain_tokens_require_an_explicit_authorized_target() {
             StatusCode::FORBIDDEN
         );
     }
+}
+
+#[tokio::test]
+async fn server_assistant_is_opt_in_scoped_and_waits_for_a_single_decision() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let path = "/api/server/assistant";
+    let (_, reseller, _, _) = sign_in(&fix, ep, "resellera");
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::GET,
+        path,
+        &reseller.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let call = |method: Method, url: &'static str, body: Option<Value>| {
+        let (r, c, t) = (&router, &cookie, &csrf);
+        async move {
+            let csrf = (method != Method::GET).then_some(t.as_str());
+            authed_request(r, ep, method, url, c, csrf, body).await
+        }
+    };
+    let (status, initial) = call(Method::GET, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["keyConfigured"], false);
+    assert_eq!(initial["settings"]["enabled"], false);
+    let setup = "/api/server/assistant/settings";
+    let run_path = "/api/server/assistant/run";
+    let decision = "/api/server/assistant/decision";
+    let task = json!({"mode":"fix","task":"Check the search index"});
+    let (status, _) = call(Method::POST, run_path, Some(task.clone())).await;
+    assert!(status.is_client_error() || status == StatusCode::SERVICE_UNAVAILABLE);
+    let mut settings = initial["settings"].clone();
+    settings["enabled"] = json!(true);
+    settings["scopes"] = json!(["*"]);
+    let key = random_token_b64url(32);
+    let configure = |settings: Value| json!({"expectedRevision":initial["revision"],"settings":settings,"key":key});
+    let (status, _) = call(Method::POST, setup, Some(configure(settings.clone()))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    settings["scopes"] = json!(["server:read", "server:write"]);
+    let (status, _) = call(Method::POST, setup, Some(configure(settings.clone()))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(Method::POST, setup, Some(configure(settings))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, started) = call(Method::POST, run_path, Some(task)).await;
+    assert_eq!(status, StatusCode::OK);
+    let view = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let (st, d) = call(Method::GET, path, None).await;
+            assert_eq!(st, StatusCode::OK);
+            if d["history"][0]["run"]["status"] != "running" {
+                break d;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!view.to_string().contains(&key));
+    assert!(view["settings"].get("keySealed").is_none());
+    assert_eq!(view["history"][0]["id"], started["id"]);
+    let run = &view["history"][0]["run"];
+    assert_eq!(run["status"], "done");
+    assert_eq!(run["proposals"][0]["state"], "pending");
+    assert!(run.get("messages").is_none());
+    assert_eq!(view["spend"]["tokens"], 300);
+    let req = json!({"runId":started["id"],"proposalId":"P1","approve":false,"expectedRevision":view["revision"]});
+    let (status, result) = call(Method::POST, decision, Some(req.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["state"], "rejected");
+    let (status, _) = call(Method::POST, decision, Some(req)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let db = fix.base_state.db.as_ref().unwrap();
+    let principal = find_principal_by_username(db, "root").unwrap().unwrap();
+    let issued =
+        xpanel_db::repos::api_tokens::list_api_tokens_for_principal(db, &principal.id).unwrap();
+    assert!(issued.iter().all(|t| t.revoked_at.is_some()));
+    let audit = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "server.assistant.decision")
+    );
+    assert!(!audit.iter().any(|entry| entry.action == "api.token_call"
+        && entry.target == "POST /api/server/search-index/rebuild"));
+    assert!(!serde_json::to_string(&audit).unwrap().contains(&key));
 }

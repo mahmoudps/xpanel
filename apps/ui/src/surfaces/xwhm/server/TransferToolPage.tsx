@@ -59,9 +59,22 @@ interface CpanelImportRecord {
   readonly conflicts: readonly { readonly kind: 'username' | 'domain'; readonly value: string }[]
   readonly unmapped: readonly { readonly tag: string; readonly code: string; readonly message: string }[]
   readonly error: string | null
+  readonly plan?: { readonly format?: string } | null
   readonly revision: string
   readonly createdAt: string
 }
+
+// The panel that made the archive, as the agent read it from the archive itself.
+const SOURCE_PANELS: Readonly<Record<string, string>> = {
+  cpmove: 'cPanel',
+  backup: 'cPanel',
+  directadmin: 'DirectAdmin',
+  hestia: 'HestiaCP',
+  plesk: 'Plesk',
+  cyberpanel: 'CyberPanel',
+}
+
+const sourcePanel = (item: CpanelImportRecord): string | undefined => SOURCE_PANELS[item.plan?.format ?? '']
 
 interface CpanelSourceAccount {
   readonly user: string
@@ -79,6 +92,25 @@ interface CpanelSourcePackage {
   readonly bandwidthMbMonth?: SourceLimit
   readonly caps: Readonly<Record<string, SourceLimit>>
   readonly existsHere: boolean
+}
+
+type SettingValue = string | number | boolean | readonly string[] | Readonly<Record<string, string>> | null
+
+interface CpanelSettingItem {
+  readonly id: string
+  readonly group: 'server' | 'php' | 'tweak' | 'feature-list'
+  readonly source: readonly string[]
+  readonly sourceValue: SettingValue
+  readonly here: SettingValue
+  readonly value: SettingValue
+  readonly state: 'change' | 'same' | 'blocked' | 'not-mapped'
+  readonly reason: string | null
+  readonly notMapped?: readonly string[]
+}
+
+interface CpanelSettingsReview {
+  readonly digest: string
+  readonly items: readonly CpanelSettingItem[]
 }
 
 interface TransferCredential {
@@ -113,6 +145,41 @@ function importStateTone(state: CpanelImportRecord['state']): 'ok' | 'warn' | 'b
   if (state === 'failed') return 'bad'
   if (state === 'uploading' || state === 'queued' || state === 'fetching' || state === 'inspecting' || state === 'importing' || state === 'syncing') return 'warn'
   return 'neutral'
+}
+
+function settingLabel(item: CpanelSettingItem, locale: LocaleCode): string {
+  switch (item.id) {
+    case 'nameservers': return bi(locale, 'Nameservers', 'خوادم الأسماء')
+    case 'adminEmail': return bi(locale, 'Server contact email', 'بريد التواصل للخادم')
+    case 'defaultTtl': return bi(locale, 'Default DNS TTL', 'مدة TTL الافتراضية لـ DNS')
+    case 'defaultPhpVersion': return bi(locale, 'Default PHP version', 'إصدار PHP الافتراضي')
+    case 'sql.autotuneLimits': return bi(locale, 'Set open_files_limit and max_allowed_packet', 'ضبط open_files_limit وmax_allowed_packet')
+    case 'sql.innodbBufferPoolByRam': return bi(locale, 'Size the InnoDB buffer pool from server memory', 'تحديد حجم InnoDB buffer pool من ذاكرة الخادم')
+    default: return item.group === 'feature-list'
+      ? bi(locale, `Feature list ${item.source[0] ?? ''}`, `قائمة المزايا ${item.source[0] ?? ''}`)
+      : item.source.join(', ')
+  }
+}
+
+function settingValueText(item: CpanelSettingItem, value: SettingValue, locale: LocaleCode): string {
+  if (value === null) return item.group === 'feature-list' ? bi(locale, 'not here yet', 'غير موجودة هنا بعد') : '—'
+  if (typeof value === 'boolean') return value ? bi(locale, 'on', 'مفعّل') : bi(locale, 'off', 'متوقف')
+  if (Array.isArray(value)) {
+    return item.group === 'feature-list'
+      ? bi(locale, `${value.length} features off`, `${formatCount(value.length, locale)} من المزايا متوقفة`)
+      : value.join(', ')
+  }
+  if (typeof value === 'object') return Object.entries(value).map(([k, v]) => `${k}=${v}`).join(', ')
+  return String(value)
+}
+
+function settingStateBadge(item: CpanelSettingItem, locale: LocaleCode) {
+  switch (item.state) {
+    case 'change': return <StatusBadge tone="info" label={bi(locale, 'Changes here', 'يتغير هنا')} />
+    case 'same': return <StatusBadge tone="ok" label={bi(locale, 'Already the same', 'مطابق بالفعل')} />
+    case 'blocked': return <StatusBadge tone="warn" label={bi(locale, 'Cannot be taken', 'لا يمكن أخذه')} />
+    default: return <StatusBadge tone="neutral" label={bi(locale, 'Not mapped', 'غير مقابل')} />
+  }
 }
 
 function unmappedTag(tag: string, locale: LocaleCode): string {
@@ -152,6 +219,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [sshHostKeys, setSshHostKeys] = useState<readonly { readonly type: string; readonly fingerprint: string }[] | null>(null)
   const [sshAccounts, setSshAccounts] = useState<readonly CpanelSourceAccount[] | null>(null)
   const [sshPackages, setSshPackages] = useState<readonly CpanelSourcePackage[] | null>(null)
+  const [sshSettings, setSshSettings] = useState<CpanelSettingsReview | null>(null)
   const [transferKey, setTransferKey] = useState<{ readonly publicKey: string; readonly fingerprint: string } | null>(null)
   const [selectedImportId, setSelectedImportId] = useState('')
   const [planChoice, setSelectedPlanId] = useState('')
@@ -297,6 +365,43 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       })
       const created = new Set(res.created)
       setSshPackages(prev => prev?.map(p => (created.has(p.name) ? { ...p, existsHere: true } : p)) ?? null)
+      loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleSshSettings = async () => {
+    setSubmitting(true)
+    try {
+      setSshSettings(await apiPost<CpanelSettingsReview>('/api/transfers/cpanel-imports/ssh/settings', sshSource()))
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  // The source is read again and the review must still match, so nothing changes on stale values.
+  const handleApplySettings = async (rows: readonly CpanelSettingItem[]) => {
+    if (!sshSettings) return
+    const items = rows.filter(r => r.state === 'change').map(r => r.id)
+    if (items.length === 0) {
+      pushToast({ title: bi(locale, 'None of the selected settings changes anything here', 'لا يغيّر أي من الإعدادات المحددة شيئاً هنا'), tone: 'warn' })
+      return
+    }
+    setSubmitting(true)
+    try {
+      const res = await apiPost<{ applied: readonly string[] }>(
+        '/api/transfers/cpanel-imports/ssh/settings/apply',
+        { ...sshSource(), digest: sshSettings.digest, items },
+      )
+      pushToast({ title: bi(locale, `${res.applied.length} settings taken`, `أُخذ ${formatCount(res.applied.length, locale)} من الإعدادات`), tone: 'ok' })
+      setSshSettings(await apiPost<CpanelSettingsReview>('/api/transfers/cpanel-imports/ssh/settings', sshSource()))
       loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -560,25 +665,94 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
   ]
 
+  const settingColumns: DataTableColumn<CpanelSettingItem>[] = [
+    {
+      id: 'setting',
+      header: bi(locale, 'Setting', 'الإعداد'),
+      cell: item => (
+        <div className="space-y-1">
+          <div className="font-medium">{settingLabel(item, locale)}</div>
+          <div className="text-xs text-muted font-mono"><Bdi>{item.source.join(', ')}</Bdi></div>
+        </div>
+      ),
+      sortValue: item => settingLabel(item, locale),
+      mobileRole: 'primary',
+    },
+    {
+      id: 'here',
+      header: bi(locale, 'Here now', 'هنا الآن'),
+      cell: item => <Bdi>{settingValueText(item, item.here, locale)}</Bdi>,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'value',
+      header: bi(locale, 'From the source', 'من المصدر'),
+      cell: item => (
+        <div className="space-y-1">
+          <Bdi>{settingValueText(item, item.value, locale)}</Bdi>
+          {(item.notMapped?.length ?? 0) > 0 && (
+            <div className="text-xs text-muted">
+              {bi(locale, 'Off on the source with no equivalent here: ', 'متوقفة على المصدر ولا مقابل لها هنا: ')}
+              <Bdi>{item.notMapped?.join(', ')}</Bdi>
+            </div>
+          )}
+        </div>
+      ),
+      mobileRole: 'metric',
+    },
+    {
+      id: 'state',
+      header: bi(locale, 'Status', 'الحالة'),
+      cell: item => (
+        <div className="space-y-1">
+          {settingStateBadge(item, locale)}
+          {item.reason && <div className="text-xs text-muted">{item.reason}</div>}
+        </div>
+      ),
+      sortValue: item => item.state,
+    },
+  ]
+
+  const unmappedSettingColumns: DataTableColumn<CpanelSettingItem>[] = [
+    {
+      id: 'setting',
+      header: bi(locale, 'cPanel setting', 'إعداد cPanel'),
+      cell: item => <span className="font-mono"><Bdi>{item.source.join(', ')}</Bdi></span>,
+      sortValue: item => item.source.join(','),
+      mobileRole: 'primary',
+    },
+    {
+      id: 'value',
+      header: bi(locale, 'Value on the source', 'القيمة على المصدر'),
+      cell: item => <Bdi>{settingValueText(item, item.sourceValue, locale)}</Bdi>,
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'reason',
+      header: bi(locale, 'Why it is not taken', 'سبب عدم أخذه'),
+      cell: item => item.reason ?? '',
+      mobileRole: 'metric',
+    },
+  ]
+
   const cpanelSteps = useMemo<WizardStep[]>(() => [
     {
       id: 'acquire',
-      title: bi(locale, 'Upload or fetch cPanel archive', 'رفع أو جلب أرشيف cPanel'),
-      description: (
-        <IsolatedText
-          text={bi(locale, 'Upload a cpmove-*.tar.gz archive or fetch directly over SSH.', 'ارفع أرشيف cpmove-*.tar.gz أو اجلبه مباشرة عبر SSH.')}
-          tokens={['cpmove-*.tar.gz']}
-        />
+      title: bi(locale, 'Upload or fetch an account backup', 'رفع نسخة احتياطية لحساب أو جلبها'),
+      description: bi(
+        locale,
+        'Upload an account backup from cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel; the panel is read from the archive. A cPanel account can also be fetched over SSH.',
+        'ارفع نسخة احتياطية لحساب من cPanel أو DirectAdmin أو HestiaCP أو Plesk أو CyberPanel؛ تُعرف اللوحة من الأرشيف نفسه. ويمكن أيضًا جلب حساب cPanel عبر SSH.',
       ),
       content: (
         <div className="space-y-6">
           <div className="ds-form">
-            <Field label={<IsolatedText text={bi(locale, 'Archive file (.tar.gz)', 'ملف الأرشيف (.tar.gz)')} tokens={['.tar.gz']} />}>
+            <Field label={<IsolatedText text={bi(locale, 'Archive file (.tar, .tar.gz, .tar.zst)', 'ملف الأرشيف (.tar أو .tar.gz أو .tar.zst)')} tokens={['.tar', '.tar.gz', '.tar.zst']} />}>
               {({ id }) => (
                 <input
                   id={id}
                   type="file"
-                  accept=".tar.gz,.tgz,application/gzip"
+                  accept=".tar,.tar.gz,.tgz,.tar.zst,.tzst,application/x-tar,application/gzip,application/zstd"
                   onChange={(e) => setArchiveFile(e.target.files?.[0] ?? null)}
                   className="ds-input"
                 />
@@ -699,6 +873,14 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               >
                 {bi(locale, 'List the source packages', 'عرض حزم المصدر')}
               </Button>
+              <Button
+                variant="secondary"
+                loading={submitting}
+                disabled={!sshHost.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
+                onClick={() => void handleSshSettings()}
+              >
+                {bi(locale, 'Review the source server settings', 'مراجعة إعدادات خادم المصدر')}
+              </Button>
             </div>
             {sshAccounts && (
               <DataTable
@@ -735,6 +917,33 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 emptyTitle={bi(locale, 'The source has no packages', 'لا توجد حزم على المصدر')}
                 emptyDescription={bi(locale, 'A package whose name a plan here has is kept as that plan.', 'الحزمة التي تحمل خطة هنا اسمها تبقى تلك الخطة.')}
               />
+            )}
+            {sshSettings && (
+              <>
+                <DataTable
+                  rows={sshSettings.items.filter(i => i.state !== 'not-mapped')}
+                  columns={settingColumns}
+                  getRowId={i => i.id}
+                  getRowLabel={i => settingLabel(i, locale)}
+                  selectable
+                  bulkActions={[{
+                    id: 'take-settings',
+                    label: bi(locale, 'Take the selected settings', 'أخذ الإعدادات المحددة'),
+                    onAction: rows => void handleApplySettings(rows),
+                  }]}
+                  emptyTitle={bi(locale, 'No source setting has an equivalent here', 'لا مقابل هنا لأي إعداد من إعدادات المصدر')}
+                  emptyDescription={bi(locale, 'Packages become plans through the package list above.', 'تصبح الحزم خططاً من قائمة الحزم أعلاه.')}
+                />
+                <DataTable
+                  rows={sshSettings.items.filter(i => i.state === 'not-mapped')}
+                  columns={unmappedSettingColumns}
+                  getRowId={i => i.id}
+                  getRowLabel={i => i.source.join(', ')}
+                  searchable
+                  scrollRegionLabel={bi(locale, 'Source settings not taken', 'إعدادات المصدر التي لا تُؤخذ')}
+                  emptyTitle={bi(locale, 'Every source setting has an equivalent here', 'لكل إعداد على المصدر مقابل هنا')}
+                />
+              </>
             )}
           </div>
         </div>
@@ -792,7 +1001,15 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 <span className="font-mono text-[13px] font-semibold text-text">
                   <Bdi>{activeImport.filename}</Bdi>
                 </span>
-                <StatusBadge tone={importStateTone(activeImport.state)} label={stateLabel(locale, activeImport.state)} />
+                <div className="flex flex-wrap items-center gap-2">
+                  {sourcePanel(activeImport) && (
+                    <StatusBadge
+                      tone="neutral"
+                      label={bi(locale, `Source panel: ${sourcePanel(activeImport)}`, `لوحة المصدر: ${sourcePanel(activeImport)}`)}
+                    />
+                  )}
+                  <StatusBadge tone={importStateTone(activeImport.state)} label={stateLabel(locale, activeImport.state)} />
+                </div>
               </div>
               {activeImport.conflicts.length > 0 && (
                 <div className="space-y-1">
@@ -836,7 +1053,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshUser, sshFingerprint, sshHostKeys, sshAccounts, sshPackages, transferKey, activeImport, plans, selectedPlanId])
+  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshUser, sshFingerprint, sshHostKeys, sshAccounts, sshPackages, sshSettings, transferKey, activeImport, plans, selectedPlanId])
 
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {

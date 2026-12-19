@@ -111,10 +111,10 @@ server's address, certificate or credential is not portable and is listed as suc
 ## 8. Later batches
 
 - **Batch 2, cPanel over SSH**: enumerate accounts (`whmapi1 listaccts`) through the existing SSH fetch; one session
-  per source with many accounts; packages and feature lists; WHM settings mapped by module from `cpconftool` output,
-  each mapping documented, unmapped settings listed as not transferred.
-- **Batch 3, other panels** (DirectAdmin, Plesk, HestiaCP, CyberPanel): one source adapter each, the same session, plan,
-  pre-flight, run and verify.
+  per source with many accounts; packages and feature lists; WHM settings read from the source's own files and
+  mapped setting by setting (section 12), unmapped settings listed as not transferred.
+- **Batch 3, other panels** (DirectAdmin, Plesk, HestiaCP, CyberPanel): one archive reader each, the same import
+  record, review, build and restore (section 13).
 
 ## 9. Tests
 
@@ -198,6 +198,10 @@ sections listed in section 7 (plans and packages move with their accounts).
   with a line in the review. An FTP login that is also a mailbox becomes FTP access on that mailbox when both have the
   same password; with another password the mailbox stays mail only and the review says to grant FTP after the import.
   Hashes never reach a page.
+- The account keeps its panel password: the SHA-512-crypt hash in the archive's `shadow` is kept in
+  `moved_password_hashes` beside an argon2id password nobody knows. Sign-in checks it only when argon2id does not
+  match; the first sign-in that matches stores the password as argon2id and removes the moved hash, and any password
+  set here removes it too. Another scheme means a new password, and the review says so.
 - A domain's DKIM key moves too (`domainkeys/private/<domain>`, an RSA key of at least 2048 bits), so mail keeps
   signing under cPanel's `default` selector, which the imported zone already publishes: no DNS change before or after
   the cut-over. The key never enters the plan or the import record; the restore leaves it in
@@ -219,5 +223,77 @@ sections listed in section 7 (plans and packages move with their accounts).
   a time, and one write at a time (restore, package, home changes), so a large next account never holds up the
   restore of the one before it.
 
-Not built yet: cPanel packages and feature lists are not created
-here as such (a plan is made from each account's own limits instead), WHM settings are not mapped, and other panels are not supported.
+## 12. WHM server settings from a cPanel source (2026-12-19)
+
+Root reviews a cPanel server's own settings before anything changes here ("Review the source server settings" on the
+Transfer tool, `POST /api/transfers/cpanel-imports/ssh/settings`), over the same pinned SSH connection and transfer
+key as the account fetch. The agent (`cpanel_fetch::server_settings`) only reads: `/var/cpanel/cpanel.config` (Tweak
+Settings), `/etc/wwwacct.conf` (basic setup), every file in `/var/cpanel/features` (feature lists) and
+`whmapi1 php_get_system_default_version`. The API (`cpanel_settings.rs`) maps each setting; every item carries this
+server's current value, the value from the source and one state: `change`, `same`, `blocked` (mapped, but this server
+cannot take it now, with the reason) or `not-mapped` (with the reason). Reasons are served in the reader's language.
+
+| cPanel | Here |
+|---|---|
+| `NS`, `NS2`, `NS3`, `NS4` | Server settings, nameservers |
+| `CONTACTEMAIL` | Server settings, contact email |
+| `TTL` | Server settings, default DNS TTL |
+| System PHP version (`ea-php81`) | Default PHP version (`8.1`); blocked until this server runs PHP-FPM for it |
+| `mycnf_auto_adjust_maxallowedpacket` + `mycnf_auto_adjust_openfiles_limit` | Tweak `sql.autotuneLimits` (both must agree: one switch sets both here) |
+| `mycnf_auto_adjust_innodb_buffer_pool` | Tweak `sql.innodbBufferPoolByRam` |
+| Feature list `<name>` | Global feature list of that name, made or updated |
+
+- A feature list maps by feature: each cPanel feature with an equivalent names the tools it turns on here (the table
+  `FEATURES` in `cpanel_settings.rs`, checked against the tool catalog by a unit test). A tool is off here only when
+  every feature it is mapped from is off on the source. Tools no cPanel feature maps to keep their state in a list
+  that already exists here; features with no equivalent are named on the item as `notMapped`.
+- Not mapped, with the reason shown: cPanel's `disabled` list (it turns features off for every account; here each
+  plan's feature list does that), `HOST`, `ADDR`, `ADDR6`, `ETHDEV` and `NSTTL` (they name the source server itself),
+  `api_shell` (the API explorer switch here covers root too), `maxemailsperhour` (the hourly limit here only flags
+  domains in the sent-mail report), and every other key of both files ("this server has no equivalent").
+- Root takes chosen items (`POST .../ssh/settings/apply` with `digest` and `items`): the source is read again and the
+  whole review, this server's values included, must have the digest root reviewed, or nothing changes (409). Only an
+  item in state `change` can be taken. Feature lists are written first, then Tweak Settings through their own save,
+  then the server settings in one save through the server settings validators, and the change is applied to the host;
+  when the host refuses, the server settings are put back.
+- Packages stay with the package list (section 11). A plan made from a package uses the global feature list the
+  package names when one of that name is here, so taking the feature lists first keeps each plan's features.
+- No rollback is kept: each item shows the value it replaces, and every setting stays editable on its own page.
+
+## 13. Delivered in batch 3: other panels (2026-12-19)
+
+An uploaded account backup from DirectAdmin, HestiaCP, Plesk or CyberPanel goes through the same import record,
+review, build and restore as a cPanel archive. Nobody picks the panel: the agent reads the archive's first bytes
+(plain tar, gzip or zstd; zip and `openssl`-encrypted files are refused with their reason) and the names of its
+entries, and hands the archive to one reader per panel (`xpanel-agent/src/cpanel_import/{directadmin,hestia,plesk,
+cyberpanel}.rs`). Each reader writes the plan cPanel's reader writes, with `format` naming the panel; the review
+names it ("Source panel: HestiaCP"). The upload accepts `.tar`, `.tar.gz`, `.tgz`, `.tar.zst` and `.tzst`. Archives
+inside the backup (a site, a mail folder, a dump) are read in the same pass with the same limits on size, entry count
+and paths as the outer archive: no path leaves the home, no write goes through a link, a link that points outside the
+home is not created.
+
+Passwords move only where this server reads the hash as it is: SHA-512-crypt for mailboxes and FTP, and
+`mysql_native_password` for database users. Any other scheme (bcrypt, MD5-crypt, a Plesk symmetric or plain
+password) gets a new password and the review names it. Every source address in a database grant becomes `localhost`;
+a grant to a remote host is listed. Cron jobs arrive paused, as from cPanel.
+
+| Panel | Moves | Does not move |
+|---|---|---|
+| DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits and contact from `backup/user.conf`; domains, subdomains and alias pointers; the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all; zones; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); autoresponders and vacation messages; DKIM keys, which the backup does not hold (new ones are made) |
+| HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; bcrypt mail passwords (the usual HestiaCP scheme); suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
+| Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail and quotas; forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; plan limits; mailing lists; symmetric or plain passwords |
+| CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the whole site folder; databases with users and hashes; mailboxes with mail; domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs and DKIM keys, which the backup does not hold; mailbox quotas; bcrypt mail passwords |
+
+Each reader also lists the old panel's leftovers in the plan's `cleanup` (`kind` `file` or `dns-record`, `target`
+a home path or `<name> <type>`, an English `reason`, `selected: true`), for the review to offer removing after the
+restore: DirectAdmin's `domains/<d>/stats` and its `private_html` link to `public_html`, its `localhost` record and its
+`x._domainkey` record; HestiaCP's `web/<d>/document_errors`, `web/<d>/stats` and `webmail` record; Plesk's
+`error_docs`, `webmail` and `lists` records and `default._domainkey`; CyberPanel's `logs` and `default._domainkey`. A
+DKIM record is listed only where the key does not move (HestiaCP's key moves, so its record stays). Records for
+`ftp`, `mail`, `pop` and `smtp` are not listed: an address that was the source's becomes this server's, and this
+server answers those services. These panels choose PHP in their own web server configuration, not in `.htaccess`, so
+their readers list no `htaccess-block` item.
+
+Each panel has a synthetic archive test of its plan beside its reader; `a_hestia_backup_is_read_by_its_layout_and_
+imported_through_the_same_review` in `xpanel-api/tests/phase4b_contract_rbac.rs` imports a HestiaCP backup end to end
+through the API and the fake agent.

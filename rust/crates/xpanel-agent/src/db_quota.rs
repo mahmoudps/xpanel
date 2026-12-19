@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn limits_and_locks_read_from_their_panel_files() {
-        let dir = std::env::temp_dir().join(format!("xpanel-dbq-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-dbq");
         std::fs::create_dir_all(dir.join("server/panel")).unwrap();
         std::fs::write(dir.join(DB_QUOTA_LIMITS), r#"{"limits":{"a_db":5}}"#).unwrap();
         std::fs::write(dir.join(DB_QUOTA_LOCKS), r#"{"locked":["a_db"]}"#).unwrap();
@@ -362,6 +362,5 @@ mod tests {
         assert_eq!(read_locks(&dir), BTreeSet::from(["a_db".to_owned()]));
         std::fs::write(dir.join(DB_QUOTA_LIMITS), r#"{"limits":{"a_db":0}}"#).unwrap();
         assert!(read_limits(&dir).is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

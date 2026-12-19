@@ -451,11 +451,10 @@ mod tests {
         async fn audit(&self, _: &DynamicDnsEntry, _: &str) {}
     }
 
-    fn seeded() -> (std::path::PathBuf, StateStore, Host) {
-        let dir = std::env::temp_dir().join(format!("xpanel-nic-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn seeded() -> (crate::test_dir::TestDir, StateStore, Host) {
+        let dir = crate::test_dir::TestDir::new("xpanel-nic");
         let store = StateStore::new(StateStoreConfig {
-            root: dir.clone(),
+            root: dir.to_path_buf(),
             state_gid: None,
         });
         let opts = MutationOptions::default();
@@ -597,7 +596,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_dyndns2_answers_follow_the_saved_credential_and_change_the_zone() {
-        let (dir, store, host) = seeded();
+        let (_dir, store, host) = seeded();
         let guard = Mutex::new(NicGuard::default());
         let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         let wrong = "x".repeat(43);
@@ -710,6 +709,5 @@ mod tests {
         )
         .await;
         assert_eq!(locked, answer(429, "abuse"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

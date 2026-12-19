@@ -1482,6 +1482,8 @@ pub fn render_container_unit(
 Description=xPanel container {name} for {user}\n\
 After=network-online.target {namespace}{after}\n\
 Wants=network-online.target\n\
+StartLimitIntervalSec=10min\n\
+StartLimitBurst=5\n\
 {binds}\n\
 [Service]\n\
 Type=notify\n\
