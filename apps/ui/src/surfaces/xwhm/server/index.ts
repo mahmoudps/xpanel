@@ -1,6 +1,5 @@
 import { lazy, type ComponentType } from 'react'
 import ApiTokensPage from './ApiTokensPage.tsx'
-import BackupDestinationsPage from './BackupDestinationsPage.tsx'
 import BackupsPage from './BackupsPage.tsx'
 import BrandingPage from './BrandingPage.tsx'
 import ConvertAddonPage from './ConvertAddonPage.tsx'
@@ -27,8 +26,10 @@ import UpgradePage from './UpgradePage.tsx'
 import WhmcsPage from './WhmcsPage.tsx'
 import type { WorkspacePageProps } from './shared.tsx'
 
-// The transfer tool loads on its own, keeping this section's chunk within its budget.
+// The transfer tool and backup destinations load on their own, keeping this section's chunk
+// within its budget.
 const TransferToolPage = lazy(() => import('./TransferToolPage.tsx'))
+const BackupDestinationsPage = lazy(() => import('./BackupDestinationsPage.tsx'))
 
 export type { WorkspacePageProps } from './shared.tsx'
 
