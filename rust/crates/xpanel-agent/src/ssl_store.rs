@@ -1609,15 +1609,9 @@ pub fn prepare_service_certificate(
 mod tests {
     use super::*;
 
-    fn temp_dir() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("xpanel-ssl-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     #[test]
     fn generated_key_request_and_certificate_share_one_key() {
-        let base = temp_dir();
+        let base = crate::test_dir::TestDir::new("xpanel-ssl-test");
         let made = store_route(
             &base,
             "POST",
@@ -1666,12 +1660,11 @@ mod tests {
             cert["publicKeySha256"]
         );
         assert!(cert_pem.contains("BEGIN CERTIFICATE"));
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn delete_needs_the_read_time_and_labels_are_checked() {
-        let base = temp_dir();
+        let base = crate::test_dir::TestDir::new("xpanel-ssl-test");
         let made = store_route(
             &base,
             "POST",
@@ -1711,12 +1704,11 @@ mod tests {
         )
         .unwrap();
         assert!(gone["keys"].as_array().unwrap().is_empty());
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
     fn material_checks_refuse_a_foreign_key_a_repeat_and_an_expired_leaf() {
-        let base = temp_dir();
+        let base = crate::test_dir::TestDir::new("xpanel-ssl-test");
         let made = store_route(
             &base,
             "POST",
@@ -1738,7 +1730,6 @@ mod tests {
         assert_eq!(err.detail["reason"], "expired");
         let ca = parse_certificate(&cert).unwrap();
         assert!(!issued_by(&ca, &ca), "a site certificate is no issuer");
-        let _ = fs::remove_dir_all(&base);
     }
 
     /// A CA certificate and a site certificate it signed, with the site key.
@@ -1795,7 +1786,7 @@ mod tests {
 
     #[test]
     fn chain_order_follows_the_issuers() {
-        let dir = temp_dir();
+        let dir = crate::test_dir::TestDir::new("xpanel-ssl-test");
         let (leaf, ca, key) = issued_chain(&dir, "Root One");
         // The same subject with another key: only the signature check tells them apart.
         let (_, other_ca, _) = issued_chain(&dir, "Root One");
@@ -1807,7 +1798,6 @@ mod tests {
         assert_eq!(err.detail["reason"], "chain_order");
         let err = check_material(&format!("{ca}{leaf}"), &key, now).unwrap_err();
         assert_eq!(err.detail["reason"], "leaf_ca");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

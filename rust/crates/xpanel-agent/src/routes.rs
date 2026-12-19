@@ -11658,8 +11658,7 @@ mod tests {
 
     #[tokio::test]
     async fn require_account_scope_and_db_dump_fail_closed() {
-        let dir = std::env::temp_dir().join(format!("xpanel-route-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-route-test");
         let (state, _raw_db) = test_state(&dir);
         let uid = unsafe { libc::geteuid() };
         let mut allowed_uids = BTreeSet::new();
@@ -11719,13 +11718,11 @@ mod tests {
             panic!("cross-account database dump must fail closed");
         };
         assert_eq!(dump_err.err.code, ErrorCode::Forbidden);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn antivirus_scans_are_jobs_and_remediation_needs_a_reported_file() {
-        let dir = std::env::temp_dir().join(format!("xpanel-av-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-av-test");
         let (state, _raw_db) = test_state(&dir);
         let call = |method: &'static str, path: &'static str, body: serde_json::Value| {
             let state = state.clone();
@@ -11811,13 +11808,11 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn host_tools_endpoints_return_valid_json_and_guard_init_pid() {
-        let dir = std::env::temp_dir().join(format!("xpanel-tools-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-tools-test");
         let (state, _raw_db) = test_state(&dir);
 
         // 1. security-tools GET & PUT across all newly backed sections
@@ -12054,8 +12049,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(after_del["rows"].as_array().unwrap().len(), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reads this host's container engine and package manager (`docker`, `apt-get -s upgrade`):
@@ -12093,9 +12086,7 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_account_folders_and_usage_enforce_account_or_root_scope() {
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-folders-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-folders-test");
         let (state, raw_db) = test_state(&dir);
 
         let bob_home = dir.join("bob_home");
@@ -12254,8 +12245,6 @@ mod tests {
         .await
         .unwrap_or_else(|e| panic!("root allowed on global folders: {}", e.err));
         assert_eq!(root_resp.status(), StatusCode::OK);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -12277,11 +12266,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_account_cleanup_rejects_system_paths_reserved_names_and_low_uids() {
-        let dir = std::env::temp_dir().join(format!(
-            "xpanel-cleanup-guard-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-cleanup-guard-test");
         let (state, _raw_db) = test_state(&dir);
 
         let uid = unsafe { libc::geteuid() };
@@ -12401,8 +12386,6 @@ mod tests {
         assert_eq!(conflict_err.err.code, ErrorCode::Conflict);
         // A cleanup that passes the guards runs systemctl, psql, userdel and rm on the real host, so
         // it is proven by the native account deletion journey, not here.
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -12422,9 +12405,7 @@ mod tests {
 
     #[tokio::test]
     async fn watchdog_settings_are_root_only_revisioned_and_saved_to_their_file() {
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-watchdog-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-watchdog-test");
         let (state, raw_db) = test_state(&dir);
         raw_db
             .with_conn(|conn| {
@@ -12513,6 +12494,5 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(stale.err.code, ErrorCode::Conflict);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

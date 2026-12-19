@@ -98,13 +98,6 @@ pub fn observe(path: &Path, observed_at: &str) -> Value {
 mod tests {
     use super::{LIMIT, TAIL_BYTES, observe};
     use std::fs;
-    use std::path::PathBuf;
-
-    fn scratch() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("xpanel-dsr-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     fn line(sec: u32, host: &str) -> String {
         format!(
@@ -116,7 +109,7 @@ mod tests {
 
     #[test]
     fn reads_only_the_tail_newest_first_with_the_four_columns() {
-        let dir = scratch();
+        let dir = crate::test_dir::TestDir::new("xpanel-dsr");
         let path = dir.join("default.access.log");
         let mut log = "x".repeat(TAIL_BYTES as usize * 3);
         log.push('\n');
@@ -134,12 +127,11 @@ mod tests {
             serde_json::json!({ "at": "2026-12-17T08:02:29.000Z", "host": "h149.example.test", "address": "203.0.113.9", "status": 404 })
         );
         assert!(!out.to_string().contains("secret"));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn bad_lines_make_it_partial_and_a_missing_or_linked_log_is_unavailable() {
-        let dir = scratch();
+        let dir = crate::test_dir::TestDir::new("xpanel-dsr");
         let path = dir.join("default.access.log");
         fs::write(
             &path,
@@ -159,6 +151,5 @@ mod tests {
             assert_eq!(out["state"], "unavailable");
             assert_eq!(out["reason"], "default_log_unavailable");
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 }

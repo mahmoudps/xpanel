@@ -1002,22 +1002,9 @@ pub(crate) mod tests {
     }
 
     /// A keyring holding `signer()` as `rel-1`, mode 0644.
-    pub(crate) struct Sandbox(PathBuf);
-    impl Sandbox {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    pub(crate) fn sandbox() -> (Sandbox, CatalogPaths) {
-        let dir = Sandbox(std::env::temp_dir().join(format!("xpanel-sw-{}", uuid::Uuid::new_v4())));
-        fs::create_dir_all(dir.path()).unwrap();
-        let keys = dir.path().join("release-keys.json");
+    pub(crate) fn sandbox() -> (crate::test_dir::TestDir, CatalogPaths) {
+        let dir = crate::test_dir::TestDir::new("xpanel-sw");
+        let keys = dir.join("release-keys.json");
         let pem = signer()
             .verifying_key()
             .to_public_key_pem(Default::default())
@@ -1031,7 +1018,7 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&keys, fs::Permissions::from_mode(0o644)).unwrap();
         let paths = CatalogPaths {
-            dir: dir.path().join("catalog"),
+            dir: dir.join("catalog"),
             keys,
         };
         (dir, paths)

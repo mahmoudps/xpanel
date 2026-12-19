@@ -109,10 +109,8 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn fixture() -> (PathBuf, Db) {
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-root-password-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn fixture() -> (crate::test_dir::TestDir, Db) {
+        let dir = crate::test_dir::TestDir::new("xpanel-root-password");
         let db = Db::open_path(dir.join("control.db")).unwrap();
         db.migrate().unwrap();
         (dir, db)
@@ -150,7 +148,6 @@ mod tests {
                 .await
                 .unwrap()
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -164,6 +161,5 @@ mod tests {
 
         std::os::unix::fs::symlink(dir.join("control.db"), &path).unwrap();
         assert!(take_request(&db, &path).await.is_err());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

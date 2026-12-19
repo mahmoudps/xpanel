@@ -636,21 +636,13 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    struct Dir(PathBuf);
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn paths() -> (Dir, ProfilePaths) {
-        let dir = std::env::temp_dir().join(format!("xpanel-dbp-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn paths() -> (crate::test_dir::TestDir, ProfilePaths) {
+        let dir = crate::test_dir::TestDir::new("xpanel-dbp");
         let paths = ProfilePaths {
-            dir: dir.clone(),
+            dir: dir.to_path_buf(),
             admin_file: dir.join("mariadb-admin.cnf"),
         };
-        (Dir(dir), paths)
+        (dir, paths)
     }
 
     fn input(password: Option<&str>) -> ProfileInput {

@@ -2270,7 +2270,7 @@ mod tests {
     #[test]
     fn credential_file_is_root_only_and_never_shows_secrets() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("xpanel-cred-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-cred");
         let paths = TransportPaths {
             credentials: dir.join("backup-credentials.json"),
             key_dir: dir.join("keys"),
@@ -2278,7 +2278,6 @@ mod tests {
             work_dir: dir.join("work"),
             archive_root: dir.join("archives"),
         };
-        std::fs::create_dir_all(&dir).unwrap();
         let file = CredentialFile {
             version: 1,
             profiles: vec![StoredCredential::S3 {
@@ -2296,7 +2295,6 @@ mod tests {
         std::fs::set_permissions(&paths.credentials, std::fs::Permissions::from_mode(0o644))
             .unwrap();
         assert!(profiles_view(&paths).is_err(), "a readable file is refused");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2389,9 +2387,8 @@ mod tests {
         );
     }
 
-    fn temp_paths() -> (PathBuf, TransportPaths) {
-        let dir = std::env::temp_dir().join(format!("xpanel-cred-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn temp_paths() -> (crate::test_dir::TestDir, TransportPaths) {
+        let dir = crate::test_dir::TestDir::new("xpanel-cred");
         let paths = TransportPaths {
             credentials: dir.join("backup-credentials.json"),
             key_dir: dir.join("keys"),
@@ -2453,7 +2450,7 @@ mod tests {
 
     #[test]
     fn password_and_ssh_profiles_are_checked_and_local_disk_is_built_in() {
-        let (dir, paths) = temp_paths();
+        let (_dir, paths) = temp_paths();
         let ftp = StoredCredential::Password {
             r#ref: "ftp-offsite".into(),
             label: "FTP offsite".into(),
@@ -2555,7 +2552,6 @@ mod tests {
         ] {
             assert!(!valid(&bad, &paths.key_dir), "{bad:?}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2616,7 +2612,6 @@ mod tests {
         assert_eq!(names, ["a.tar.gz"], "no part file is left");
         std::os::unix::fs::symlink(&dir, target.join("bob")).unwrap();
         assert!(local_subfolder(&opened, "bob", me).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The GET Bucket (List Objects) example of the AWS SigV4 documentation: a signed query.
@@ -2780,6 +2775,5 @@ mod tests {
         );
         let space = remote.space(&executor).await.unwrap().unwrap();
         assert!(space.total_bytes > 0 && space.free_bytes <= space.total_bytes);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

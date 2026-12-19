@@ -810,13 +810,11 @@ fn shrink_sqlite_memory(db: &Db) {
 mod tests {
     use super::SqliteAgentDb;
     use crate::error::xpanel_err;
-    use std::fs;
     use xpanel_core::ErrorCode;
 
     #[test]
     fn sqlite_memory_pragmas_bound_cache_and_disable_mmap() {
-        let dir = std::env::temp_dir().join(format!("xpanel-db-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-db-test");
         let db_path = dir.join("control.db");
         let agent_db = SqliteAgentDb::open(&db_path, &dir).unwrap();
         let (cache_size, mmap_size): (i64, i64) = agent_db
@@ -834,7 +832,6 @@ mod tests {
         assert_eq!(cache_size, -1024);
         assert_eq!(mmap_size, 0);
         drop(agent_db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -842,8 +839,7 @@ mod tests {
         use crate::ports::AgentDbPort;
         use xpanel_state::GenerationStatus;
 
-        let dir = std::env::temp_dir().join(format!("xpanel-db-rb-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-db-rb");
         let db_path = dir.join("control.db");
         let agent_db = SqliteAgentDb::open(&db_path, &dir).unwrap();
 
@@ -870,6 +866,5 @@ mod tests {
         assert_eq!(still_active.status, GenerationStatus::Active);
 
         drop(agent_db);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

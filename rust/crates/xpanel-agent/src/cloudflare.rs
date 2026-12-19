@@ -728,29 +728,12 @@ mod tests {
     const ZONE: &str = "0123456789abcdef0123456789abcdef";
     const TOKEN: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ-_12";
 
-    struct Root(std::path::PathBuf);
-    impl Root {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for Root {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn root_with(file: Value) -> Root {
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "xpanel-cloudflare-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
+    fn root_with(file: Value) -> crate::test_dir::TestDir {
+        let dir = crate::test_dir::TestDir::new("xpanel-cloudflare");
         let path = dir.join(PROVIDERS_FILE);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, file.to_string()).unwrap();
-        Root(dir)
+        dir
     }
 
     fn owned() -> Vec<String> {
@@ -812,7 +795,7 @@ mod tests {
             "accounts": [{ "id": "c1", "token": TOKEN }],
             "links": [{ "domain": "b.example", "accountId": "c1", "zoneId": ZONE }, { "domain": "other.example", "accountId": "c1", "zoneId": ZONE }],
         }));
-        let view = domains(dir.path(), &owned()).unwrap();
+        let view = domains(&dir, &owned()).unwrap();
         assert_eq!(
             view,
             json!({ "domains": [
@@ -833,16 +816,16 @@ mod tests {
             ],
         }));
         assert_eq!(
-            linked_zone(dir.path(), &owned(), "a.example").unwrap(),
+            linked_zone(&dir, &owned(), "a.example").unwrap(),
             (ZONE.to_owned(), TOKEN.to_owned())
         );
-        let code = |d: &str| linked_zone(dir.path(), &owned(), d).unwrap_err();
+        let code = |d: &str| linked_zone(&dir, &owned(), d).unwrap_err();
         assert_eq!(code("other.example").code, ErrorCode::NotFound);
         let e = code("b.example");
         assert_eq!(e.code, ErrorCode::PreconditionFailed);
         assert_eq!(e.detail["reason"], json!("token_unavailable"));
         let dir = root_with(json!({ "accounts": [], "links": [] }));
-        let e = linked_zone(dir.path(), &owned(), "a.example").unwrap_err();
+        let e = linked_zone(&dir, &owned(), "a.example").unwrap_err();
         assert_eq!(e.detail["reason"], json!("not_linked"));
     }
 

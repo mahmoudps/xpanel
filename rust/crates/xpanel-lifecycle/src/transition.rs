@@ -2698,16 +2698,10 @@ pub fn uninstall(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    static SEQ: AtomicUsize = AtomicUsize::new(1);
-
-    fn temp_paths() -> LifecyclePaths {
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("xpanel-tr-{}-{id}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        LifecyclePaths {
+    fn temp_paths() -> (crate::test_dir::TestDir, LifecyclePaths) {
+        let root = crate::test_dir::TestDir::new("xpanel-tr");
+        let paths = LifecyclePaths {
             opt_root: root.join("opt/xpanel"),
             lifecycle_root: root.join("var/lib/xpanel-lifecycle"),
             control_db: root.join("var/lib/xpanel/control.db"),
@@ -2723,12 +2717,13 @@ mod tests {
             usr_local_bin: root.join("usr/local/bin"),
             os_release_path: root.join("etc/os-release"),
             execute_host_commands: false,
-        }
+        };
+        (root, paths)
     }
 
     #[test]
     fn db_vacuum_into_and_quick_check_work() {
-        let paths = temp_paths();
+        let (_root, paths) = temp_paths();
         fs::create_dir_all(paths.control_db.parent().unwrap()).unwrap();
         let db = Db::open_pre_migration(&paths.control_db).unwrap();
         db.migrate().unwrap();
@@ -2736,12 +2731,11 @@ mod tests {
         let sha = db_vacuum_into(&paths.control_db, &backup).unwrap();
         assert!(is_lower_hex_64(&sha));
         assert_eq!(db_quick_check(&backup).unwrap(), "ok");
-        let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn writer_barrier_and_participant_fencing_work() {
-        let paths = temp_paths();
+        let (_root, paths) = temp_paths();
         fs::create_dir_all(&paths.lifecycle_root).unwrap();
         fs::create_dir_all(paths.runtime_dir.join("lifecycle-api")).unwrap();
         fs::set_permissions(
@@ -2766,12 +2760,11 @@ mod tests {
         clear_writer_barrier(&paths).unwrap();
         assert!(!paths.barrier_path().exists());
         participant.close().unwrap();
-        let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn os_configuration_bundle_renders_ubuntu_steps() {
-        let paths = temp_paths();
+        let (_root, paths) = temp_paths();
         fs::create_dir_all(paths.os_release_path.parent().unwrap()).unwrap();
         fs::write(
             &paths.os_release_path,
@@ -2783,12 +2776,11 @@ mod tests {
         let steps = write_os_configuration_bundle(&out_dir, &paths.os_release_path, &opts).unwrap();
         assert!(steps.contains("file\t"));
         assert!(steps.contains("systemd\t"));
-        let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn install_and_status_lifecycle_roundtrip() {
-        let paths = temp_paths();
+        let (_root, paths) = temp_paths();
         fs::create_dir_all(paths.os_release_path.parent().unwrap()).unwrap();
         fs::write(
             &paths.os_release_path,
@@ -2801,12 +2793,11 @@ mod tests {
 
         let st = status(&paths).unwrap();
         assert_eq!(st.details["phase"], serde_json::json!("not-installed"));
-        let _ = fs::remove_dir_all(paths.opt_root.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn restore_control_db_bytes_allows_2770_parent_and_rejects_unsafe_parents() {
-        let paths = temp_paths();
+        let (_root, paths) = temp_paths();
         let root = paths
             .opt_root
             .parent()
@@ -2851,7 +2842,5 @@ mod tests {
         let err =
             restore_control_db_bytes(&link_dir.join("control.db"), &backup_bytes).unwrap_err();
         assert_eq!(err.code(), "UNTRUSTED_DIRECTORY");
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

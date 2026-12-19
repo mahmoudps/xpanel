@@ -613,15 +613,14 @@ mod tests {
         }
     }
 
-    fn store() -> (StateStore, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("xp-marketing-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        (StateStore::from_root(&dir), dir)
+    fn store() -> (StateStore, crate::test_dir::TestDir) {
+        let dir = crate::test_dir::TestDir::new("xp-marketing");
+        (StateStore::from_root(dir.to_path_buf()), dir)
     }
 
     #[tokio::test]
     async fn the_tick_sends_at_the_rate_from_a_cursor_and_reads_results_back() {
-        let (store, dir) = store();
+        let (store, _dir) = store();
         let subscriber = |a: &str, g: &str| json!({ "address": a, "groups": [g], "status": "subscribed", "addedAt": "2026-12-16T00:00:00.000Z" });
         let file = json!({
             "version": 1,
@@ -734,6 +733,5 @@ mod tests {
                 .iter()
                 .any(|s| s.address == "a@x.test" && s.groups.is_empty())
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

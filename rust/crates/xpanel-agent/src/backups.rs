@@ -2530,8 +2530,7 @@ mod tests {
 
     #[test]
     fn stream_copy_atomic_file_copies_with_0600_without_oom() {
-        let dir = std::env::temp_dir().join(format!("xpanel-backup-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-backup-test");
         let src_path = dir.join("src.tar.gz");
         let dst_path = dir.join("out").join("dst.tar.gz");
         let payload = vec![b'A'; 200 * 1024 + 13];
@@ -2545,7 +2544,6 @@ mod tests {
             fs::metadata(&dst_path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 }
 
