@@ -491,13 +491,14 @@ mod tests {
             }
         });
         assert_eq!(probe(port).await, "banner");
-        let closed = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let free = closed.local_addr().unwrap().port();
-        drop(closed);
-        assert_eq!(
-            answer_at(SocketAddr::from((Ipv4Addr::LOCALHOST, free))).await,
-            "refused"
-        );
+        // A port bound without listening stays reserved, so no parallel test can take it, and a
+        // connection to it is refused.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed
+            .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap();
+        let reserved = closed.local_addr().unwrap();
+        assert_eq!(answer_at(reserved).await, "refused");
         assert!(probe_route(&json!({ "port": 0 })).await.is_err());
         assert!(probe_route(&json!({ "port": 22, "x": 1 })).await.is_err());
     }
