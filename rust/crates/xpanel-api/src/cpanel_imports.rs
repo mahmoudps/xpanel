@@ -33,6 +33,7 @@ pub(crate) const UPLOAD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_IMPORTS: usize = 100;
 /// The most accounts one SSH fetch queues.
 const MAX_BATCH: usize = 50;
+const SYNC_REVIEW: &str = "the sync may have changed the account; verify it stopped and undo any partial changes before retrying";
 const CRON_COMMENT: &str = "Imported from the old server; review before enabling";
 
 /// Serializes every read-modify-write of the import records in this process.
@@ -147,10 +148,14 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     let mut imports = read_all(store)?;
     let mut changed = false;
     for rec in &mut imports {
-        // A sync cut off by a restart leaves the imported site as it was; it can run again.
+        // After dispatch a lost response cannot tell us whether extraction started.
         if rec["state"] == "syncing" && !rec["id"].as_str().is_some_and(running) {
             rec["state"] = json!("imported");
-            rec["syncError"] = json!("the sync stopped when the panel restarted; sync again");
+            rec["syncError"] = json!(if rec["syncReviewRequired"] == true {
+                SYNC_REVIEW
+            } else {
+                "the sync stopped when the panel restarted; sync again"
+            });
             changed = true;
             continue;
         }
@@ -404,6 +409,13 @@ pub(crate) async fn fetch_queue(
         .await;
 }
 
+/// The received archive can change even if the account never accepts its contents.
+fn record_archive(rec: &mut Value, got: &Value) {
+    rec["bytes"] = got["bytes"].clone();
+    rec["sha256"] = got["sha256"].clone();
+    rec["archiveSourceStartedAt"] = got["sourceStartedAt"].clone();
+}
+
 /// Has the host fetch the archive over the pinned SSH connection, then reads it exactly like an
 /// uploaded archive.
 pub(crate) async fn fetch(state: AppState, caller: CallerContext, id: String, source: Value) {
@@ -419,9 +431,7 @@ pub(crate) async fn fetch(state: AppState, caller: CallerContext, id: String, so
     let id_c = id.clone();
     let fetched = tokio::task::spawn_blocking(move || match answer {
         Ok(got) => update(&store, &id_c, |rec| {
-            rec["bytes"] = got["bytes"].clone();
-            rec["sha256"] = got["sha256"].clone();
-            rec["sourceFetchedAt"] = got["sourceStartedAt"].clone();
+            record_archive(rec, &got);
             rec["state"] = json!("inspecting");
             Ok(())
         })
@@ -1390,6 +1400,9 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
     }
     let rec = update(store, &id, |rec| {
         rec["state"] = json!("imported");
+        if rec["ssh"].is_object() {
+            rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
+        }
         rec["result"]["certificates"] = json!(bound);
         rec["result"]["home"] = restored["home"].clone();
         rec["result"]["cleanupTrashId"] = restored["cleanupTrashId"].clone();
@@ -1436,9 +1449,10 @@ fn certificate_choices(plan: &Value) -> Vec<Value> {
     out
 }
 
-/// The service mailbox identity stays private and stable across subsequent syncs.
+/// Only the saved import supplies the account and mailbox identities, on every restore.
 fn restore_request(rec: &Value, request: Value, delta: bool) -> Value {
     let mut request = cleanup::restore(&rec["plan"], request, delta);
+    request["accountId"] = rec["createdAccountId"].clone();
     if let Some(inbox) = rec["result"].get("_mainInbox").filter(|v| v.is_object()) {
         request["mainInbox"] = inbox.clone();
         if delta {
@@ -1532,10 +1546,13 @@ async fn restore_steps(
 }
 
 /// `transfers.cpanel_imports.sync`: marks an account imported over SSH for a sync of what
-/// changed on the source since its last fetch. The host work runs in [`sync`].
+/// changed on the source since its last successful restore. The host work runs in [`sync`].
 pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
     let id = params["id"].as_str().unwrap_or_default().to_owned();
-    only_keys(&params["body"], &["expectedRevision", "action"])?;
+    only_keys(
+        &params["body"],
+        &["expectedRevision", "action", "reviewedPartial"],
+    )?;
     let _guard = DOC_LOCK.lock().map_err(|_| {
         XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
     })?;
@@ -1557,7 +1574,19 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
             "only an account fetched over SSH can be synced from its source",
         ));
     }
+    let review = params["body"].get("reviewedPartial");
+    if rec["syncReviewRequired"] == true {
+        if review != Some(&Value::Bool(true)) {
+            return Err(unchanged(ErrorCode::PreconditionFailed, SYNC_REVIEW));
+        }
+    } else if review.is_some() {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "only an imported account that is not running can be synced",
+        ));
+    }
     rec["state"] = json!("syncing");
+    rec["syncReviewRequired"] = json!(false);
     rec["syncError"] = Value::Null;
     rec["updatedAt"] = json!(crate::session::now_iso_utc());
     let out = project(rec);
@@ -1566,9 +1595,8 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
     Ok(json!({ "cpanelImport": out }))
 }
 
-/// Copies what changed on the source since the last fetch over the imported site: home files
-/// changed since then, and every database again. A failed sync leaves the site and its account
-/// in place and says why; nothing is removed.
+/// Only a verified restore advances the source clock, in the same write as its receipt.
+/// Extraction can precede a later database failure, so an uncertain result needs review.
 pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String) {
     let outcome = sync_steps(&state, &caller, &id).await;
     let store = state.store.clone();
@@ -1577,8 +1605,15 @@ pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String) {
         update(&store, &id_c, |rec| {
             rec["state"] = json!("imported");
             match outcome {
-                Ok(done) => rec["lastSync"] = done,
+                Ok(done) => {
+                    rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
+                    rec["lastSync"] = done;
+                    rec["syncReviewRequired"] = json!(false);
+                }
                 Err(e) => {
+                    if e.detail.get("restoreStarted") == Some(&Value::Bool(false)) {
+                        rec["syncReviewRequired"] = json!(false);
+                    }
                     rec["syncError"] = json!(e.message.chars().take(500).collect::<String>());
                 }
             }
@@ -1589,6 +1624,11 @@ pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String) {
     if !matches!(settled, Ok(Ok(()))) {
         set_running(&id, false);
     }
+}
+
+fn valid_sync_clock(previous: &Value, next: &Value) -> bool {
+    matches!((previous.as_u64(), next.as_u64()), (Some(start), Some(end))
+        if start > 0 && start <= end && end <= 4_102_444_800)
 }
 
 async fn sync_steps(
@@ -1613,17 +1653,25 @@ async fn sync_steps(
         .await?;
     let store = state.store.clone();
     let (id_c, fetched) = (id.to_owned(), got.clone());
-    tokio::task::spawn_blocking(move || {
+    let ready = tokio::task::spawn_blocking(move || {
         update(&store, &id_c, |rec| {
-            rec["bytes"] = fetched["bytes"].clone();
-            rec["sha256"] = fetched["sha256"].clone();
-            rec["sourceFetchedAt"] = fetched["sourceStartedAt"].clone();
-            Ok(())
+            record_archive(rec, &fetched);
+            let valid = valid_sync_clock(&rec["sourceFetchedAt"], &rec["archiveSourceStartedAt"]);
+            // Persist before dispatch. A crash or failure to save the outcome must not
+            // allow another extraction into a mailbox under new Maildir names.
+            rec["syncReviewRequired"] = json!(valid);
+            Ok(valid)
         })
     })
     .await
     .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "the sync stopped"))?
     .map_err(ApiError::from_xpanel)?;
+    if !ready {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "the source clock is invalid or earlier than the last successful copy",
+        ));
+    }
     let plan = &rec["plan"];
     let databases: Vec<Value> = plan["databases"]
         .as_array()
@@ -1649,6 +1697,20 @@ async fn sync_steps(
             )),
         )
         .await?;
+    if restored["home"]["compared"] != true
+        || !restored["databases"].as_array().is_some_and(|loaded| {
+            loaded.len() == databases.len()
+                && loaded
+                    .iter()
+                    .zip(&databases)
+                    .all(|(db, requested)| db["name"] == requested["target"])
+        })
+    {
+        return Err(ApiError::new(
+            ErrorCode::ServiceUnavailable,
+            "protected host response could not be verified",
+        ));
+    }
     Ok(json!({
         "at": crate::session::now_iso_utc(),
         "changedSince": rec["sourceFetchedAt"],
@@ -1689,6 +1751,23 @@ pub(crate) async fn rollback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_accepts_the_same_source_second_but_never_a_regression_or_unknown_clock() {
+        let start = json!(100);
+        for at in [
+            json!(99),
+            json!(0),
+            json!(null),
+            json!("101"),
+            json!(-1),
+            json!(4_102_444_801_u64),
+        ] {
+            assert!(!valid_sync_clock(&start, &at));
+        }
+        assert!(valid_sync_clock(&start, &start));
+        assert!(valid_sync_clock(&start, &json!(101)));
+    }
 
     #[test]
     fn a_php_version_this_host_does_not_run_is_named_in_the_review() {

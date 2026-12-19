@@ -220,13 +220,29 @@ settings sections listed in section 7 remain open. The next batch added overlapp
   ownership, exports only the selected databases through its local socket, and reads only `public_html` as its
   owner. Create database users here and update the application configuration after import. No shell, mail, grant
   or other home data is included in this method.
-- An account fetched over SSH can be synced before the cut-over ("Sync changes", action `sync` on its import
-  record): a new fetch takes only the home files changed since the last fetch (`tar --newer-mtime`, measured by the
-  source's own clock read when that fetch started, so the two clocks need not agree) and fresh dumps of the
-  databases included in the original transfer, and the same restore applies them over the site, extracted as the account and compared file by file.
-  Certificates stay as the import placed them. A file or table deleted on the source after the first copy stays
-  here. A failed sync keeps the site and the account and records why; a sync cut off by a panel restart can run
-  again. An uploaded archive has no source to sync from and is refused.
+- Use **Sync changes** on an account fetched over SSH before cut-over. It copies home files changed since
+  the last successfully restored archive (`tar --newer-mtime`) and fresh dumps of the databases in the
+  original transfer. Files are extracted as the account and compared. Certificates stay as the import placed
+  them. A file or table deleted on the source after the first copy stays here. Uploaded archives have no
+  source to sync from.
+- Every restore and sync uses the account ID recorded by the import. The agent checks that ID against
+  the destination username before staging and again immediately before extraction. A replacement account
+  using the same username cannot receive the archive even after approval to retry a partial sync.
+- The archive size, SHA-256 and `archiveSourceStartedAt` identify the last received archive. The source clock
+  is read at the start of the export, in whole seconds. A second export in the same second is valid.
+  A missing or earlier clock stops the sync before extraction. Only a verified restore advances
+  `sourceFetchedAt`, the cutoff for the next export, in the same write as `lastSync`. A failed fetch or
+  a confirmed refusal before extraction (for example, mailbox quota) can be retried from that cutoff after
+  correcting the cause.
+- If the agent may have started extraction, the import record shows an unconfirmed sync outcome and
+  `syncReviewRequired: true`. This includes losing the reply or restarting the panel during restore.
+  Keep the source authoritative. Verify the previous job has stopped, preserve any new destination mail,
+  and compare the home, mailbox and databases with a verified pre-sync copy. Reverse any partial changes
+  before retrying. Replaying a partial copy can duplicate imported messages or overwrite newer data.
+  If recovery cannot be verified, do not retry or cut over. In **Review before retry**, type the displayed
+  target to confirm recovery. Root can also submit `PATCH /api/transfers/cpanel-imports/{id}` with
+  `action: "sync"`, the current `expectedRevision` and `reviewedPartial: true` only for that reviewed record.
+  This retries from the last successful cutoff. It does not mark the interrupted attempt successful.
 - A PHP version keeps working: each domain runs the PHP version it ran on the source when this server has PHP-FPM
   for it. A version this server does not run is named in the review with its domains ("install PHP 8.1 under
   Software, PHP before importing"); an import that goes ahead runs those domains on the default version and lists

@@ -422,6 +422,20 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     std::io::Write::write_all(&mut log, format!("{line} {body}\n").as_bytes())
                         .unwrap();
                 }
+                if head.starts_with("POST /transfers/cpanel-imports/")
+                    && head.contains("/restore ")
+                    && let Ok(body) =
+                        fs::read_to_string(drop_log.with_file_name("cpanel-restore-refusal"))
+                    && !body.is_empty()
+                {
+                    let resp = format!(
+                        "HTTP/1.1 412 X\r\ncontent-type: application/problem+json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
                 if host_db {
                     let queue_sample;
                     let linux_sample;
@@ -569,7 +583,11 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         let archive = cpanel_archive();
                         fs::create_dir_all(&dir).unwrap();
                         fs::write(dir.join(format!("{id}.tar.gz")), &archive).unwrap();
-                        let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": 1_766_140_000 });
+                        let started =
+                            fs::read_to_string(drop_log.with_file_name("cpanel-source-time"))
+                                .ok()
+                                .map_or(1_766_140_000, |s| s.parse::<u64>().unwrap());
+                        let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": started });
                         Box::leak(got.to_string().into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/")
                         && head.contains(r#""cleanup":["#)
@@ -16714,8 +16732,8 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let log = agent_log(&fix);
     assert!(log.contains("POST /state/apply "), "{log}");
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"mainInbox":{{"address":"bob@bobshop.example.test","id":"{}"}},"sha256":"{}","username":"bobimp"}}"#,
-        main.id, hex::encode(Sha256::digest(&archive))
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"accountId":"{}","certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"mainInbox":{{"address":"bob@bobshop.example.test","id":"{}"}},"sha256":"{}","username":"bobimp"}}"#,
+        acc.id, main.id, hex::encode(Sha256::digest(&archive))
     )), "{log}");
     assert!(log.contains(r#"POST /accounts/bobimp/leech-protection HTTP/1.1 {"op":"apply","path":"public_html/members"}"#), "{log}");
 
@@ -16928,8 +16946,8 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
     );
     assert!(!zone.records.iter().any(|r| r.name == "webmail"));
     assert!(agent_log(&fix).contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"cleanup":[{{"kind":"dns-record","target":"webmail.hes.example.test A"}}],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
-        hex::encode(Sha256::digest(&archive))
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"accountId":"{}","certificates":[],"cleanup":[{{"kind":"dns-record","target":"webmail.hes.example.test A"}}],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
+        acc.id, hex::encode(Sha256::digest(&archive))
     )));
 }
 
@@ -22499,12 +22517,34 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     let imported = settle("imported").await;
     assert_eq!(imported["state"], json!("imported"), "{imported}");
-    let (st, body) = root(
-        Method::PATCH,
-        path.clone(),
-        Some(json!({ "action": "sync", "expectedRevision": imported["revision"] })),
+    assert_eq!(imported["sourceFetchedAt"], 1_766_140_000);
+    let source_time = fix._sandbox.root.join("cpanel-source-time");
+    let refusal = fix._sandbox.root.join("cpanel-restore-refusal");
+    let sync = |rec: &Value| json!({"action":"sync", "expectedRevision": rec["revision"]});
+
+    // Receiving an archive is not evidence that its mail was restored. A quota
+    // refusal before extraction permits an ordinary retry at exactly the old cutoff.
+    fs::write(&source_time, "1766140010").unwrap();
+    fs::write(
+        &refusal,
+        json!({
+            "code":"LIMIT_EXCEEDED", "detail":"mailbox quota", "details":{"restoreStarted":false}
+        })
+        .to_string(),
     )
-    .await;
+    .unwrap();
+    let (st, body) = root(Method::PATCH, path.clone(), Some(sync(&imported))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let failed = settle("imported").await;
+    assert_eq!(failed["sourceFetchedAt"], 1_766_140_000);
+    assert_eq!(failed["archiveSourceStartedAt"], 1_766_140_010);
+    assert_eq!(failed["syncError"], "mailbox quota");
+    assert_eq!(failed["syncReviewRequired"], false);
+    assert!(failed["lastSync"].is_null());
+
+    fs::write(&refusal, "").unwrap();
+    fs::write(&source_time, "1766140020").unwrap();
+    let (st, body) = root(Method::PATCH, path.clone(), Some(sync(&failed))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
     let synced = settle("imported").await;
     assert_eq!(
@@ -22512,24 +22552,72 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
         json!(1_766_140_000),
         "{synced}"
     );
+    assert_eq!(synced["sourceFetchedAt"], 1_766_140_020);
+    assert_eq!(synced["syncReviewRequired"], false);
     assert_eq!(synced["lastSync"]["home"]["compared"], json!(true));
     assert!(synced["syncError"].is_null(), "{synced}");
     assert!(synced["createdAccountId"].is_string());
     let log = agent_log(&fix);
-    assert!(log.contains(&format!(
+    assert_eq!(log.matches(&format!(
         r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
-    )), "{log}");
-    assert_eq!(
-        log.matches(&format!("POST /transfers/cpanel-imports/{id}/restore "))
-            .count(),
-        2,
-        "{log}"
-    );
+    )).count(), 2, "{log}");
+    let restores = format!("POST /transfers/cpanel-imports/{id}/restore ");
+    assert_eq!(log.matches(&restores).count(), 3, "{log}");
     assert!(
         log.contains(
             r#""certificates":[],"databases":[{"sourceName":"bob_wp","target":"bobimp_wp"}]"#
         ),
         "{log}"
+    );
+
+    // A backwards source clock cannot move the checkpoint or trigger extraction.
+    fs::write(&source_time, "1766140019").unwrap();
+    let (st, _) = root(Method::PATCH, path.clone(), Some(sync(&synced))).await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let back = settle("imported").await;
+    assert_eq!(back["sourceFetchedAt"], synced["sourceFetchedAt"]);
+    assert_eq!(back["archiveSourceStartedAt"], 1_766_140_019);
+    assert_eq!(back["lastSync"], synced["lastSync"]);
+    assert_eq!(back["syncReviewRequired"], false);
+    assert!(back["syncError"].is_string());
+    assert_eq!(agent_log(&fix).matches(&restores).count(), 3);
+
+    // A comparison failure may follow extraction. Never replay it automatically
+    // or allow the normal action until root attests to recovery on this revision.
+    fs::write(&source_time, "1766140030").unwrap();
+    fs::write(
+        &refusal,
+        json!({"code":"PRECONDITION_FAILED", "detail":"comparison failed"}).to_string(),
+    )
+    .unwrap();
+    let (st, _) = root(Method::PATCH, path.clone(), Some(sync(&back))).await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let partial = settle("imported").await;
+    assert_eq!(partial["sourceFetchedAt"], synced["sourceFetchedAt"]);
+    assert_eq!(partial["lastSync"], synced["lastSync"]);
+    assert_eq!(partial["syncReviewRequired"], true);
+    let (st, _) = root(Method::PATCH, path.clone(), Some(sync(&partial))).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(agent_log(&fix).matches(&restores).count(), 4);
+    fs::write(&refusal, "").unwrap();
+    let mut retry = sync(&partial);
+    retry["reviewedPartial"] = json!(true);
+    let (st, body) = root(Method::PATCH, path, Some(retry)).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let recovered = settle("imported").await;
+    assert_eq!(recovered["lastSync"]["changedSince"], 1_766_140_020);
+    assert_eq!(recovered["sourceFetchedAt"], 1_766_140_030);
+    assert_eq!(recovered["syncReviewRequired"], false);
+    assert!(recovered["syncError"].is_null());
+    let log = agent_log(&fix);
+    assert_eq!(log.matches(&restores).count(), 5);
+    assert_eq!(
+        log.matches(&format!(
+            "{restores}HTTP/1.1 {{\"accountId\":{},",
+            imported["createdAccountId"]
+        ))
+        .count(),
+        5
     );
 }
 

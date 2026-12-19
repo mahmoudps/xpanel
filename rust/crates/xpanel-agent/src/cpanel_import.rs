@@ -3081,12 +3081,24 @@ struct RestoreRequest {
     inbox: Option<inbox::Inbox>,
 }
 
-fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
+fn verify_restore_account(account_id: &str, other_id: Option<&str>) -> Result<()> {
+    if account_id.is_empty() || other_id != Some(account_id) {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the destination account no longer matches the imported account",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_restore(body: &Value, username: &str, account_id: &str) -> Result<RestoreRequest> {
+    verify_restore_account(account_id, body["accountId"].as_str())?;
     let obj = body
         .as_object()
         .ok_or_else(|| invalid("a JSON object is required"))?;
     if obj.keys().any(|k| {
         ![
+            "accountId",
             "username",
             "sha256",
             "databases",
@@ -3153,6 +3165,15 @@ fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
     })
 }
 
+/// Only errors before extraction can certify that no account data was restored.
+/// A missing marker (including a lost response) never authorizes a blind retry.
+fn before_restore(mut error: xpanel_core::XpanelError) -> xpanel_core::XpanelError {
+    error
+        .detail
+        .insert("restoreStarted".to_owned(), json!(false));
+    error
+}
+
 /// Restores the reviewed archive into the account: the home as the account user, each dump by a
 /// MariaDB user confined to its database, and the chosen certificates through the SSL store.
 pub(crate) async fn restore(
@@ -3168,20 +3189,22 @@ pub(crate) async fn restore(
     let acc = &account.account;
     let user = acc.username.clone();
     let state_root = store.root_dir();
-    let mut req = parse_restore(body, &user)?;
-    req.inbox = inbox::Inbox::resolve(store, executor, account, body).await?;
+    let mut req = parse_restore(body, &user, &acc.id).map_err(before_restore)?;
+    req.inbox = inbox::Inbox::resolve(store, executor, account, body)
+        .await
+        .map_err(before_restore)?;
     let unavailable = || {
         crate::error::host_gated("the confined account file helper is not installed on this server")
     };
     if !req.cleanup.empty() && files.is_none() {
-        return Err(unavailable());
+        return Err(before_restore(unavailable()));
     }
-    let (path, mut f) = open_archive(state_root, id)?;
-    if sha256_of(&mut f)?.1 != req.sha256 {
-        return Err(xpanel_err(
+    let (path, mut f) = open_archive(state_root, id).map_err(before_restore)?;
+    if sha256_of(&mut f).map_err(before_restore)?.1 != req.sha256 {
+        return Err(before_restore(xpanel_err(
             ErrorCode::Conflict,
             "the cPanel archive changed since it was reviewed",
-        ));
+        )));
     }
     executor
         .run_action(&HostAction::EnsureDir {
@@ -3190,13 +3213,11 @@ pub(crate) async fn restore(
             owner: "root".to_owned(),
             group: "root".to_owned(),
         })
-        .await?;
+        .await
+        .map_err(before_restore)?;
     let stage =
         PathBuf::from(IMPORT_STAGING_DIR).join(format!("{id}-{}", uuid::Uuid::new_v4().simple()));
-    let result = restore_in(
-        executor, state_root, &path, &stage, account, databases, &req,
-    )
-    .await;
+    let result = restore_in(executor, store, &path, &stage, account, databases, &req).await;
     let _ = executor
         .run_action(&HostAction::RemovePath {
             path: stage.to_string_lossy().into_owned(),
@@ -3210,24 +3231,20 @@ pub(crate) async fn restore(
     Ok(value)
 }
 
-async fn restore_in(
+async fn stage_restore(
     executor: &LinuxHostExecutor,
-    state_root: &Path,
     archive: &Path,
     stage: &Path,
-    account: &AccountRecord,
-    databases: &[DatabaseRecord],
+    user: &str,
     req: &RestoreRequest,
-) -> Result<(Value, Option<String>)> {
-    let acc = &account.account;
-    let user = acc.username.clone();
+) -> Result<(ReadResult, Option<String>)> {
     let stage_s = stage.to_string_lossy().into_owned();
     executor
         .run_action(&HostAction::EnsureDir {
             path: stage_s.clone(),
             mode: 0o710,
             owner: "root".to_owned(),
-            group: user.clone(),
+            group: user.to_owned(),
         })
         .await?;
     let sql_dir = stage.join("sql");
@@ -3241,7 +3258,8 @@ async fn restore_in(
         .await?;
     let home_tar = stage.join("home.tar.gz");
     let home_s = home_tar.to_string_lossy().into_owned();
-    let (archive_path, target, home_path) = (archive.to_path_buf(), user.clone(), home_tar.clone());
+    let (archive_path, target, home_path) =
+        (archive.to_path_buf(), user.to_owned(), home_tar.clone());
     let selection = req.cleanup.clone();
     let inbox = req.inbox.clone();
     let (read, trash) = tokio::task::spawn_blocking(move || {
@@ -3276,11 +3294,36 @@ async fn restore_in(
             "/bin/chown".into(),
             format!("root:{user}"),
             "--".into(),
-            home_s.clone(),
+            home_s,
         ],
         None,
     )
     .await?;
+    Ok((read, trash))
+}
+
+async fn restore_in(
+    executor: &LinuxHostExecutor,
+    store: &crate::state_store::FileDesiredStateStore,
+    archive: &Path,
+    stage: &Path,
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    req: &RestoreRequest,
+) -> Result<(Value, Option<String>)> {
+    let acc = &account.account;
+    let user = acc.username.clone();
+    let (read, trash) = stage_restore(executor, archive, stage, &user, req)
+        .await
+        .map_err(before_restore)?;
+    // Staging can take time. Recheck the username immediately before extraction
+    // so a replacement account cannot inherit the original account's archive.
+    let current = store
+        .get_account_by_username(&user)
+        .map_err(before_restore)?;
+    verify_restore_account(&acc.id, current.as_ref().map(|a| a.account.id.as_str()))
+        .map_err(before_restore)?;
+    let home_s = stage.join("home.tar.gz").to_string_lossy().into_owned();
     run(
         executor,
         vec![
@@ -3351,7 +3394,7 @@ async fn restore_in(
             ));
         };
         let store = xpanel_state::StateStore::new(xpanel_state::StateStoreConfig {
-            root: state_root.to_path_buf(),
+            root: store.root_dir().to_path_buf(),
             state_gid: None,
         });
         let body = json!({ "domain": domain, "fullchainPem": c.cert_pem, "privateKeyPem": key });
@@ -3394,6 +3437,34 @@ async fn restore_in(
 mod tests {
     use super::*;
     use flate2::write::GzEncoder;
+
+    #[test]
+    fn restore_rejects_reuse_of_an_imported_username_for_another_account() {
+        for delta in [false, true] {
+            let mut body = json!({"username":"bob", "sha256":"a".repeat(64), "delta":delta});
+            assert!(parse_restore(&body, "bob", "original").is_err());
+            body["accountId"] = json!("original");
+            assert!(parse_restore(&body, "bob", "original").is_ok());
+            let Err(error) = parse_restore(&body, "bob", "replacement") else {
+                panic!("a different account cannot receive the archive");
+            };
+            assert_eq!(error.code, ErrorCode::PreconditionFailed);
+        }
+        assert!(verify_restore_account("original", None).is_err());
+        assert!(verify_restore_account("original", Some("replacement")).is_err());
+    }
+
+    #[test]
+    fn only_a_pre_extraction_refusal_signals_a_safe_restore_retry() {
+        let refusal = before_restore(xpanel_err(ErrorCode::LimitExceeded, "quota"));
+        let problem = crate::error::AgentProblem::from_xpanel_error(&refusal, "/restore");
+        let body = serde_json::to_value(problem.body).unwrap();
+        assert_eq!(body["details"]["restoreStarted"], false);
+        let error = xpanel_err(ErrorCode::PreconditionFailed, "comparison");
+        let problem = crate::error::AgentProblem::from_xpanel_error(&error, "/restore");
+        let body = serde_json::to_value(problem.body).unwrap();
+        assert!(body["details"]["restoreStarted"].is_null());
+    }
 
     enum Item<'a> {
         File(&'a str, &'a [u8]),
