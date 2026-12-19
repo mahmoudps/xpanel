@@ -11,8 +11,8 @@ use serde_json::Value;
 use xpanel_core::Result;
 
 use super::formats::{
-    AccountFacts, Entry, Walk, account_json, add_domain, caps_of, crypt_hash, db_hosts, key_values,
-    name_account, password_notices, remote_notice, under,
+    AccountFacts, Entry, Walk, account_json, add_domain, caps_of, crypt_hash, db_hosts, home_rel,
+    key_values, name_account, password_notices, php_of, remote_notice, under,
 };
 use super::{
     Kind, Planned, ReadResult, build_databases, build_mail, build_mailboxes, build_zones, clip,
@@ -50,7 +50,8 @@ struct Da {
     pointers: BTreeMap<String, Vec<(String, String)>>,
     passwd: BTreeMap<String, String>,
     aliases: BTreeMap<String, String>,
-    ftp: bool,
+    quotas: BTreeMap<String, String>,
+    ftp: BTreeMap<String, String>,
     confs: BTreeMap<String, String>,
     cron: Option<String>,
     certs: BTreeMap<String, String>,
@@ -173,6 +174,11 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                         h.aliases.insert(d, t);
                     }
                 }
+                "email/quota" => {
+                    if let Some(t) = text(w, body)? {
+                        h.quotas.insert(d, t);
+                    }
+                }
                 "email/autoresponder.conf" | "email/vacation.conf" => {
                     if e.size > 0 {
                         w.s.warn_once(
@@ -183,7 +189,11 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                         );
                     }
                 }
-                "ftp.passwd" => h.ftp |= e.size > 0,
+                "ftp.passwd" => {
+                    if let Some(t) = text(w, body)? {
+                        h.ftp.insert(d, t);
+                    }
+                }
                 "domain.cert" => {
                     if let Some(p) = w.pem(body, path)? {
                         h.certs.insert(d, p);
@@ -325,6 +335,32 @@ fn finish(h: Da, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result
         names.push(primary.clone());
     }
     names.sort_by_key(|d| (*d != primary, d.clone()));
+    // DirectAdmin writes the folder of the account's first PHP version into the crontab's
+    // PATH; the second version is named only in the server's own settings.
+    let first_php = h
+        .cron
+        .as_deref()
+        .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("PATH=")))
+        .and_then(|p| p.split(':').find(|dir| dir.starts_with("/usr/local/php")))
+        .and_then(php_of);
+    let mut php = BTreeMap::new();
+    for d in &names {
+        let slot = h.domains.get(d).and_then(|c| c.get("php1_select"));
+        let version = match slot.map(String::as_str) {
+            None | Some("1") => first_php.clone(),
+            Some(_) => {
+                s.warn(
+                    "php-version-unknown",
+                    format!(
+                        "{d} ran on the second PHP version of the source, which the backup does not name; it runs on the default version here"
+                    ),
+                    None,
+                );
+                None
+            }
+        };
+        php.insert(d.clone(), version);
+    }
     for d in &names {
         let kind = if *d == primary { "primary" } else { "addon" };
         add_domain(
@@ -334,7 +370,7 @@ fn finish(h: Da, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result
             kind,
             None,
             &format!("domains/{d}/public_html"),
-            None,
+            php[d].clone(),
         );
     }
     for d in &names {
@@ -347,13 +383,21 @@ fn finish(h: Da, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result
                 "subdomain",
                 Some(d),
                 &root,
-                None,
+                php[d].clone(),
             );
         }
         for (pointer, kind) in h.pointers.get(d).into_iter().flatten() {
             if kind == "alias" {
                 let root = format!("domains/{d}/public_html");
-                add_domain(s, &mut domains, pointer, "alias", Some(d), &root, None);
+                add_domain(
+                    s,
+                    &mut domains,
+                    pointer,
+                    "alias",
+                    Some(d),
+                    &root,
+                    php[d].clone(),
+                );
             } else {
                 s.warn(
                     "pointer-not-imported",
@@ -427,6 +471,13 @@ fn finish(h: Da, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result
     let zones = build_zones(s, &own);
 
     for (d, text) in &h.passwd {
+        // `email/quota` is what Exim enforces, in bytes; newer servers also write the
+        // limit into `passwd` as Dovecot's `userdb_quota_rule=*:bytes=<n>`.
+        let mut quota = h
+            .quotas
+            .get(d)
+            .map(|q| super::parse_mail_quota(q))
+            .unwrap_or_default();
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let mut f = line.split(':');
             let local = f.next().unwrap_or_default().trim().to_ascii_lowercase();
@@ -438,26 +489,46 @@ fn finish(h: Da, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result
                 s.mail_shadow
                     .entry(d.clone())
                     .or_default()
-                    .insert(local, hash);
+                    .insert(local.clone(), hash);
+            }
+            if let Some(bytes) = f.find_map(|x| x.strip_prefix("bytes=")?.parse::<u64>().ok()) {
+                quota.entry(local).or_insert(bytes);
             }
         }
+        s.mail_quota.insert(d.clone(), quota);
     }
-    if !h.passwd.is_empty() {
-        s.warn(
-            "mail-quota-unknown",
-            "the backup holds no mailbox quotas; the imported mailboxes have no quota",
-            None,
-        );
+    let mut mailboxes = build_mailboxes(s, &own);
+
+    // `<login>@<domain>=passwd=<crypt>&path=<folder>&…`; a login without a domain is the
+    // account itself.
+    let old_home = format!("/home/{source}");
+    let mut ftp_accounts = Vec::new();
+    for text in h.ftp.values() {
+        for line in text.lines() {
+            let Some((login, rest)) = line.trim().split_once('=') else {
+                continue;
+            };
+            let login = login.to_ascii_lowercase();
+            if !login.contains('@') {
+                continue;
+            }
+            let fields: BTreeMap<String, String> = url::form_urlencoded::parse(rest.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let rel = fields.get("path").and_then(|p| home_rel(p, &old_home));
+            let hash = fields.get("passwd").and_then(|h| crypt_hash(h));
+            super::add_ftp(
+                s,
+                &own,
+                &mut mailboxes,
+                &mut ftp_accounts,
+                &login,
+                rel,
+                hash,
+            );
+        }
     }
-    let mailboxes = build_mailboxes(s, &own);
-    if h.ftp {
-        s.warn(
-            "ftp-accounts-not-imported",
-            "FTP accounts are not imported; recreate them",
-            None,
-        );
-    }
-    let logins: Vec<&Value> = mailboxes.iter().collect();
+    let logins: Vec<&Value> = mailboxes.iter().chain(&ftp_accounts).collect();
     password_notices(s, &db_users, &logins);
 
     // DirectAdmin's aliases are cPanel's valiases without the domain on the left.
@@ -514,7 +585,7 @@ fn finish(h: Da, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Result
         remote: remote.into_iter().collect(),
         zones,
         mailboxes,
-        ftp_accounts: Vec::new(),
+        ftp_accounts,
         mail,
     };
     w.finish(planned, now_iso)
@@ -548,7 +619,12 @@ mod tests {
     fn reads_a_directadmin_backup_into_a_plan() {
         let hash = format!("$6$salt${}", "d".repeat(86));
         let passwd = format!(
-            "info:{hash}:500:12::/home/fred/imap/fred.example/info:/bin/false\nold:$1$abc$def\n"
+            "info:{hash}:500:12::/home/fred/imap/fred.example/info:/bin/false\nold:$1$abc$def:500:12::/home/fred/imap/fred.example/old:/bin/false:userdb_quota_rule=*:bytes=52428800\n"
+        );
+        // The owner's own login, one login into a folder of the site, one with an old hash and
+        // one whose folder is not the account's.
+        let ftp = format!(
+            "fred=passwd={hash}&path=/home/fred&type=system\ndeploy@fred.example=passwd={hash}&path=/home/fred/domains/fred.example/public_html/dev&type=custom\nold@fred.example=passwd=$1$abc$def&path=/home/fred/domains/fred.example/public_html&type=user\nout@fred.example=passwd={hash}&path=/etc&type=custom\n"
         );
         let home = gz(&tar_of(&[
             Item::File(".bashrc", b"x"),
@@ -563,12 +639,13 @@ mod tests {
             Item::File("backup/fred.example/domain.pointers", b"fred.net=type=alias\nfred.org=type=pointer\n"),
             Item::File("backup/fred.example/email/passwd", passwd.as_bytes()),
             Item::File("backup/fred.example/email/aliases", b"sales: info@fred.example,boss@other.example\nrun: \"|/bin/sh\"\n"),
-            Item::File("backup/fred.example/ftp.passwd", b"fred@fred.example=passwd=$1$x&type=user\n"),
+            Item::File("backup/fred.example/ftp.passwd", ftp.as_bytes()),
+            Item::File("backup/fred.example/email/quota", b"info:104857600\n"),
             Item::File("backup/fred.example/fred.example.db", zone),
-            Item::File("backup/shop.example/domain.conf", b"domain=shop.example\n"),
+            Item::File("backup/shop.example/domain.conf", b"domain=shop.example\nphp1_select=2\n"),
             Item::File("backup/fred_wp.sql", b"CREATE TABLE t (id int);\n"),
             Item::File("backup/fred_wp.conf", b"accesshosts=0=localhost\naccesshosts=1=192.0.2.99\nfred_wpu=alter_priv=Y&create_tmp_table_priv=Y&grant_priv=Y&passwd=%2A2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19&select_priv=Y&update_priv=N\ndb_collation=utf8mb4_general_ci&SCHEMA_NAME=fred_wp\n"),
-            Item::File("backup/crontab.conf", b"MAILTO=fred@fred.example\n1=*/10 * * * * /usr/bin/php /home/fred/domains/fred.example/public_html/cron.php\n"),
+            Item::File("backup/crontab.conf", b"MAILTO=fred@fred.example\nPATH=/usr/local/php82/bin:/usr/bin:/bin\n1=*/10 * * * * /usr/bin/php /home/fred/domains/fred.example/public_html/cron.php\n"),
             Item::File("backup/home.tar.gz", &home),
             Item::File("domains/fred.example/public_html/index.php", b"<?php echo 1;"),
             Item::Symlink("domains/fred.example/private_html", "./public_html"),
@@ -588,8 +665,12 @@ mod tests {
         assert_eq!(acc["caps"]["databases"], 3);
         let d = plan["domains"].as_array().unwrap();
         assert_eq!(d[0]["docRoot"], "domains/fred.example/public_html");
+        assert_eq!(d[0]["phpVersion"], "8.2");
+        let shop = d.iter().find(|x| x["name"] == "shop.example").unwrap();
+        assert_eq!(shop["phpVersion"], serde_json::Value::Null);
         let blog = d.iter().find(|x| x["name"] == "blog.fred.example").unwrap();
         assert_eq!(blog["docRoot"], "domains/fred.example/public_html/blog");
+        assert_eq!(blog["phpVersion"], "8.2");
         assert!(
             d.iter()
                 .any(|x| x["name"] == "fred.net" && x["kind"] == "alias")
@@ -610,6 +691,22 @@ mod tests {
             .iter()
             .find(|x| x["address"] == "info@fred.example")
             .unwrap();
+        assert_eq!(info["quotaMb"], 100);
+        let old = m
+            .iter()
+            .find(|x| x["address"] == "old@fred.example")
+            .unwrap();
+        assert_eq!(old["quotaMb"], 50, "the limit Dovecot reads in passwd");
+        let ftp = plan["ftpAccounts"].as_array().unwrap();
+        assert_eq!(ftp.len(), 1, "{ftp:?}");
+        assert_eq!(ftp[0]["login"], "deploy@fred.example");
+        assert_eq!(ftp[0]["ftpDir"], "domains/fred.example/public_html/dev");
+        assert_eq!(ftp[0]["passwordResetRequired"], false);
+        assert_eq!(
+            old["ftpDir"],
+            serde_json::Value::Null,
+            "a mailbox whose FTP twin has another password stays mail only"
+        );
         assert_eq!(
             (
                 info["hasMaildir"].as_bool(),
@@ -667,12 +764,12 @@ mod tests {
         let c = codes(plan);
         for code in [
             "pointer-not-imported",
-            "ftp-accounts-not-imported",
+            "ftp-account-skipped",
             "forwarder-unsafe",
             "grant-dropped",
             "remote-mysql-hosts",
-            "mail-quota-unknown",
             "cron-variable-skipped",
+            "php-version-unknown",
             "password-not-kept",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");

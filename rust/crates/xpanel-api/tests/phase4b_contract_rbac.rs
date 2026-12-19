@@ -15670,7 +15670,7 @@ fn hestia_archive() -> Vec<u8> {
         ("./mail/hes.example.test/accounts.tar.gz", &gz(&mail)),
         ("./db/hes_wp/hestia/db.conf", b"DB='hes_wp' DBUSER='hes_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql'\n"),
         ("./db/hes_wp/hes_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
-        ("./dns/hes.example.test/conf/hes.example.test.db", b"$TTL 3600\n@ IN SOA ns1.old.example. root.old.example. 1 7200 3600 1209600 3600\n@ IN NS ns1.old.example.\n@ IN A 192.0.2.7\n"),
+        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
     ])
 }
 
@@ -15794,7 +15794,13 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
         info.password_hash,
         format!("{{SHA512-CRYPT}}$6$saltsalt${}", "a".repeat(86))
     );
-    assert!(store.get_zone("hes.example.test").unwrap().is_some());
+    let zone = store.get_zone("hes.example.test").unwrap().unwrap();
+    assert!(
+        zone.records
+            .iter()
+            .any(|r| r.name == "@" && r.content == acc.ipv4),
+        "the old address becomes this server's: {zone:?}"
+    );
     assert!(agent_log(&fix).contains(&format!(
         r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
         hex::encode(Sha256::digest(&archive))

@@ -2,7 +2,7 @@
 //! configuration under `vesta/`). A plain tar of `KEY='value'` records and, per item, a nested
 //! `.tar.zst` or `.tar.gz`: `web/<domain>/domain_data` is `~/web/<domain>`,
 //! `mail/<domain>/accounts` is `~/mail/<domain>`, `user_dir/<name>` is `~/<name>`, and
-//! `db/<db>/<db>.mysql.sql.*` is a dump.
+//! `db/<db>/<db>.mysql.sql.*` is a dump; `dns/<domain>/hestia/<domain>.conf` holds the records.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -16,8 +16,8 @@ use super::formats::{
     quoted_pairs,
 };
 use super::{
-    Kind, MB, Planned, ReadResult, build_databases, build_mailboxes, build_zones, clip, invalid,
-    is_address, is_domain,
+    Kind, MB, Planned, ReadResult, build_databases, build_mailboxes, clip, invalid, is_address,
+    is_domain,
 };
 
 type Record = BTreeMap<String, String>;
@@ -34,6 +34,7 @@ struct Hestia {
     certs: BTreeMap<String, String>,
     chains: BTreeMap<String, String>,
     cron: Option<String>,
+    dns: BTreeMap<String, Vec<Record>>,
 }
 
 fn nested_name(name: &str, stem: &str) -> bool {
@@ -169,12 +170,14 @@ fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) ->
                 );
             }
         }
-        ["dns", d, "conf", name] => {
+        // The records HestiaCP restores from; `conf/<domain>.db` is only written when this
+        // server ran the zone, and is rendered from these.
+        ["dns", d, "hestia" | "vesta", name] => {
             if let Some(d) = domain_dir(w, d, path)
-                && *name == format!("{d}.db")
+                && *name == format!("{d}.conf")
                 && let Some(t) = w.text(body, super::META_CAP, path)?
             {
-                w.s.zones.insert(d, t);
+                h.dns.insert(d, t.lines().map(quoted_pairs).collect());
             }
         }
         ["cron", "cron.conf"] => h.cron = w.text(body, super::META_CAP, path)?,
@@ -240,7 +243,7 @@ fn finish(h: Hestia, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Re
     // Every domain with a site, mail or DNS; parents before their subdomains.
     let mut names: BTreeSet<String> = h.web.keys().cloned().collect();
     names.extend(h.mail.keys().cloned());
-    names.extend(s.zones.keys().cloned());
+    names.extend(h.dns.keys().cloned());
     let mut ordered: Vec<String> = names.into_iter().collect();
     ordered.sort_by_key(|d| (d.matches('.').count(), d.clone()));
     let primary = ordered
@@ -334,7 +337,34 @@ fn finish(h: Hestia, mut w: Walk<'_>, target: Option<&str>, now_iso: &str) -> Re
         })
         .collect();
 
-    let zones = build_zones(s, &own);
+    let mut zones = Vec::new();
+    for (d, records) in &h.dns {
+        if !own.contains(d) {
+            s.warn(
+                "zone-skipped",
+                format!("zone {} is not a domain of this account", clip(d, 100)),
+                None,
+            );
+            continue;
+        }
+        let records = records
+            .iter()
+            .filter(|r| r.get("SUSPENDED").is_none_or(|v| v != "yes"))
+            .map(|r| xpanel_os::types::RecordInput {
+                zone: d.clone(),
+                name: r.get("RECORD").cloned().unwrap_or_else(|| "@".to_owned()),
+                record_type: r
+                    .get("TYPE")
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_ascii_uppercase(),
+                ttl: r.get("TTL").and_then(|t| t.parse().ok()).unwrap_or(3600),
+                content: r.get("VALUE").cloned().unwrap_or_default(),
+                priority: r.get("PRIORITY").and_then(|p| p.parse().ok()),
+            })
+            .collect();
+        zones.push(super::formats::zone_from_records(s, d, records));
+    }
 
     for (d, accounts) in &h.accounts {
         for a in accounts {
@@ -503,10 +533,6 @@ fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
             format!("web/{d}/stats"),
             "HestiaCP's statistics pages; this server makes its own",
         )),
-        ["conf", ..] => Some((
-            "conf".to_owned(),
-            "HestiaCP's links to its own configuration",
-        )),
         _ => None,
     }
 }
@@ -534,7 +560,7 @@ mod tests {
         let accounts = format!(
             "ACCOUNT='info' ALIAS='sales' AUTOREPLY='no' FWD='boss@other.example' FWD_ONLY='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\nACCOUNT='old' ALIAS='' FWD='' MD5='{{BLF-CRYPT}}$2y$05$abc' QUOTA='unlimited'\n"
         );
-        let zone = b"$TTL 3600\n@ IN SOA ns1.bob.example. root.bob.example. 1 7200 3600 1209600 3600\n@ IN NS ns1.bob.example.\n@ IN A 192.0.2.7\nwww IN CNAME bob.example.\nwebmail IN A 192.0.2.7\n";
+        let zone = b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.bob.example.' SUSPENDED='no' TIME='10:00:00' DATE='2026-12-19' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\nID='3' RECORD='www' TYPE='CNAME' PRIORITY='' VALUE='bob.example.' SUSPENDED='no'\nID='4' RECORD='webmail' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no'\nID='5' RECORD='@' TYPE='MX' PRIORITY='10' VALUE='mail.bob.example.' SUSPENDED='no'\nID='6' RECORD='@' TYPE='TXT' PRIORITY='' VALUE='\"v=spf1 a mx -all\"' SUSPENDED='no'\nID='7' RECORD='old' TYPE='A' PRIORITY='' VALUE='192.0.2.9' SUSPENDED='yes'\n";
         let archive = tar_of(&[
             Item::Dir("./"),
             Item::File("./.zstd", b""),
@@ -549,7 +575,7 @@ mod tests {
             Item::File("./mail/bob.example/accounts.tar.gz", &gz(&mail)),
             Item::File("./db/bob_wp/hestia/db.conf", b"DB='bob_wp' DBUSER='bob_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql' CHARSET='utf8mb4'\n"),
             Item::File("./db/bob_wp/bob_wp.mysql.sql.zst", &zst(b"CREATE TABLE t (id int);\n")),
-            Item::File("./dns/bob.example/conf/bob.example.db", zone),
+            Item::File("./dns/bob.example/hestia/bob.example.conf", zone),
             Item::File("./cron/cron.conf", b"JOB='1' MIN='*/5' HOUR='*' DAY='*' MONTH='*' WDAY='*' CMD='php /home/bob/web/bob.example/public_html/cron.php %dots% x' SUSPENDED='no'\n"),
             Item::File("./user_dir/.bashrc.tar.zst", &zst(&bashrc)),
             Item::File("./user_dir/.my.cnf.tar.zst", &zst(&my_cnf)),
@@ -605,6 +631,21 @@ mod tests {
                 .any(|f| f["local"] == "sales")
         );
         assert_eq!(plan["dnsZones"][0]["zone"], "bob.example");
+        let records = plan["dnsZones"][0]["records"].as_array().unwrap();
+        assert_eq!(
+            records.len(),
+            6,
+            "a suspended record stays behind: {records:?}"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| r["type"] == "MX" && r["priority"] == 10)
+        );
+        assert_eq!(
+            plan["dnsZones"][0]["sourceNameservers"][0],
+            "ns1.bob.example"
+        );
         assert_eq!(
             plan["cronJobs"][0]["command"],
             "php /home/bob/web/bob.example/public_html/cron.php : x"
