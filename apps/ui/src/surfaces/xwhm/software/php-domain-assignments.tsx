@@ -176,6 +176,7 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
         getRowId={r => r.name}
         getRowLabel={r => r.name}
         selectable={canChange}
+        matchingSelection={{ scope: shownAccount, label: t('phpAssign.selectMatching') }}
         searchPlaceholder={t('phpAssign.search')}
         searchMatcher={(r, q) => r.name.toLowerCase().includes(q)}
         toolbarExtra={
@@ -212,7 +213,7 @@ export function PhpDomainAssignments({ domains, versions, defaultVersion, revisi
               size="sm"
               variant="primary"
               loading={saving.size > 0}
-              disabled={!chosenBulk || saving.size > 0}
+              disabled={!canChange || !chosenBulk || saving.size > 0}
               onClick={() => request({ names: selected.map(r => r.name), version: chosenBulk, done: clearSelection })}
             >
               {t('common.apply')}

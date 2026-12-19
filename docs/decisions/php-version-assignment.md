@@ -28,8 +28,13 @@ Tab "Domain assignments" is one table (`php-domain-assignments.tsx`):
 - Row checkboxes select domains. Only while at least one row is selected, the bulk bar shows
   "Set PHP version", a version menu and Apply. Ten domains or more ask for confirmation first; the selection
   clears after a successful change. The toast says how many domains moved, or that they already ran it.
-- The toolbar has the domain search and an account picker (searchable list of the accounts that own PHP
-  domains, "All accounts" first). Moving every domain of an account is: pick the account, select all, Apply.
+- The toolbar filters domains by account and name. Changing either filter clears the selection and goes
+  to the first page. Paging and sorting preserve the selection. The header checkbox selects this page only.
+- To move every domain of an account, choose the account, clear the search and select a row or the page.
+  Choose "Select all matching domains" in the bulk bar to include the other pages. Check the selected
+  count, choose the PHP version and apply. The confirmation counts the selected names, including those
+  on other pages. Deselecting any domain excludes it from both the count and the request. Cancel sends
+  nothing. The page always submits the selected names, so newly added domains are never included implicitly.
 - A refusal (stale host revision, a version without PHP-FPM, a domain that is gone) shows above the table
   with the server's reason, in the reader's language; the table reloads after every attempt so it never shows
   a value that was not saved. Without a host observation (`revision` unknown) every control is disabled.
