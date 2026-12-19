@@ -10,3 +10,20 @@
 - **Login shells enter their view through one sudo rule.** systemd gives units a namespace; a login shell starts under sshd and holds no privilege to make one. `pam_namespace` needs `allow_polyinstantiation` on EL and an edit of `/etc/pam.d/sshd`, where a mistake locks everyone out. The sudo path fails closed for that account only, never for root. The entry script drops every privilege and sets no-new-privileges before the shell starts. With every switch off, no rule and no script exist. The rule ends in `""`, so sudo refuses any argument and root reads nothing the account chose: `SUDO_UID` picks the account, and `ssh host command` crosses on descriptor 3 (`closefrom=4`), which only the unprivileged jailshell reads after the drop. `ALL` stays as the user, because no group holds every account; the script refuses a UID outside 20000..60000.
 
 Not built: an editable skeleton of allowed binaries; removing the SELinux label of an old SSH port; reading a provider firewall in front of the server.
+
+## Reviewing flood limits in xWHM
+
+In **Security → Firewall**, open **Flood protection**. The displayed limits are the server's
+effective settings for each source address. Users behind a proxy or NAT may share one
+address. Review their combined traffic before setting limits. Adaptive mode fills empty
+limits on the server. An explicit burst of zero allows no extra requests. With protection
+off, the limits do not apply.
+
+1. Choose **Review changes** or **Review defaults**. Both request a dry run. Compare
+   the current limits with the server's proposed values, including the web request rate.
+2. **Apply change** resubmits the reviewed inputs and revision. Verify panel and site
+   access before choosing **Confirm connectivity** on the flood protection page.
+   Without confirmation the server rolls back at the displayed deadline.
+3. If a firewall rule change is already pending, follow the link to review those rules
+   first. If a response is missing or fails, refresh and check the pending change
+   before retrying. Neither an unverified response nor a preview confirms a change.

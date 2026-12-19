@@ -52,7 +52,7 @@ interface FirewallStateResponse {
   readonly enabled: boolean
   readonly blockPing: boolean
   readonly session: { readonly ip: string | null }
-  readonly pending: { readonly id: string; readonly deadline: string; readonly actor: string } | null
+  readonly pending: { readonly id: string; readonly deadline: string; readonly actor: string; readonly kind: 'rules' | 'flood' } | null
   readonly confirmWindowSeconds: number
 }
 
@@ -73,16 +73,20 @@ export function FirewallPage(props: WorkspacePageProps) {
   const [tab, setTab] = useState<'rules' | 'bans' | 'policy'>('rules')
   const [saving, setSaving] = useState(false)
 
-  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
+  const { data, loading, error, stale, reload: loadData } = useLiveResource(async (signal) => {
     const [fwRes, bansRes] = await Promise.allSettled([
       apiGet<FirewallStateResponse>('/api/firewall', { signal }),
       apiGet<FirewallBansResponse>('/api/firewall/bans', { signal }),
     ])
     if (fwRes.status === 'rejected') throw fwRes.reason
+    if (!Array.isArray(fwRes.value?.rules) || !fwRes.value.revision) {
+      throw new Error(text('Could not verify the firewall rules.', 'تعذّر التحقق من قواعد الجدار الناري.'))
+    }
     return { fw: fwRes.value, bans: bansRes.status === 'fulfilled' ? bansRes.value : null }
   })
   const fw = data?.fw ?? null
   const bans = data?.bans ?? null
+  const rulesLocked = !fw || stale || fw.pending?.kind === 'flood'
 
   // Policy state
   const savedPolicy = useMemo(
@@ -131,13 +135,15 @@ export function FirewallPage(props: WorkspacePageProps) {
   const [deleteTarget, setDeleteTarget] = useState<FirewallRule | null>(null)
 
   const handleConfirmPending = async () => {
-    if (!fw?.pending) return
+    if (fw?.pending?.kind !== 'rules' || stale || saving) return
     setSaving(true)
     try {
-      await apiPost<FirewallStateResponse & { confirmed: boolean }>('/api/firewall/confirm', {
+      const result = await apiPost<FirewallStateResponse & { confirmed: boolean }>('/api/firewall/confirm', {
         id: fw.pending.id,
       })
-      await loadData()
+      if (result?.confirmed !== true || result.pending !== null) {
+        throw new Error(text('Refresh to verify the current rules.', 'حدّث الصفحة للتحقق من القواعد الحالية.'))
+      }
       pushToast({
         tone: 'ok',
         title: text('Firewall change confirmed', 'تم تأكيد تغيير جدار الحماية'),
@@ -149,12 +155,13 @@ export function FirewallPage(props: WorkspacePageProps) {
         description: describeApiError(err, locale).message,
       })
     } finally {
+      await loadData()
       setSaving(false)
     }
   }
 
   const handleSavePolicy = async () => {
-    if (!fw) return
+    if (rulesLocked) return
     setSaving(true)
     try {
       const res = await apiPut<FirewallStateResponse>('/api/firewall/policy', {
@@ -182,7 +189,7 @@ export function FirewallPage(props: WorkspacePageProps) {
   }
 
   const handleAddRule = async () => {
-    if (!fw) return
+    if (rulesLocked) return
     setSaving(true)
     try {
       await apiPost<FirewallStateResponse>('/api/firewall/rules', {
@@ -218,7 +225,7 @@ export function FirewallPage(props: WorkspacePageProps) {
   }
 
   const handleDeleteRule = async () => {
-    if (!fw || !deleteTarget) return
+    if (rulesLocked || !deleteTarget) return
     await apiDelete<FirewallStateResponse>(`/api/firewall/rules/${encodeURIComponent(deleteTarget.id)}`, {
       expectedRevision: fw.revision,
     })
@@ -252,7 +259,7 @@ export function FirewallPage(props: WorkspacePageProps) {
   }
 
   const handleSavePrefixList = async () => {
-    if (!fw) return
+    if (rulesLocked) return
     setSaving(true)
     try {
       await apiPut<FirewallStateResponse>(
@@ -350,7 +357,7 @@ export function FirewallPage(props: WorkspacePageProps) {
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={isSystem}
+                disabled={isSystem || rulesLocked}
                 aria-label={text('Delete rule', 'حذف القاعدة')}
                 onClick={() => setDeleteTarget(row)}
               >
@@ -361,7 +368,7 @@ export function FirewallPage(props: WorkspacePageProps) {
         },
       },
     ],
-    [text],
+    [text, rulesLocked],
   )
 
   const banColumns = useMemo<DataTableColumn<FirewallBanEntry>[]>(
@@ -416,20 +423,20 @@ export function FirewallPage(props: WorkspacePageProps) {
     <SecurityPageShell
       {...props}
       statusPill={
-        fw ? (
+        fw && !stale ? (
           <StatusBadge
             tone={fw.enabled ? 'ok' : 'warn'}
             label={fw.enabled ? text('Active (nftables)', 'نشط (nftables)') : text('Disabled', 'معطّل')}
           />
-        ) : undefined
+        ) : <StatusBadge tone="warn" label={text('Unverified', 'لم يُتحقق منها')} />
       }
       loading={loading}
-      error={error}
+      error={error ?? (stale ? new Error(text('Refresh to verify the current rules.', 'حدّث الصفحة للتحقق من القواعد الحالية.')) : null)}
       onRetry={() => void loadData()}
       primaryAction={{
         label: text('Add rule', 'إضافة قاعدة'),
         icon: <Plus className="size-4" aria-hidden="true" />,
-        disabled: !fw,
+        disabled: rulesLocked,
         onClick: () => setAddOpen(true),
       }}
       secondaryActions={[
@@ -449,7 +456,7 @@ export function FirewallPage(props: WorkspacePageProps) {
         },
       ]}
     >
-      {fw?.pending && (
+      {fw?.pending && !stale && (
         <div className="ds-bulk-bar rounded-card border border-warn-line bg-warn-soft">
           <div className="flex flex-col gap-0.5">
             <span className="text-[14px] font-semibold text-text">
@@ -460,30 +467,41 @@ export function FirewallPage(props: WorkspacePageProps) {
               <Bdi>{formatTs(fw.pending.deadline)}</Bdi>
             </span>
           </div>
-          <Button
-            variant="primary"
-            size="sm"
-            leadingIcon={<CheckCircle2 className="size-4" aria-hidden="true" />}
-            loading={saving}
-            onClick={() => void handleConfirmPending()}
-          >
-            {text('Confirm connectivity', 'تأكيد استمرار الاتصال')}
-          </Button>
+          {fw.pending.kind === 'flood' ? (
+            <a className="ds-btn ds-btn--primary" href="/whm/security/flood">
+              {text('Review flood limits', 'مراجعة حدود الحماية من الإغراق')}
+            </a>
+          ) : (
+            <Button
+              variant="primary"
+              size="sm"
+              leadingIcon={<CheckCircle2 className="size-4" aria-hidden="true" />}
+              loading={saving}
+              onClick={() => void handleConfirmPending()}
+            >
+              {text('Confirm connectivity', 'تأكيد استمرار الاتصال')}
+            </Button>
+          )}
         </div>
       )}
 
-      <Tabs
+      {fw && !stale && <Tabs
         value={tab}
         onValueChange={(next) => setTab(next as 'rules' | 'bans' | 'policy')}
         items={[
           {
             value: 'rules',
             label: text('Firewall rules ({count})', 'قواعد جدار الحماية ({count})', {
-              count: formatNum(fw?.rules.length ?? 0),
+              count: formatNum(fw.rules.length),
             }),
             content: (
               <DataTable
-                rows={fw?.rules ?? []}
+                rows={fw.rules}
+                toolbarExtra={
+                  <a className="ds-btn ds-btn--secondary ds-btn--sm" href="/whm/security/flood">
+                    {text('Flood protection', 'الحماية من الإغراق')}
+                  </a>
+                }
                 columns={ruleColumns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => `${row.kind} ${row.port ?? row.source ?? row.id}`}
@@ -499,13 +517,13 @@ export function FirewallPage(props: WorkspacePageProps) {
           },
           {
             value: 'bans',
-            label: text('Temporary bans ({count})', 'الحظر المؤقت ({count})', {
-              count: formatNum(bans?.bans?.length ?? 0),
-            }),
+            label: bans?.state === 'read' && Array.isArray(bans.bans)
+              ? text('Temporary bans ({count})', 'الحظر المؤقت ({count})', { count: formatNum(bans.bans.length) })
+              : text('Temporary bans unavailable', 'تعذّر عرض الحظر المؤقت'),
             content:
-              bans && bans.state === 'read' ? (
+              bans?.state === 'read' && Array.isArray(bans.bans) ? (
                 <DataTable
-                  rows={bans.bans ?? []}
+                  rows={bans.bans}
                   columns={banColumns}
                   getRowId={(row) => row.address}
                   getRowLabel={(row) => row.address}
@@ -570,7 +588,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                     </div>
                   </CardBody>
                   <CardFooter>
-                    <Button variant="primary" loading={saving} onClick={() => void handleSavePolicy()}>
+                    <Button variant="primary" loading={saving} disabled={rulesLocked} onClick={() => void handleSavePolicy()}>
                       {text('Apply policy', 'تطبيق السياسة')}
                     </Button>
                   </CardFooter>
@@ -621,7 +639,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                     </div>
                   </CardBody>
                   <CardFooter>
-                    <Button variant="secondary" loading={saving} onClick={() => void handleSavePrefixList()}>
+                    <Button variant="secondary" loading={saving} disabled={rulesLocked} onClick={() => void handleSavePrefixList()}>
                       {text('Save prefix list', 'حفظ قائمة البادئات')}
                     </Button>
                   </CardFooter>
@@ -630,7 +648,7 @@ export function FirewallPage(props: WorkspacePageProps) {
             ),
           },
         ]}
-      />
+      />}
 
       <Drawer
         open={addOpen}
@@ -645,7 +663,7 @@ export function FirewallPage(props: WorkspacePageProps) {
             <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={saving}>
               {text('Cancel', 'إلغاء')}
             </Button>
-            <Button variant="primary" loading={saving} onClick={() => void handleAddRule()}>
+            <Button variant="primary" loading={saving} disabled={rulesLocked} onClick={() => void handleAddRule()}>
               {text('Add rule', 'إضافة القاعدة')}
             </Button>
           </>
@@ -729,7 +747,7 @@ export function FirewallPage(props: WorkspacePageProps) {
       </Drawer>
 
       <ConfirmDialog
-        open={Boolean(deleteTarget)}
+        open={!rulesLocked && Boolean(deleteTarget)}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
