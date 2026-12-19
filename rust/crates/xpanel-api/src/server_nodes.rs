@@ -832,11 +832,10 @@ pub(crate) fn host_of(node: &Value) -> String {
 }
 
 pub(crate) fn interactive(caller: &CallerContext) -> Api<()> {
-    if caller.session_id.is_none() || caller.api_token_id.is_some() || caller.impersonator.is_some()
-    {
+    if !caller.in_person() {
         return Err(api(
             ErrorCode::Forbidden,
-            "linking requires an interactive root session",
+            "linking requires a signed-in root session or the server's command line",
             None,
         ));
     }

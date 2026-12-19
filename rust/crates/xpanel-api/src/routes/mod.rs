@@ -96,6 +96,16 @@ pub struct CallerContext {
 }
 
 impl CallerContext {
+    /// A person acting now: a signed-in interactive session, or root on the server's own shell,
+    /// proved by the kernel over the local socket. Never an API token or a borrowed session, so
+    /// a stolen credential cannot issue further sign-ins, links or tokens.
+    pub fn in_person(&self) -> bool {
+        (self.session_id.is_some() || self.cli_peer)
+            && self.api_token_id.is_none()
+            && self.impersonator.is_none()
+            && self.team.is_none()
+    }
+
     pub fn principal_id(&self) -> &str {
         match &self.principal {
             Principal::Root { id, .. }
@@ -618,5 +628,47 @@ mod reader_language_tests {
             report["diagnostics"][0]["cause"],
             "لم يُبلّغ APT عن اعتماديات حزم معطوبة."
         );
+    }
+}
+
+#[cfg(test)]
+mod in_person_tests {
+    use super::*;
+
+    fn root(session: bool, cli: bool) -> CallerContext {
+        CallerContext {
+            principal: Principal::Root {
+                id: "root-1".to_owned(),
+                username: "root".to_owned(),
+            },
+            team: None,
+            session_id: session.then(|| "s1".to_owned()),
+            api_token_id: None,
+            scopes: vec!["*".to_owned()],
+            mfa_verified: true,
+            force_password_change: false,
+            totp_enabled: false,
+            is_mailbox: false,
+            mailbox: None,
+            impersonator: None,
+            cli_peer: cli,
+        }
+    }
+
+    #[test]
+    fn only_a_signed_in_session_or_the_servers_own_shell_acts_in_person() {
+        assert!(root(true, false).in_person(), "a signed-in session");
+        assert!(root(false, true).in_person(), "root on the server's shell");
+        assert!(!root(false, false).in_person(), "neither");
+        let token = CallerContext {
+            api_token_id: Some("t1".to_owned()),
+            ..root(false, false)
+        };
+        assert!(!token.in_person(), "an API token never issues credentials");
+        let token_on_shell = CallerContext {
+            api_token_id: Some("t1".to_owned()),
+            ..root(false, true)
+        };
+        assert!(!token_on_shell.in_person());
     }
 }

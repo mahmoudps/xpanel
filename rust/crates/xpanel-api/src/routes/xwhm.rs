@@ -10691,10 +10691,10 @@ async fn panel_access_temporary_create(
     )
     .await?;
     // A borrowed or token session never issues more sessions of the root it acts for.
-    if caller.session_id.is_none() || caller.impersonator.is_some() {
+    if !caller.in_person() {
         return Err(ApiError::unchanged(
             ErrorCode::Forbidden,
-            "an interactive signed-in session is required",
+            "a signed-in session or the server's command line is required",
         ));
     }
     let parsed = parse_json_object(&body)?;

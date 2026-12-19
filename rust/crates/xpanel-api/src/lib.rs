@@ -10783,14 +10783,10 @@ fn dispatch_db_op(
                     "authentication required",
                 ));
             };
-            if c.session_id.is_none()
-                || c.api_token_id.is_some()
-                || c.team.is_some()
-                || c.impersonator.is_some()
-            {
+            if !c.in_person() {
                 return Err(XpanelError::new(
                     ErrorCode::Forbidden,
-                    "API token issuance requires an interactive owner session",
+                    "API token issuance requires a signed-in owner session or the server's command line",
                 ));
             }
             let is_panel = op == "panel_api_tokens.create";
