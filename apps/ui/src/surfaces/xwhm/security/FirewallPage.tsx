@@ -22,7 +22,9 @@ import {
   type StatusTone,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { formatDeadline } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { confirmChange, hasPendingState, useConfirmationWindow, type PendingChange } from './firewall-confirmation.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -52,7 +54,7 @@ interface FirewallStateResponse {
   readonly enabled: boolean
   readonly blockPing: boolean
   readonly session: { readonly ip: string | null }
-  readonly pending: { readonly id: string; readonly deadline: string; readonly actor: string; readonly kind: 'rules' | 'flood' } | null
+  readonly pending: PendingChange | null
   readonly confirmWindowSeconds: number
 }
 
@@ -67,7 +69,7 @@ interface FirewallBansResponse {
 }
 
 export function FirewallPage(props: WorkspacePageProps) {
-  const { locale, t, text, formatTs, formatNum, formatDur } = useSecurityText()
+  const { locale, t, text, formatNum, formatDur } = useSecurityText()
   const { pushToast } = useToast()
 
   const [tab, setTab] = useState<'rules' | 'bans' | 'policy'>('rules')
@@ -79,14 +81,16 @@ export function FirewallPage(props: WorkspacePageProps) {
       apiGet<FirewallBansResponse>('/api/firewall/bans', { signal }),
     ])
     if (fwRes.status === 'rejected') throw fwRes.reason
-    if (!Array.isArray(fwRes.value?.rules) || !fwRes.value.revision) {
+    if (!Array.isArray(fwRes.value?.rules) || !fwRes.value.revision || !hasPendingState(fwRes.value.pending)) {
       throw new Error(text('Could not verify the firewall rules.', 'تعذّر التحقق من قواعد الجدار الناري.'))
     }
     return { fw: fwRes.value, bans: bansRes.status === 'fulfilled' ? bansRes.value : null }
   })
   const fw = data?.fw ?? null
   const bans = data?.bans ?? null
-  const rulesLocked = !fw || stale || fw.pending?.kind === 'flood'
+  const pending = fw?.pending
+  const { canConfirm, notice } = useConfirmationWindow(pending, 'rules', loadData)
+  const rulesLocked = !fw || stale || saving || (pending !== null && !canConfirm)
 
   // Policy state
   const savedPolicy = useMemo(
@@ -135,13 +139,10 @@ export function FirewallPage(props: WorkspacePageProps) {
   const [deleteTarget, setDeleteTarget] = useState<FirewallRule | null>(null)
 
   const handleConfirmPending = async () => {
-    if (fw?.pending?.kind !== 'rules' || stale || saving) return
+    if (!pending || !canConfirm || stale || saving) return
     setSaving(true)
     try {
-      const result = await apiPost<FirewallStateResponse & { confirmed: boolean }>('/api/firewall/confirm', {
-        id: fw.pending.id,
-      })
-      if (result?.confirmed !== true || result.pending !== null) {
+      if (!await confirmChange(pending, 'rules')) {
         throw new Error(text('Refresh to verify the current rules.', 'حدّث الصفحة للتحقق من القواعد الحالية.'))
       }
       pushToast({
@@ -151,7 +152,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         tone: 'bad',
-        title: text('Confirmation failed', 'فشل التأكيد'),
+        title: text('Confirmation could not be verified', 'تعذّر التحقّق من التأكيد'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -456,22 +457,23 @@ export function FirewallPage(props: WorkspacePageProps) {
         },
       ]}
     >
-      {fw?.pending && !stale && (
-        <div className="ds-bulk-bar rounded-card border border-warn-line bg-warn-soft">
-          <div className="flex flex-col gap-0.5">
+      {pending && !stale && (
+        <div className="rounded-card border border-warn-line bg-warn-soft p-4 flex flex-wrap items-center gap-4">
+          <div className="min-w-0 grow basis-64 flex flex-col gap-2" role="status">
             <span className="text-[14px] font-semibold text-text">
               {text('Firewall confirmation required', 'مطلوب تأكيد تغيير جدار الحماية')}
             </span>
             <span className="text-[13px] text-text-2" data-ds-ts="true">
-              {text('Auto-reverts if not confirmed before', 'تُستعاد القواعد تلقائيًا إن لم يُؤكّد قبل')}{' '}
-              <Bdi>{formatTs(fw.pending.deadline)}</Bdi>
+              {text('Automatic rollback unless confirmed by', 'تُستعاد الإعدادات السابقة تلقائيًا إذا لم تؤكّد التغيير قبل')}{' '}
+              <Bdi>{formatDeadline(pending.deadline)}</Bdi>
             </span>
+            {pending.kind === 'rules' && !canConfirm && <span className="text-sm">{notice}</span>}
           </div>
-          {fw.pending.kind === 'flood' ? (
+          {pending.kind === 'flood' ? (
             <a className="ds-btn ds-btn--primary" href="/whm/security/flood">
               {text('Review flood limits', 'مراجعة حدود الحماية من الإغراق')}
             </a>
-          ) : (
+          ) : canConfirm && (
             <Button
               variant="primary"
               size="sm"

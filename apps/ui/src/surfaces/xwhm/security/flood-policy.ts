@@ -1,11 +1,13 @@
 import { apiPost, apiPut } from '../../../lib/api-client.ts'
+import { hasPendingState, type PendingChange } from './firewall-confirmation.ts'
 
 export const floodPath = '/api/server/sec/flood'
 
-export const limitNames = [
+const networkLimits = [
   'pingPerSecond', 'udpPacketsPerSecond', 'connectionsPerAddress', 'newConnectionsPerSecond',
-  'newConnectionsBurst', 'webConnectionsPerAddress', 'webRequestsPerSecond', 'webRequestBurst',
+  'newConnectionsBurst',
 ] as const
+export const limitNames = [...networkLimits, 'webConnectionsPerAddress', 'webRequestsPerSecond', 'webRequestBurst'] as const
 
 export type LimitName = typeof limitNames[number]
 interface Switches { enabled: boolean; adaptive: boolean }
@@ -13,15 +15,20 @@ export type FloodPolicy = Switches & Record<LimitName, number | null>
 export type FloodDraft = Switches & Record<LimitName, string> & { revision: string }
 export interface FloodResponse {
   readonly state: 'saved' | 'default'
-  readonly policy: FloodPolicy
+  readonly policy: FloodPolicy & { readonly networkReviewed?: boolean }
   readonly effective: FloodPolicy
   readonly revision: string
-  readonly pending: { readonly kind: 'rules' | 'flood'; readonly id: string; readonly deadline: string } | null
+  readonly pending: PendingChange | null
   readonly confirmWindowSeconds: number
   readonly dryRun?: boolean
 }
 
 export type FloodChange = { readonly expectedRevision: string; readonly policy?: FloodPolicy }
+
+export function needsNetworkReview({ policy, effective }: FloodResponse): boolean {
+  return policy.enabled && policy.networkReviewed === false && networkLimits.some(key =>
+    (policy[key] !== null || policy.adaptive) && (!effective.enabled || effective[key] === null))
+}
 
 const burstRate: Partial<Record<LimitName, LimitName>> = {
   newConnectionsBurst: 'newConnectionsPerSecond',
@@ -41,9 +48,7 @@ export function hasFloodState(data: FloodResponse | null | undefined): data is F
   if (!data || !['saved', 'default'].includes(data.state) || !isPolicy(data.policy) || !isPolicy(data.effective)
     || typeof data.revision !== 'string' || !data.revision || !Number.isSafeInteger(data.confirmWindowSeconds)
     || data.confirmWindowSeconds < 1) return false
-  const p = data.pending
-  return p === null || Boolean(p && (p.kind === 'flood' || p.kind === 'rules') && typeof p.id === 'string' && p.id
-    && typeof p.deadline === 'string' && Number.isFinite(Date.parse(p.deadline)))
+  return hasPendingState(data.pending)
 }
 
 export function floodDraft({ policy, revision }: FloodResponse): FloodDraft {

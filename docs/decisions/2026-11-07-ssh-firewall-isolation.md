@@ -19,6 +19,11 @@ address. Review their combined traffic before setting limits. Adaptive mode fill
 limits on the server. An explicit burst of zero allows no extra requests. With protection
 off, the limits do not apply.
 
+The form starts from saved values. The status and **Current limit** use the
+server's effective policy. If a previously saved network limit is inactive and
+the server flags it for review, the network section explains why the values
+differ. Check the proposed L3/L4 limits even when editing only a web limit.
+
 1. Choose **Review changes** or **Review defaults**. Both request a dry run. Compare
    the current limits with the server's proposed values, including the web request rate.
 2. **Apply change** resubmits the reviewed inputs and revision. Verify panel and site
@@ -27,3 +32,18 @@ off, the limits do not apply.
 3. If a firewall rule change is already pending, follow the link to review those rules
    first. If a response is missing or fails, refresh and check the pending change
    before retrying. Neither an unverified response nor a preview confirms a change.
+
+## Confirming temporary changes
+
+Keep the xWHM session that applied the change open. Use **Firewall** to confirm
+rules and **Flood protection** to confirm traffic limits. Both pages show the UTC
+deadline to the second and refresh while a change is pending. A second session,
+even for the same operator, can review the pending change but cannot confirm it.
+If the original session is unavailable, wait for automatic rollback and check
+the current settings before retrying.
+
+The UI only offers confirmation when the latest successful read reports
+`pending.canConfirm` as `true` for the relevant change and its deadline is still
+in the future. A missing permission keeps the pending state visible and blocks
+confirmation. The client sends only the change ID. The server verifies ownership
+and expiry again before accepting the confirmation.

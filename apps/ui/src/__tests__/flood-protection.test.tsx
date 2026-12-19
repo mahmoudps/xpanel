@@ -6,6 +6,7 @@ import { I18nProvider } from '../lib/i18n.tsx'
 import { findRouteMatch } from '../surfaces/manifests.ts'
 import { FirewallPage } from '../surfaces/xwhm/security/FirewallPage.tsx'
 import { FloodProtectionPage } from '../surfaces/xwhm/security/FloodProtectionPage.tsx'
+import { confirmChange, hasPendingState, type PendingChange } from '../surfaces/xwhm/security/firewall-confirmation.ts'
 import {
   floodDraft, hasFloodState, requestFloodChange, validateLimits, type FloodResponse,
 } from '../surfaces/xwhm/security/flood-policy.ts'
@@ -30,7 +31,7 @@ const view: FloodResponse = {
   state: 'saved', revision: 'r', policy, effective: { ...policy, webRequestsPerSecond: 317 },
   confirmWindowSeconds: 120, pending: null,
 }
-const pending = { id: 'change', kind: 'flood', deadline: '2027-01-01T00:02:00Z' }
+const pending: PendingChange = { id: 'change', kind: 'flood', deadline: new Date(Date.now() + 120000).toISOString(), canConfirm: true }
 
 function render(data: unknown, { stale = false, error = null, firewall = false }: { stale?: boolean; error?: Error | null; firewall?: boolean } = {}) {
   Object.assign(observation, { data, stale, error })
@@ -53,6 +54,23 @@ describe('flood protection', () => {
     expect(html).toContain('proxy or NAT')
     expect(html).not.toContain('Tracked addresses')
     expect(render({ ...view, effective: { ...view.effective, enabled: false } })).not.toContain('317')
+  })
+
+  it('distinguishes inactive saved network limits from effective protection', () => {
+    const saved = { ...policy, adaptive: false, networkReviewed: false, pingPerSecond: 238, webRequestBurst: null }
+    const effective = { ...saved, pingPerSecond: null, enabled: false }
+    const inactive = { ...view, policy: saved, effective }
+    const html = render(inactive)
+    const warning = 'Some saved network limits are inactive'
+    expect(html).toContain(warning)
+    expect(html).toContain('Disabled')
+    expect(html).toContain('value="238"')
+    expect(html).not.toContain('>238<')
+    expect(validateLimits(floodDraft(inactive)).policy).not.toHaveProperty('networkReviewed')
+    expect(render({ ...inactive, effective: saved })).not.toContain(warning)
+    expect(render({ ...inactive, policy: { ...saved, enabled: false } })).not.toContain(warning)
+    expect(render({ ...inactive, policy: { ...saved, pingPerSecond: null, webConnectionsPerAddress: 10 } })).not.toContain(warning)
+    expect(render(inactive, { stale: true })).not.toContain(warning)
   })
 
   it('checks decimal integers, burst dependencies and both boundaries before review', () => {
@@ -96,7 +114,38 @@ describe('flood protection', () => {
     expect(firewall).not.toContain('Temporary bans (0)')
   })
 
+  it.each(['rules', 'flood'] as const)('only offers and sends %s confirmation in the applying session', async kind => {
+    const owner = { ...pending, kind }
+    const other = { ...owner, canConfirm: false }
+    const expired = { ...owner, deadline: new Date(Date.now() - 1000).toISOString() }
+    const page = (change: PendingChange, stale = false) => kind === 'rules'
+      ? render({ fw: { rules: [], session: {}, pending: change }, bans: null }, { firewall: true, stale })
+      : render({ ...view, pending: change }, { stale })
+    vi.mocked(apiPost).mockClear()
+    expect(page(owner)).toContain('Confirm connectivity')
+    expect(page(owner)).toContain(owner.deadline.slice(11, 19) + ' UTC')
+    expect(page(owner, true)).not.toContain('Confirm connectivity')
+    for (const change of [other, { ...owner, canConfirm: undefined }, { ...owner, canConfirm: 'true' }] as PendingChange[]) {
+      const html = page(change)
+      expect(html).toContain('Only the xWHM session')
+      expect(html).not.toContain('Confirm connectivity')
+      expect(await confirmChange(change, kind)).toBe(false)
+    }
+    expect(page(expired)).toContain('The confirmation window has closed')
+    expect(page(expired)).not.toContain('Confirm connectivity')
+    expect(await confirmChange(expired, kind)).toBe(false)
+    expect(await confirmChange(owner, kind === 'rules' ? 'flood' : 'rules')).toBe(false)
+    expect(apiPost).not.toHaveBeenCalled()
+    vi.mocked(apiPost).mockResolvedValueOnce({ confirmed: true, pending: null })
+    expect(await confirmChange(owner, kind)).toBe(true)
+    expect(apiPost).toHaveBeenCalledExactlyOnceWith('/api/firewall/confirm', { id: owner.id })
+    vi.mocked(apiPost).mockResolvedValueOnce({ confirmed: true, pending: owner })
+    expect(await confirmChange(owner, kind)).toBe(false)
+  })
+
   it('blocks changes on missing, incomplete, stale and failed responses', () => {
+    expect(hasPendingState(undefined)).toBe(false)
+    expect(hasPendingState({ ...pending, id: '' })).toBe(false)
     expect(hasFloodState({ ...view, effective: undefined } as unknown as FloodResponse)).toBe(false)
     expect(hasFloodState({ ...view, pending: { ...pending, kind: 'rules', deadline: '' } })).toBe(false)
     for (const html of [

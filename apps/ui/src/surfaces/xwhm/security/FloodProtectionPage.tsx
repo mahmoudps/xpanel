@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react'
 import {
   Bdi, Button, Card, CardBody, CardFooter, Dialog, Field, Input, LiveFormNotice, StatusBadge, Switch, useToast,
 } from '../../../components/index.ts'
-import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { apiGet } from '../../../lib/api-client.ts'
+import { formatDeadline } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { confirmChange, useConfirmationWindow } from './firewall-confirmation.ts'
 import {
-  floodDraft, floodPath, hasFloodState, limitNames, requestFloodChange, validateLimits,
+  floodDraft, floodPath, hasFloodState, limitNames, needsNetworkReview, requestFloodChange, validateLimits,
   type FloodChange, type FloodPolicy, type FloodResponse, type LimitName,
 } from './flood-policy.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
@@ -19,7 +21,7 @@ interface Review {
 }
 
 export function FloodProtectionPage(props: WorkspacePageProps) {
-  const { locale, text, formatTs, formatNum, formatDur } = useSecurityText()
+  const { locale, text, formatNum, formatDur } = useSecurityText()
   const { pushToast } = useToast()
   const unavailable = text('Could not verify the current flood limits. Refresh before making changes.', 'تعذّر التحقق من حدود الحماية الحالية. حدّث الصفحة قبل إجراء أي تغيير.')
   const { data: result, loading, error, stale, reload } = useLiveResource(async signal => {
@@ -40,16 +42,10 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
   const [touched, setTouched] = useState<readonly LimitName[]>([])
   const fields = useRef<Partial<Record<LimitName, HTMLInputElement | null>>>({})
   const pending = data?.pending
+  const { canConfirm, notice } = useConfirmationWindow(pending, 'flood', reload)
   const locked = !data || stale || Boolean(pending) || busy
   const canReview = !locked && !form.changedUnderneath && form.values.revision === data?.revision
   const { errors, policy, noLimits } = validateLimits(form.values)
-
-  // A rollback may happen while this tab is open, including after a dropped response.
-  useEffect(() => {
-    if (!pending) return
-    const timer = window.setInterval(() => { void reload() }, 5000)
-    return () => window.clearInterval(timer)
-  }, [pending?.id, reload])
 
   const labels: Record<LimitName, string> = {
     pingPerSecond: text('ICMP echo requests per second', 'طلبات صدى ICMP في الثانية'),
@@ -129,12 +125,11 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
   }
 
   const confirm = async () => {
-    if (busy || stale || pending?.kind !== 'flood') return
+    if (busy || stale || !pending || !canConfirm) return
     setBusy(true)
     setMessage(null)
     try {
-      const response = await apiPost<{ confirmed: boolean; pending: unknown }>('/api/firewall/confirm', { id: pending.id })
-      if (response?.confirmed === true && response.pending === null) {
+      if (await confirmChange(pending, 'flood')) {
         pushToast({ tone: 'ok', title: text('Flood limits confirmed', 'تم تأكيد حدود الحماية') })
       } else {
         setMessage(uncertain)
@@ -183,12 +178,12 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
   const currentReview = review && data && !stale && !pending && review.change.expectedRevision === data.revision ? review : null
   const status = !data || stale ? text('Unverified', 'لم يُتحقق منها')
     : pending?.kind === 'flood' ? text('Awaiting confirmation', 'بانتظار التأكيد')
-    : data.policy.enabled ? text('Enabled', 'مفعّلة') : text('Disabled', 'متوقفة')
+    : data.effective.enabled ? text('Enabled', 'مفعّلة') : text('Disabled', 'متوقفة')
   const reviewLabel = text('Review changes', 'مراجعة التغييرات')
   return (
     <SecurityPageShell
       {...props}
-      statusPill={<StatusBadge tone={!data || stale || pending ? 'warn' : data.policy.enabled ? 'ok' : 'neutral'} label={status} />}
+      statusPill={<StatusBadge tone={!data || stale || pending ? 'warn' : data.effective.enabled ? 'ok' : 'neutral'} label={status} />}
       loading={loading}
       error={error ?? (!loading && (!data || stale) ? new Error(unavailable) : null)}
       onRetry={() => void reload()}
@@ -217,19 +212,21 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
       {message && <p role="alert" className="text-bad">{message}</p>}
       {pending && !stale && (
         <div className="rounded-card border border-warn-line bg-warn-soft p-4 flex flex-wrap items-center gap-4">
-          <div className="min-w-0 flex-1 text-[14px]" role="status">
-            <p className="font-semibold">{pending.kind === 'flood'
-              ? text('Check access to the panel and hosted sites before confirming.', 'تحقّق من الوصول إلى اللوحة والمواقع المستضافة قبل التأكيد.')
-              : text('A firewall rule change needs confirmation.', 'هناك تغيير في قواعد الجدار الناري بانتظار التأكيد.')}</p>
+          <div className="min-w-0 grow basis-64 space-y-2 text-[14px]" role="status">
+            <p className="font-semibold">{pending.kind === 'rules'
+              ? text('A firewall rule change needs confirmation.', 'هناك تغيير في قواعد الجدار الناري بانتظار التأكيد.')
+              : canConfirm ? text('Check access to the panel and hosted sites before confirming.', 'تحقّق من الوصول إلى اللوحة والمواقع المستضافة قبل التأكيد.') : notice}</p>
             <p data-ds-ts="true">
-              {text('Automatic rollback unless confirmed by', 'تعود الإعدادات السابقة تلقائيًا إذا لم تؤكّد التغيير قبل')} <Bdi>{formatTs(pending.deadline)}</Bdi>
+              {text('Automatic rollback unless confirmed by', 'تعود الإعدادات السابقة تلقائيًا إذا لم تؤكّد التغيير قبل')} <Bdi>{formatDeadline(pending.deadline)}</Bdi>
             </p>
           </div>
-          {pending.kind === 'flood' ? (
+          {pending.kind === 'rules' ? (
+            <a className="ds-btn ds-btn--secondary" href="/whm/security/firewall">{text('Review firewall rules', 'مراجعة قواعد الجدار الناري')}</a>
+          ) : canConfirm && (
             <Button variant="primary" loading={busy} onClick={() => void confirm()} leadingIcon={<CheckCircle2 className="size-4" />}>
               {text('Confirm connectivity', 'تأكيد استمرار الاتصال')}
             </Button>
-          ) : <a className="ds-btn ds-btn--secondary" href="/whm/security/firewall">{text('Review firewall rules', 'مراجعة قواعد الجدار الناري')}</a>}
+          )}
         </div>
       )}
       {data && (
@@ -261,6 +258,12 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
               )}
               <fieldset className="min-w-0 space-y-4">
                 <legend className="font-semibold">{text('Network and transport (L3/L4)', 'الشبكة والنقل (L3/L4)')}</legend>
+                {!stale && needsNetworkReview(data) && (
+                  <p className="text-sm font-medium" role="status">{text(
+                    'Some saved network limits are inactive. Review the proposed limits before applying them.',
+                    'بعض حدود الشبكة المحفوظة غير مفعّلة. راجع الحدود المقترحة قبل تطبيقها.',
+                  )}</p>
+                )}
                 <p className="text-[13px] text-muted">{text(
                   'ICMP echo, UDP on ports 53 and 443, and TCP hosting services excluding SSH and control panels. Exceeding a rate blocks that traffic category for 20 seconds.',
                   'تشمل الحماية طلبات صدى ICMP وحزم UDP على المنفذين 53 و443 واتصالات TCP لخدمات الاستضافة، باستثناء SSH ولوحات الإدارة. عند تجاوز المعدّل يتوقف هذا النوع من الحركة للمصدر نفسه لمدة 20 ثانية.',
@@ -313,13 +316,13 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
         {currentReview && data && (
           <div className="space-y-4">
             <p className="text-[14px]">{text(
-              'Confirm connectivity within {duration} of applying this change or the server will restore the previous settings.',
-              'أكّد استمرار الاتصال خلال {duration} من تطبيق التغيير، وإلا سيستعيد الخادم الإعدادات السابقة.',
+              'Confirm connectivity in this xWHM session within {duration} of applying the change or the server will restore the previous settings.',
+              'أكّد استمرار الاتصال من جلسة xWHM هذه خلال {duration} من تطبيق التغيير، وإلا سيستعيد الخادم الإعدادات السابقة.',
               { duration: formatDur(currentReview.proposed.confirmWindowSeconds) },
             )}</p>
-            <p className="font-medium">{!currentReview.proposed.policy.enabled
+            <p className="font-medium">{!currentReview.proposed.effective.enabled
               ? text('Protection will be off.', 'ستتوقف الحماية.')
-              : currentReview.proposed.policy.adaptive
+              : currentReview.proposed.effective.adaptive
                 ? text('Protection will use adaptive limits.', 'ستعمل الحماية بالحدود التلقائية.')
                 : text('Protection will use custom limits only.', 'ستعمل الحماية بالحدود المخصّصة فقط.')}</p>
             <dl className="grid gap-4 sm:grid-cols-2">
