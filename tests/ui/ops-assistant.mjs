@@ -82,18 +82,20 @@ async function checkLayout(page, language, theme) {
   await injectTestScript(page, axe)
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 900 })
-    const { overflow, height, violations } = await page.evaluate(async () => {
+    const { overflow, height, searchHeight, violations } = await page.evaluate(async () => {
       await document.fonts.ready
       const { violations } = await window.axe.run(document, {
         runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
       })
       return {
+        searchHeight: document.querySelector('.tg-header__search').getBoundingClientRect().height,
         overflow: [document.documentElement, document.querySelector('main')].some(el => el.scrollWidth > el.clientWidth),
         height: document.body.scrollHeight,
         violations: violations.map(v => [v.id, v.nodes.map(n => n.target)]),
       }
     })
     const mode = `${language} ${theme} ${width}px`
+    if (width <= 390) assert.ok(searchHeight >= 44, mode)
     assert.equal(overflow, false, mode)
     assert.deepEqual(violations, [], mode)
     console.log(`${mode} passed, body height ${height}px`)

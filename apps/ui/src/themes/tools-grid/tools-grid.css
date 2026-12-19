@@ -1114,6 +1114,7 @@ html[data-ui-theme="tools-grid"] .ds-drawer {
     flex: none;
     justify-content: center;
     min-inline-size: 44px;
+    min-block-size: 44px;
     margin-inline-start: 0;
     padding-inline: 0;
     border: 0;
