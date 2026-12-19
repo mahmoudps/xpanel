@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// Tests tagged `slow` today. Raising it needs the owner; rebuild a slow test one layer down
 /// first. When a slow test becomes fast, lower it in the same change.
-const SLOW_BUDGET: usize = 5;
+const SLOW_BUDGET: usize = 4;
 
 /// Built from parts so this file does not count itself.
 const SLOW_TAG: &str = concat!("#[ignore = ", "\"slow\"]");
