@@ -10828,13 +10828,15 @@ async fn transfers_task_get_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     uuid_path(&id, &uri)?;
-    let task = crate::transfer_tasks::get(&crate::transfer_tasks::default_root(), &id)
+    let root = crate::transfer_tasks::default_root();
+    let task = crate::transfer_tasks::get(&root, &id)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "task": task }),
-    ))
+    let mut body = serde_json::json!({ "task": task });
+    if task.kind == "fetch" && task.state == "running" {
+        body["task"]["received"] = serde_json::json!(crate::transfer_tasks::received(&root, &id));
+    }
+    Ok(json_response(StatusCode::OK, &body))
 }
 
 async fn transfers_task_discard_handler(

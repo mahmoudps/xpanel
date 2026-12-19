@@ -266,6 +266,7 @@ mod tests {
                 error: None,
                 phase_started_at: None,
                 bytes: None,
+                copied: None,
             },
         );
         assert_eq!(

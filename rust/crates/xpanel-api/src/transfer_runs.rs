@@ -789,6 +789,7 @@ pub(crate) async fn start(
                         error: None,
                         phase_started_at: None,
                         bytes: None,
+                        copied: None,
                     },
                 );
             }
@@ -913,6 +914,16 @@ pub(crate) async fn host_task(
     caller: &CallerContext,
     body: Value,
 ) -> std::result::Result<(String, Value), ApiError> {
+    host_task_watched(state, caller, body, |_| {}).await
+}
+
+/// [`host_task`], handing each read of the running task to `watch`.
+async fn host_task_watched(
+    state: &AppState,
+    caller: &CallerContext,
+    body: Value,
+    mut watch: impl FnMut(&Value),
+) -> std::result::Result<(String, Value), ApiError> {
     let started = state
         .forward_agent_json(Some(caller), Method::POST, "/transfers/tasks", Some(body))
         .await?;
@@ -944,7 +955,10 @@ pub(crate) async fn host_task(
             _ if tokio::time::Instant::now() > deadline => {
                 return Err(api(precondition("the host task did not finish in time")));
             }
-            _ => tokio::time::sleep(POLL).await,
+            _ => {
+                watch(task);
+                tokio::time::sleep(POLL).await;
+            }
         }
     }
 }
@@ -1263,7 +1277,7 @@ async fn run_account(
             Ok(())
         });
         set_phase(state, caller, id, source, "copying", None, None).await;
-        let fid = fetch_package(state, caller, src, account, &manifest, &mut fetches).await?;
+        let fid = fetch_package(state, caller, id, src, account, &manifest, &mut fetches).await?;
         if turn.is_none() {
             turn = Some(build.lock().await);
         }
@@ -1347,7 +1361,7 @@ async fn run_account(
                 "the account changed on the source during the copy; run the transfer again",
             )));
         }
-        let fid = fetch_package(state, caller, src, account, &last, &mut fetches).await?;
+        let fid = fetch_package(state, caller, id, src, account, &last, &mut fetches).await?;
         host_task(
             state,
             caller,
@@ -1470,17 +1484,37 @@ async fn run_account(
 async fn fetch_package(
     state: &AppState,
     caller: &CallerContext,
+    run: &str,
     src: &Source,
     account: &ReviewAccount,
     manifest: &Value,
     fetches: &mut Vec<String>,
 ) -> std::result::Result<String, ApiError> {
-    let (fid, _) = host_task(
+    let mut last = None;
+    let (fid, _) = host_task_watched(
         state,
         caller,
         json!({ "kind": "fetch", "username": account.target, "url": src.url, "token": src.token,
                 "tlsFingerprint": src.tls, "source": account.source, "package": manifest["package"],
                 "artifacts": manifest["artifacts"] }),
+        |task| {
+            let Some(received) = task["received"].as_u64() else {
+                return;
+            };
+            if last == Some(received) {
+                return;
+            }
+            last = Some(received);
+            let saved = change(&state.store, run, |s| {
+                if let Some(p) = s.progress.get_mut(&account.source) {
+                    p.copied = Some(received);
+                }
+                Ok(())
+            });
+            if saved.is_ok() {
+                state.publish_state_change(caller, "transfers.sessions.progress", &[]);
+            }
+        },
     )
     .await?;
     fetches.push(fid.clone());

@@ -411,6 +411,18 @@ pub fn verify_artifact(path: &Path, expected: &Artifact) -> Result<()> {
 }
 
 /// Downloads every signed artifact of source package `package` into `incoming/<id>/`.
+/// The bytes a running fetch task has written so far, read from its incoming folder.
+pub fn received(root: &Path, id: &str) -> u64 {
+    std::fs::read_dir(root.join("incoming").join(id))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len())
+        .sum()
+}
+
 pub async fn fetch(
     root: &Path,
     id: &str,
@@ -844,6 +856,18 @@ pub async fn home_changes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fetch_counts_the_bytes_written_into_its_folder() {
+        let root = std::env::temp_dir().join(format!("xpanel-received-{}", uuid::Uuid::new_v4()));
+        assert_eq!(super::received(&root, "t1"), 0);
+        let dir = root.join("incoming/t1");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("account.tar.gz.part"), [0u8; 300]).unwrap();
+        std::fs::write(dir.join("done.bin"), [0u8; 20]).unwrap();
+        assert_eq!(super::received(&root, "t1"), 320);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     use super::*;
 
     fn artifact(data: &[u8]) -> Artifact {
