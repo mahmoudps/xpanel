@@ -43,6 +43,7 @@ import {
   type TransferSessionEntry,
 } from './TransferSessionWizard.tsx'
 import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'
+import { TransferSourcePlan, type SourceInventory } from './TransferSourcePlan.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface CpanelImportRecord {
@@ -61,14 +62,6 @@ interface CpanelImportRecord {
   readonly error: string | null
   readonly revision: string
   readonly createdAt: string
-}
-
-interface CpanelSourceAccount {
-  readonly user: string
-  readonly domain: string
-  readonly plan: string
-  readonly diskBytes: number | null
-  readonly suspended: boolean
 }
 
 type SourceLimit = number | 'unlimited'
@@ -147,10 +140,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [cpanelTargetUser, setCpanelTargetUser] = useState('')
   const [sshHost, setSshHost] = useState('')
   const [sshPort, setSshPort] = useState('22')
-  const [sshUser, setSshUser] = useState('')
   const [sshFingerprint, setSshFingerprint] = useState('')
   const [sshHostKeys, setSshHostKeys] = useState<readonly { readonly type: string; readonly fingerprint: string }[] | null>(null)
-  const [sshAccounts, setSshAccounts] = useState<readonly CpanelSourceAccount[] | null>(null)
+  const [sshInventory, setSshInventory] = useState<SourceInventory | null>(null)
   const [sshPackages, setSshPackages] = useState<readonly CpanelSourcePackage[] | null>(null)
   const [transferKey, setTransferKey] = useState<{ readonly publicKey: string; readonly fingerprint: string } | null>(null)
   const [selectedImportId, setSelectedImportId] = useState('')
@@ -228,7 +220,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     try {
       const res = await apiPost<{ hostKeys: readonly { type: string; fingerprint: string }[] }>('/api/transfers/cpanel-imports/ssh', {
         host: sshHost.trim(),
-        port: Number(sshPort) || 22,
+        port: Number(sshPort),
       })
       setSshHostKeys(res.hostKeys)
     } catch (err) {
@@ -248,17 +240,27 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
+  const canScan = Boolean(sshHost.trim() && Number.isInteger(Number(sshPort)) && Number(sshPort) >= 1 && Number(sshPort) <= 65535 && workspace?.capabilities.cpanelImport)
+
   const sshSource = () => ({
     host: sshHost.trim(),
-    port: Number(sshPort) || 22,
+    port: Number(sshPort),
     hostKeyFingerprint: sshFingerprint.trim(),
   })
 
+  const changeSource = (fingerprint = '') => {
+    setSshFingerprint(fingerprint)
+    setSshInventory(null)
+    setSshPackages(null)
+    if (!fingerprint) setSshHostKeys(null)
+  }
+
   const handleSshAccounts = async () => {
     setSubmitting(true)
+    setSshInventory(null)
+    setSshPackages(null)
     try {
-      const res = await apiPost<{ accounts: readonly CpanelSourceAccount[] }>('/api/transfers/cpanel-imports/ssh/accounts', sshSource())
-      setSshAccounts(res.accounts)
+      setSshInventory(await apiPost<SourceInventory>('/api/transfers/cpanel-imports/ssh/accounts', sshSource()))
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
@@ -298,32 +300,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       const created = new Set(res.created)
       setSshPackages(prev => prev?.map(p => (created.has(p.name) ? { ...p, existsHere: true } : p)) ?? null)
       loadAll()
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  // One account keeps an optional new name; a list is fetched one after another, names unchanged.
-  const handleSshFetch = async (users?: readonly string[]) => {
-    setSubmitting(true)
-    try {
-      const res = await apiPost<{ cpanelImports: readonly CpanelImportRecord[] }>('/api/transfers/cpanel-imports/ssh', {
-        ...sshSource(),
-        ...(users
-          ? { cpanelUsers: users }
-          : { cpanelUser: sshUser.trim(), ...(cpanelTargetUser.trim() ? { targetUsername: cpanelTargetUser.trim() } : {}) }),
-      })
-      setSelectedImportId(res.cpanelImports[0]?.id ?? '')
-      pushToast({
-        title: res.cpanelImports.length > 1
-          ? bi(locale, `Fetching ${res.cpanelImports.length} accounts one after another`, `جارٍ جلب ${formatCount(res.cpanelImports.length, locale)} حساب واحداً تلو الآخر`)
-          : bi(locale, 'SSH archive fetch started', 'بدأ جلب الأرشيف عبر SSH'),
-        tone: 'ok',
-      })
-      await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
@@ -482,40 +458,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
-  const sshAccountColumns: DataTableColumn<CpanelSourceAccount>[] = [
-    {
-      id: 'user',
-      header: bi(locale, 'Account', 'الحساب'),
-      cell: a => (
-        <div>
-          <div className="font-mono font-medium"><Bdi>{a.user}</Bdi></div>
-          <div className="text-[12px] text-muted font-mono"><Bdi>{a.domain}</Bdi></div>
-        </div>
-      ),
-      sortValue: a => a.user,
-      mobileRole: 'primary',
-    },
-    {
-      id: 'plan',
-      header: bi(locale, 'Plan', 'الخطة'),
-      cell: a => (
-        <div className="space-y-1">
-          <Bdi className="font-mono">{a.plan}</Bdi>
-          {a.suspended && <StatusBadge tone="warn" label={bi(locale, 'Suspended', 'موقوف')} />}
-        </div>
-      ),
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'disk',
-      header: bi(locale, 'Disk', 'المساحة'),
-      align: 'end',
-      sortValue: a => a.diskBytes ?? -1,
-      cell: a => <span className="tabular-nums"><Bdi>{a.diskBytes === null ? '—' : formatBytes(a.diskBytes, locale)}</Bdi></span>,
-      mobileRole: 'metric',
-    },
-  ]
-
   const limitText = (value: SourceLimit | undefined, unit: string) =>
     value === undefined ? '—' : value === 'unlimited' ? bi(locale, 'Unlimited', 'غير محدود') : `${formatCount(value, locale)}${unit}`
 
@@ -586,7 +528,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             </Field>
             <Field label={bi(locale, 'Destination username (optional override)', 'اسم المستخدم المستهدف (اختياري)')}>
               {({ id }) => (
-                <Input id={id} technicalLtr value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
+                <Input id={id} technicalLtr disabled={submitting} value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
               )}
             </Field>
             <div>
@@ -608,16 +550,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label={bi(locale, 'Remote host', 'المضيف البعيد')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshHost} onChange={(e) => setSshHost(e.target.value)} />}
+                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
               </Field>
               <Field label={bi(locale, 'SSH port', 'منفذ SSH')}>
-                {({ id }) => <Input id={id} type="number" technicalLtr value={sshPort} onChange={(e) => setSshPort(e.target.value)} />}
-              </Field>
-              <Field label={bi(locale, 'cPanel username', 'اسم مستخدم cPanel')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshUser} onChange={(e) => setSshUser(e.target.value)} />}
+                {({ id }) => <Input id={id} type="number" technicalLtr min={1} max={65535} disabled={submitting} value={sshPort} onChange={(e) => { setSshPort(e.target.value); changeSource() }} />}
               </Field>
               <Field label={bi(locale, 'Host key fingerprint', 'بصمة مفتاح المضيف')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshFingerprint} onChange={(e) => setSshFingerprint(e.target.value)} placeholder="SHA256:..." />}
+                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshFingerprint} onChange={(e) => changeSource(e.target.value)} placeholder="SHA256:..." />}
               </Field>
             </div>
             <p className="text-sm text-muted">
@@ -654,7 +593,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                         variant="secondary"
                         size="sm"
                         aria-pressed={sshFingerprint === key.fingerprint}
-                        onClick={() => setSshFingerprint(key.fingerprint)}
+                        disabled={submitting} onClick={() => changeSource(key.fingerprint)}
                       >
                         {bi(locale, 'Trust this key', 'الثقة بهذا المفتاح')}
                       </Button>
@@ -670,7 +609,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={submitting || !canScan}
                 onClick={() => void handleSshScan()}
               >
                 {bi(locale, 'Scan host keys', 'فحص مفاتيح المضيف')}
@@ -678,45 +617,30 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !sshUser.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
-                onClick={() => void handleSshFetch()}
-              >
-                {bi(locale, 'Fetch via SSH', 'جلب عبر SSH')}
-              </Button>
-              <Button
-                variant="secondary"
-                loading={submitting}
-                disabled={!sshHost.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={submitting || !canScan || !sshFingerprint.trim()}
                 onClick={() => void handleSshAccounts()}
               >
-                {bi(locale, 'List the source accounts', 'عرض حسابات المصدر')}
+                {t('sourcePlan.discover')}
               </Button>
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={submitting || !canScan || !sshFingerprint.trim() || Boolean(sshInventory && sshInventory.source.panel !== 'cpanel')}
                 onClick={() => void handleSshPackages()}
               >
                 {bi(locale, 'List the source packages', 'عرض حزم المصدر')}
               </Button>
             </div>
-            {sshAccounts && (
-              <DataTable
-                rows={sshAccounts}
-                columns={sshAccountColumns}
-                getRowId={a => a.user}
-                getRowLabel={a => a.user}
-                selectable
-                searchable={sshAccounts.length > 10}
-                bulkActions={[{
-                  id: 'fetch',
-                  label: bi(locale, 'Fetch the selected accounts', 'جلب الحسابات المحددة'),
-                  onAction: rows => rows.length > 50
-                    ? pushToast({ title: bi(locale, 'Choose at most 50 accounts at a time', 'اختر 50 حساباً على الأكثر في كل مرة'), tone: 'warn' })
-                    : void handleSshFetch(rows.map(a => a.user)),
-                }]}
-                emptyTitle={bi(locale, 'The source has no accounts', 'لا توجد حسابات على المصدر')}
-                emptyDescription={bi(locale, 'Up to 50 accounts are fetched in one go, one after another.', 'يُجلب حتى 50 حساباً في المرة الواحدة، واحداً تلو الآخر.')}
+            {sshInventory && (
+              <TransferSourcePlan
+                key={JSON.stringify([sshHost, sshPort, sshFingerprint, cpanelTargetUser])}
+                endpoint={sshSource()}
+                inventory={sshInventory}
+                target={cpanelTargetUser}
+                busy={submitting}
+                enabled={Boolean(workspace?.capabilities.cpanelImport)}
+                onBusy={setSubmitting}
+                onStarted={id => { setSelectedImportId(id); void loadAll() }}
               />
             )}
             {sshPackages && (
@@ -836,7 +760,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshUser, sshFingerprint, sshHostKeys, sshAccounts, sshPackages, transferKey, activeImport, plans, selectedPlanId])
+  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, transferKey, activeImport, plans, selectedPlanId])
 
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {

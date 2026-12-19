@@ -10571,7 +10571,7 @@ async fn transfers_ssh_host_keys_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// The accounts of a cPanel source, listed over the pinned SSH connection.
+/// Read-only source discovery over the pinned SSH connection.
 async fn transfers_cpanel_accounts_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -10582,7 +10582,7 @@ async fn transfers_cpanel_accounts_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::cpanel_fetch::accounts(&parsed)
+    let out = crate::cpanel_fetch::accounts(&parsed, state.store.root_dir())
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
@@ -10605,7 +10605,7 @@ async fn transfers_cpanel_packages_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// Runs pkgacct on a cPanel source over the pinned SSH connection and stores its archive.
+/// Fetches the reviewed archive over the pinned SSH connection.
 async fn transfers_cpanel_fetch_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,

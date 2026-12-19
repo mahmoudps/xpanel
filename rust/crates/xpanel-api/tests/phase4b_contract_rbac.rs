@@ -617,7 +617,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("POST /transfers/cpanel-packages ") {
                         r#"{"packages":[{"name":"StandardPlan","diskQuotaMb":1024,"bandwidthMbMonth":"unlimited","caps":{},"featureList":"default"},{"name":"silver","diskQuotaMb":2048,"bandwidthMbMonth":"unlimited","caps":{"databases":5},"featureList":"default"}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
-                        r#"{"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true}]}"#
+                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
                         r#"{"host":"cp.example.test","port":22,"hostKeys":[{"type":"ssh-ed25519","fingerprint":"SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc"}]}"#
                     } else if head.starts_with("GET /host/monitoring/disk ") {
@@ -15488,9 +15488,11 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
 
     // The account keeps its cPanel password; the first login stores it as argon2id.
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
-    let (st, _, _, body) = login_portal(&xpanel, EntryPoint::Xpanel, "bobimp", "Moved-pass-2").await;
+    let (st, _, _, body) =
+        login_portal(&xpanel, EntryPoint::Xpanel, "bobimp", "Moved-pass-2").await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
-    let (st, _, _, body) = login_portal(&xpanel, EntryPoint::Xpanel, "bobimp", "Moved-pass-1").await;
+    let (st, _, _, body) =
+        login_portal(&xpanel, EntryPoint::Xpanel, "bobimp", "Moved-pass-1").await;
     assert_eq!(st, StatusCode::OK, "{body}");
     let db = fix.base_state.db.as_ref().expect("db present");
     let p = xpanel_db::repos::principals::find_principal_by_username(db, "bobimp")
@@ -21090,9 +21092,25 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert!(!agent_log(&fix).contains("/fetch "));
 
-    // Root confirms the key: the host copies the archive, then the upload's own review reads it.
+    // Root confirms the key. Even with a valid pin no archive is fetched before review.
     let mut confirmed = scan;
     confirmed["hostKeyFingerprint"] = json!(pinned);
+    let path = "/api/transfers/cpanel-imports/ssh";
+    let (st, preview) = root(Method::POST, path.into(), Some(confirmed.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{preview}");
+    assert_eq!(preview["stateChanged"], false);
+    assert_eq!(preview["accounts"][0]["method"], "pkgacct");
+    assert_eq!(preview["targetUsername"], "bobimp");
+    confirmed["reviewDigest"] = preview["digest"].clone();
+    let mut changed = confirmed.clone();
+    changed["targetUsername"] = json!("renamed");
+    let (st, stale) = root(Method::POST, path.into(), Some(changed)).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{stale}");
+    assert!(!agent_log(&fix).contains("/fetch "));
+    assert_eq!(
+        saved_json(&fix, "server/transfers/cpanel-imports.json"),
+        Value::Null
+    );
     let (st, created) = root(
         Method::POST,
         "/api/transfers/cpanel-imports/ssh".into(),
@@ -21124,7 +21142,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(review["source"], json!("bob"));
     let log = agent_log(&fix);
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","port":22}}"#
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
     )), "{log}");
     assert!(
         log.contains(&format!(
@@ -21189,7 +21207,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert!(synced["createdAccountId"].is_string());
     let log = agent_log(&fix);
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","port":22}}"#
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
     )), "{log}");
     assert_eq!(
         log.matches(&format!("POST /transfers/cpanel-imports/{id}/restore "))
@@ -21219,7 +21237,8 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{listed}");
-    assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["source"]["panel"], "cpanel");
     assert_eq!(listed["stateChanged"], json!(false));
     let mut extra = source.clone();
     extra["cpanelUser"] = json!("bob");
@@ -21255,12 +21274,15 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     }
     assert!(!agent_log(&fix).contains("/fetch "));
-    let (st, created) = root(
-        Method::POST,
-        "/api/transfers/cpanel-imports/ssh".into(),
-        Some(batch(json!(["bob", "dave", "erin"]), None)),
-    )
-    .await;
+    let mut all = batch(json!(["erin", "bob", "dave"]), None);
+    let path = "/api/transfers/cpanel-imports/ssh";
+    let (st, preview) = root(Method::POST, path.into(), Some(all.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{preview}");
+    assert_eq!(preview["accounts"][0]["user"], "bob");
+    assert_eq!(preview["accounts"][1]["method"], "tar");
+    assert_eq!(preview["parallelism"], 1);
+    all["reviewDigest"] = preview["digest"].clone();
+    let (st, created) = root(Method::POST, path.into(), Some(all)).await;
     assert_eq!(st, StatusCode::CREATED, "{created}");
     let states: Vec<&str> = created["cpanelImports"]
         .as_array()

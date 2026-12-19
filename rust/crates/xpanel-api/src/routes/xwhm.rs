@@ -8820,11 +8820,19 @@ async fn transfers_cpanel_imports_ssh(
             "stateChanged": false,
         })));
     }
+    let request = Value::Object(parsed);
+    let selection = crate::cpanel_imports::source_plan::Selection::parse(&request)?;
+    let inventory = ssh_inventory(&state, &caller, selection.endpoint.clone()).await?;
+    let plan = crate::cpanel_imports::source_plan::review(selection, &inventory)?;
+    let Some(digest) = request.get("reviewDigest") else {
+        return Ok(json_response(plan.view));
+    };
+    plan.confirm(digest)?;
     let mut res = state
         .store_mutate(
             &caller,
             "transfers.cpanel_imports.fetch",
-            json!({ "body": parsed }),
+            json!({ "body": plan.queue }),
         )
         .await?;
     let sources = res.as_object_mut().and_then(|o| o.remove("sources"));
@@ -8840,6 +8848,7 @@ async fn transfers_cpanel_imports_ssh(
                 state.clone(),
                 caller,
                 ids.into_iter().zip(sources).collect(),
+                plan.workers,
             ));
         }
         _ => ids.iter().for_each(|id| crate::cpanel_imports::stop(id)),
@@ -8847,7 +8856,32 @@ async fn transfers_cpanel_imports_ssh(
     Ok(json_status(res, StatusCode::CREATED))
 }
 
-/// The accounts of a cPanel source, read over the pinned SSH connection root confirmed.
+async fn ssh_inventory(
+    state: &AppState,
+    caller: &CallerContext,
+    source: Value,
+) -> Result<Value, ApiError> {
+    let listed = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/transfers/cpanel-accounts",
+            Some(source),
+        )
+        .await?;
+    if !listed["accounts"].is_array()
+        || !listed["source"]["panel"].is_string()
+        || !listed["source"]["tools"].is_array()
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "the source inventory is incomplete",
+        ));
+    }
+    Ok(json!({"source":listed["source"],"accounts":listed["accounts"],"stateChanged":false}))
+}
+
+/// The inventory of a source, read over the pinned SSH connection root confirmed.
 async fn transfers_cpanel_ssh_accounts(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -8869,18 +8903,10 @@ async fn transfers_cpanel_ssh_accounts(
         &["host", "port", "hostKeyFingerprint"],
         "listing cPanel accounts",
     )?;
-    let listed = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            "/transfers/cpanel-accounts",
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    Ok(json_response(json!({
-        "accounts": listed.get("accounts").cloned().unwrap_or_else(|| json!([])),
-        "stateChanged": false,
-    })))
+    let endpoint = crate::cpanel_imports::source_plan::endpoint(&Value::Object(parsed))?;
+    Ok(json_response(
+        ssh_inventory(&state, &caller, endpoint).await?,
+    ))
 }
 
 /// Reads a cPanel source's packages over the pinned SSH connection root confirmed.

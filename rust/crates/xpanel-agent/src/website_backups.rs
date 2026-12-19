@@ -289,7 +289,7 @@ fn site(state: &AgentAppState, acc: &AccountRecord, domain_id: &str) -> Result<S
 }
 
 /// Free bytes of the file system that holds `path`, measured at its nearest existing folder.
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     path.ancestors()
         .find_map(|p| nix::sys::statvfs::statvfs(p).ok())
         .map(|s| s.blocks_available() * s.fragment_size())
