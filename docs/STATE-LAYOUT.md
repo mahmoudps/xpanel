@@ -348,3 +348,9 @@ policy, the session reports a null feature list and hides all gated pages. The A
 the current plan independently on each protected operation. A shared service login cannot
 be changed through the service user manager if one of its enabled services is disabled.
 `GET /api/catalog` filters linked tools using the same feature keys.
+
+The account security summary skips SSH key and API token reads when those tools are disabled.
+Their counts and the token management tab are hidden. The web statistics page is shared by
+AWStats and Webalizer. Disabling both hides it and denies the reports API. Disabling one
+withholds its stored results and prevents changing its selection in the Metrics Editor.
+Disabling the editor still permits reports from an enabled engine.
