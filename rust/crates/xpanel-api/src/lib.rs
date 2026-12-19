@@ -11649,7 +11649,9 @@ mod localize_problem_tests {
             .unwrap();
         let res = app.oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
-        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }
 
@@ -11661,10 +11663,20 @@ mod localize_problem_tests {
             .expect("the message has Arabic");
         assert_eq!(ar["message"], json!(arabic));
         assert_eq!(ar["detail"], json!(arabic));
-        assert_eq!(ar["code"], json!("NOT_FOUND"), "the code a client reads stays");
-        assert_eq!(answer("Account not found", "en").await["message"], json!("Account not found"));
+        assert_eq!(
+            ar["code"],
+            json!("NOT_FOUND"),
+            "the code a client reads stays"
+        );
+        assert_eq!(
+            answer("Account not found", "en").await["message"],
+            json!("Account not found")
+        );
         // Text with no translation, such as a name a user typed, stays exactly as written.
-        assert_eq!(answer("zz unknown words", "ar").await["message"], json!("zz unknown words"));
+        assert_eq!(
+            answer("zz unknown words", "ar").await["message"],
+            json!("zz unknown words")
+        );
     }
 }
 

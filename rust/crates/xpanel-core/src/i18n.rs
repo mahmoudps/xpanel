@@ -1028,7 +1028,9 @@ pub fn untranslated_error_messages(source: &str) -> Vec<String> {
         ))
         .expect("valid error message regex")
     });
-    let code = source.find("#[cfg(test)]").map_or(source, |at| &source[..at]);
+    let code = source
+        .find("#[cfg(test)]")
+        .map_or(source, |at| &source[..at]);
     re.captures_iter(code)
         .map(|c| rust_literal_text(&c[1]))
         .filter(|m| {
