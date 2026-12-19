@@ -49,6 +49,7 @@ mod migration_grants;
 mod monitoring_alerts;
 mod nginx_proxy;
 mod notification_templates;
+mod ops_assistant;
 mod panel_branding;
 mod panel_languages;
 mod panel_notifications;
@@ -323,6 +324,7 @@ pub struct AppState {
     pub hub: Arc<LiveEventHub>,
     pub admission: Arc<LifecycleAdmissionController>,
     pub terminal_tickets: Arc<TerminalTickets>,
+    ops_previews: Arc<ops_assistant::Previews>,
     pub terminal_registry: Arc<TerminalRegistry>,
     pub auth_cache: Arc<AuthRuntimeCache>,
     pub gate_cache: Arc<GateRuntimeCache>,
@@ -359,6 +361,7 @@ impl AppState {
             hub: Arc::new(LiveEventHub::new(ws::WS_MAX_HISTORY_LEN)),
             admission: Arc::new(LifecycleAdmissionController::new()),
             terminal_tickets: Arc::new(TerminalTickets::default()),
+            ops_previews: Arc::default(),
             terminal_registry: Arc::new(TerminalRegistry::default()),
             auth_cache: Arc::new(AuthRuntimeCache::default()),
             gate_cache: Arc::new(GateRuntimeCache::default()),
@@ -380,6 +383,7 @@ impl AppState {
             hub: self.hub.clone(),
             admission: self.admission.clone(),
             terminal_tickets: self.terminal_tickets.clone(),
+            ops_previews: self.ops_previews.clone(),
             terminal_registry: self.terminal_registry.clone(),
             auth_cache: self.auth_cache.clone(),
             gate_cache: self.gate_cache.clone(),

@@ -156,7 +156,7 @@ fn assert_shell_session(state: &AppState, caller: &CallerContext) -> Result<(), 
 }
 
 /// Sends one request through the normal router with the caller's own headers and metadata.
-async fn send(
+pub(crate) async fn send(
     state: &AppState,
     method: &Method,
     uri: &str,

@@ -26603,3 +26603,196 @@ async fn account_and_reseller_lists_carry_measured_usage_from_the_host() {
     assert_eq!(reseller["disk"]["state"], json!("read"), "{body}");
     assert_eq!(reseller["traffic"]["unmeasured"], reseller["accounts"]);
 }
+
+#[tokio::test]
+async fn ops_assistant_stage_grants_require_the_same_interactive_root_and_one_review() {
+    const REPORT: &str = "/api/server/ops-assistant";
+    const PREVIEW: &str = "/api/server/ops-assistant/preview";
+    const EXECUTE: &str = "/api/server/ops-assistant/execute";
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let whm = EntryPoint::Xwhm;
+    let (_, cookie, csrf, _) = sign_in(&fix, whm, "root");
+    let cookie = cookie.unwrap();
+    let mut stage = fix.base_state.with_entry_point(whm);
+    assert!(!stage.config.ops_assistant && stage.config.ops_actions.is_empty());
+    let off = build_router(stage.clone());
+    let read = async |router: &Router, path: &str| {
+        authed_request(router, whm, Method::GET, path, &cookie, None, None).await
+    };
+    assert_eq!(read(&off, REPORT).await.0, StatusCode::FORBIDDEN);
+    assert!(
+        read(&off, "/api/auth/me")
+            .await
+            .1
+            .get("opsAssistant")
+            .is_none()
+    );
+    stage.config.ops_assistant = true;
+    let read_only = build_router(stage.clone());
+    let (status, report) = read(&read_only, REPORT).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["overall"], "incomplete");
+    assert_eq!(report["summary"]["apiResponding"], true);
+    assert_eq!(report["summary"]["xwhm"]["https"], true);
+    assert_eq!(report["checks"]["xwhm"], "unknown");
+    assert_eq!(report["checks"]["xmail"], "unknown");
+    assert_eq!(report["actions"], json!([]));
+    assert_eq!(
+        read(&read_only, "/api/auth/me").await.1["opsAssistant"],
+        true
+    );
+    let select = json!({"action":"rebuild-index"});
+    let post = async |router: &Router, path: &str, payload: Value| {
+        authed_request(
+            router,
+            whm,
+            Method::POST,
+            path,
+            &cookie,
+            csrf.as_deref(),
+            Some(payload),
+        )
+        .await
+    };
+    for router in [&off, &read_only] {
+        assert_eq!(
+            post(router, PREVIEW, select.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    stage.config.ops_actions = vec!["rebuild-index".into(), "backup".into()];
+    let router = build_router(stage.clone());
+    for (ep, name) in [(whm, "resellera"), (EntryPoint::Xpanel, "alice")] {
+        let (_, tenant_cookie, tenant_csrf, _) = sign_in(&fix, ep, name);
+        let listener = build_router(stage.with_entry_point(ep));
+        let (status, me) = authed_request(
+            &listener,
+            ep,
+            Method::GET,
+            "/api/auth/me",
+            tenant_cookie.as_deref().unwrap(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(me.get("opsAssistant").is_none());
+        for (method, path) in [
+            (Method::GET, REPORT),
+            (Method::POST, PREVIEW),
+            (Method::POST, EXECUTE),
+        ] {
+            let (st, denied) = authed_request(
+                &listener,
+                ep,
+                method,
+                path,
+                tenant_cookie.as_deref().unwrap(),
+                tenant_csrf.as_deref(),
+                Some(select.clone()),
+            )
+            .await;
+            assert!(
+                matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+                "{name} {path}: {st}"
+            );
+            assert!(denied.get("summary").is_none());
+        }
+    }
+    assert_eq!(
+        post(&router, PREVIEW, json!({"action":"restart:nginx.service"}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert!(
+        post(
+            &router,
+            PREVIEW,
+            json!({"action":"backup","path":"/api/server/overview"})
+        )
+        .await
+        .0
+        .is_client_error()
+    );
+    let first = post(&router, PREVIEW, select.clone()).await.1;
+    let (status, plan) = post(&router, PREVIEW, select).await;
+    assert_eq!(
+        post(
+            &router,
+            EXECUTE,
+            json!({"preview":first["preview"],"confirm":"rebuild-index"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(status, StatusCode::OK);
+    let approval = json!({"preview":plan["preview"],"confirm":"rebuild-index"});
+    assert_eq!(
+        authed_request(
+            &router,
+            whm,
+            Method::POST,
+            EXECUTE,
+            &cookie,
+            None,
+            Some(approval.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, other, token, _) = sign_in(&fix, whm, "root");
+    assert_eq!(
+        authed_request(
+            &router,
+            whm,
+            Method::POST,
+            EXECUTE,
+            other.as_deref().unwrap(),
+            token.as_deref(),
+            Some(approval.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post(
+            &router,
+            EXECUTE,
+            json!({"preview":plan["preview"],"confirm":"backup"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post(&read_only, EXECUTE, approval.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(&router, EXECUTE, approval.clone()).await,
+        (StatusCode::OK, json!({"status":"completed"}))
+    );
+    assert_eq!(
+        post(&router, EXECUTE, approval).await.0,
+        StatusCode::CONFLICT
+    );
+    let entries = xpanel_db::repos::audit::list_audit(
+        stage.db.as_deref().unwrap(),
+        &xpanel_db::repos::audit::AuditQuery {
+            target: Some("host:rebuild-index".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| e.action.as_str())
+            .collect::<Vec<_>>(),
+        ["ops.completed", "ops.approved"]
+    );
+}

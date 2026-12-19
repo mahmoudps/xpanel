@@ -113,6 +113,7 @@ export interface AuthMeResponse {
   readonly personalPreferences?: PersonalPreferencesData | null
   readonly adminPreferences?: AdminPreferencesData | null
   readonly qualificationMode?: boolean
+  readonly opsAssistant?: boolean
   readonly activeGeneration?: { readonly id: string; readonly activatedAt: string | null } | string | null
 }
 

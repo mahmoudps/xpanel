@@ -212,3 +212,76 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - Disk full: check `df -h` and `df -i` for `/`, `/var/lib/xpanel` and `/home` before cleaning anything; keep current and rollback generations, the database with its WAL, backups and audit.
 - Agent unreachable: compare `systemctl status xpanel-agent.service`, `journalctl -u xpanel-agent.service`, and `stat -c '%a %U:%G %n' /run/xpanel /run/xpanel/agent.sock`. Never widen the socket permissions.
 - Every step-by-step procedure is in the [operational runbooks](operations/runbooks.md).
+
+## xPanel Ops Assistant
+
+The **Server health** page in xWHM links to **xPanel Ops Assistant** at
+`/whm/monitoring/health/ops-assistant`. This is a built-in administrative page. The plugin
+generator packages links for account panels and cannot register a server-side handler.
+
+### Enable and revoke
+
+The API reads its configuration at process startup. In an isolated Stage environment set
+`XPANEL_OPS_ASSISTANT=1` for the API, reload through the normal release procedure, then
+sign in to xWHM as root. The switch is off by default in every environment. It does not
+change MFA, role assignments or the environment mode. A reseller, account, mailbox,
+impersonated session, team member, API token or CLI peer cannot use the assistant.
+The server checks each read, preview and execution. Query strings cannot enable it.
+
+With no `XPANEL_OPS_ACTIONS`, no changes are available. Grant exact operations using a
+comma-separated list, for example `XPANEL_OPS_ACTIONS=rebuild-index,restart:nginx.service`.
+One malformed entry, a wildcard or over 64 entries disables the entire list.
+Remove this setting to revoke all operations. Remove both settings to hide the page and
+deny its API. Apply configuration changes through the same startup procedure and refresh
+the UI. Pending reviews are local to the API process and expire on replacement or restart.
+Disabling the feature cannot undo an operation already dispatched.
+
+| Grant | Reviewed effect and remaining risk |
+|---|---|
+| `rebuild-index` | Rebuilds the local search index from saved state. |
+| `backup` | Runs the saved account selection and optional control backup. Check account count and configured destinations. Data may leave the server and normal retention can delete older archives. An unsaved, empty or strict-retention plan is refused. Verify delivery and perform a separate restore test. |
+| `restart:<unit>` | Restarts one loaded service permitted by Service Manager. Connections may drop. Verify its state afterward. |
+| `enable:<unit>`, `disable:<unit>` | Changes boot activation for one editable unit. Disabling a critical service can prevent access after reboot. |
+| `repair:dpkg-configure`, `repair:apt-fix-broken`, `repair:dnf-cache-refresh` | Requires a current Repair Center diagnosis and ready preview. May configure or install packages, restart services or refresh repository metadata. Package removals are refused. Check the queued job. |
+
+Select **Review operation** and read the impact. Type the exact action and confirm within
+60 seconds. The selection, target and revisions stay on the server. A new review replaces
+the previous review in that session. The API consumes a matching approval once, records
+`ops.approved` before dispatch, and invokes the existing route with the caller's own
+session and CSRF proof. A failed approval audit blocks dispatch. Check the audit and jobs
+when an outcome is unconfirmed. Never assume a retry is safe. The interpreter cannot
+select, approve or submit an operation. There is no unattended execution.
+
+### Evidence and interpretation
+
+`GET /api/server/ops-assistant` returns UTC epoch seconds, measurements, local checks,
+an optional plain-text explanation and the granted action IDs. The two POST endpoints
+under this path are `/preview` (action) and `/execute` (preview ID and exact confirm text).
+The server accepts no free-form command, URL, service arguments or model instructions.
+
+- The request proves this API instance answered. Trusted HTTPS ingress establishes
+  transport for this xWHM request only. No public certificate probe runs. Certificate
+  expiry and other surfaces remain unknown without approved evidence. Expired certificates
+  and those with at most 14 days remaining need attention.
+- Host history supplies root disk and memory usage. At least 90% triggers review.
+  Samples older than 5 minutes, future timestamps and missing values cannot pass.
+- A validated listening Unix socket is passive evidence, independent of an agent PID.
+  This check neither opens the socket nor proves that the agent will execute a request.
+- The latest successful backup completion in the audit history is a run timestamp.
+  A gap over 24 hours calls for schedule review. It does not demonstrate restorability.
+- A failed explanation leaves the local checks visible. A future Hermes provider could
+  run on a separate host behind the interpreter interface after a separate review of
+  transport, authentication, retention and timeouts. Its only input would be the bounded
+  summary. No raw logs, customer records, credentials, actions or privileged handles
+  enter that interface. This build has no external interpreter connection.
+
+### Local verification
+
+From the repository root, build the UI with `pnpm --filter @xpanel/ui build`. Run
+`node tests/ui/ops-assistant.mjs` for the offline browser simulation or append
+`--preview` on a graphical test machine to explore it. The simulation intercepts
+requests, uses synthetic measurements, labels them on screen and offers no actions.
+Run `cargo test --locked -p xpanel-api ops_assistant` for the rule and router tests.
+With matching local Rust fixture binaries as described in [Testing](TESTING.md),
+`node tests/ui/ops-assistant.mjs --rust` uses temporary state and rebuilds only its
+search index. These checks do not exercise installed services on a live server.

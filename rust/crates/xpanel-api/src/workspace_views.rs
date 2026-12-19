@@ -743,6 +743,15 @@ fn selected_usernames(store: &StateStore, ids: &[String]) -> xpanel_core::Result
     ))
 }
 
+/// Bind an operator's preview to the resolved account identities as well as the schedule.
+/// A saved selection of "all" can change scope without a settings edit.
+pub(crate) fn backup_run_scope(workspace: &Value) -> String {
+    panel_config_revision(
+        "backup-run",
+        &json!([workspace["schedule"], workspace["accounts"]]),
+    )
+}
+
 fn backups_workspace_revision(
     destinations: &[BackupDestination],
     schedule: &BackupSchedule,

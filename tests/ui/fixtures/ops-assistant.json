@@ -1,0 +1,28 @@
+{
+  "simulation": true,
+  "summary": {
+    "measuredAt": 1797681600,
+    "xpanel": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
+    "xwhm": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
+    "xmail": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
+    "resourcesAt": 1797681600,
+    "diskPercent": 91,
+    "memoryPercent": 48,
+    "apiResponding": true,
+    "agentListening": true,
+    "backupAt": 1797678000
+  },
+  "overall": "attention",
+  "checks": {
+    "xpanel": "ok",
+    "xwhm": "ok",
+    "xmail": "ok",
+    "disk": "high",
+    "memory": "ok",
+    "api": "ok",
+    "agent": "ok",
+    "backup": "ok"
+  },
+  "explanation": "Plain text",
+  "actions": []
+}

@@ -78,6 +78,8 @@ pub struct ApiConfig {
     pub enable_cli_sockets: bool,
     pub offline_mode: bool,
     pub qualification_mode: bool,
+    pub ops_assistant: bool,
+    pub ops_actions: Vec<String>,
     pub require_ingress_secret: bool,
     pub trusted_local_only: bool,
 }
@@ -122,6 +124,8 @@ impl Default for ApiConfig {
             enable_cli_sockets: true,
             offline_mode: false,
             qualification_mode: false,
+            ops_assistant: false,
+            ops_actions: Vec::new(),
             require_ingress_secret: false,
             trusted_local_only: false,
         }
@@ -304,6 +308,12 @@ impl ApiConfig {
         cfg.qualification_mode = std::env::var("XPANEL_QUALIFICATION_MODE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        cfg.ops_assistant = std::env::var("XPANEL_OPS_ASSISTANT").as_deref() == Ok("1");
+        if cfg.ops_assistant {
+            cfg.ops_actions = crate::ops_assistant::grants(
+                &std::env::var("XPANEL_OPS_ACTIONS").unwrap_or_default(),
+            );
+        }
         Ok(cfg)
     }
 

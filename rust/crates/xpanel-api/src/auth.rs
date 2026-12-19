@@ -1198,6 +1198,9 @@ async fn caller_to_me_json(
         "activeGeneration": active_generation,
     });
     if let Some(obj) = out.as_object_mut() {
+        if crate::ops_assistant::enabled(state, caller) {
+            obj.insert("opsAssistant".into(), Value::Bool(true));
+        }
         if let Some(ep_val) = ep {
             obj.insert(
                 "entryPoint".to_owned(),
