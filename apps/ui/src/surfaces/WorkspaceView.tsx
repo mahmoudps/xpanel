@@ -250,6 +250,7 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'scheduled-tasks',
     'server-nodes',
     'server-role',
+    'server-tuning',
     'upgrade',
     'panel-settings',
     'panel-data',

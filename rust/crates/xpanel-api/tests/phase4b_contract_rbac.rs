@@ -212,6 +212,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     Some(a) => Some(a),
                     None => notifications_agent_answer(&drop_log, &head)
                         .or_else(|| ols_switch_agent_answer(&drop_log, &head))
+                        .or_else(|| tuning_agent_answer(&drop_log, &head))
                         .or_else(|| applications_agent_answer(&drop_log, &head))
                         .or_else(|| taken_mongodb_database_answer(&head))
                         .or_else(|| drift_answer(&head))
@@ -774,6 +775,61 @@ fn spawn_state_apply_stub(sock: PathBuf) {
 
 /// A host whose OpenLiteSpeed configuration test fails (the `ols-config-test-fails` marker):
 /// the agent rolls the generation back and answers the apply with CONFIG_TEST_FAILED.
+/// The server tuning host profile (2 cores, 4 GiB) and the MariaDB tuning drop-in: an apply
+/// writes revision `rev-after`, a rollback puts `rev-before` back.
+fn tuning_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
+    let rev_file = drop_log.with_file_name("tuning-dropin.rev");
+    let revision = std::fs::read_to_string(&rev_file).unwrap_or_else(|_| "rev-before".into());
+    let log = |line: &str| {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(drop_log)
+            .ok()?;
+        std::io::Write::write_all(&mut f, line.as_bytes()).ok()
+    };
+    if head.starts_with("GET /host/tuning/profile ") {
+        let content = if revision == "rev-after" {
+            "[mysqld]\ninnodb_buffer_pool_size = 805306368\nslow_query_log = 1\n"
+        } else {
+            "[mysqld]\nslow_query_log = 1\n"
+        };
+        return Some((
+            200,
+            json!({
+                "cpu": { "cores": 2 },
+                "memory": { "totalBytes": 4_294_967_296u64, "availableBytes": 3_000_000_000u64, "swapTotalBytes": 0 },
+                "disks": { "root": { "mount": "/", "totalBytes": 85_899_345_920u64, "availableBytes": 64_424_509_440u64, "type": "ssd" } },
+                "os": { "name": "Test Linux", "kernel": "6.8.0", "virtualization": "kvm" },
+                "services": { "nginx": "active", "apache": "active", "mariadb": "active", "redis": "not-installed" },
+                "sysctl": { "vm.swappiness": 60, "net.core.somaxconn": 4096, "fs.file-max": 9_223_372_036_854_775_807u64 },
+                "journal": { "read": true, "systemMaxUse": null },
+                "database": {
+                    "state": "read",
+                    "variables": { "innodb_buffer_pool_size": 134_217_728u64, "max_connections": 151, "tmp_table_size": 16_777_216u64, "max_heap_table_size": 16_777_216u64, "table_open_cache": 2000 },
+                    "dropIn": { "revision": revision, "content": content, "rollbackAvailable": revision == "rev-after" }
+                }
+            })
+            .to_string(),
+        ));
+    }
+    if head.starts_with("POST /host/databases/tuning/apply ") {
+        let body = head.split("\r\n\r\n").nth(1).unwrap_or_default();
+        log(&format!("POST /host/databases/tuning/apply {body}\n"))?;
+        if !body.contains(&format!("\"expectedRevision\":\"{revision}\"")) {
+            return Some((409, json!({ "code": "CONFLICT", "message": "changed" }).to_string()));
+        }
+        std::fs::write(&rev_file, "rev-after").ok()?;
+        return Some((200, json!({ "applied": true, "revision": "rev-after" }).to_string()));
+    }
+    if head.starts_with("POST /host/databases/tuning/rollback ") {
+        log("POST /host/databases/tuning/rollback\n")?;
+        std::fs::write(&rev_file, "rev-before").ok()?;
+        return Some((200, json!({ "rolledBack": true, "revision": "rev-before" }).to_string()));
+    }
+    None
+}
+
 fn ols_switch_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     if !head.starts_with("POST /state/apply ")
         || !drop_log.with_file_name("ols-config-test-fails").exists()
@@ -26824,4 +26880,86 @@ async fn cpanel_packages_are_listed_over_ssh_and_imported_as_plans() {
     assert_eq!(st, StatusCode::OK, "{again}");
     assert_eq!(again["existing"], json!(["silver"]));
     assert_eq!(again["stateChanged"], json!(false));
+}
+
+#[tokio::test]
+async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_server_settings(&fix);
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let call = |method: Method, path: &'static str, body: Option<Value>| {
+        let (router, cookie, csrf) = (&router, &cookie, &csrf);
+        async move {
+            let csrf = (method != Method::GET).then_some(csrf.as_str());
+            authed_request(router, EntryPoint::Xwhm, method, path, cookie, csrf, body).await
+        }
+    };
+    let (st, view) = call(Method::GET, "/api/server/tuning", None).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    assert_eq!(view["profile"]["cpu"]["cores"], json!(2));
+    assert_eq!(view["lastRun"], Value::Null);
+
+    let goals = json!({ "workload": "wordpress", "siteCount": 40, "safetyMarginPercent": 20 });
+    let (st, plan) = call(Method::POST, "/api/server/tuning/plan", Some(json!({ "goals": goals }))).await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    let row = |id: &str| plan["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(id)).cloned().unwrap();
+    assert_eq!(row("nginx.workerConnections")["current"], json!(1024));
+    assert_eq!(row("nginx.workerConnections")["recommended"], json!(2048));
+    assert_eq!(row("nginx.workerConnections")["state"], json!("change"));
+    assert_eq!(row("db.innodbBufferPool")["recommended"], json!(768));
+    assert_eq!(row("kernel.swappiness")["state"], json!("advisory"));
+    let revision = plan["revision"].clone();
+
+    // A row that is only advice, a stale plan and a bad goal are refused before any change.
+    let apply = |items: Value, revision: Value| {
+        call(Method::POST, "/api/server/tuning/apply", Some(json!({ "goals": goals, "items": items, "expectedRevision": revision })))
+    };
+    let (st, _) = apply(json!(["kernel.swappiness"]), revision.clone()).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = apply(json!(["nginx.workerConnections"]), json!("stale")).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = call(Method::POST, "/api/server/tuning/plan", Some(json!({ "goals": { "workload": "wordpress", "siteCount": 0, "safetyMarginPercent": 20 } }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(!agent_log(&fix).contains("tuning/apply"));
+
+    let (st, run) = apply(json!(["nginx.workerConnections", "php.maxChildren", "db.innodbBufferPool"]), revision).await;
+    assert_eq!(st, StatusCode::OK, "{run}");
+    assert_eq!(run["items"].as_array().unwrap().len(), 3);
+    let saved = test_store(&fix).get_server_settings().unwrap().unwrap().settings;
+    assert_eq!(saved.nginx.worker_connections, 2048);
+    assert_eq!(saved.nginx.worker_rlimit_nofile, 65535, "a row not chosen keeps its value");
+    assert_eq!(saved.php_pool_defaults.as_ref().unwrap().max_children, 2);
+    let log = agent_log(&fix);
+    assert!(log.contains("POST /state/apply"));
+    // The drop-in keeps its other rows and gets the chosen one.
+    assert!(log.contains("\"innodb_buffer_pool_size\":805306368"), "{log}");
+    assert!(log.contains("\"slow_query_log\":1"), "{log}");
+
+    let (_, view) = call(Method::GET, "/api/server/tuning", None).await;
+    assert_eq!(view["lastRun"]["id"], run["id"]);
+    let (st, reverted) = call(Method::POST, "/api/server/tuning/revert", Some(json!({ "expectedRevision": view["lastRun"]["revision"] }))).await;
+    assert_eq!(st, StatusCode::OK, "{reverted}");
+    assert!(reverted["reverted"]["at"].is_string());
+    let saved = test_store(&fix).get_server_settings().unwrap().unwrap().settings;
+    assert_eq!(saved.nginx.worker_connections, 1024);
+    assert_eq!(saved.php_pool_defaults.as_ref().unwrap().max_children, 4);
+    assert!(agent_log(&fix).contains("POST /host/databases/tuning/rollback"));
+    let (st, _) = call(Method::POST, "/api/server/tuning/revert", Some(json!({ "expectedRevision": reverted["revision"] }))).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+}
+
+#[tokio::test]
+async fn server_tuning_is_root_only() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (st, cookie, csrf, body) =
+        login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let (st, _) = authed_request(&router, EntryPoint::Xwhm, Method::GET, "/api/server/tuning", &cookie, None, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = authed_request(&router, EntryPoint::Xwhm, Method::POST, "/api/server/tuning/apply", &cookie, Some(&csrf), Some(json!({}))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
 }

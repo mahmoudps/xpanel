@@ -1319,6 +1319,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.server-role"
         },
         {
+          "id": "server-tuning",
+          "name": "Server tuning",
+          "route": "/whm/server/tuning",
+          "template": "wizard",
+          "primaryAction": "Review & apply",
+          "roles": [
+            "root"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xwhm.server-tuning"
+        },
+        {
           "id": "upgrade",
           "name": "Upgrade",
           "route": "/whm/server/upgrade",

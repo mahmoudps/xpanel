@@ -18,6 +18,7 @@ import RestoreFilesPage from './RestoreFilesPage.tsx'
 import ScheduledTasksPage from './ScheduledTasksPage.tsx'
 import ServerNodesPage from './ServerNodesPage.tsx'
 import ServerRolePage from './ServerRolePage.tsx'
+import ServerTuningPage from './ServerTuningPage.tsx'
 import SetupServerPage from './SetupServerPage.tsx'
 import TerminalPage from './TerminalPage.tsx'
 import TrustedProxiesPage from './TrustedProxiesPage.tsx'
@@ -55,6 +56,7 @@ export {
   ServerMigrationPage,
   ServerNodesPage,
   ServerRolePage,
+  ServerTuningPage,
   SetupServerPage,
   TerminalPage,
   TrustedProxiesPage,
@@ -72,7 +74,7 @@ export const whmServerPanelPages: Record<string, ComponentType<WorkspacePageProp
   'convert-addon': ConvertAddonPage,
   'server-migration': ServerMigrationPage,
 
-  // Server (10)
+  // Server (11)
   terminal: TerminalPage,
   'file-sharing': FileSharingPage,
   setup: SetupServerPage,
@@ -82,6 +84,7 @@ export const whmServerPanelPages: Record<string, ComponentType<WorkspacePageProp
   'scheduled-tasks': ScheduledTasksPage,
   'server-nodes': ServerNodesPage,
   'server-role': ServerRolePage,
+  'server-tuning': ServerTuningPage,
   upgrade: UpgradePage,
 
   // Panel (10)
