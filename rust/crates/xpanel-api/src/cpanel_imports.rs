@@ -117,9 +117,11 @@ fn revision(rec: &Value) -> String {
 fn project(rec: &Value) -> Value {
     let mut out = rec.clone();
     // A password hash stays in the record for the build and never reaches a page.
-    for user in out["plan"]["dbUsers"].as_array_mut().into_iter().flatten() {
-        if let Some(u) = user.as_object_mut() {
-            u.remove("authString");
+    for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
+        for user in out["plan"][list].as_array_mut().into_iter().flatten() {
+            if let Some(u) = user.as_object_mut() {
+                u.remove("authString");
+            }
         }
     }
     out["revision"] = json!(revision(rec));
@@ -1150,21 +1152,50 @@ fn build(
             )
         })?
         .to_owned();
+    // A mailbox or FTP login keeps its source password when the archive holds its SHA-512 hash.
+    let hash_of = |m: &Value| {
+        m["authString"]
+            .as_str()
+            .filter(|h| h.starts_with("{SHA512-CRYPT}$6$"))
+            .map_or_else(|| mailbox_hash.clone(), str::to_owned)
+    };
     let mailboxes = list(&plan["mailboxes"]);
     for m in &mailboxes {
+        let ftp_dir = m["ftpDir"].as_str();
         store.create_service_user(
             &NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
-                password_hash: mailbox_hash.clone(),
+                password_hash: hash_of(m),
                 services: ServiceUserServices {
                     email: true,
-                    ftp: false,
+                    ftp: ftp_dir.is_some(),
                     webdisk: false,
                 },
                 mailbox_quota_mb: limit_of(&m["quotaMb"]),
-                ftp_dir: String::new(),
+                ftp_dir: ftp_dir.unwrap_or_default().to_owned(),
+                webdisk_read_only: None,
+            },
+            &opts,
+        )?;
+    }
+    let ftp_accounts = list(&plan["ftpAccounts"]);
+    for f in &ftp_accounts {
+        store.create_service_user(
+            &NewServiceUser {
+                id: None,
+                account_id: aid.clone(),
+                login: f["login"].as_str().unwrap_or_default().to_owned(),
+                password_hash: hash_of(f),
+                services: ServiceUserServices {
+                    email: false,
+                    ftp: true,
+                    webdisk: false,
+                },
+                // The panel's default; it limits nothing without mail.
+                mailbox_quota_mb: Limit::Bounded(512),
+                ftp_dir: f["ftpDir"].as_str().unwrap_or_default().to_owned(),
                 webdisk_read_only: None,
             },
             &opts,

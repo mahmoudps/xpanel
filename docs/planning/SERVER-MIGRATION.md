@@ -185,6 +185,13 @@ sections listed in section 7 (plans and packages move with their accounts).
   (the `localhost` entry first), so the site's own configuration still connects. A user with another plugin or no hash
   gets a new password and the review says so. The hash stays in the import record for the build and is removed from
   every answer a page reads. A database renamed to lowercase names the new name to write in the site's configuration.
+- Mailboxes and FTP accounts keep their passwords too: a SHA-512-crypt hash from `etc/<domain>/shadow` or
+  `proftpdpasswd` is what Dovecot and Pure-FTPd read here, so it moves as it is; another scheme gets a new password and
+  the review says so. FTP logins on the account's domains are created with their folder relative to the home; the
+  account's own login and its log login are the account itself, and a login with a folder outside the home is left out
+  with a line in the review. An FTP login that is also a mailbox becomes FTP access on that mailbox when both have the
+  same password; with another password the mailbox stays mail only and the review says to grant FTP after the import.
+  Hashes never reach a page.
 - cPanel and CloudLinux internals (`.cagefs`, the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the
   empty `psql` folder, `addons`) are left out quietly or with one line each, so the review lists what needs a decision.
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped

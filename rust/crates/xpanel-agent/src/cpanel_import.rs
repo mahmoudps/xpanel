@@ -778,6 +778,10 @@ struct ReadState {
     sql: BTreeMap<String, SqlRef>,
     mail_passwd: BTreeMap<String, Vec<String>>,
     mail_quota: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Mailbox password hashes by domain and local part, from `etc/<domain>/shadow`.
+    mail_shadow: BTreeMap<String, BTreeMap<String, String>>,
+    /// The `proftpdpasswd` file: the account's FTP logins.
+    ftp: Option<String>,
     maildirs: BTreeSet<String>,
     valiases: BTreeMap<String, String>,
     vfilters: BTreeMap<String, usize>,
@@ -1029,7 +1033,7 @@ fn on_home(
 ) -> Result<()> {
     static AUTH: OnceLock<Regex> = OnceLock::new();
     let rel = e.rel;
-    if let Some(c) = re(&AUTH, r"^etc/([^/]+)/(passwd|quota)$").captures(rel)
+    if let Some(c) = re(&AUTH, r"^etc/([^/]+)/(passwd|quota|shadow)$").captures(rel)
         && e.kind == Kind::File
     {
         s.unstored.insert(rel.to_owned());
@@ -1037,6 +1041,10 @@ fn on_home(
         let Some(t) = text_of(s, body, META_CAP, e.path)? else {
             return Ok(());
         };
+        if &c[2] == "shadow" {
+            s.mail_shadow.insert(domain, crypt_hashes(&t));
+            return Ok(());
+        }
         if &c[2] == "passwd" {
             let (locals, rejected) = parse_mail_passwd(&t);
             s.mail_passwd.insert(domain.clone(), locals);
@@ -1356,7 +1364,11 @@ fn on_meta_file(
         );
         return Ok(());
     }
-    if rel == "proftpdpasswd" || dir == "ftp" {
+    if rel == "proftpdpasswd" {
+        s.ftp = text_of(s, body, META_CAP, path)?;
+        return Ok(());
+    }
+    if dir == "ftp" {
         s.warn_once(
             "ftp",
             "ftp-accounts-not-imported",
@@ -2244,11 +2256,16 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 );
                 continue;
             }
-            out.push(json!({
+            let mut item = json!({
                 "address": address, "quotaMb": mb_of(quota.get(&local).copied().unwrap_or(0)),
                 "maildir": format!("mail/{domain}/{local}"), "hasMaildir": s.maildirs.contains(&address),
                 "passwordResetRequired": true,
-            }));
+            });
+            if let Some(h) = s.mail_shadow.get(&domain).and_then(|m| m.get(&local)) {
+                item["authString"] = json!(h);
+                item["passwordResetRequired"] = json!(false);
+            }
+            out.push(item);
             addresses.insert(address);
         }
     }
@@ -2263,6 +2280,97 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 None,
             );
         }
+    }
+    out
+}
+
+/// A SHA-512-crypt hash as Dovecot and Pure-FTPd read it here, when `field` is one.
+fn sha512_crypt(field: &str) -> Option<String> {
+    static HASH: OnceLock<Regex> = OnceLock::new();
+    re(
+        &HASH,
+        r"^\$6\$(?:rounds=[0-9]{1,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$",
+    )
+    .is_match(field)
+    .then(|| format!("{{SHA512-CRYPT}}{field}"))
+}
+
+/// `name:hash:...` lines with a SHA-512-crypt hash; other schemes need a new password.
+fn crypt_hashes(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split(':');
+            let name = f.next()?.to_ascii_lowercase();
+            Some((name, sha512_crypt(f.next()?)?))
+        })
+        .collect()
+}
+
+/// The FTP logins of `proftpdpasswd` on this account's domains, each with its folder relative
+/// to the account home. The account's own login and cPanel's log login are the account itself.
+/// A login that is also a mailbox gets FTP on that mailbox when both have the same password.
+fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value]) -> Vec<Value> {
+    let Some(text) = s.ftp.clone() else {
+        return Vec::new();
+    };
+    let home = s
+        .userdata
+        .values()
+        .find_map(|d| d.homedir.clone())
+        .unwrap_or_else(|| format!("/home/{}", s.source_user));
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split(':').collect();
+        let login = f[0].to_ascii_lowercase();
+        let Some((_, domain)) = login.split_once('@') else {
+            continue;
+        };
+        let dir = f.get(5).copied().unwrap_or_default().trim_end_matches('/');
+        let rel = dir
+            .strip_prefix(home.as_str())
+            .filter(|r| r.is_empty() || r.starts_with('/'))
+            .map(|r| r.trim_start_matches('/').to_owned())
+            .filter(|r| {
+                r.split('/')
+                    .all(|seg| r.is_empty() || (!seg.is_empty() && seg != "." && seg != ".."))
+                    && !has_control(r)
+            });
+        let skip = |s: &mut ReadState, why: &str| {
+            s.warn(
+                "ftp-account-skipped",
+                format!("FTP account {} {why}", clip(&login, 100)),
+                None,
+            );
+        };
+        if !own.contains(domain) || !is_hosted_address(&login) {
+            skip(s, "is not on a domain of this account");
+            continue;
+        }
+        let Some(rel) = rel else {
+            skip(s, "has a folder outside the account home");
+            continue;
+        };
+        let hash = f.get(1).and_then(|h| sha512_crypt(h));
+        if let Some(m) = mailboxes
+            .iter_mut()
+            .find(|m| m["address"] == login.as_str())
+        {
+            if hash.is_some() && m["authString"].as_str() == hash.as_deref() {
+                m["ftpDir"] = json!(rel);
+            } else {
+                skip(
+                    s,
+                    "shares its address with a mailbox that has another password; give the mailbox FTP access after the import",
+                );
+            }
+            continue;
+        }
+        let mut item =
+            json!({ "login": login, "ftpDir": rel, "passwordResetRequired": hash.is_none() });
+        if let Some(h) = hash {
+            item["authString"] = json!(h);
+        }
+        out.push(item);
     }
     out
 }
@@ -2623,11 +2731,16 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         );
     }
     let zones = build_zones(&mut s, &own);
-    let mailboxes = build_mailboxes(&mut s, &own);
-    if !mailboxes.is_empty() {
+    let mut mailboxes = build_mailboxes(&mut s, &own);
+    let ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
+    if mailboxes
+        .iter()
+        .chain(&ftp_accounts)
+        .any(|m| m["passwordResetRequired"] == true)
+    {
         s.warn(
             "password-not-kept",
-            "mailbox passwords are not imported; set new ones",
+            "mailboxes and FTP accounts without a stored SHA-512 password hash need new passwords",
             None,
         );
     }
@@ -2677,6 +2790,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         "remoteDbHosts": remote,
         "dnsZones": zones,
         "mailboxes": mailboxes,
+        "ftpAccounts": ftp_accounts,
         "mail": mail,
         "certificates": certificates.iter().map(|c| json!({ "names": c.names, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
         "cronJobs": cron,
@@ -3155,6 +3269,47 @@ DROP DATABASE bob_wp;\n";
     }
 
     const NOW: &str = "2026-12-16T00:00:00.000Z";
+
+    #[test]
+    fn an_ftp_login_on_a_mailbox_with_the_same_password_becomes_ftp_on_that_mailbox() {
+        let h = format!("$6$s${}", "b".repeat(86));
+        assert!(sha512_crypt(&h).is_some());
+        for bad in ["$1$md5$x", "*LOCKED*", "", "$6$s$short"] {
+            assert!(sha512_crypt(bad).is_none(), "{bad}");
+        }
+        let shadow = format!("info:{h}:19000::::::\n");
+        let ftp = format!(
+            "info@bob.example:{h}:1:1:bob:/home/bob/public_html:/bin/ftpsh\nnew@bob.example:$1$x$y:1:1:bob:/home/bob:/bin/ftpsh\n"
+        );
+        let read = read_archive(
+            sample(&[
+                Item::File(
+                    "cpmove-bob/homedir/etc/bob.example/shadow",
+                    shadow.as_bytes(),
+                ),
+                Item::File("cpmove-bob/proftpdpasswd", ftp.as_bytes()),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let info = plan["mailboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["address"] == "info@bob.example")
+            .unwrap();
+        assert_eq!(info["ftpDir"], json!("public_html"));
+        assert_eq!(info["passwordResetRequired"], json!(false));
+        assert_eq!(plan["ftpAccounts"][0]["login"], json!("new@bob.example"));
+        assert_eq!(plan["ftpAccounts"][0]["ftpDir"], json!(""));
+        assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], json!(true));
+        assert!(!codes(plan).iter().any(|c| c == "ftp-accounts-not-imported"));
+    }
 
     #[test]
     fn a_fetched_archive_reads_its_home_from_the_second_gzip_part() {

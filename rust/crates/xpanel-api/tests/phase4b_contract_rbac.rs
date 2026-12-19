@@ -15297,7 +15297,10 @@ fn cpanel_archive() -> Vec<u8> {
         ("cpmove-bob/dnszones/bobshop.example.test.db", b"$TTL 14400\n@ 86400 IN SOA ns1.old.example. admin.old.example. 2026010101 3600 1800 1209600 86400\n@ 86400 IN NS ns1.old.example.\n@ 14400 IN A 192.0.2.5\nwww 14400 IN CNAME bobshop.example.test.\n"),
         ("cpmove-bob/cron/bob", b"*/5 * * * * php /home/bob/public_html/cron.php\n"),
         ("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
-        ("cpmove-bob/homedir/etc/bobshop.example.test/passwd", b"info:x:1:1::/home/bob/mail/bobshop.example.test/info:/home/bob\n"),
+        ("cpmove-bob/homedir/etc/bobshop.example.test/passwd", b"info:x:1:1::/home/bob/mail/bobshop.example.test/info:/home/bob\nsales:x:1:1::/home/bob/mail/bobshop.example.test/sales:/home/bob\n"),
+        ("cpmove-bob/homedir/etc/bobshop.example.test/shadow", b"info:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:19000::::::\nsales:$1$md5$old:19000::::::\n"),
+        // The account's own login and the log login stay the account; one FTP user moves, one leaves the home.
+        ("cpmove-bob/proftpdpasswd", b"bob:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1001:1001:bob:/home/bob:/bin/ftpsh\nbob_logs:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1001:1001:bob:/usr/local/apache/domlogs/bob:/bin/ftpsh\ndev@bobshop.example.test:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1001:1001:bob:/home/bob/public_html/dev:/bin/ftpsh\nout@bobshop.example.test:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1001:1001:bob:/etc:/bin/ftpsh\n"),
         ("cpmove-bob/homedir/public_html/members/.htaccess", b"RewriteEngine on\nRewriteCond ${LeechProtect:/home/bob/public_html/members:%{REMOTE_USER}:%{REMOTE_ADDR}:4} leech\nRewriteRule .* https://bobshop.example.test/stop [R]\n"),
     ];
     let mut b = tar::Builder::new(flate2::write::GzEncoder::new(
@@ -15550,12 +15553,39 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     );
     let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
     assert!(
-        !ws.to_string().contains("1A2B1A2B"),
+        !ws.to_string().contains("1A2B1A2B") && !ws.to_string().contains("saltsalt"),
         "a password hash never reaches a page"
     );
     let boxes = store.list_service_users(Some(&acc.id)).unwrap();
-    assert_eq!(boxes[0].login, "info@bobshop.example.test");
-    assert_eq!(boxes[0].mailbox_quota_mb, Limit::Unlimited);
+    let info = boxes
+        .iter()
+        .find(|u| u.login == "info@bobshop.example.test")
+        .unwrap();
+    assert_eq!(info.mailbox_quota_mb, Limit::Unlimited);
+    // Mailboxes and FTP logins keep a SHA-512 password; another scheme gets a new one.
+    let stored = store.list_stored_service_users(Some(&acc.id)).unwrap();
+    let hash = |login: &str| {
+        stored
+            .iter()
+            .find(|u| u.login == login)
+            .map(|u| u.password_hash.clone())
+            .unwrap()
+    };
+    let kept = format!("{{SHA512-CRYPT}}$6$saltsalt${}", "a".repeat(86));
+    assert_eq!(hash("info@bobshop.example.test"), kept);
+    assert_ne!(hash("sales@bobshop.example.test"), kept);
+    assert_eq!(hash("dev@bobshop.example.test"), kept);
+    let dev = boxes
+        .iter()
+        .find(|u| u.login == "dev@bobshop.example.test")
+        .unwrap();
+    assert!(dev.services.ftp && !dev.services.email);
+    assert_eq!(dev.ftp_dir, "public_html/dev");
+    assert!(
+        !boxes
+            .iter()
+            .any(|u| u.login.starts_with("out@") || u.login.starts_with("bob"))
+    );
     let zone = store.get_zone("bobshop.example.test").unwrap().unwrap();
     assert!(
         zone.records
