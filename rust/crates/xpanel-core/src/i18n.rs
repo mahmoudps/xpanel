@@ -1036,7 +1036,8 @@ pub fn untranslated_error_messages(source: &str) -> Vec<String> {
         .filter(|m| {
             m.contains(' ')
                 && m.chars().any(|c| c.is_ascii_lowercase())
-                && !m.contains('{')
+                // A brace makes it an ICU message or text a catalog cannot hold.
+                && !m.contains(['{', '}'])
                 && m.chars().count() >= 6
         })
         .filter(|m| !embedded_ar_catalog().contains_key(m))
