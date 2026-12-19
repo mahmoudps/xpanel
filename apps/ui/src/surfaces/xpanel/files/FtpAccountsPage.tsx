@@ -19,6 +19,7 @@ import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -112,6 +113,11 @@ function anonymousFormValues(view: AnonymousFtpView) {
 export function FtpAccountsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { pushToast } = useToast()
+  const { me } = useAuth()
+  const canReadDomains = me?.disabledFeatures?.includes('domains') === false
+  const canViewSessions = me?.disabledFeatures?.includes('ftp-connections') === false
+  const canUseAnonymous = me?.disabledFeatures?.includes('anonymous-ftp') === false
+  const canReadReports = me?.disabledFeatures?.includes('web-stats-ftp') === false
 
   const [tab, setTab] = useState('accounts')
   // The sessions and anonymous FTP tabs load the first time they are opened.
@@ -132,7 +138,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
   } = useLiveResource(async (signal) => {
     const [suRes, domRes, home] = await Promise.all([
       apiGet<{ serviceUsers: ServiceUserRow[] }>('/api/service-users', { signal }),
-      apiGet<{ domains: DomainItem[] }>('/api/domains', { signal }),
+      canReadDomains ? apiGet<{ domains: DomainItem[] }>('/api/domains', { signal }) : { domains: [] },
       apiGet<AccountContextPayload>('/api/account/home', { silentAuth: true, signal }).catch(() => null),
     ])
     return {
@@ -140,7 +146,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
       domains: domRes.domains,
       primaryDomain: home?.account?.primaryDomain || (domRes.domains[0]?.name ?? ''),
     }
-  }, { topics: ['state', 'job'] })
+  }, { topics: ['state', 'job'], deps: [canReadDomains] })
   const users = useMemo<readonly ServiceUserRow[]>(() => accountsData?.users ?? [], [accountsData])
   const domains = useMemo<readonly DomainItem[]>(() => accountsData?.domains ?? [], [accountsData])
   const primaryDomain = accountsData?.primaryDomain ?? ''
@@ -174,9 +180,9 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
     error: sessionsLoadError,
     reload: loadSessions,
   } = useLiveResource(async (signal) => {
-    if (!sessionsOpened) return null
+    if (!sessionsOpened || !canViewSessions) return null
     return apiGet<FtpSessionsView>('/api/account/ftp/sessions', { signal })
-  }, { topics: ['state', 'job'], deps: [sessionsOpened] })
+  }, { topics: ['state', 'job'], deps: [sessionsOpened, canViewSessions] })
   const sessionsError = useMemo(
     () => (sessionsLoadError ? formatApiError(sessionsLoadError, locale) : null),
     [sessionsLoadError, locale],
@@ -193,11 +199,11 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
   } = useLiveResource(async (signal) => {
     if (!anonymousOpened) return null
     const [anon, rep] = await Promise.all([
-      apiGet<AnonymousFtpView>('/api/account/ftp/anonymous', { signal }).catch(() => null),
-      apiGet<FtpMonthlyReport>(`/api/account/ftp/monthly-report?month=${encodeURIComponent(appliedMonth)}`, { signal }).catch(() => null),
+      canUseAnonymous ? apiGet<AnonymousFtpView>('/api/account/ftp/anonymous', { signal }).catch(() => null) : null,
+      canReadReports ? apiGet<FtpMonthlyReport>(`/api/account/ftp/monthly-report?month=${encodeURIComponent(appliedMonth)}`, { signal }).catch(() => null) : null,
     ])
     return { anon, report: rep }
-  }, { topics: ['state', 'job'], deps: [anonymousOpened, appliedMonth] })
+  }, { topics: ['state', 'job'], deps: [anonymousOpened, appliedMonth, canUseAnonymous, canReadReports] })
   const loadAnonymousAndReport = async (month: string) => {
     setAppliedMonth(month)
     await reloadAnonymousAndReport()
@@ -620,12 +626,14 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           },
           {
             value: 'anonymous',
-            label: bi(locale, 'Anonymous FTP & report', 'FTP المجهول والتقرير'),
+            label: canUseAnonymous && canReadReports
+              ? bi(locale, 'Anonymous FTP & report', 'FTP المجهول والتقرير')
+              : canUseAnonymous ? bi(locale, 'Anonymous FTP', 'دخول FTP المجهول') : bi(locale, 'FTP report', 'تقرير FTP'),
             content: loadingReport && !anonView && !report ? (
               <FilesCardLoading lines={5} />
             ) : (
               <div className="space-y-6">
-                <Card>
+                {canUseAnonymous && <Card>
                   <CardHeader
                     title={bi(locale, 'Anonymous FTP', 'دخول FTP المجهول')}
                     subtitle={bi(locale, 'Public read/incoming access under public_ftp when enabled by server policy.', 'وصول عام لمجلد public_ftp عند تفعيله في سياسة الخادم.')}
@@ -688,9 +696,9 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                       </p>
                     )}
                   </CardBody>
-                </Card>
+                </Card>}
 
-                <div className="space-y-4">
+                {canReadReports && <div className="space-y-4">
                   <div className="flex flex-wrap items-end justify-between gap-4">
                     <h2 className="text-[20px] leading-[26px] font-semibold text-text">
                       {bi(locale, 'Monthly FTP transfer summary', 'ملخص نقل FTP الشهري')}
@@ -789,11 +797,12 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                       />
                     </>
                   )}
-                </div>
+                </div>}
               </div>
             ),
           },
-        ]}
+        ].filter(item => (item.value !== 'sessions' || canViewSessions)
+          && (item.value !== 'anonymous' || canUseAnonymous || canReadReports))}
       />
 
       {/* Create / Edit FTP Account Drawer */}

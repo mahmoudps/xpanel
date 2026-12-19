@@ -2378,6 +2378,9 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                     "cron-jobs".into(),
                     "domains".into(),
                     "site-staging".into(),
+                    "ssh-access".into(),
+                    "web-stats-awstats".into(),
+                    "web-stats-webalizer".into(),
                     "email-accounts".into(),
                 ],
             },
@@ -2471,10 +2474,29 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         "site-settings",
         "email-accounts",
         "staging",
+        "ssh-access",
+        "web-statistics",
     ] {
         assert!(hidden.contains(&json!(page)), "missing hidden page {page}");
     }
     assert!(!hidden.contains(&json!("postgresql")));
+    let (status, security) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/account/security/summary",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let security = data(security);
+    assert_eq!(security["authPersonal"]["canReadSshKeys"], false);
+    assert_eq!(security["authPersonal"]["canReadApiTokens"], false);
+    assert!(security["accountSecuritySummary"]["sshKeys"].is_null());
+    assert!(security["accountSecuritySummary"]["apiTokens"].is_null());
+    assert!(!agent_log(&fix).contains("GET /accounts/alice/ssh/keys"));
     let (status, users) = authed_request(
         &xpanel_router,
         EntryPoint::Xpanel,
@@ -2597,6 +2619,8 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
             Some(json!({ "name": "sub.alice.example.test", "kind": "subdomain" })),
         ),
         (Method::GET, "/api/account/staging".to_owned(), None),
+        (Method::GET, "/api/account/ssh/keys".to_owned(), None),
+        (Method::GET, "/api/account/web-stats".to_owned(), None),
         (
             Method::POST,
             format!("/api/account/staging/{alice_dom_id}/copy"),

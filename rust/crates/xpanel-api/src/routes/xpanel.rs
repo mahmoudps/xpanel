@@ -1202,14 +1202,18 @@ async fn account_security_summary(
         && caller.api_token_id.is_none()
         && caller.team.is_none()
         && caller.impersonator.is_none();
-    let tokens_allowed = if original_owner {
-        state
-            .assert_account_features(&caller, &account, &["api-tokens"])
-            .await
-            .is_ok()
+    let disabled = if original_owner {
+        state.disabled_plan_features(&account.plan_id).await.ok()
     } else {
-        false
+        None
     };
+    let allowed = |key: &str| {
+        disabled
+            .as_ref()
+            .is_some_and(|ids| !ids.iter().any(|id| id == key))
+    };
+    let tokens_allowed = allowed("api-tokens");
+    let ssh_allowed = allowed("ssh-access");
 
     let summary = if original_owner {
         let ssh_keys_path = format!("/accounts/{}/ssh/keys", account.username);
@@ -1232,7 +1236,15 @@ async fn account_security_summary(
                     Ok(Value::Null)
                 }
             },
-            state.forward_agent_json(Some(&caller), Method::GET, &ssh_keys_path, None,),
+            async {
+                if ssh_allowed {
+                    state
+                        .forward_agent_json(Some(&caller), Method::GET, &ssh_keys_path, None)
+                        .await
+                } else {
+                    Ok(Value::Null)
+                }
+            },
         );
         let active_sessions = sessions_res
             .ok()
@@ -1273,8 +1285,9 @@ async fn account_security_summary(
             "canChangePassword": original_owner,
             "canReadSessions": original_owner,
             "canRevokeSessions": original_owner,
-            "canReadApiTokens": original_owner && tokens_allowed,
-            "canManageApiTokens": original_owner && tokens_allowed,
+            "canReadSshKeys": ssh_allowed,
+            "canReadApiTokens": tokens_allowed,
+            "canManageApiTokens": tokens_allowed,
         }
     })))
 }
@@ -10000,6 +10013,13 @@ async fn account_web_stats_get(
         "analytics.read",
     )
     .await?;
+    if !crate::web_stats::reports_available(&state.disabled_plan_features(&account.plan_id).await?)
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "this feature is disabled by the account plan",
+        ));
+    }
     // Only the selectors pass, re-encoded, so nothing else reaches the agent's query.
     let query = {
         let raw = q.unwrap_or_default();

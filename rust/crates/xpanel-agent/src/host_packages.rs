@@ -5,7 +5,7 @@
 //! previewed by the package manager's own simulation, bound to the observed package revision,
 //! and applied as a background host job.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -898,19 +898,20 @@ fn catalog_rows(family: OsFamily, php_versions: &[String]) -> Vec<Row> {
     rows
 }
 
-fn row_view(row: &Row, installed: &BTreeMap<String, String>) -> Value {
+fn row_view(row: &Row, installed: Option<&BTreeMap<String, String>>) -> Value {
     let present: Vec<Value> = row
         .packages
         .iter()
         .flatten()
         .filter_map(|p| {
-            installed
+            installed?
                 .get(p)
                 .map(|v| json!({ "name": p, "versions": [v] }))
         })
         .collect();
     let count = row.packages.as_ref().map_or(0, Vec::len);
     let state = match (&row.packages, present.len()) {
+        _ if installed.is_none() => "unavailable",
         (None, _) => "unavailable",
         (_, 0) => "absent",
         (_, n) if n == count => "installed",
@@ -930,36 +931,52 @@ pub(crate) fn packages_revision(family: OsFamily, installed: &BTreeMap<String, S
     sha256_hex(format!("packages:{}:{}", family_name(family), json!(installed)).as_bytes())
 }
 
+fn center_components(
+    family: OsFamily,
+    page: Option<&str>,
+    installed: Option<&BTreeMap<String, String>>,
+    php: &[String],
+    active: &HashMap<String, Value>,
+) -> Vec<Value> {
+    // The manager can temporarily lock inventory while its job is running.
+    // Keep that job visible, even if its runtime is no longer detected.
+    let versions = if active.is_empty() {
+        php.to_vec()
+    } else {
+        owned(SUPPORTED_PHP_VERSIONS)
+    };
+    catalog_rows(family, &versions)
+        .iter()
+        .filter(|r| page.is_none_or(|p| p.is_empty() || r.page == p))
+        .filter(|r| {
+            active.contains_key(&r.id)
+                || (installed.is_some() && r.php_version.as_ref().is_none_or(|v| php.contains(v)))
+        })
+        .map(|r| {
+            let mut row = row_view(r, installed);
+            row["activeJob"] = active.get(&r.id).cloned().unwrap_or(Value::Null);
+            row
+        })
+        .collect()
+}
+
 /// `GET /host/software-center?page=` and `GET /host/software/distro-packages?page=`.
 pub async fn center_view(state: &AgentAppState, page: Option<&str>) -> Result<Value> {
     let family = state.os.family;
     let observed_at = now_iso_millis_utc();
-    let installed = match installed_packages(&state.executor, family).await {
-        Ok(i) => i,
-        Err(e) => {
-            return Ok(json!({
-                "state": "unavailable", "page": page.unwrap_or("catalog"), "observedAt": observed_at,
-                "reason": e.message, "family": family_name(family), "revision": Value::Null,
-                "phpVersions": [], "components": [], "actions": { "manage": false },
-            }));
-        }
-    };
-    let php = installed_php_versions(&installed, family);
+    let inventory = installed_packages(&state.executor, family).await;
     let active = state.jobs.active_packages();
-    let components: Vec<Value> = catalog_rows(family, &php)
-        .iter()
-        .filter(|r| page.is_none_or(|p| p.is_empty() || r.page == p))
-        .map(|r| {
-            let mut row = row_view(r, &installed);
-            row["activeJob"] = active.get(&r.id).cloned().unwrap_or(Value::Null);
-            row
-        })
-        .collect();
+    let installed = inventory.as_ref().ok();
+    let php = installed
+        .map(|i| installed_php_versions(i, family))
+        .unwrap_or_default();
+    let components = center_components(family, page, installed, &php, &active);
     Ok(json!({
-        "state": "read", "page": page.unwrap_or("catalog"), "observedAt": observed_at,
-        "reason": Value::Null, "family": family_name(family),
-        "revision": packages_revision(family, &installed), "phpVersions": php,
-        "components": components, "actions": { "manage": true },
+        "state": if installed.is_some() { "read" } else { "unavailable" },
+        "page": page.unwrap_or("catalog"), "observedAt": observed_at,
+        "reason": inventory.as_ref().err().map(|e| &e.message), "family": family_name(family),
+        "revision": installed.map(|i| packages_revision(family, i)), "phpVersions": php,
+        "components": components, "actions": { "manage": installed.is_some(), "cancel": !active.is_empty() },
     }))
 }
 
@@ -2013,12 +2030,33 @@ mod tests {
     }
 
     #[test]
+    fn center_keeps_active_jobs_visible_without_package_inventory() {
+        let job = json!({"id": "job", "phase": "transaction", "progress": 37});
+        let active = HashMap::from([
+            ("zip-tools".to_owned(), job.clone()),
+            ("php83-redis".to_owned(), job.clone()),
+        ]);
+        let rows = center_components(OsFamily::Debian, None, None, &[], &active);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(row["state"], "unavailable");
+            assert_eq!(row["installed"], json!([]));
+            assert_eq!(row["needsReview"], false);
+            assert_eq!(row["activeJob"], job);
+        }
+        let modules = center_components(OsFamily::Debian, Some("module"), None, &[], &active);
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0]["id"], "php83-redis");
+        assert!(center_components(OsFamily::Debian, None, None, &[], &HashMap::new()).is_empty());
+    }
+
+    #[test]
     fn center_reports_only_observed_versions_and_requests_package_progress() {
         let row = catalog_rows(OsFamily::Debian, &[])
             .into_iter()
             .find(|r| r.id == "zip-tools")
             .unwrap();
-        let data = row_view(&row, &BTreeMap::from([("zip".into(), "3.0".into())]));
+        let data = row_view(&row, Some(&BTreeMap::from([("zip".into(), "3.0".into())])));
         assert_eq!(data["state"], "partial");
         assert_eq!(
             data["installed"],

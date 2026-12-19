@@ -1240,11 +1240,17 @@ async fn caller_to_me_json(
             // A missing plan must not prevent a required password change. Hide all gated
             // pages until the account policy can be read; each operation rechecks it.
             let disabled = state.account_policy(aid).await.ok();
-            let pages = xpanel_core::catalog::ACCOUNT_FEATURES
+            let mut pages = xpanel_core::catalog::ACCOUNT_FEATURES
                 .iter()
                 .filter(|f| disabled.as_ref().is_none_or(|keys| keys.contains(&f.key)))
-                .flat_map(|f| &f.pages)
+                .flat_map(|f| f.pages.iter().map(String::as_str))
                 .collect::<std::collections::BTreeSet<_>>();
+            if !disabled
+                .as_deref()
+                .is_some_and(crate::web_stats::reports_available)
+            {
+                pages.insert("web-statistics");
+            }
             obj.insert("disabledPages".to_owned(), json!(pages));
             obj.insert("disabledFeatures".to_owned(), json!(disabled));
         }

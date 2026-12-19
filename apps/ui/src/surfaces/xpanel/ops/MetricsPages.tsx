@@ -2,6 +2,7 @@ import { Activity, Ban, Download, FileText, Globe, RefreshCw, ShieldAlert } from
 import { useEffect, useMemo, useState } from 'react'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -876,6 +877,8 @@ interface WebStatsView {
 
 export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t } = useI18n()
+  const { me } = useAuth()
+  const canEdit = me?.disabledFeatures?.includes('metrics-editor') === false
   const { pushToast } = useToast()
   const [site, setSite] = useState('')
   const [scheme, setScheme] = useState<'http' | 'https'>('https')
@@ -925,23 +928,23 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
       {
         id: 'visits',
         label: tr(locale, 'Visits', 'الزيارات'),
-        value: active ? formatNumber(active.visits, locale) : '0',
+        value: active ? formatNumber(active.visits, locale) : '—',
         sparkline: dayVisits.length > 0 ? dayVisits : undefined,
       },
       {
         id: 'unique',
         label: tr(locale, 'Unique visitors', 'الزوار الفريدون'),
-        value: active ? formatNumber(active.unique, locale) : '0',
+        value: active ? formatNumber(active.unique, locale) : '—',
       },
       {
         id: 'pages',
         label: tr(locale, 'Pages viewed', 'الصفحات المشاهدة'),
-        value: active ? formatNumber(active.pages, locale) : '0',
+        value: active ? formatNumber(active.pages, locale) : '—',
       },
       {
         id: 'bytes',
         label: tr(locale, 'Bandwidth', 'نقل البيانات'),
-        value: active ? formatBytes(active.bytes, locale, 'iec') : '0 B',
+        value: active ? formatBytes(active.bytes, locale, 'iec') : '—',
       },
     ]
   }, [data, locale])
@@ -1098,15 +1101,15 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
     >
       {data && (
         <div className="space-y-6">
-          <StatStrip items={stats} />
+          {data.engines.awstats.entitled && <StatStrip items={stats} />}
 
           <Tabs
             defaultValue="overview"
             items={[
               {
                 value: 'overview',
-                label: tr(locale, 'Monthly summary', 'الملخص الشهري'),
-                content: (
+                label: data.engines.awstats.entitled ? tr(locale, 'Monthly summary', 'الملخص الشهري') : 'Webalizer',
+                content: data.engines.awstats.entitled ? (
                   <DataTable
                     rows={data.months}
                     columns={monthColumns}
@@ -1115,8 +1118,10 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                     toolbarExtra={toolbarExtra}
                     searchable={false}
                     emptyTitle={tr(locale, 'No statistics snapshots yet', 'لا توجد إحصاءات مسجلة بعد')}
-                    emptyDescription={tr(locale, 'Snapshots populate after scheduled AWStats or Webalizer runs.', 'تظهر اللقطات بعد تشغيل مهام AWStats أو Webalizer المجدولة.')}
+                    emptyDescription={tr(locale, 'Reports appear after AWStats runs.', 'تظهر التقارير بعد تشغيل AWStats.')}
                   />
+                ) : data.engines.webalizer.installed ? toolbarExtra : (
+                  <EmptyState title={tr(locale, 'Webalizer is not installed', 'لم يُثبّت Webalizer على الخادم')} />
                 ),
               },
               {
@@ -1192,7 +1197,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                                 </span>
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                                {(['awstats', 'webalizer', 'analog'] as const).map((eng) => {
+                                {(['awstats', 'webalizer', 'analog'] as const).filter(eng => data.engines[eng].entitled).map((eng) => {
                                   const choosable = data.choice.choosable.includes(eng)
                                   const checked = (siteChoices[item.site] ?? []).includes(eng)
                                   return (
@@ -1203,9 +1208,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                                       label={eng.toUpperCase()}
                                       description={!data.engines[eng].installed
                                         ? tr(locale, 'Not installed', 'غير مثبت')
-                                        : !data.engines[eng].entitled
-                                          ? tr(locale, 'Locked by plan', 'مقيد بالخطة')
-                                          : undefined}
+                                        : undefined}
                                       onCheckedChange={(on) => toggleEngine(item.site, eng, on)}
                                     />
                                   )
@@ -1225,7 +1228,7 @@ export function WebStatisticsPage({ surface, section, page }: WorkspacePageProps
                   </Card>
                 ),
               },
-            ]}
+            ].filter(item => (item.value !== 'engines' || canEdit) && (item.value !== 'urls' || data.engines.awstats.entitled))}
           />
         </div>
       )}

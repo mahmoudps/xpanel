@@ -766,33 +766,58 @@ fn handle_php_functions(state: &AgentAppState, method: &str, body: &Value) -> Re
     Ok(out)
 }
 
-async fn handle_intrusion_get(state: &AgentAppState) -> Result<Value> {
-    let status_out = run_if_present(state, &["/usr/bin/fail2ban-client"], &["status"]).await;
-    let Some(raw) = status_out else {
-        return Ok(json!({
-            "state": if Path::new("/usr/bin/fail2ban-client").exists() { "unavailable" } else { "not_installed" },
-            "observedAt": now_iso_utc(),
-            "jails": [],
-            "unsupportedJails": 0,
-            "jailsTruncated": false,
-        }));
-    };
-    let jail_names: Vec<String> = raw
+const FAIL2BAN_CLIENT: &str = "/usr/bin/fail2ban-client";
+
+/// Only an observed missing client means not installed. An inaccessible path, stopped
+/// daemon or malformed response provides no evidence about the number of jails.
+fn fail2ban_jails(
+    present: std::io::Result<bool>,
+    status: Option<&str>,
+) -> std::result::Result<Vec<String>, &'static str> {
+    match present {
+        Ok(false) => return Err("not_installed"),
+        Err(_) => return Err("unavailable"),
+        Ok(true) => (),
+    }
+    let raw = status.ok_or("unavailable")?;
+    let names = raw
         .lines()
-        .find(|l| l.contains("Jail list:"))
-        .map(|l| {
-            l.split("Jail list:")
-                .nth(1)
-                .unwrap_or("")
-                .split(',')
-                .map(|j| j.trim().to_owned())
-                .filter(|j| !j.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+        .find_map(|line| line.split_once("Jail list:").map(|(_, names)| names))
+        .ok_or("unavailable")?;
+    let jails: Vec<String> = names
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if let Some(count) = raw
+        .lines()
+        .find_map(|line| line.split_once("Number of jail:").map(|(_, n)| n.trim()))
+        && count.parse::<usize>().ok() != Some(jails.len())
+    {
+        return Err("unavailable");
+    }
+    Ok(jails)
+}
+
+async fn handle_intrusion_get(state: &AgentAppState) -> Result<Value> {
+    let present = Path::new(FAIL2BAN_CLIENT).try_exists();
+    let status = run_if_present(state, &[FAIL2BAN_CLIENT], &["status"]).await;
+    let jail_names = match fail2ban_jails(present, status.as_deref()) {
+        Ok(names) => names,
+        Err(reason) => {
+            return Ok(json!({
+                "state": reason,
+                "observedAt": now_iso_utc(),
+                "jails": [],
+                "unsupportedJails": 0,
+                "jailsTruncated": false,
+            }));
+        }
+    };
     let mut jails = Vec::new();
     for name in jail_names.iter().take(16) {
-        let j_out = run_if_present(state, &["/usr/bin/fail2ban-client"], &["status", name]).await;
+        let j_out = run_if_present(state, &[FAIL2BAN_CLIENT], &["status", name]).await;
         if let Some(jraw) = j_out {
             jails.push(parse_fail2ban_jail(name, &jraw));
         } else {
@@ -996,7 +1021,7 @@ async fn handle_ssh_unban(state: &AgentAppState, body: &Value) -> Result<Value> 
         let res = state.executor.run_command(&argv).await?;
         return Ok(json!({ "ok": res.ok, "address": address, "jail": jail }));
     }
-    if first_existing(&["/usr/bin/fail2ban-client"]).is_none() {
+    if first_existing(&[FAIL2BAN_CLIENT]).is_none() {
         return Err(xpanel_err(
             ErrorCode::EngineUnavailable,
             "fail2ban-client is not installed on this host",
@@ -1005,7 +1030,7 @@ async fn handle_ssh_unban(state: &AgentAppState, body: &Value) -> Result<Value> 
     let res = state
         .executor
         .run_command(&[
-            "/usr/bin/fail2ban-client".to_owned(),
+            FAIL2BAN_CLIENT.to_owned(),
             "set".to_owned(),
             jail.to_owned(),
             "unbanip".to_owned(),
@@ -1374,6 +1399,36 @@ fn handle_waf_vendors(state: &AgentAppState, method: &str, body: &Value) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fail2ban_distinguishes_absence_from_an_unreadable_or_empty_service() {
+        assert_eq!(fail2ban_jails(Ok(false), None), Err("not_installed"));
+        assert_eq!(
+            fail2ban_jails(Err(std::io::ErrorKind::PermissionDenied.into()), None),
+            Err("unavailable")
+        );
+        for status in [
+            None,
+            Some(""),
+            Some("Status"),
+            Some("Number of jail: 1\nJail list: "),
+        ] {
+            assert_eq!(fail2ban_jails(Ok(true), status), Err("unavailable"));
+        }
+        assert!(
+            fail2ban_jails(Ok(true), Some("Number of jail: 0\nJail list: "))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            fail2ban_jails(
+                Ok(true),
+                Some("Status\n|- Number of jail: 2\n`- Jail list: sshd, dovecot")
+            )
+            .unwrap(),
+            ["sshd", "dovecot"]
+        );
+    }
 
     #[test]
     fn bind_guard_check_reports_the_kernel_capability() {

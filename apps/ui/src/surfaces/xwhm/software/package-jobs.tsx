@@ -134,7 +134,7 @@ export function PackageControls({ job, name, disabled, onLog, reload }: {
         </Button>
       )}
       <ConfirmDialog
-        open={confirm && canCancel}
+        open={confirm && canCancel && !disabled}
         onOpenChange={setConfirm}
         title={t('softwareCenter.cancelTitle')}
         description={t('softwareCenter.cancelBody')}
