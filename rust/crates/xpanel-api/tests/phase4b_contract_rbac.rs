@@ -23407,6 +23407,52 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     )
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+
+    // A restart in the middle of the move: the run is read back as stopped, and a retry removes
+    // what it left here, by the id it recorded, and moves the account again.
+    let file = fix._sandbox.root.join("server/transfers/sessions.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let left = store.get_account("carol").unwrap().unwrap().id;
+    for s in saved["sessions"].as_array_mut().into_iter().flatten() {
+        s["state"] = json!("applying");
+        s["progress"]["carol"]["phase"] = json!("reconciling");
+        s["results"]["carol"] = json!({ "createdAccountId": left });
+    }
+    fs::write(&file, saved.to_string()).unwrap();
+    let (_, listed) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
+    let stopped = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == session["id"])
+        .unwrap()
+        .clone();
+    assert_eq!(stopped["session"]["state"], json!("failed"), "{stopped}");
+    let (st, body) = root(Method::PATCH, item.clone(), Some(json!({ "expectedRevision": stopped["revision"], "action": "retry", "digest": reviewed["digest"] }))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let mut resumed = Value::Null;
+    for _ in 0..400 {
+        let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
+        resumed = ws["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == session["id"])
+            .unwrap()
+            .clone();
+        if resumed["session"]["state"] != "applying" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        resumed["session"]["progress"]["carol"]["phase"],
+        json!("done"),
+        "{resumed}"
+    );
+    let again = store.get_account("carol").unwrap().unwrap().id;
+    assert_ne!(again, left, "the leftover account was replaced");
+
     let (st, body) = root(Method::DELETE, item, None).await;
     assert_eq!(
         st,

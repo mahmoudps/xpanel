@@ -1083,7 +1083,7 @@ pub(crate) fn list(store: &StateStore) -> Result<Vec<Value>> {
             if !matches!(p.phase.as_str(), "pending" | "done" | "failed") {
                 p.phase = "failed".to_owned();
                 p.error = Some(format!(
-                    "Interrupted by a restart; review {} before retrying.",
+                    "Interrupted by a restart; a retry removes what it left of {} and moves it again.",
                     p.target_username
                 ));
             }

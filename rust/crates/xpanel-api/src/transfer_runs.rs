@@ -768,7 +768,17 @@ pub(crate) async fn start(
         s.state = "applying".to_owned();
         s.error = None;
         s.stop_requested_at = None;
-        s.results.retain(|k, _| done.contains(k));
+        // An account a stopped run saved here but did not take back is that run's to remove.
+        for (k, r) in std::mem::take(&mut s.results) {
+            if done.contains(&k) {
+                s.results.insert(k, r);
+            } else if let Some(left) = r["createdAccountId"]
+                .as_str()
+                .filter(|_| r["rolledBack"] != true)
+            {
+                s.results.insert(k, json!({ "leftoverAccountId": left }));
+            }
+        }
         for a in &review.accounts {
             if !done.contains(&a.source) {
                 s.progress.insert(
@@ -1169,11 +1179,23 @@ async fn run_account(
     let mut created: Option<xpanel_state::StoredAccount> = None;
     let mut frozen: Option<Value> = None;
     let steps: std::result::Result<Value, ApiError> = async {
-        if store.get_account(&account.target).map_err(api)?.is_some() {
-            return Err(api(precondition(format!(
-                "this server already has an account named {}; nothing was changed",
-                account.target
-            ))));
+        if let Some(existing) = store.get_account(&account.target).map_err(api)? {
+            let left = sessions::get(store, id).map_err(api)?.results.get(source).and_then(|r| r["leftoverAccountId"].as_str().map(str::to_owned));
+            if left.as_deref() != Some(existing.id.as_str()) {
+                return Err(api(precondition(format!(
+                    "this server already has an account named {}; nothing was changed",
+                    account.target
+                ))));
+            }
+            // What an interrupted move left of this account goes before it is moved again.
+            crate::routes::xwhm::terminate_account(state, caller, &Account::from(&existing))
+                .await
+                .map_err(|_| {
+                    api(precondition(format!(
+                        "what the stopped move left of {} could not be removed; review it before retrying",
+                        account.target
+                    )))
+                })?;
         }
         let node = match review.live {
             true => Some(crate::live_transfer::source_node(store, &src.url).map_err(api)?),
@@ -1362,7 +1384,8 @@ async fn run_account(
                 source,
                 "failed",
                 Some(message),
-                Some(json!({ "rolledBack": rolled_back, "rollbackFailed": rollback_failed })),
+                Some(json!({ "rolledBack": rolled_back, "rollbackFailed": rollback_failed,
+                             "createdAccountId": created.as_ref().filter(|_| rollback_failed).map(|a| &a.id) })),
             )
             .await;
         }

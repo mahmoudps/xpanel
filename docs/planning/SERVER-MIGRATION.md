@@ -159,6 +159,9 @@ sections listed in section 7 (plans and packages move with their accounts).
 - The plan can be "the plan the archive names": the plan of that name here, or a new plan made from the archive's
   disk, bandwidth and counts over this server's defaults (a value the archive does not state keeps the default). A plan
   made for an import that does not happen is removed again.
+- A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
+  move saved here, only when that account still has the id the run recorded, and moves the account again; an account
+  of that name with another id is never touched and the retry refuses it.
 
 Not built yet: cPanel packages and feature lists are not created
 here as such (a plan is made from each account's own limits instead), WHM settings are not mapped, and other panels are not supported.
