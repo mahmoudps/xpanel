@@ -369,6 +369,23 @@ fn disk_bytes(text: &str) -> Option<u64> {
 
 /// The accounts of a cPanel source, read over the pinned connection with its own `whmapi1`.
 pub async fn accounts(body: &Value) -> Result<Value> {
+    let out = whmapi(
+        body,
+        &["listaccts", "want=user,domain,plan,diskused,suspended"],
+        "listing the accounts",
+    )
+    .await?;
+    Ok(json!({ "accounts": parse_accounts(&out)? }))
+}
+
+/// The packages defined on a cPanel server, with the limits each sets, read the same way.
+pub async fn packages(body: &Value) -> Result<Value> {
+    let out = whmapi(body, &["listpkgs"], "listing the packages").await?;
+    Ok(json!({ "packages": parse_packages(&out)? }))
+}
+
+/// Runs one read-only `whmapi1` call as the source's root over the pinned SSH connection.
+async fn whmapi(body: &Value, call: &[&str], what: &str) -> Result<String> {
     let source = parse_source(body)?;
     let pinned = body["hostKeyFingerprint"]
         .as_str()
@@ -377,22 +394,60 @@ pub async fn accounts(body: &Value) -> Result<Value> {
     let executor = LinuxHostExecutor::with_limits(LIST_TIMEOUT_MS, 16 * 1024 * 1024);
     let name = format!("list-{}", uuid::Uuid::new_v4());
     let (known_hosts, _known) = pin(&executor, &source, pinned, &name).await?;
+    let mut argv = vec![WHMAPI1, "--output=json"];
+    argv.extend_from_slice(call);
     let out = executor
-        .run_command(&ssh_argv(
-            &source,
-            &known_hosts,
-            &[
-                WHMAPI1,
-                "--output=json",
-                "listaccts",
-                "want=user,domain,plan,diskused,suspended",
-            ],
-        ))
+        .run_command(&ssh_argv(&source, &known_hosts, &argv))
         .await?;
     if !out.ok {
-        return Err(fetch_failed("listing the accounts", &out.stderr));
+        return Err(fetch_failed(what, &out.stderr));
     }
-    Ok(json!({ "accounts": parse_accounts(&out.stdout)? }))
+    Ok(out.stdout)
+}
+
+/// `whmapi1 listpkgs` as plans: the name, disk and bandwidth in MB and the counts. A value the
+/// package does not state, or states in a form not read here, is left out.
+pub fn parse_packages(stdout: &str) -> Result<Vec<Value>> {
+    let doc: Value = serde_json::from_str(stdout)
+        .map_err(|_| fetch_failed("listing the packages", "the answer is not whmapi1 JSON"))?;
+    if doc["metadata"]["result"] != 1 {
+        let reason = doc["metadata"]["reason"].as_str().unwrap_or("refused");
+        return Err(fetch_failed("listing the packages", reason));
+    }
+    let text = |v: &Value| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let mb = |v: &Value| {
+        crate::cpanel_import::limit_of(text(v).as_deref())
+            .map(|l| if l == json!(0) { json!("unlimited") } else { l })
+    };
+    Ok(doc["data"]["pkg"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| {
+            let name = p["name"]
+                .as_str()
+                .filter(|n| crate::cpanel_import::is_plan_name(n))?;
+            let mut caps = serde_json::Map::new();
+            for (key, cap) in crate::cpanel_import::CAPS {
+                if let Some(l) = crate::cpanel_import::limit_of(text(&p[*key]).as_deref()) {
+                    caps.insert((*cap).to_owned(), l);
+                }
+            }
+            Some(json!({
+                "name": name,
+                "diskQuotaMb": mb(&p["QUOTA"]),
+                "bandwidthMbMonth": mb(&p["BWLIMIT"]),
+                "caps": caps,
+                "featureList": p["FEATURELIST"].as_str(),
+            }))
+        })
+        .take(MAX_LISTED_ACCOUNTS)
+        .collect())
 }
 
 /// Removes a file when dropped, so a temporary known-hosts file never outlives the fetch.
@@ -691,6 +746,29 @@ mod tests {
             keyscan_argv(&source).join(" "),
             "/usr/bin/ssh-keyscan -T 10 -p 2222 -t ed25519,ecdsa,rsa -- cp.example.com"
         );
+    }
+
+    #[test]
+    fn a_package_listing_keeps_valid_packages_with_their_limits() {
+        let out = r#"{"metadata":{"result":1},"data":{"pkg":[
+            {"name":"basic","QUOTA":"1024","BWLIMIT":"unlimited","MAXSQL":3,"MAXPOP":"unlimited","FEATURELIST":"default"},
+            {"name":"free","QUOTA":"0","BWLIMIT":"5000","MAXSUB":"x"},
+            {"name":"../bad"}]}}"#;
+        let p = parse_packages(out).unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0]["diskQuotaMb"], json!(1024));
+        assert_eq!(p[0]["bandwidthMbMonth"], json!("unlimited"));
+        assert_eq!(
+            p[0]["caps"],
+            json!({ "databases": 3, "mailboxes": "unlimited" })
+        );
+        assert_eq!(
+            p[1]["diskQuotaMb"],
+            json!("unlimited"),
+            "0 is unlimited in cPanel"
+        );
+        assert_eq!(p[1]["caps"], json!({}), "an unreadable count is left out");
+        assert!(parse_packages(r#"{"metadata":{"result":0,"reason":"no"}}"#).is_err());
     }
 
     #[test]

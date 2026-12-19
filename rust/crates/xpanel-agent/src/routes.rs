@@ -1010,6 +1010,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(transfers_cpanel_accounts_handler),
         )
         .route(
+            "/transfers/cpanel-packages",
+            post(transfers_cpanel_packages_handler),
+        )
+        .route(
             "/transfers/source-call",
             post(transfers_source_call_handler),
         )
@@ -10560,6 +10564,23 @@ async fn transfers_cpanel_accounts_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::cpanel_fetch::accounts(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Lists the packages of a cPanel source over the pinned SSH connection.
+async fn transfers_cpanel_packages_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::cpanel_fetch::packages(&parsed)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))

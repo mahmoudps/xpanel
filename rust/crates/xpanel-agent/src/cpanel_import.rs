@@ -1552,7 +1552,18 @@ pub fn read_archive(
 
 // --- Plan ---------------------------------------------------------------------------------------
 
-fn limit_of(raw: Option<&str>) -> Option<Value> {
+/// cPanel limit keys and the plan count each one sets here.
+pub(crate) const CAPS: &[(&str, &str)] = &[
+    ("MAXADDON", "addonDomains"),
+    ("MAXPARK", "aliasDomains"),
+    ("MAXSUB", "subdomains"),
+    ("MAXPOP", "mailboxes"),
+    ("MAXSQL", "databases"),
+    ("MAXFTP", "ftpAccounts"),
+    ("MAXLST", "mailingLists"),
+];
+
+pub(crate) fn limit_of(raw: Option<&str>) -> Option<Value> {
     let t = raw?.trim();
     if t.eq_ignore_ascii_case("unlimited") {
         return Some(json!("unlimited"));
@@ -1571,7 +1582,7 @@ fn mb_of(bytes: u64) -> Value {
     }
 }
 
-fn is_plan_name(p: &str) -> bool {
+pub(crate) fn is_plan_name(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 64
         && p.as_bytes()[0].is_ascii_alphanumeric()
@@ -1592,15 +1603,6 @@ fn primary_domain_of(s: &ReadState) -> Result<String> {
 }
 
 fn build_account(s: &mut ReadState, primary: &str) -> Value {
-    const CAPS: &[(&str, &str)] = &[
-        ("MAXADDON", "addonDomains"),
-        ("MAXPARK", "aliasDomains"),
-        ("MAXSUB", "subdomains"),
-        ("MAXPOP", "mailboxes"),
-        ("MAXSQL", "databases"),
-        ("MAXFTP", "ftpAccounts"),
-        ("MAXLST", "mailingLists"),
-    ];
     let cp = s.cp.clone().unwrap_or_default();
     let mut caps = serde_json::Map::new();
     for (key, cap) in CAPS {
