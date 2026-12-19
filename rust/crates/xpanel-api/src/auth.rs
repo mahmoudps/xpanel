@@ -1247,6 +1247,7 @@ async fn caller_to_me_json(
                 .flat_map(|f| &f.pages)
                 .collect::<std::collections::BTreeSet<_>>();
             obj.insert("disabledPages".to_owned(), json!(pages));
+            state.hub.record_feature_read(aid, disabled.as_deref());
             obj.insert("disabledFeatures".to_owned(), json!(disabled));
         }
         if let Some(ep_val) = ep {

@@ -342,9 +342,27 @@ lock before opening its store. One transaction archives changed records in the s
 Retired choices without an enforceable permission survive only in that archive. The next
 startup leaves already converted lists and the state revision alone.
 
-`GET /api/auth/me` for xPanel returns `disabledFeatures` and `disabledPages`. Reload an open
-account session to refresh navigation, search and shortcuts in either theme. On a missing
-policy, the session reports a null feature list and hides all gated pages. The API checks
-the current plan independently on each protected operation. A shared service login cannot
-be changed through the service user manager if one of its enabled services is disabled.
+`GET /api/auth/me` for xPanel returns `disabledFeatures` and `disabledPages`. The API checks
+the current plan independently on each protected operation. A missing policy returns a
+null feature list and hides all gated pages.
+
+An open xPanel session updates navigation, search and shortcuts in either theme.
+Hosting users need a readable, matching, active account at WebSocket admission, on
+each live delivery and on the 30-second heartbeat. A failed account lookup closes an
+open subscription. Mailbox sessions follow their separate authorization path.
+The heartbeat reuses the plan from that account check. Only a change
+of plan, a policy write or a previously unreadable policy requires another feature
+lookup. A change to the disabled keys emits a scoped `state.changed` hint with operation
+`account.features.changed`. It includes no policy values. The visible tab reads its own
+session again, including after reconnecting or returning to the tab. A failed refresh
+can leave the menu out of date until a later refresh. Server checks still apply.
+
+The WebSocket hub compares recent session reads with the initial subscription to
+catch changes between the two requests. It keeps up to 256 pairs of in-memory
+fingerprints for this comparison and ignores reads older than 30 seconds. A slow
+initial connection or a burst beyond that bound can miss a change in that gap.
+Returning to the tab refreshes the session.
+
+A shared service login cannot be changed through the service user manager if one of
+its enabled services is disabled.
 `GET /api/catalog` filters linked tools using the same feature keys.
