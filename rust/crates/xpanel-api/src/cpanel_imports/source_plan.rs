@@ -1,0 +1,392 @@
+//! An SSH fetch is reviewed against a fresh host inventory before entering the archive queue.
+//! The client selects accounts, never a command, a path, a method or a worker count.
+
+use super::{fetch_users, invalid, only_keys, target_username, unchanged};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use xpanel_core::validation::{
+    assert_db_name_owned, is_cpanel_user, is_host_key_fingerprint, is_source_host,
+    validate_domain_name, validate_username,
+};
+use xpanel_core::{ErrorCode, Result};
+use xpanel_state::validate::panel_config_revision;
+
+const RESERVE: u64 = 256 << 20;
+const FULL_LIMIT: u64 = 1 << 30;
+
+pub(crate) fn endpoint(body: &Value) -> Result<Value> {
+    let host = body["host"]
+        .as_str()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| is_source_host(h))
+        .ok_or_else(|| invalid("the source host must be a DNS name or an IPv4 address"))?;
+    let port = body["port"]
+        .as_u64()
+        .filter(|p| (1..=65535).contains(p))
+        .ok_or_else(|| invalid("the SSH port must be 1 to 65535"))?;
+    let fingerprint = body["hostKeyFingerprint"]
+        .as_str()
+        .map(str::trim)
+        .filter(|f| is_host_key_fingerprint(f))
+        .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
+    Ok(json!({"host":host,"port":port,"hostKeyFingerprint":fingerprint}))
+}
+
+pub(crate) struct Selection {
+    pub endpoint: Value,
+    users: Vec<String>,
+    target: Option<String>,
+    sites: Option<Value>,
+}
+
+impl Selection {
+    pub fn parse(body: &Value) -> Result<Self> {
+        only_keys(
+            body,
+            &[
+                "host",
+                "port",
+                "hostKeyFingerprint",
+                "cpanelUser",
+                "cpanelUsers",
+                "targetUsername",
+                "sites",
+                "reviewDigest",
+            ],
+        )?;
+        let users = fetch_users(body)?
+            .iter()
+            .map(|u| {
+                u.as_str()
+                    .filter(|s| is_cpanel_user(s))
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid("the cPanel username is invalid"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let sites = body.get("sites").cloned();
+        if let Some(sites) = &sites
+            && !sites
+                .as_object()
+                .is_some_and(|s| s.len() == users.len() && users.iter().all(|u| s.contains_key(u)))
+        {
+            return Err(invalid("choose one domain for each selected site"));
+        }
+        Ok(Self {
+            endpoint: endpoint(body)?,
+            users,
+            target: target_username(body)?,
+            sites,
+        })
+    }
+}
+
+/// A plain site contributes only explicitly selected schemas from the live inventory.
+fn site_selection(row: &Value, user: &str, choice: &Value) -> Result<(Value, Option<u64>)> {
+    only_keys(choice, &["domain", "databases"])?;
+    validate_username(user)?;
+    let domain = validate_domain_name(choice["domain"].as_str().unwrap_or_default())?;
+    let databases = choice["databases"]
+        .as_array()
+        .filter(|dbs| dbs.len() <= 100)
+        .ok_or_else(|| invalid("the source database selection is invalid"))?;
+    let mut names = BTreeSet::new();
+    let mut total = Some(0u64);
+    for db in databases {
+        let name = db
+            .as_str()
+            .filter(|s| names.insert(*s) && assert_db_name_owned(user, s).is_ok())
+            .ok_or_else(|| invalid("the source database selection is invalid"))?;
+        let found = row["databases"]
+            .as_array()
+            .and_then(|dbs| dbs.iter().find(|d| d["name"] == name))
+            .ok_or_else(|| invalid("the source database selection is invalid"))?;
+        total = total
+            .zip(found["bytes"].as_u64())
+            .map(|(a, b)| a.saturating_add(b));
+    }
+    let uid = row["uid"]
+        .as_u64()
+        .filter(|n| (1000..65534).contains(n))
+        .ok_or_else(|| invalid("the source site owner is invalid"))?;
+    Ok((json!({"uid":uid,"domain":domain,"databases":names}), total))
+}
+
+pub(crate) struct Review {
+    pub view: Value,
+    pub queue: Value,
+    pub workers: usize,
+}
+
+impl Review {
+    pub fn confirm(&self, digest: &Value) -> Result<()> {
+        if self.view["digest"] != *digest {
+            return Err(unchanged(
+                ErrorCode::Conflict,
+                "the transfer plan changed; review it again",
+            ));
+        }
+        if self.view["blocking"] != json!([]) {
+            return Err(unchanged(
+                ErrorCode::PreconditionFailed,
+                "resolve the transfer checks before fetching the accounts",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> {
+    let bad = || {
+        unchanged(
+            ErrorCode::PreconditionFailed,
+            "the source inventory is incomplete",
+        )
+    };
+    let source = &inventory["source"];
+    let rows = inventory["accounts"].as_array().ok_or_else(bad)?;
+    let tools = source["tools"].as_array().ok_or_else(bad)?;
+    let has = |tool: &str| tools.iter().any(|name| name == tool);
+    let plain = source["panel"] == "linux";
+    if !plain && source["panel"] != "cpanel" {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "use an account archive or a linked server for this panel",
+        ));
+    }
+    if plain != selection.sites.is_some() {
+        return Err(invalid("choose one domain for each selected site"));
+    }
+    let mut blocking = BTreeSet::new();
+    let mut warnings = BTreeSet::new();
+    let mut domains = BTreeSet::new();
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    let limit = source["importLimit"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or_else(bad)?;
+    let free = source["freeBytes"].as_u64().unwrap_or_default();
+    if free < RESERVE {
+        blocking.insert("sourceSpace");
+    }
+    if !["tar", "gzip", "sha256sum", "nice", "ionice"]
+        .iter()
+        .all(|t| has(t))
+        || (plain && !has("runuser"))
+        || (!plain && (!has("pkgacct") || !has("whmapi1")))
+    {
+        blocking.insert("tools");
+    }
+    let mut largest_export = 0;
+    let mut largest_scratch = 0;
+    for user in &selection.users {
+        let row = rows
+            .iter()
+            .find(|r| r["user"] == user.as_str())
+            .ok_or_else(|| {
+                unchanged(
+                    ErrorCode::PreconditionFailed,
+                    "a selected account is absent from the source",
+                )
+            })?;
+        let mut job = selection.endpoint.clone();
+        job["cpanelUser"] = json!(user);
+        let mut bytes = row["diskBytes"].as_u64();
+        let mut domain = row["domain"].clone();
+        let mut export_bytes = 0;
+        let method = if let Some(choices) = &selection.sites {
+            let (site, db_bytes) = site_selection(row, user, &choices[user.as_str()])?;
+            if !domains.insert(site["domain"].to_string()) {
+                return Err(invalid("choose a different domain for each site"));
+            }
+            if site["databases"] != json!([]) && !has("mariadb-dump") && !has("mysqldump") {
+                blocking.insert("dump");
+            }
+            if source["databasesRead"] != true {
+                warnings.insert("databases");
+            }
+            if db_bytes.is_none() {
+                warnings.insert("size");
+            }
+            export_bytes = db_bytes.unwrap_or_default().saturating_mul(2);
+            bytes = bytes.zip(db_bytes).map(|(a, b)| a.saturating_add(b));
+            domain = site["domain"].clone();
+            job["site"] = site;
+            "site"
+        } else if let Some(size) = bytes.filter(|n| {
+            *n > 0 && *n <= FULL_LIMIT && n.saturating_mul(2) <= free.saturating_sub(RESERVE)
+        }) {
+            export_bytes = size.saturating_mul(2);
+            "pkgacct"
+        } else if has("rsync")
+            && bytes.is_some_and(|size| {
+                size > 0
+                    && source["rsyncFreeBytes"].as_u64().is_some_and(|scratch| {
+                        scratch >= size.saturating_mul(2).saturating_add(RESERVE)
+                    })
+            })
+        {
+            largest_scratch = largest_scratch.max(bytes.unwrap_or_default());
+            "rsync"
+        } else {
+            "tar"
+        };
+        if bytes.is_none() || bytes == Some(0) {
+            warnings.insert("size");
+        }
+        if bytes.is_some_and(|size| size > limit) {
+            blocking.insert("limit");
+        }
+        if row["suspended"] == true {
+            warnings.insert("suspended");
+        }
+        if matches!(method, "rsync" | "tar") {
+            warnings.insert("metadata");
+        }
+        total = total.saturating_add(bytes.unwrap_or_default());
+        largest_export = largest_export.max(export_bytes);
+        job["method"] = json!(method);
+        let entry = json!({"user": user, "domain": domain, "diskBytes": bytes, "method":method, "databases":job["site"]["databases"], "suspended": row["suspended"]});
+        entries.push((entry, job));
+    }
+    if largest_export > free.saturating_sub(RESERVE) {
+        blocking.insert("sourceSpace");
+    }
+    let mut required = total.saturating_add(total / 10).saturating_add(RESERVE);
+    if source["sharedScratch"] != false {
+        required = required.saturating_add(largest_scratch);
+    }
+    if source["stagingFreeBytes"]
+        .as_u64()
+        .is_none_or(|n| n < required)
+    {
+        blocking.insert("stagingSpace");
+    }
+    entries.sort_by(|(a, _), (b, _)| {
+        let order = |v: &Value| v["diskBytes"].as_u64().unwrap_or(u64::MAX);
+        order(a)
+            .cmp(&order(b))
+            .then_with(|| a["user"].as_str().cmp(&b["user"].as_str()))
+    });
+    let (accounts, sources): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+    // Never run two unknown exports or two scratch-heavy copies together.
+    let workers = if sources.len() > 1
+        && source["workers"] == 2
+        && !warnings.contains("size")
+        && !warnings.contains("metadata")
+        && largest_export.saturating_mul(2) <= free.saturating_sub(RESERVE)
+    {
+        2
+    } else {
+        1
+    };
+    let queue = json!({"sources":sources,"parallelism":workers,"targetUsername":selection.target});
+    // Free space varies between probes. It is checked each time, not part of the approval.
+    let digest = panel_config_revision(
+        "ssh-transfer-plan",
+        &json!({
+            "panel":source["panel"],"os":source["os"],"queue":queue,"accounts":accounts,"blocking":blocking,"warnings":warnings
+        }),
+    );
+    let view = json!({"source": source, "accounts":accounts, "targetUsername":selection.target, "parallelism":workers,
+        "blocking":blocking,"warnings":warnings,"digest":digest,"stateChanged":false});
+    Ok(Review {
+        view,
+        queue,
+        workers,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> Value {
+        json!({"host":"source.example.test","port":22,"hostKeyFingerprint":format!("SHA256:{}", "a".repeat(43)), "cpanelUsers":["dave","bob"]})
+    }
+
+    fn inventory() -> Value {
+        json!({"source":{"panel":"cpanel","os":"Linux","freeBytes":10_000_000_000u64, "stagingFreeBytes":20_000_000_000u64, "rsyncFreeBytes":8_000_000_000u64,
+            "importLimit":50_000_000_000u64, "workers":2, "tools":["pkgacct","whmapi1","tar","gzip","rsync","nice","ionice","sha256sum"]},
+            "accounts":[{"user":"bob","domain":"bob.test","diskBytes":1000},{"user":"dave","domain":"dave.test","diskBytes":2000}]})
+    }
+
+    #[test]
+    fn large_or_low_space_sources_stream_instead_of_building_full_archives() {
+        let mut inventory = inventory();
+        let plan = |i: &Value| review(Selection::parse(&request()).unwrap(), i).unwrap();
+        let small = plan(&inventory);
+        assert_eq!(small.workers, 2);
+        assert_eq!(small.view["accounts"][0]["user"], "bob");
+        assert_eq!(small.queue["sources"][0]["method"], "pkgacct");
+        inventory["accounts"][1]["diskBytes"] = json!(2_000_000_000);
+        let streamed = plan(&inventory);
+        assert_eq!(streamed.workers, 1);
+        assert_eq!(streamed.queue["sources"][1]["method"], "rsync");
+        assert!(streamed.confirm(&small.view["digest"]).is_err());
+        inventory["source"]["stagingFreeBytes"] = json!(3_000_000_000u64);
+        assert_eq!(plan(&inventory).view["blocking"], json!(["stagingSpace"]));
+        inventory["source"]["sharedScratch"] = json!(false);
+        assert_eq!(plan(&inventory).view["blocking"], json!([]));
+        inventory["source"]["rsyncFreeBytes"] = Value::Null;
+        assert_eq!(plan(&inventory).queue["sources"][1]["method"], "tar");
+        inventory["source"]["freeBytes"] = json!(RESERVE + 1);
+        assert_eq!(plan(&inventory).queue["sources"][0]["method"], "tar");
+    }
+
+    #[test]
+    fn missing_checks_and_unknown_panels_cannot_start() {
+        let mut inventory = inventory();
+        inventory["source"]["tools"] = json!(["tar"]);
+        inventory["source"]["freeBytes"] = Value::Null;
+        inventory["source"]["stagingFreeBytes"] = json!(1);
+        let plan = review(Selection::parse(&request()).unwrap(), &inventory).unwrap();
+        assert_eq!(
+            plan.view["blocking"],
+            json!(["sourceSpace", "stagingSpace", "tools"])
+        );
+        assert!(plan.confirm(&plan.view["digest"]).is_err());
+        inventory["source"]["panel"] = json!("directadmin");
+        assert!(review(Selection::parse(&request()).unwrap(), &inventory).is_err());
+        let mut bad = request();
+        bad["method"] = json!("tar");
+        assert!(Selection::parse(&bad).is_err());
+    }
+
+    #[test]
+    fn plain_sites_require_a_domain_and_explicit_owned_database_selection() {
+        let mut request = request();
+        request["cpanelUsers"] = json!(["bob"]);
+        let mut inventory = inventory();
+        inventory["source"]["panel"] = json!("linux");
+        inventory["source"]["databasesRead"] = json!(true);
+        inventory["source"]["tools"] = json!([
+            "tar",
+            "gzip",
+            "nice",
+            "ionice",
+            "sha256sum",
+            "runuser",
+            "mariadb-dump"
+        ]);
+        inventory["accounts"][0] = json!({"user":"bob","uid":1002,"diskBytes":1000,"databases":[{"name":"bob_shop","bytes":500},{"name":"bob_blog","bytes":20}]});
+        let plan = |body: &Value| review(Selection::parse(body).unwrap(), &inventory);
+        assert!(plan(&request).is_err());
+        request["sites"] = json!({"bob":{"domain":"shop.example.test","databases":["bob_shop"]}});
+        let accepted = plan(&request).unwrap();
+        assert!(accepted.confirm(&accepted.view["digest"]).is_ok());
+        assert_eq!(
+            accepted.queue["sources"][0]["site"],
+            json!({"uid":1002,"domain":"shop.example.test","databases":["bob_shop"]})
+        );
+        assert_eq!(accepted.view["accounts"][0]["diskBytes"], 1500);
+        for bad in [
+            json!(["dave_blog"]),
+            json!(["bob_missing"]),
+            json!(["bob_shop", "bob_shop"]),
+        ] {
+            request["sites"]["bob"]["databases"] = bad;
+            assert!(plan(&request).is_err());
+        }
+    }
+}

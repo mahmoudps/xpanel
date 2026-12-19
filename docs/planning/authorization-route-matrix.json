@@ -9898,6 +9898,20 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + helpers.assertRoot"
     },
     {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/ssh/accounts",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + helpers.assertRoot"
+    },
+    {
       "method": "GET",
       "path": "/api/transfers/ssh-key",
       "surface": "api",

@@ -276,57 +276,7 @@ pub(crate) fn create(
     )
 }
 
-/// The source of an SSH fetch, checked before anything is saved; the host checks it again.
-fn ssh_source(body: &Value) -> xpanel_core::Result<Value> {
-    only_keys(
-        body,
-        &[
-            "host",
-            "port",
-            "hostKeyFingerprint",
-            "cpanelUser",
-            "cpanelUsers",
-            "targetUsername",
-        ],
-    )?;
-    let host = body["host"]
-        .as_str()
-        .map(|h| h.trim().to_ascii_lowercase())
-        .filter(|h| {
-            (1..=253).contains(&h.len())
-                && h.contains('.')
-                && !h.starts_with(['-', '.'])
-                && h.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        })
-        .ok_or_else(|| invalid("the source host must be a DNS name or an IPv4 address"))?;
-    let port = body["port"]
-        .as_u64()
-        .filter(|p| (1..=65_535).contains(p))
-        .ok_or_else(|| invalid("the SSH port must be 1 to 65535"))?;
-    let user = body["cpanelUser"]
-        .as_str()
-        .filter(|u| {
-            (1..=16).contains(&u.len())
-                && u.starts_with(|c: char| c.is_ascii_lowercase())
-                && u.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-        .ok_or_else(|| invalid("the cPanel username is invalid"))?;
-    let fingerprint = body["hostKeyFingerprint"]
-        .as_str()
-        .map(str::trim)
-        .filter(|f| {
-            f.strip_prefix("SHA256:").is_some_and(|r| {
-                let r = r.strip_suffix('=').unwrap_or(r);
-                r.len() == 43
-                    && r.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
-            })
-        })
-        .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
-    Ok(json!({ "host": host, "port": port, "cpanelUser": user, "hostKeyFingerprint": fingerprint }))
-}
+pub(crate) mod source_plan;
 
 /// The cPanel users one SSH fetch takes: `cpanelUser` with an optional `targetUsername`, or a
 /// list `cpanelUsers` whose accounts keep their names here.
@@ -356,21 +306,21 @@ fn fetch_users(body: &Value) -> xpanel_core::Result<Vec<Value>> {
 }
 
 /// `transfers.cpanel_imports.fetch`: a record for each archive the host fetches over SSH. The
-/// first is fetched now, the others wait their turn as `queued`, one source command at a time.
+/// first group is fetched now and the others wait their turn as `queued`.
 pub(crate) fn fetch_create(
     store: &StateStore,
     caller: &CallerContext,
     body: &Value,
 ) -> xpanel_core::Result<Value> {
-    let mut sources = Vec::new();
-    for user in fetch_users(body)? {
-        let mut one = body.clone();
-        if let Some(o) = one.as_object_mut() {
-            o.remove("cpanelUsers");
-            o.insert("cpanelUser".to_owned(), user);
-        }
-        sources.push(ssh_source(&one)?);
-    }
+    // This is the server-computed queue, never the caller's selection.
+    let sources = body["sources"]
+        .as_array()
+        .filter(|v| (1..=MAX_BATCH).contains(&v.len()))
+        .ok_or_else(|| invalid("the source inventory is incomplete"))?;
+    let workers = body["parallelism"]
+        .as_u64()
+        .filter(|w| (1..=2).contains(w))
+        .ok_or_else(|| invalid("the source inventory is incomplete"))? as usize;
     let target = target_username(body)?;
     let now = crate::session::now_iso_utc();
     let records: Vec<Value> = sources
@@ -384,7 +334,7 @@ pub(crate) fn fetch_create(
                 // Kept so the account can be synced again before the cut-over.
                 "ssh": source, "sourceFetchedAt": null, "lastSync": null, "syncError": null,
                 "actor": caller.username(), "createdAt": now, "updatedAt": now,
-                "state": if n == 0 { "fetching" } else { "queued" },
+                "state": if n < workers { "fetching" } else { "queued" },
                 "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
                 "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
             })
@@ -414,30 +364,38 @@ pub(crate) fn fetch_create(
     }))
 }
 
-/// Fetches the queued archives in order; each starts only when the one before it settled.
+/// Fill each reviewed slot in order. A discarded record never reaches the host.
 pub(crate) async fn fetch_queue(
     state: AppState,
     caller: CallerContext,
     queue: Vec<(String, Value)>,
+    workers: usize,
 ) {
-    for (n, (id, source)) in queue.into_iter().enumerate() {
-        if n > 0 {
-            let store = state.store.clone();
-            let id_c = id.clone();
-            let turn = tokio::task::spawn_blocking(move || {
-                update(&store, &id_c, |rec| {
-                    rec["state"] = json!("fetching");
-                    Ok(())
-                })
-            })
-            .await;
-            if !matches!(turn, Ok(Ok(()))) {
-                set_running(&id, false);
-                continue;
+    use futures::{StreamExt, stream};
+    stream::iter(queue.into_iter().enumerate())
+        .for_each_concurrent(workers, |(n, (id, source))| {
+            let state = state.clone();
+            let caller = caller.clone();
+            async move {
+                if n >= workers {
+                    let store = state.store.clone();
+                    let id_c = id.clone();
+                    let turn = tokio::task::spawn_blocking(move || {
+                        update(&store, &id_c, |rec| {
+                            rec["state"] = json!("fetching");
+                            Ok(())
+                        })
+                    })
+                    .await;
+                    if !matches!(turn, Ok(Ok(()))) {
+                        set_running(&id, false);
+                        return;
+                    }
+                }
+                fetch(state, caller, id, source).await;
             }
-        }
-        fetch(state.clone(), caller.clone(), id, source).await;
-    }
+        })
+        .await;
 }
 
 /// Has the host fetch the archive over the pinned SSH connection, then reads it exactly like an

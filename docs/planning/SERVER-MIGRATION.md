@@ -152,22 +152,41 @@ sections listed in section 7 (plans and packages move with their accounts).
 
 ## 11. Delivered in batch 2, first part (2026-12-19)
 
-- The Transfer tool lists the accounts of a cPanel server over the pinned SSH connection (`whmapi1 listaccts` run by
-  the source's root through the transfer key) with domain, plan, disk and suspension, searchable and selectable.
-- Up to 50 selected accounts are fetched as one queue: the first is fetched now, the others wait as `queued` and each
-  starts when the one before it was read, so the source runs one `pkgacct` at a time. A queue cut off by a panel
-  restart is recorded as failed with the step it stopped at. A queued account can be removed before its turn; the
-  queue skips it.
-- A fetch asks the source for little: `pkgacct --skiphomedir` writes the archive without the home folder, then the
-  home streams as `tar --gzip --one-file-system` over the same pinned connection and lands as a second gzip part of
-  the same file, so the source needs no disk space for the home. Both run under `nice -n 19` and `ionice -c 3`, so a
-  busy source keeps serving its sites. The archive part is checked against the source's SHA-256; the whole file is
-  digested here, read like an upload and compared file by file after the restore. A file that changed while it was
-  read (tar exit 1) does not fail the fetch. The home path comes from `getent passwd` and must be a plain path.
+- Root enters the source host and SSH port in the Transfer tool. Compare a scanned fingerprint with the source
+  before trusting it. The transfer key must already be authorized there. `POST /api/transfers/cpanel-imports/ssh`
+  without a fingerprint only scans keys. `POST .../ssh/accounts` with `host`, `port` and `hostKeyFingerprint` reads
+  the operating system, panel, tools, free space and account inventory over pinned SSH. A cPanel source supplies
+  domain, plan, disk and suspension through `whmapi1 listaccts`. An xPanel source uses the server transfer tab.
+  For DirectAdmin, Plesk, HestiaCP or CyberPanel use a supported account backup.
+- Select 1 to 50 accounts. Send the pinned endpoint and `cpanelUsers` (or `cpanelUser` with optional
+  `targetUsername`) to `POST .../ssh`. The response previews the accounts in fetch order with a method for each,
+  a worker count, warnings, blocking checks and a digest. Review it, then repeat the same request with that digest
+  as `reviewDigest`. The server rechecks the inventory. Changed selections, methods, sizes or checks require
+  another review. Only an approved plan without blockers creates queued records. Each archive still needs inspection
+  and separate approval before an account is created here.
+- The queue takes the smallest known accounts first. It uses two slots only when both servers have at least four
+  CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Separate home copies always use
+  one slot. Each server needs a 256 MiB reserve, the destination also needs the estimated total plus 10 percent.
+  Missing tools, unknown free space, insufficient storage and accounts over the import limit block approval.
+  An unknown size is a warning. A queued account can be removed before its turn. A panel restart records unfinished
+  fetches as failed.
+- cPanel accounts up to 1 GiB with twice their estimated size available on the source use full `pkgacct`. Others
+  use `pkgacct --skiphomedir` and a separate home stream. If both hosts support rsync and the destination has
+  enough scratch space, a sandboxed per-job service receives the home over pinned SSH and streams its contents
+  into the archive. Otherwise the source streams the home with tar. The source must have space for settings and
+  database dumps in both cases. The archive part is checked against the source's SHA-256. The whole archive goes
+  through the upload reader and the restored files are compared individually.
+- With no detected panel, the source lists owners with UID 1000 to 65533 who own both `/home/<user>` and
+  `public_html` directly. Enter a domain for each site and explicitly choose MySQL or MariaDB databases from
+  that owner's prefix. The request adds `sites` keyed by username, each entry holding `domain` and `databases`.
+  An empty list copies files alone. An unavailable database inventory is shown as a warning. The source rechecks
+  ownership, exports only the selected databases through its local socket, and reads only `public_html` as its
+  owner. Create database users here and update the application configuration after import. No shell, mail, grant
+  or other home data is included in this method.
 - An account fetched over SSH can be synced before the cut-over ("Sync changes", action `sync` on its import
   record): a new fetch takes only the home files changed since the last fetch (`tar --newer-mtime`, measured by the
-  source's own clock read when that fetch started, so the two clocks need not agree) and fresh dumps of every
-  database, and the same restore applies them over the site, extracted as the account and compared file by file.
+  source's own clock read when that fetch started, so the two clocks need not agree) and fresh dumps of the
+  databases included in the original transfer, and the same restore applies them over the site, extracted as the account and compared file by file.
   Certificates stay as the import placed them. A file or table deleted on the source after the first copy stays
   here. A failed sync keeps the site and the account and records why; a sync cut off by a panel restart can run
   again. An uploaded archive has no source to sync from and is refused.
