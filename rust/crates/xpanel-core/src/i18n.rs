@@ -12,6 +12,9 @@ pub const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 const REPORTED_PROBLEMS: usize = 20;
 
 const EMBEDDED_BACKEND_AR_JSON: &str = include_str!("backend_ar.json");
+/// Arabic for messages the server builds from values: each key is the English text with a
+/// `{name}` where a value goes, as the code's `format!` writes it.
+const EMBEDDED_BACKEND_AR_PATTERNS_JSON: &str = include_str!("backend_ar_patterns.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -965,6 +968,55 @@ fn embedded_ar_catalog() -> &'static BTreeMap<String, String> {
     })
 }
 
+/// A message the server builds from values, as a pattern to match an English text against.
+struct MessagePattern {
+    english: String,
+    names: Vec<String>,
+    arabic: String,
+    /// The pattern's own words; the longest wins when several match.
+    literal_len: usize,
+}
+
+static PLACEHOLDER: OnceLock<Regex> = OnceLock::new();
+
+fn placeholder_re() -> &'static Regex {
+    PLACEHOLDER.get_or_init(|| {
+        Regex::new(r"\{([A-Za-z_][A-Za-z0-9_]*)\}").expect("valid placeholder regex")
+    })
+}
+
+fn embedded_ar_patterns() -> &'static (regex::RegexSet, Vec<(Regex, MessagePattern)>) {
+    static PATTERNS: OnceLock<(regex::RegexSet, Vec<(Regex, MessagePattern)>)> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let shipped: BTreeMap<String, String> =
+            serde_json::from_str(EMBEDDED_BACKEND_AR_PATTERNS_JSON)
+                .expect("embedded backend_ar_patterns.json must be valid JSON");
+        let mut sources = Vec::new();
+        let mut patterns = Vec::new();
+        for (english, arabic) in shipped {
+            let regex = pattern_regex_source(&english);
+            let names = placeholder_re()
+                .captures_iter(&english)
+                .map(|c| c[1].to_owned())
+                .collect();
+            let literal_len = placeholder_re().replace_all(&english, "").chars().count();
+            let compiled = Regex::new(&regex).expect("a shipped pattern compiles");
+            sources.push(regex);
+            patterns.push((
+                compiled,
+                MessagePattern {
+                    english,
+                    names,
+                    arabic,
+                    literal_len,
+                },
+            ));
+        }
+        let set = regex::RegexSet::new(&sources).expect("the shipped patterns compile");
+        (set, patterns)
+    })
+}
+
 /// The messages `source` marks with `msgid("…")` or `StoredMessage::new("…"` that have no shipped
 /// Arabic translation.
 pub fn untranslated_marked_messages(source: &str) -> Vec<String> {
@@ -1042,6 +1094,72 @@ pub fn untranslated_error_messages(source: &str) -> Vec<String> {
         })
         .filter(|m| !embedded_ar_catalog().contains_key(m))
         .collect()
+}
+
+/// The patterns of the messages `source` builds with `format!` in an error constructor (outside
+/// its tests) that have no shipped Arabic, written as the pattern catalog keys them: `{name}` for
+/// a named value, `{v1}`, `{v2}`… for positional ones.
+pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
+    static FORMATS: OnceLock<Regex> = OnceLock::new();
+    static ARGUMENT: OnceLock<Regex> = OnceLock::new();
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let re = FORMATS.get_or_init(|| {
+        Regex::new(&format!(
+            r#"(?s)(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?&?format!\(\s*"((?:[^"\\]|\\.)*)""#,
+            ERROR_CONSTRUCTORS
+        ))
+        .expect("valid format message regex")
+    });
+    let argument = ARGUMENT.get_or_init(|| {
+        Regex::new(r"\{([A-Za-z_][A-Za-z0-9_]*|\d*)(?::[^}]*)?\}").expect("valid argument regex")
+    });
+    let word = WORD.get_or_init(|| Regex::new(r"[a-z]{2,}").expect("valid word regex"));
+    let code = source
+        .find("#[cfg(test)]")
+        .map_or(source, |at| &source[..at]);
+    let (_, patterns) = embedded_ar_patterns();
+    re.captures_iter(code)
+        .map(|c| c[1].to_owned())
+        // Escaped braces and escapes are not read as patterns.
+        .filter(|raw| !raw.contains("{{") && !raw.contains("}}") && !raw.contains('\\'))
+        .map(|raw| {
+            let mut positional = 0;
+            argument
+                .replace_all(&raw, |c: &regex::Captures| {
+                    let name = &c[1];
+                    if name.is_empty() || name.chars().all(|ch| ch.is_ascii_digit()) {
+                        positional += 1;
+                        format!("{{v{positional}}}")
+                    } else {
+                        format!("{{{name}}}")
+                    }
+                })
+                .into_owned()
+        })
+        .filter(|key| {
+            word.find_iter(&placeholder_re().replace_all(key, ""))
+                .count()
+                >= 2
+        })
+        .filter(|key| {
+            !embedded_ar_catalog().contains_key(key)
+                && !patterns.iter().any(|(_, p)| p.english == *key)
+        })
+        .collect()
+}
+
+/// The anchored regex that matches the texts `english` (a pattern) builds, a value for each `{name}`.
+fn pattern_regex_source(english: &str) -> String {
+    let mut regex = String::from("(?s)^");
+    let mut at = 0;
+    for found in placeholder_re().find_iter(english) {
+        regex.push_str(&regex::escape(&english[at..found.start()]));
+        regex.push_str("(.+?)");
+        at = found.end();
+    }
+    regex.push_str(&regex::escape(&english[at..]));
+    regex.push('$');
+    regex
 }
 
 /// The shipped backend messages as a catalog of `locale`: Arabic carries its translations, the
@@ -1144,12 +1262,42 @@ impl<'a> Translator<'a> {
     /// The message in this translator's language, or `None` when the catalog has no entry for it;
     /// text such as a user's own words then stays exactly as written.
     pub fn translation(&self, message: &str) -> Option<String> {
-        self.lookup(message).map(|found| {
+        if let Some(found) = self.lookup(message) {
             let empty = BTreeMap::new();
-            normalize_ascii_digits(
+            return Some(normalize_ascii_digits(
                 &format_message(found, self.locale, &empty).unwrap_or_else(|_| found.to_owned()),
-            )
-        })
+            ));
+        }
+        (self.locale == Locale::Ar)
+            .then(|| self.pattern_translation(message))
+            .flatten()
+    }
+
+    /// A message built from values, in Arabic: the values matched in the English text are put
+    /// into the Arabic one, each translated itself when it is a message of the catalog.
+    fn pattern_translation(&self, message: &str) -> Option<String> {
+        let (set, patterns) = embedded_ar_patterns();
+        let (regex, pattern) = set
+            .matches(message)
+            .into_iter()
+            .map(|i| &patterns[i])
+            .max_by_key(|(_, p)| p.literal_len)?;
+        let found = regex.captures(message)?;
+        let mut values = BTreeMap::new();
+        for (i, name) in pattern.names.iter().enumerate() {
+            let value = &found[i + 1];
+            values.entry(name.as_str()).or_insert_with(|| {
+                self.lookup(value)
+                    .map_or_else(|| value.to_owned(), str::to_owned)
+            });
+        }
+        let filled = placeholder_re().replace_all(&pattern.arabic, |c: &regex::Captures| {
+            values
+                .get(&c[1])
+                .cloned()
+                .unwrap_or_else(|| c[0].to_owned())
+        });
+        Some(normalize_ascii_digits(&filled))
     }
 
     pub fn t(&self, message: &str) -> String {
@@ -1457,6 +1605,86 @@ mod error_message_tests {
         );
         assert!(untranslated_error_messages("unchanged(C, \"READ_ONLY\")").is_empty());
         assert!(untranslated_error_messages("unchanged(C, \"bad {name} given\")").is_empty());
+    }
+
+    #[test]
+    fn every_built_error_message_a_reader_can_see_has_arabic() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut missing = Vec::new();
+        let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&crates)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name() != "xpanel-cli")
+            .map(|e| e.path().join("src"))
+            .filter(|p| p.is_dir())
+            .collect();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    missing.extend(untranslated_error_patterns(
+                        &std::fs::read_to_string(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "{} built error messages have no Arabic; add them to backend_ar_patterns.json: {:#?}",
+            missing.len(),
+            &missing[..missing.len().min(40)]
+        );
+    }
+
+    #[test]
+    fn every_shipped_pattern_keeps_its_values() {
+        for (_, p) in &embedded_ar_patterns().1 {
+            let mut english = p.names.clone();
+            let mut arabic: Vec<String> = placeholder_re()
+                .captures_iter(&p.arabic)
+                .map(|c| c[1].to_owned())
+                .collect();
+            english.sort();
+            arabic.sort();
+            assert_eq!(english, arabic, "{:?} → {:?}", p.english, p.arabic);
+            assert!(!has_non_ascii_digits(&p.arabic), "{:?}", p.arabic);
+        }
+    }
+
+    #[test]
+    fn a_built_message_is_answered_with_its_values() {
+        let t = translator(Locale::Ar);
+        let (_, p) = embedded_ar_patterns().1.first().expect("patterns ship");
+        let english = placeholder_re().replace_all(&p.english, "«$1»");
+        let arabic = t
+            .translation(&english)
+            .expect("the built message has Arabic");
+        assert_eq!(arabic, placeholder_re().replace_all(&p.arabic, "«$1»"));
+        assert_eq!(translator(Locale::En).translation(&english), None);
+        // A value that is itself a message of the catalog is answered in Arabic too.
+        let (key, ar) = embedded_ar_catalog().iter().next().unwrap();
+        let name = &p.names[0];
+        let with_message = placeholder_re().replace_all(&p.english, |c: &regex::Captures| {
+            if &c[1] == name {
+                key.clone()
+            } else {
+                format!("«{}»", &c[1])
+            }
+        });
+        assert!(t.translation(&with_message).unwrap().contains(ar.as_str()));
+    }
+
+    #[test]
+    fn a_built_message_is_read_as_its_pattern() {
+        let source = "fn f() { Err(xpanel_err(C, format!(\"account {name} has {} sites\", n))) }\nfn g() { fail(C, format!(\"{e}\")) }\nfn h() { fail(C, format!(\"keep {{this}} out\")) }";
+        assert_eq!(
+            untranslated_error_patterns(source),
+            vec!["account {name} has {v1} sites".to_owned()]
+        );
     }
 
     #[test]
