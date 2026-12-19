@@ -461,13 +461,23 @@ export async function createBrowserFixture(options = {}) {
       ], null, 2),
       'utf8',
     )
+    // Reindex validates every account against the same allocation ledger as account creation.
+    const ownerUid = 20001
+    await writeFile(
+      join(stateDir, 'uid-allocator.json'),
+      JSON.stringify({
+        nextUid: ownerUid + 1,
+        allocated: [{ uid: ownerUid, username: 'browserowner', allocatedAt: createdAt }],
+      }),
+      'utf8',
+    )
     await writeFile(
       join(stateDir, 'accounts', 'browserowner', 'account.json'),
       JSON.stringify({
         id: accountId,
         username: 'browserowner',
-        uid: 20001,
-        gid: 20001,
+        uid: ownerUid,
+        gid: ownerUid,
         home: '/home/browserowner',
         primaryDomain: 'browserowner.test',
         planId,

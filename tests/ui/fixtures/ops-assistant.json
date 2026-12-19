@@ -23,6 +23,6 @@
     "agent": "ok",
     "backup": "ok"
   },
-  "explanation": "Plain text",
+  "explanation": "Low free space can interrupt writes and backups. Review the largest directories first.",
   "actions": []
 }
