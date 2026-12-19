@@ -486,6 +486,14 @@ pub fn router() -> Router<AppState> {
             post(transfers_cpanel_ssh_accounts),
         )
         .route(
+            "/api/transfers/cpanel-imports/ssh/packages",
+            post(transfers_cpanel_ssh_packages),
+        )
+        .route(
+            "/api/transfers/cpanel-imports/ssh/packages/import",
+            post(transfers_cpanel_ssh_packages_import),
+        )
+        .route(
             "/api/transfers/cpanel-imports/{id}",
             put(transfers_cpanel_imports_put).patch(transfers_cpanel_imports_patch),
         )
@@ -8867,6 +8875,125 @@ async fn transfers_cpanel_ssh_accounts(
         "accounts": listed.get("accounts").cloned().unwrap_or_else(|| json!([])),
         "stateChanged": false,
     })))
+}
+
+/// Reads a cPanel source's packages over the pinned SSH connection root confirmed.
+async fn cpanel_source_packages(
+    state: &AppState,
+    caller: &CallerContext,
+    source: Map<String, Value>,
+) -> Result<Vec<Value>, ApiError> {
+    let listed = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/transfers/cpanel-packages",
+            Some(Value::Object(source)),
+        )
+        .await?;
+    Ok(listed["packages"].as_array().cloned().unwrap_or_default())
+}
+
+/// The packages of a cPanel source, each marked when a plan here already has its name.
+async fn transfers_cpanel_ssh_packages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/ssh/packages",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["host", "port", "hostKeyFingerprint"],
+        "listing cPanel packages",
+    )?;
+    let mut packages = cpanel_source_packages(&state, &caller, parsed).await?;
+    // Imports make global plans, so only a global plan's name counts as taken.
+    let plans = state
+        .store_read("plans.list", json!({ "caller": caller }))
+        .await?;
+    let here: std::collections::HashSet<&str> = plans["plans"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["ownerId"].is_null())
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    for p in &mut packages {
+        let exists = p["name"].as_str().is_some_and(|n| here.contains(n));
+        p["existsHere"] = json!(exists);
+    }
+    Ok(json_response(
+        json!({ "packages": packages, "stateChanged": false }),
+    ))
+}
+
+/// Makes plans here from the chosen packages, read again from the source so the limits are its own.
+async fn transfers_cpanel_ssh_packages_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/ssh/packages/import",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let mut parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["host", "port", "hostKeyFingerprint", "names"],
+        "importing cPanel packages",
+    )?;
+    let names: Vec<String> = parsed
+        .remove("names")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+        .filter(|n| (1..=200).contains(&n.len()))
+        .filter(|n| n.iter().collect::<std::collections::HashSet<_>>().len() == n.len())
+        .ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Validation,
+                "names must list 1 to 200 distinct package names",
+            )
+        })?;
+    let packages = cpanel_source_packages(&state, &caller, parsed).await?;
+    let chosen: Vec<Value> = names
+        .iter()
+        .map(|n| {
+            packages
+                .iter()
+                .find(|p| p["name"].as_str() == Some(n.as_str()))
+                .cloned()
+                .ok_or_else(|| {
+                    ApiError::unchanged(
+                        ErrorCode::NotFound,
+                        format!("the source has no package {n}"),
+                    )
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "transfers.cpanel_packages.import",
+            json!({ "packages": chosen }),
+        )
+        .await?;
+    Ok(json_response(res))
 }
 
 async fn transfers_cpanel_imports_put(

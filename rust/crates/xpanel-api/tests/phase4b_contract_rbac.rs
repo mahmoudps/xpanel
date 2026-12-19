@@ -349,6 +349,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.starts_with("POST /accounts/alice/network-tools/")
                     || head.starts_with("POST /transfers/ssh-host-keys ")
                     || head.starts_with("POST /transfers/cpanel-accounts ")
+                    || head.starts_with("POST /transfers/cpanel-packages ")
                     || head.starts_with("GET /host/monitoring/disk ")
                     || head.contains(" /accounts/alice/database-engines/phpmyadmin")
                     || head.starts_with("GET /accounts/alice/runtime/log?")
@@ -613,6 +614,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","tool":"port"},"query":{"host":"10.0.0.5","port":22},"outcome":"refused","target":null,"result":null,"observedAt":"2026-12-16T00:00:00.000Z"}"#
                     } else if head.starts_with("POST /accounts/alice/network-tools/") {
                         r#"{"context":{"accountId":"a","tool":"dns"},"query":{"name":"example.com","type":"A"},"outcome":"completed","target":null,"result":{"status":"answer","records":["93.184.215.14"],"truncated":false},"observedAt":"2026-12-16T00:00:00.000Z"}"#
+                    } else if head.starts_with("POST /transfers/cpanel-packages ") {
+                        r#"{"packages":[{"name":"StandardPlan","diskQuotaMb":1024,"bandwidthMbMonth":"unlimited","caps":{},"featureList":"default"},{"name":"silver","diskQuotaMb":2048,"bandwidthMbMonth":"unlimited","caps":{"databases":5},"featureList":"default"}]}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
                         r#"{"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
@@ -26602,4 +26605,76 @@ async fn account_and_reseller_lists_carry_measured_usage_from_the_host() {
     assert!(reseller["accounts"].is_u64(), "{body}");
     assert_eq!(reseller["disk"]["state"], json!("read"), "{body}");
     assert_eq!(reseller["traffic"]["unmeasured"], reseller["accounts"]);
+}
+
+#[tokio::test]
+async fn cpanel_packages_are_listed_over_ssh_and_imported_as_plans() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let source = json!({
+        "host": "cp.example.test",
+        "port": 22,
+        "hostKeyFingerprint": "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc",
+    });
+
+    let (st, listed) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/ssh/packages".into(),
+        Some(source.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    let exists: Vec<(&str, bool)> = listed["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["name"].as_str().unwrap(),
+                p["existsHere"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(exists, [("StandardPlan", true), ("silver", false)]);
+
+    let with = |names: Value| {
+        let mut b = source.clone();
+        b["names"] = names;
+        b
+    };
+    let path = "/api/transfers/cpanel-imports/ssh/packages/import";
+    for (bad, want) in [
+        (with(json!([])), StatusCode::BAD_REQUEST),
+        (with(json!(["silver", "silver"])), StatusCode::BAD_REQUEST),
+        (with(json!(["gone"])), StatusCode::NOT_FOUND),
+    ] {
+        let (st, body) = root(Method::POST, path.into(), Some(bad)).await;
+        assert_eq!(st, want, "{body}");
+    }
+    let (st, done) = root(
+        Method::POST,
+        path.into(),
+        Some(with(json!(["silver", "StandardPlan"]))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["created"], json!(["silver"]));
+    assert_eq!(done["existing"], json!(["StandardPlan"]));
+    let made: Vec<_> = fix
+        .base_state
+        .store
+        .list_plans(Some(None))
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.name == "silver")
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].caps.databases, xpanel_core::Limit::Bounded(5));
+    assert_eq!(made[0].resources.disk_mb, xpanel_core::Limit::Bounded(2048));
+
+    // A second import finds the plan made the first time and changes nothing.
+    let (st, again) = root(Method::POST, path.into(), Some(with(json!(["silver"])))).await;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(again["existing"], json!(["silver"]));
+    assert_eq!(again["stateChanged"], json!(false));
 }

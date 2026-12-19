@@ -834,6 +834,17 @@ fn source_plan(
             "the archive names no usable plan; choose a plan here",
         )
     })?;
+    plan_named(store, name, acc, opts)
+}
+
+/// The global plan called `name`, or a new one with the disk, bandwidth and counts `limits`
+/// states over this server's defaults. Returns its id and, when made now, the id again.
+fn plan_named(
+    store: &StateStore,
+    name: &str,
+    limits: &Value,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<(String, Option<String>)> {
     if let Some(p) = store
         .list_plans(Some(None))?
         .into_iter()
@@ -841,6 +852,7 @@ fn source_plan(
     {
         return Ok((p.id, None));
     }
+    let acc = limits;
     let features = store
         .list_feature_lists(Some(None))?
         .into_iter()
@@ -889,6 +901,28 @@ fn source_plan(
         opts,
     )?;
     Ok((plan.id.clone(), Some(plan.id)))
+}
+
+/// Makes a global plan for each cPanel package read from the source; a package whose name a
+/// plan here already has is left as that plan.
+pub(crate) fn import_packages(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let opts = MutationOptions::default();
+    let mut created = Vec::new();
+    let mut existing = Vec::new();
+    for package in params["packages"].as_array().into_iter().flatten() {
+        let name = package["name"]
+            .as_str()
+            .ok_or_else(|| unchanged(ErrorCode::Validation, "every package needs a name"))?;
+        match plan_named(store, name, package, &opts)? {
+            (_, Some(_)) => created.push(name.to_owned()),
+            (_, None) => existing.push(name.to_owned()),
+        }
+    }
+    Ok(json!({
+        "created": created,
+        "existing": existing,
+        "stateChanged": !created.is_empty(),
+    }))
 }
 
 fn build(

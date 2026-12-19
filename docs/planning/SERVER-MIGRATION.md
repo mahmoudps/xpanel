@@ -159,6 +159,11 @@ sections listed in section 7 (plans and packages move with their accounts).
 - The plan can be "the plan the archive names": the plan of that name here, or a new plan made from the archive's
   disk, bandwidth and counts over this server's defaults (a value the archive does not state keeps the default). A plan
   made for an import that does not happen is removed again.
+- A cPanel source's packages are listed over the same pinned SSH connection (`POST /api/transfers/cpanel-imports/ssh/packages`,
+  `whmapi1 listpkgs`), each with its disk, monthly bandwidth and counts and whether a global plan here already has its
+  name. Root picks packages and makes plans from them (`POST .../ssh/packages/import` with `names`, 1 to 200): the
+  limits are read again from the source, so a plan carries the package's own values; a name a plan here has stays that
+  plan. Values the source does not state, forwarders and PHP workers keep this server's defaults.
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
   move saved here, only when that account still has the id the run recorded, and moves the account again; an account
   of that name with another id is never touched and the retry refuses it.

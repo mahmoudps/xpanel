@@ -6261,6 +6261,7 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.put" => cpanel_imports::put(store, params),
         "transfers.cpanel_imports.discard" => cpanel_imports::discard(store, params),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
+        "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
         "transfers.accounts.import" => transfer_runs::import_account(store, params),
         "transfers.live.freeze" => live_transfer::freeze(store, params, &opts),
         "transfers.live.cutover" => live_transfer::cutover(store, params, &opts),
