@@ -524,19 +524,26 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     {
         return ep == EntryPoint::Xpanel && method == "DELETE";
     }
+    // A token's own routes: who it is, and MCP. Both refuse anything but an API token or a session.
+    if pathname == "/api/access" {
+        return ep != EntryPoint::Xmail && method == "GET";
+    }
+    if pathname == "/api/mcp" {
+        return ep != EntryPoint::Xmail;
+    }
     if pathname == "/api/auth/api-tokens" {
-        return ep == EntryPoint::Xpanel && (method == "GET" || method == "POST");
+        return ep != EntryPoint::Xmail && (method == "GET" || method == "POST");
     }
     if pathname == "/api/auth/api-tokens/revoke" {
-        return ep == EntryPoint::Xpanel && method == "POST";
+        return ep != EntryPoint::Xmail && method == "POST";
     }
     if let Some(rest) = pathname.strip_prefix("/api/auth/api-tokens/") {
         if let Some(id) = rest.strip_suffix("/revoke") {
             if !id.contains('/') && is_uuid_lower_or_mixed(id) {
-                return ep == EntryPoint::Xpanel && method == "POST";
+                return ep != EntryPoint::Xmail && method == "POST";
             }
         } else if !rest.contains('/') && is_uuid_lower_or_mixed(rest) {
-            return ep == EntryPoint::Xpanel && method == "PATCH";
+            return ep != EntryPoint::Xmail && method == "PATCH";
         }
     }
     if pathname == "/api/auth/security-questions"
