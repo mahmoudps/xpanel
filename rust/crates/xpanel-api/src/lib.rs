@@ -70,6 +70,7 @@ mod server_tuning;
 pub mod session;
 mod site_software;
 pub(crate) mod site_staging;
+mod startup;
 pub mod terminal_ws;
 #[cfg(test)]
 pub(crate) mod test_dir;
@@ -11536,7 +11537,8 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
                 .any(|l| l.trim() == "0::/system.slice/xpanel-api.service")
         })
         .unwrap_or(false);
-    let participant_handle = if admission.is_managed() && is_systemd_api_unit {
+    let managed = admission.is_managed();
+    let participant_handle = if managed && is_systemd_api_unit {
         Some(
             admission
                 .start_participant("api", None)
@@ -11546,16 +11548,15 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         None
     };
 
-    let quarantined = if admission.is_managed() {
-        let adm = admission.clone();
-        tokio::task::spawn_blocking(move || adm.assert_writes_allowed().is_err())
-            .await
-            .unwrap_or(true)
+    // An upgrade starts both participants before publishing the journal and
+    // lifting the writer barrier. Keep serving only maintenance responses until
+    // this process can hold admission throughout the normal startup writes.
+    let mut startup_guard = if managed {
+        startup::admit(&admission).await
     } else {
-        false
+        None
     };
-
-    if quarantined {
+    if managed && startup_guard.is_none() {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let mut seen_ports = HashSet::new();
         let mut handles = Vec::new();
@@ -11595,28 +11596,37 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         }
 
         #[cfg(unix)]
-        {
-            let mut sigterm =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = sigterm.recv() => {}
-            }
-        }
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
+        #[cfg(unix)]
+        let terminate = sigterm.recv();
         #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
+        let terminate = std::future::pending::<()>();
+        startup_guard = tokio::select! {
+            biased;
+            _ = tokio::signal::ctrl_c() => None,
+            _ = terminate => None,
+            guard = startup::wait_for_admission(&admission) => Some(guard),
+        };
 
         let _ = shutdown_tx.send(true);
-        for h in handles {
-            let _ = h.await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        for mut handle in handles {
+            if tokio::time::timeout_at(deadline, &mut handle)
+                .await
+                .is_err()
+            {
+                handle.abort();
+                let _ = handle.await;
+            }
         }
-        if let Some(participant) = participant_handle {
-            let _ = participant.close();
+        if startup_guard.is_none() {
+            if let Some(participant) = participant_handle {
+                let _ = participant.close();
+            }
+            return Ok(());
         }
-        return Ok(());
+        tracing::info!("lifecycle admitted API startup after maintenance");
     }
 
     let server_secret = load_secret_from_opt_or_file(
@@ -11685,6 +11695,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         ingress_secret,
     )
     .with_admission(admission);
+    drop(startup_guard);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     agent

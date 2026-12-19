@@ -87,6 +87,24 @@ The upgrade checks the active release's signed inventory and schema, verifies an
 
 - **From xWHM:** **Server > Upgrade** (`xwhmapi server upgrade_preflight` / `xwhmapi server upgrade_start`) displays staged releases, runs preflight, and triggers the upgrade over `/run/xpanel-lifecycle/upgrade.sock`, waking the socket-activated `xpanel-lifecycle` coordinator.
 
+### Verifying API readiness after a release
+
+The lifecycle coordinator can start the API before it publishes the final journal entry and
+releases its writer barrier. During that interval the API can answer `GET /api/health` with
+HTTP 200, `lifecycle: "quarantined"` and `writable: false`. Other requests receive 503 and
+the local CLI sockets are not available. The managed API retries admission while serving
+these maintenance responses. It waits for the barrier to clear and obtains the shared
+writer lock before initializing the database or starting the normal listeners. A missing
+lock after managed startup, a malformed barrier or an exclusive lock cannot grant access.
+
+After the coordinator reports the selected revision and a retired operation, check the
+health response body and request `/api/auth/context` and `/login` through HTTPS on each
+configured surface. Confirm `xwhmapi GET /api/access` succeeds and verify the service
+executables against the selected release. A persistent maintenance response requires
+inspection of lifecycle status and recovery, especially after rolling back to a build
+that made its admission decision only once. Never remove a barrier or change lock
+permissions to restore access.
+
 After an upgrade settles, the agent installs any OS packages the new release declares in one host job (`system.packages.release:<version>`); `xwhmapi server upgrade_packages_retry` retries a failed job.
 
 `GET /api/server/upgrade/packages` lists, per release feature, the declared packages and source builds that are missing, with a revision. `POST /api/server/upgrade/packages/retry` with that `expectedRevision` queues one job that installs only the missing packages (a list refresh first on Debian, one install per feature, then the EL source builds through `install.sh --el-source-build=<id>`); it refuses a stale revision, a release with nothing missing, a running job of the release, another running package manager, or a package database that needs repair. The job succeeds only when a re-read of the package database finds nothing missing.
