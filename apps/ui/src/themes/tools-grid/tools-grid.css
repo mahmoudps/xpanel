@@ -33,6 +33,13 @@
   transform: none;
 }
 
+/* On desktop the first icon link starts directly below the header. */
+@media (min-width: 960px) {
+  .tg-shell:is([data-surface="xpanel"], [data-surface="xmail"]) .tg-skip-link {
+    inset-inline-start: calc(var(--tg-rail-width) + var(--ds-space-8));
+  }
+}
+
 .tg-shell :is(a, button, input):focus-visible,
 .tg-skip-link:focus-visible {
   outline: 2px solid var(--focus);
@@ -40,6 +47,7 @@
 }
 
 .tg-shell {
+  --tg-rail-width: 96px;
   display: grid;
   grid-template-rows: var(--ds-topbar-h) minmax(0, 1fr);
   min-block-size: 100dvh;
@@ -319,7 +327,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--ds-space-4);
-  inline-size: 96px;
+  inline-size: var(--tg-rail-width);
   margin: 0;
   padding: var(--ds-space-8);
   list-style: none;

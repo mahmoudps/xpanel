@@ -64,6 +64,9 @@ server, so the screens before sign-in wear the default theme, `tools-grid`.
   heading key or tile icon is missing, or when the theme claims a route the manifest owns.
   `themes/registry.test.ts` covers theme resolution and fails when a file outside a theme package imports it (other
   than `UiThemeShell.tsx`).
+  Run `node tests/ui/tools-grid-skip-link.mjs` with a local SPA build to check the current theme CSS offline.
+  It exercises keyboard focus, navigation clearance in both directions and desktop pointer targets on xPanel
+  and xMail in light and dark modes.
 
 ## Layouts
 
@@ -76,6 +79,9 @@ server, so the screens before sign-in wear the default theme, `tools-grid`.
 All three share the header: product mark and name, Search tools (Ctrl+K palette), live-update status, language, light
 or dark, and the account menu (Password & security, density, Switch to the standard interface, Sign out). Below 960 px
 the rail or tree becomes a drawer (Escape and backdrop close it).
+
+Press Tab to reveal the skip link below the header. On desktop it sits beside the icon rail, so the first
+navigation link remains clickable. Press Enter to move keyboard focus to the main content.
 
 **Section packing on the xWHM home.** Sections differ a lot in length, so a plain grid leaves holes under short
 cards. The home packs them instead (`packColumns` in `tools.ts`): as many columns of at least 280 px as fit, then each
