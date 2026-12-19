@@ -618,7 +618,7 @@ pub fn phpmyadmin_access_put(
     if host["installed"] != true {
         return Err(with_reason(
             ErrorCode::PreconditionFailed,
-            "phpMyAdmin is not installed on this server; install it from Software > Packages first",
+            "phpMyAdmin is not installed on this server; install it from the Software center first",
             &[("reason", "phpmyadmin_not_installed")],
         ));
     }

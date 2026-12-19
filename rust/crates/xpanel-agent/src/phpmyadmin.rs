@@ -904,7 +904,7 @@ pub async fn sign_on(host: &impl SignonHost, family: OsFamily, scope: &Scope) ->
             return Err(xpanel_err_detail(
                 ErrorCode::PreconditionFailed,
                 if reason == "package-missing" {
-                    "phpMyAdmin is not installed; install it from Software > Packages, then publish it on the phpMyAdmin page. Nothing was created"
+                    "phpMyAdmin is not installed; install it from the Software center, then publish it on the phpMyAdmin page. Nothing was created"
                 } else {
                     "phpMyAdmin sign-on is not available on this server; nothing was created"
                 },

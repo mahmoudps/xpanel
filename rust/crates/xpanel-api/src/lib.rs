@@ -11278,10 +11278,49 @@ fn spawn_job_watch(state: AppState, mut shutdown: tokio::sync::watch::Receiver<b
     });
 }
 
+/// Puts an error answer's message in the reader's language. Every error is written in English, its
+/// msgid; `backend_ar.json` carries the Arabic, and a message without one stays as written.
+async fn localize_problem(req: Request, next: Next) -> Response {
+    let locale = routes::reader_locale(req.headers());
+    let res = next.run(req).await;
+    let problem = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/problem+json"));
+    if locale == xpanel_core::Locale::En || !problem {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_PROBLEM_BYTES).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    let t = xpanel_core::translator(locale);
+    for field in ["message", "detail"] {
+        if let Some(text) = doc
+            .get(field)
+            .and_then(Value::as_str)
+            .and_then(|m| t.translation(m))
+        {
+            doc[field] = json!(text);
+        }
+    }
+    parts.headers.remove(header::CONTENT_LENGTH);
+    let body = serde_json::to_vec(&doc).unwrap_or_else(|_| bytes.to_vec());
+    Response::from_parts(parts, axum::body::Body::from(body))
+}
+
+/// Error answers are a few hundred bytes; anything larger is not one the panel wrote.
+const MAX_PROBLEM_BYTES: usize = 1024 * 1024;
+
 pub fn build_router(state: AppState) -> Router {
     let inner = routes::router().with_state(state.clone());
     Router::new()
         .fallback_service(inner)
+        .layer(middleware::from_fn(localize_problem))
         .layer(middleware::from_fn_with_state(
             state,
             inject_meta_and_security_headers,
@@ -11587,6 +11626,46 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
 #[allow(dead_code)]
 fn _status_code_check(s: StatusCode) -> u16 {
     s.as_u16()
+}
+
+#[cfg(test)]
+mod localize_problem_tests {
+    use super::*;
+    use tower::ServiceExt as _;
+
+    async fn answer(message: &'static str, language: &str) -> Value {
+        let app = Router::new()
+            .route(
+                "/x",
+                axum::routing::get(move || async move {
+                    ApiError::unchanged(ErrorCode::NotFound, message).into_response()
+                }),
+            )
+            .layer(middleware::from_fn(localize_problem));
+        let req = Request::builder()
+            .uri("/x")
+            .header(header::ACCEPT_LANGUAGE, language)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_error_is_answered_in_the_reader_language() {
+        let ar = answer("Account not found", "ar").await;
+        let arabic = xpanel_core::translator(xpanel_core::Locale::Ar)
+            .translation("Account not found")
+            .expect("the message has Arabic");
+        assert_eq!(ar["message"], json!(arabic));
+        assert_eq!(ar["detail"], json!(arabic));
+        assert_eq!(ar["code"], json!("NOT_FOUND"), "the code a client reads stays");
+        assert_eq!(answer("Account not found", "en").await["message"], json!("Account not found"));
+        // Text with no translation, such as a name a user typed, stays exactly as written.
+        assert_eq!(answer("zz unknown words", "ar").await["message"], json!("zz unknown words"));
+    }
 }
 
 #[cfg(test)]

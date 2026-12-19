@@ -979,6 +979,68 @@ pub fn untranslated_marked_messages(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The error constructors whose English message reaches a reader. The API puts that message in the
+/// reader's language where it answers, so each one carries its Arabic in `backend_ar.json`.
+const ERROR_CONSTRUCTORS: &str = "xpanel_err|xpanel_err_detail|unchanged|unavailable|invalid|\
+    validation|validation_err|refused|refuse|fail|fail_validation|fail_precondition|fail_conflict|\
+    precondition|precondition_failed|not_found|conflict|bad|err|host_gated|with_reason|field_error|\
+    unverified|rejected|in_use|bootstrap_refused|with_detail";
+
+/// A Rust string literal's text: its escapes resolved and its line continuations joined.
+fn rust_literal_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some('\n') => {
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+            }
+            Some('u') => {
+                let hex: String = chars.by_ref().skip(1).take_while(|c| *c != '}').collect();
+                if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    out.push(ch);
+                }
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
+/// The English error messages of `source` (outside its tests) that have no shipped Arabic: the
+/// literal message of each error constructor that reads as words, not a code or a template.
+pub fn untranslated_error_messages(source: &str) -> Vec<String> {
+    static ERRORS: OnceLock<Regex> = OnceLock::new();
+    let re = ERRORS.get_or_init(|| {
+        Regex::new(&format!(
+            r#"(?s)(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?"((?:[^"\\]|\\.)*)""#,
+            ERROR_CONSTRUCTORS
+        ))
+        .expect("valid error message regex")
+    });
+    let code = source.find("#[cfg(test)]").map_or(source, |at| &source[..at]);
+    re.captures_iter(code)
+        .map(|c| rust_literal_text(&c[1]))
+        .filter(|m| {
+            m.contains(' ')
+                && m.chars().any(|c| c.is_ascii_lowercase())
+                && !m.contains('{')
+                && m.chars().count() >= 6
+        })
+        .filter(|m| !embedded_ar_catalog().contains_key(m))
+        .collect()
+}
+
 /// The shipped backend messages as a catalog of `locale`: Arabic carries its translations, the
 /// source locale repeats each message.
 pub fn shipped_catalog(locale: Locale) -> PoCatalog {
@@ -1074,6 +1136,17 @@ impl<'a> Translator<'a> {
             return cat.get(key).map(String::as_str);
         }
         None
+    }
+
+    /// The message in this translator's language, or `None` when the catalog has no entry for it;
+    /// text such as a user's own words then stays exactly as written.
+    pub fn translation(&self, message: &str) -> Option<String> {
+        self.lookup(message).map(|found| {
+            let empty = BTreeMap::new();
+            normalize_ascii_digits(
+                &format_message(found, self.locale, &empty).unwrap_or_else(|_| found.to_owned()),
+            )
+        })
     }
 
     pub fn t(&self, message: &str) -> String {
@@ -1332,6 +1405,64 @@ pub fn isolate_client_values(
             (k.clone(), new_val)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod error_message_tests {
+    use super::*;
+
+    #[test]
+    fn every_error_message_a_reader_can_see_has_arabic() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        // Every crate behind the API; the command-line client prints its own usage text.
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&crates).unwrap().flatten() {
+            if entry.file_name() != "xpanel-cli" && entry.path().join("src").is_dir() {
+                sources(&entry.path().join("src"), &mut files);
+            }
+        }
+        let mut missing: Vec<String> = files
+            .iter()
+            .flat_map(|f| untranslated_error_messages(&std::fs::read_to_string(f).unwrap()))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "{} error messages have no Arabic; add them to backend_ar.json: {:#?}",
+            missing.len(),
+            &missing[..missing.len().min(40)]
+        );
+    }
+
+    #[test]
+    fn an_error_message_is_read_from_its_literal() {
+        let source = "fn f() -> Result<()> {\n    Err(xpanel_err(ErrorCode::Validation, \"a \\\"quoted\\\" name \\\n        is invalid\"))\n}\n#[cfg(test)]\nfn t() { xpanel_err(C, \"only in a test\"); }";
+        assert_eq!(
+            untranslated_error_messages(source),
+            vec!["a \"quoted\" name is invalid".to_owned()]
+        );
+        assert!(untranslated_error_messages("unchanged(C, \"READ_ONLY\")").is_empty());
+        assert!(untranslated_error_messages("unchanged(C, \"bad {name} given\")").is_empty());
+    }
+
+    #[test]
+    fn a_message_without_a_translation_has_none() {
+        let t = translator(Locale::Ar);
+        assert_eq!(t.translation("a sentence nobody translated"), None);
+        let (key, ar) = embedded_ar_catalog().iter().next().unwrap();
+        assert_eq!(t.translation(key).as_deref(), Some(ar.as_str()));
+    }
 }
 
 #[cfg(test)]
