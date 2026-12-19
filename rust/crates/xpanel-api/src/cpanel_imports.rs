@@ -4,6 +4,7 @@
 //! (`/restore`). A failed import removes only the account it created.
 
 mod cleanup;
+mod mail;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
@@ -773,6 +774,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             "planId",
             "planFromSource",
             "cleanup",
+            "importMailRouting",
         ],
     )?;
     let from_source = body.get("planFromSource") == Some(&json!(true));
@@ -803,6 +805,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         ));
     }
     cleanup::select(&mut rec["plan"], body)?;
+    mail::select(&mut rec["plan"], body)?;
     let plan = rec["plan"].clone();
     if let Some(c) = conflicts(store, &plan)?.first() {
         return Err(unchanged(
@@ -1276,6 +1279,7 @@ fn build(
             0o600,
         )?;
     }
+    let (forwarders, default_addresses) = mail::apply(store, account, plan, &opts)?;
     let mut names: Vec<&String> = domains.keys().collect();
     names.sort();
     Ok(json!({
@@ -1285,6 +1289,8 @@ fn build(
         "databaseUsers": users.len(),
         "mailboxes": mailboxes.len(),
         "_mainInbox": main_inbox,
+        "forwarders": forwarders,
+        "defaultAddresses": default_addresses,
         "zones": zones,
         "cronJobsPaused": cron.len(),
         "phpFallback": php_missing(&plan["domains"], observed),

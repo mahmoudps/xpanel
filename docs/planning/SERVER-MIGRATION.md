@@ -300,3 +300,18 @@ alone.
 Each panel has a synthetic archive test of its plan beside its reader; `a_hestia_backup_is_read_by_its_layout_and_
 imported_through_the_same_review` in `xpanel-api/tests/phase4b_contract_rbac.rs` imports a HestiaCP backup end to end
 through the API and the fake agent.
+
+### Mail forwarding in reviewed archives
+
+Each actionable domain in the archive's `plan.mail` lists its source addresses, destinations and default
+action for unknown recipients. Root must choose whether to enable those rules for this revision, also when
+importing a group. The import action takes `importMailRouting` as a boolean. Omitting the choice when there are
+rules is refused. No addresses are taken from the request. Skipping keeps the new domain's normal rejection
+of unknown recipients. Pipes, file deliveries and Exim filters stay out of the routing plan.
+
+The same account-scoped validators and Postfix routing planner used by the mail screens check imported
+forwarders and default addresses after mailbox creation. A domain outside the new account, a duplicate,
+a forwarding loop or exceeding the account's limit stops the build. Routing is written as one mutation.
+The result reports the counts in `forwarders` and `defaultAddresses`. A default rejection needs no stored
+record. A new main inbox also avoids the source addresses of imported aliases. Syncing files later does
+not replace mail routing.

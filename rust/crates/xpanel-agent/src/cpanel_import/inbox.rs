@@ -40,6 +40,7 @@ impl ReadState {
         primary: &str,
         mailboxes: &mut Vec<Value>,
         ftp: &[Value],
+        mail: &[Value],
     ) -> Result<()> {
         if self.inbox_messages == 0 {
             return Ok(());
@@ -61,6 +62,14 @@ impl ReadState {
             ftp.iter()
                 .filter_map(|m| m["login"].as_str().map(str::to_owned)),
         );
+        // Never turn an alias from the archive into the new account mailbox.
+        for routes in mail.iter().filter(|d| d["domain"] == primary) {
+            for alias in routes["forwarders"].as_array().into_iter().flatten() {
+                if let Some(local) = alias["local"].as_str() {
+                    occupied.insert(format!("{local}@{primary}"));
+                }
+            }
+        }
         let base = &self.source_user;
         for i in 0..=occupied.len() {
             let local = match i {
