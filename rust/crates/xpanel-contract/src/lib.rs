@@ -208,7 +208,7 @@ impl Operation {
     /// lists what is worth offering, never more than the server allows.
     pub fn permits(&self, access: &Access<'_>) -> bool {
         self.roles.contains(&access.role)
-            && (self.needs_no_scope() || authz::has_api_scope(access.scopes, &self.scope, false))
+            && (self.needs_no_scope() || authz::has_api_scope(access.scopes, &self.scope))
             && match (access.role, self.reseller_acl, access.reseller_acl) {
                 (Role::Reseller, Some(acl), Some(held)) => held.iter().any(|h| h == acl),
                 (Role::Reseller, Some(_), None) => false,
@@ -293,12 +293,19 @@ fn fill(path: &str, values: &[&str]) -> String {
 /// The route policy of a catalog path, read with sample parameter values the listener admits.
 fn policy_of(surface: Surface, f: &CliApiFunction) -> Option<RoutePolicy> {
     let method = f.method.as_str();
-    let count = path_params(f.path).len() as u32;
+    let params = path_params(f.path);
+    let count = params.len() as u32;
     let total = SAMPLE_VALUES.len().pow(count);
     (0..total).find_map(|mut n| {
-        let values: Vec<&str> = (0..count)
-            .map(|_| {
-                let v = SAMPLE_VALUES[n % SAMPLE_VALUES.len()];
+        let values: Vec<&str> = params
+            .iter()
+            .map(|name| {
+                // A numeric message UID selects its own feature before the generic xMail policy.
+                let v = if *name == "uid" {
+                    "1"
+                } else {
+                    SAMPLE_VALUES[n % SAMPLE_VALUES.len()]
+                };
                 n /= SAMPLE_VALUES.len();
                 v
             })

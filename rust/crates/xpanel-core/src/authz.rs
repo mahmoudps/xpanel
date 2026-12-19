@@ -1093,22 +1093,33 @@ pub fn team_tool_ids(roles: &[TeamRole], catalog: &Catalog) -> Vec<String> {
 }
 
 pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
+    if is_token_self_route(pathname, method) || token_management_route(pathname, method) {
+        return true;
+    }
     if pathname == "/api/webmail" || pathname.starts_with("/api/webmail/") {
         return true;
     }
     if pathname == "/api/mail/filters" || pathname.starts_with("/api/mail/filters/") {
         return true;
     }
-    if method == "GET" && pathname == "/api/auth/me" {
+    if method == "GET" && (pathname == "/api/auth/me" || pathname == "/api/ws") {
         return true;
     }
-    if (pathname == "/api/auth/ui-preferences" || pathname == "/api/auth/personal-preferences")
-        && (method == "GET" || method == "PUT")
+    if matches!(
+        pathname,
+        "/api/auth/ui-preferences" | "/api/auth/personal-preferences"
+    ) && matches!(method, "GET" | "PUT")
     {
         return true;
     }
+    if method == "GET" && is_ui_theme_stylesheet(pathname) {
+        return true;
+    }
     if method == "POST"
-        && (pathname == "/api/auth/logout" || pathname == "/api/auth/change-password")
+        && matches!(
+            pathname,
+            "/api/auth/logout" | "/api/auth/change-password" | "/api/auth/password"
+        )
     {
         return true;
     }
@@ -1164,21 +1175,11 @@ pub fn is_token_self_route(pathname: &str, method: &str) -> bool {
     (pathname == "/api/access" && method == "GET") || (pathname == "/api/mcp" && method == "POST")
 }
 
-pub fn has_api_scope(scopes: &[String], scope: &str, is_mailbox: bool) -> bool {
+pub fn has_api_scope(scopes: &[String], scope: &str) -> bool {
     let resource = scope.rfind(':').map(|idx| &scope[..idx]).unwrap_or(scope);
-    if scopes
+    scopes
         .iter()
         .any(|s| s == "*" || s == scope || s == &format!("{resource}:*"))
-    {
-        return true;
-    }
-    if is_mailbox {
-        let non_mailbox_empty = scopes.iter().all(|s| s.starts_with("mailbox:"));
-        if non_mailbox_empty && matches!(resource, "webmail" | "mail" | "auth") {
-            return true;
-        }
-    }
-    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

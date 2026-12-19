@@ -1631,8 +1631,7 @@ async fn handle_auth_login(
         }
 
         let db = state.require_db()?;
-        let su_login_hash = sha256_hex(&format!("mailbox:{mailbox}"));
-        let mailbox_username = format!("mbx{}", &su_login_hash[..28]);
+        let mailbox_username = crate::session::mailbox_principal_username(&mailbox);
         let principal =
             find_or_provision_mailbox_principal(&db, &mailbox_username, &acct.id).await?;
         let mfa_verified = verify_mailbox_second_factor(

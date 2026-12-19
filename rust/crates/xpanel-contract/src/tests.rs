@@ -339,6 +339,8 @@ fn team_mailbox_and_domain_access_are_narrowed_before_discovery() {
             .all(|op| op.permits(&mailbox)
                 && (op.path == "/api/access" || authz::mailbox_token_route(op.path)))
     );
+    let message = find(Surface::Mailbox, "webmail.inbox_read_get").unwrap();
+    assert_eq!(message.features, ["webmail-message-read"]);
     for surface in Surface::ALL {
         let own = find(surface, "access.get").expect("access is on every token listener");
         assert_eq!(own.path, "/api/access");

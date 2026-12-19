@@ -2179,6 +2179,19 @@ async fn suspended_account_mutation_denial_enforced() {
     let mbx_cookie = mbx_cookie_opt.unwrap();
     let mbx_csrf = mbx_csrf_opt.unwrap();
 
+    let (st, issued) = authed_request(
+        &xmail_router,
+        EntryPoint::Xmail,
+        Method::POST,
+        "/api/auth/api-tokens",
+        &mbx_cookie,
+        Some(&mbx_csrf),
+        Some(json!({"name":"mail","scopes":["*"],"expiresInDays":1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let issued = data(issued);
+
     // Root suspends alice via xWHM API
     let (_, root_cookie_opt, root_csrf_opt, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let root_cookie = root_cookie_opt.unwrap();
@@ -2196,6 +2209,20 @@ async fn suspended_account_mutation_denial_enforced() {
     .await;
     assert_eq!(susp_st, StatusCode::OK, "suspend alice: {susp_body}");
     assert_eq!(susp_body["account"]["status"], json!("suspended"));
+
+    let (st, _) = token_request(
+        &xmail_router,
+        EntryPoint::Xmail,
+        Method::GET,
+        "/api/access",
+        issued["secret"].as_str().unwrap(),
+        None,
+    )
+    .await;
+    assert!(matches!(
+        st,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
 
     // Suspended account owner mutations must all fail closed (401/403) without modifying state
     for (method, path, body) in [
@@ -3071,19 +3098,20 @@ async fn team_user_role_boundaries_enforced() {
     assert_eq!(access["role"], "team");
     assert_eq!(access["teamRoles"], json!(["database"]));
     assert_eq!(access["username"], "dbops@alice.example.test");
-    assert_eq!(
-        token_request(
-            &xpanel_router,
-            ep,
-            Method::GET,
-            "/api/databases",
-            bearer,
-            None
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
+    let (st, databases) = token_request(
+        &xpanel_router,
+        ep,
+        Method::GET,
+        "/api/databases",
+        bearer,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(data(databases)["context"]["accountId"], alice_acct.id);
+    let foreign = format!("/api/databases?accountId={}", bob_acct.id);
+    let (st, _) = token_request(&xpanel_router, ep, Method::GET, &foreign, bearer, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     for (method, path) in [
         (Method::POST, "/api/databases"),
         (Method::GET, "/api/domains"),
@@ -3225,6 +3253,60 @@ async fn read_ws_frame(stream: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
         }
     }
     (opcode, payload)
+}
+
+#[tokio::test]
+async fn mailbox_token_issuance_requires_a_sealed_sign_in() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xmail;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let login = "mail@alice.example.test";
+    seed_mailbox(&fix, "alice", login);
+    let mailbox = fix
+        .base_state
+        .store
+        .get_service_user_by_login(login)
+        .unwrap()
+        .unwrap();
+    let username = xpanel_api::session::mailbox_principal_username(login);
+    let db = fix.base_state.db.as_ref().unwrap();
+    let principal = create_user_principal(
+        db,
+        None,
+        &username,
+        &fix.root_pw_hash,
+        &mailbox.account_id,
+        Some(false),
+        false,
+    )
+    .unwrap();
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, &username);
+    let sid =
+        &xpanel_db::repos::sessions::list_sessions_for_principal(db, &principal.id).unwrap()[0].id;
+    xpanel_db::repos::mailbox_sessions::save_handoff_mailbox_session(
+        db,
+        sid,
+        login,
+        &mailbox.id,
+        &mailbox.account_id,
+    )
+    .unwrap();
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        "/api/auth/api-tokens",
+        &cookie.unwrap(),
+        csrf.as_deref(),
+        Some(json!({"name":"mail","scopes":["*"],"expiresInDays":1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(
+        xpanel_db::repos::api_tokens::list_api_tokens_for_principal(db, &principal.id)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -27840,6 +27922,15 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     assert_eq!(access["via"], "token", "{access}");
     assert_eq!(access["tokenId"], made["token"]["id"], "{access}");
 
+    // Even an unrestricted root credential cannot configure or invoke the assistant.
+    for (method, path, body) in [
+        (Method::GET, "/api/server/assistant", None),
+        (Method::POST, "/api/server/assistant/run", Some(json!({}))),
+    ] {
+        let (st, _) = token_request(&whm, EntryPoint::Xwhm, method, path, &root_token, body).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
     // Every change a token asks for is audited with the token, even one the handler refuses.
     let (st, res) = token_request(
         &whm,
@@ -27967,6 +28058,18 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     assert_eq!(st, StatusCode::OK, "{access}");
     assert_eq!(data(access)["role"], "reseller");
 
+    // This reseller can create accounts but has no list-accounts grant.
+    let (st, _) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts",
+        &reseller_token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
     // An account owner's token is an account token: it sees the account surface only.
     let (st, made) = make_token(
         &fix,
@@ -28039,6 +28142,31 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
             );
         }
     }
+    let store = &fix.base_state.store;
+    let reseller = store
+        .get_reseller_by_username("resellera")
+        .unwrap()
+        .unwrap();
+    store
+        .update_reseller(
+            &reseller.id,
+            &xpanel_state::ResellerPatch {
+                suspended: Some(true),
+                ..Default::default()
+            },
+            &MutationOptions::default(),
+        )
+        .unwrap();
+    let (st, _) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/access",
+        &reseller_token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, _) = authed_request(
         &whm,
@@ -28063,6 +28191,14 @@ async fn api_domain_tokens_require_an_explicit_authorized_target() {
     let bob = store.get_account("bob").unwrap().unwrap();
     let own = store.list_domains(Some(&alice.id)).unwrap().remove(0);
     let foreign = store.list_domains(Some(&bob.id)).unwrap().remove(0);
+    let sibling = store.create_domain(
+        &serde_json::from_value(json!({
+            "accountId": alice.id, "name": "shop.example.test", "kind": "addon",
+            "docRoot": "/home/alice/shop.example.test", "siteType": "php",
+            "php": default_php(), "wildcard": false, "suspended": false, "pathQuotaMb": "unlimited",
+        })).unwrap(),
+        &MutationOptions::default(),
+    ).unwrap();
     for domains in [
         json!([]),
         json!([foreign.id]),
@@ -28107,6 +28243,7 @@ async fn api_domain_tokens_require_an_explicit_authorized_target() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(data(view)["domain"]["id"], own.id);
     for path in [
+        format!("/api/domains/{}/site-settings", sibling.id),
         format!("/api/domains/{}/site-settings", foreign.id),
         format!("/api/domains?domainId={}", own.id),
         "/api/databases".to_owned(),
@@ -28118,6 +28255,47 @@ async fn api_domain_tokens_require_an_explicit_authorized_target() {
                 .0,
             StatusCode::FORBIDDEN
         );
+    }
+    // A zone under the same name can be managed separately from the hosted domain.
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (st, root) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({
+            "name":"dns","scopes":["*"],"domains":[own.id],"expiresInDays":1,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    seed_zone(&fix, &own.name, Some(&bob.id), json!([]));
+    let (st, _) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        &format!("/api/dns/zones/{}/zone-file", own.name),
+        root["secret"].as_str().unwrap(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // A plan edit takes effect on an already issued token, including on its own access route.
+    for (feature, path) in [
+        ("domains", own_path.as_str()),
+        ("api-tokens", "/api/access"),
+    ] {
+        store
+            .update_feature_list(
+                &fix.global_fl_id,
+                &xpanel_state::FeatureListPatch {
+                    disabled: Some(vec![feature.to_owned()]),
+                    ..Default::default()
+                },
+                &MutationOptions::default(),
+            )
+            .unwrap();
+        let (st, _) = token_request(&router, ep, Method::GET, path, bearer, None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
     }
 }
 

@@ -775,7 +775,7 @@ pub(crate) async fn mint(
         allowed_ips: Vec::new(),
         accounts: Vec::new(),
         domains: Vec::new(),
-        subject: xpanel_db::repos::api_tokens::TokenSubject::Principal,
+        subject: xpanel_db::repos::api_tokens::TokenSubject::Principal {},
         expires_at: format_ms_iso(now_ms() + ttl_ms),
     };
     let db = state.require_db()?;

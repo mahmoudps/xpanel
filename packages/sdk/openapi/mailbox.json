@@ -4244,7 +4244,7 @@
         ],
         "x-xpanel-effect": "destructive",
         "x-xpanel-features": [
-          "email-accounts"
+          "webmail-message-read"
         ],
         "x-xpanel-function": {
           "fn": "inbox_delete",
@@ -4296,7 +4296,7 @@
         ],
         "x-xpanel-effect": "read",
         "x-xpanel-features": [
-          "email-accounts"
+          "webmail-message-read"
         ],
         "x-xpanel-function": {
           "fn": "inbox_read_get",
@@ -4360,7 +4360,7 @@
         ],
         "x-xpanel-effect": "write",
         "x-xpanel-features": [
-          "email-accounts"
+          "webmail-message-read"
         ],
         "x-xpanel-function": {
           "fn": "inbox_flag_patch",
@@ -4422,7 +4422,7 @@
         ],
         "x-xpanel-effect": "write",
         "x-xpanel-features": [
-          "email-accounts"
+          "webmail-message-read"
         ],
         "x-xpanel-function": {
           "fn": "inbox_flag_post",
@@ -4486,7 +4486,7 @@
         ],
         "x-xpanel-effect": "write",
         "x-xpanel-features": [
-          "email-accounts"
+          "webmail-message-read"
         ],
         "x-xpanel-function": {
           "fn": "inbox_move_post",
@@ -4550,7 +4550,7 @@
         ],
         "x-xpanel-effect": "write",
         "x-xpanel-features": [
-          "email-accounts"
+          "webmail-spam-marking"
         ],
         "x-xpanel-function": {
           "fn": "inbox_report_post",

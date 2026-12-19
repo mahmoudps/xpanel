@@ -21,7 +21,7 @@ static SCOPE_RE: LazyLock<Regex> =
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum TokenSubject {
-    Principal,
+    Principal {},
     Team {
         member_id: Id,
         account_id: Id,
@@ -365,6 +365,9 @@ mod tests {
             r#"{"kind":"principal"}"#,
         ];
         let row = decode(valid).unwrap();
+        let mut malformed_subject = valid;
+        malformed_subject[4] = r#"{"kind":"principal","member_id":"ignored"}"#;
+        assert!(decode(malformed_subject).is_err());
         assert_eq!(row.scopes, ["server:read"]);
         assert!(row.allowed_ips.is_empty() && row.accounts.is_empty());
         for (index, column) in [4, 5, 11, 12, 13].into_iter().enumerate() {

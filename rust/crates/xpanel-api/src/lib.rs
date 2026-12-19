@@ -801,23 +801,6 @@ impl AppState {
                         "API token is not allowed from this client address",
                     ));
                 }
-                // A token reaches only the routes its scopes name, as the route policy declares.
-                let self_route = xpanel_core::authz::is_token_self_route(path, method.as_str());
-                if !self_route {
-                    let scope = xpanel_core::authz::policy_for_request(path, method.as_str())
-                        .map(|policy| xpanel_core::authz::required_scope(&policy, method.as_str()))
-                        .map_err(ApiError::from_xpanel)?;
-                    if !xpanel_core::authz::has_api_scope(&tok.scopes, &scope, false) {
-                        return Err(ApiError::unchanged(
-                            ErrorCode::Forbidden,
-                            format!("the API token lacks the {scope} scope"),
-                        ));
-                    }
-                    if !tok.accounts.is_empty() && tok.domains.is_empty() {
-                        self.assert_token_account_path(&tok.accounts, path).await?;
-                    }
-                }
-
                 let db_c2 = db.clone();
                 let pid = tok.principal_id.clone();
                 let rec = tokio::task::spawn_blocking(move || get_principal(&db_c2, &pid))

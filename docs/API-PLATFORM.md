@@ -39,18 +39,19 @@ path is a phantom, every operation has a policy and a role, and the published Op
 | API token (`Authorization: Bearer xp_...`) | the issuing listener | refused with a cookie, and on `/api/auth/*`, `/api/handoff/*`, `/api/security/*` |
 | Local socket (`SO_PEERCRED`) | `/run/xpanel-api/{xuapi,xwhmapi}.sock` | the OS user is the caller; root may act as an account or reseller |
 
-A bearer request is checked in this order (`AppState::resolve_caller`):
+A bearer request passes these checks in `AppState::resolve_caller` and `AppState::authorize_token_subject`.
 
-1. the token hash exists, is active and is not expired;
-2. the client address is in the token's allow-list, when it has one;
-3. the route's scope is one of the token's scopes (`/api/access` and `/api/mcp` need none);
-4. an account-limited token must name an authorized account in the path. A domain-limited token must target one authorized domain within the account limit;
-5. the principal must still be enabled on this listener. Account tokens require an active account with API tokens
-   enabled. Team membership, expiry, grants, the team feature and the member credential are checked again.
-   A mailbox grant requires the same email service user, account, login and password revision;
-6. successful authentication appends an `api.token_call` audit entry with the grant UUID
+1. The token hash exists, is active and has not expired.
+2. The client address is in the token's allow-list, when it has one.
+3. The principal is enabled on this listener and has no pending password change.
+4. The route admits the caller's role and scope. The token's own `/api/access` and `/api/mcp` routes need no scope.
+5. The reseller must be active and have the route's ACL. An account requires an active plan with the API token
+   feature and the route's features enabled. Team membership, expiry, grants, the team feature and the member
+   credential are checked again. A mailbox requires the same email service user, account, login and password revision.
+6. Each operation must target an account and domain within the grant's limits.
+7. Successful authentication appends an `api.token_call` audit entry with the grant UUID
    (`grantId`), method and path before the handler runs. A failed audit write blocks the call.
-   Credential text and user-supplied names are excluded. Malformed stored grant identities and restrictions fail closed.
+   Credential text and user-supplied token names are excluded. Malformed stored grant identities and restrictions fail closed.
 
 Then the handler runs the same ownership, reseller ACL, feature and suspension checks as for a session, because the
 token's caller is its principal.
@@ -84,7 +85,8 @@ CLI, xPanel or xWHM.
 
 A domain grant accepts only single-domain paths in `token_domain_target` in the core authorization policy.
 These cover site settings, reading custom configuration, HTTPS and redirect settings, domain logs, website
-analytics and DNSSEC or zone file reads. Lists, bulk changes and operations selecting a domain only through
+analytics and DNSSEC or zone file reads. A DNS zone must still belong to the same hosting account, even
+for a grant issued by root. Lists, bulk changes and operations selecting a domain only through
 a body or query are refused. For example, an account session can issue a token with
 `{"name":"site","scopes":["domains:read"],"domains":["example.test"],"expiresInDays":7}`,
 then use it for `GET /api/domains/{id}/site-settings`. The current account and active domain are verified on

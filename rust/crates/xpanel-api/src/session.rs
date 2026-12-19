@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use xpanel_core::authz::is_ui_theme_stylesheet;
+pub use xpanel_core::authz::is_mailbox_route_allowed;
 
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -113,6 +113,11 @@ pub fn parse_iso_ms(raw: &str) -> Option<i64> {
 
 pub fn sha256_hex(input: &str) -> String {
     hex::encode(Sha256::digest(input.as_bytes()))
+}
+
+pub fn mailbox_principal_username(mailbox: &str) -> String {
+    let digest = sha256_hex(&format!("mailbox:{mailbox}"));
+    format!("mbx{}", &digest[..28])
 }
 
 pub fn parse_cookies(cookie_header: Option<&str>) -> HashMap<String, String> {
@@ -452,42 +457,6 @@ pub fn session_expired(
         .unwrap_or(SESSION_IDLE_TIMEOUT_MS);
     now_ms.saturating_sub(created_at_ms) >= abs_cap
         || now_ms.saturating_sub(last_seen_at_ms) >= idle_cap
-}
-
-pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
-    if xpanel_core::authz::is_token_self_route(pathname, method)
-        || xpanel_core::authz::token_management_route(pathname, method)
-    {
-        return true;
-    }
-    if pathname == "/api/webmail" || pathname.starts_with("/api/webmail/") {
-        return true;
-    }
-    if pathname == "/api/mail/filters" || pathname.starts_with("/api/mail/filters/") {
-        return true;
-    }
-    if method == "GET" && (pathname == "/api/auth/me" || pathname == "/api/ws") {
-        return true;
-    }
-    if matches!(
-        pathname,
-        "/api/auth/ui-preferences" | "/api/auth/personal-preferences"
-    ) && matches!(method, "GET" | "PUT")
-    {
-        return true;
-    }
-    if method == "GET" && is_ui_theme_stylesheet(pathname) {
-        return true;
-    }
-    if method == "POST"
-        && matches!(
-            pathname,
-            "/api/auth/logout" | "/api/auth/change-password" | "/api/auth/password"
-        )
-    {
-        return true;
-    }
-    false
 }
 
 pub fn impersonation_forbids_route(caller: &CallerContext, method: &Method, path: &str) -> bool {

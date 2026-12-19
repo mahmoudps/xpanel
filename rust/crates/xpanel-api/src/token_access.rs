@@ -17,7 +17,7 @@ use xpanel_state::{StoredServiceUser, TeamMemberStatus};
 use crate::AppState;
 use crate::config::is_mailbox_principal_username;
 use crate::routes::{ApiError, AppResult, CallerContext, is_canonical_uuid};
-use crate::session::{now_ms, parse_iso_ms, sha256_hex, unseal_mailbox_password};
+use crate::session::{mailbox_principal_username, now_ms, parse_iso_ms, unseal_mailbox_password};
 
 fn denied() -> ApiError {
     ApiError::unchanged(
@@ -71,7 +71,7 @@ impl CallerContext {
 
     pub(crate) fn owns_token_subject(&self, subject: &TokenSubject) -> bool {
         match subject {
-            TokenSubject::Principal => self.team.is_none() && !self.is_mailbox,
+            TokenSubject::Principal {} => self.team.is_none() && !self.is_mailbox,
             TokenSubject::Team {
                 member_id,
                 account_id,
@@ -155,9 +155,8 @@ impl AppState {
         caller: &CallerContext,
         user: &StoredServiceUser,
     ) -> AppResult<TokenSubject> {
-        let login_hash = sha256_hex(&format!("mailbox:{}", user.login));
         if caller.account_id() != Some(user.account_id.as_str())
-            || caller.username() != format!("mbx{}", &login_hash[..28])
+            || caller.username() != mailbox_principal_username(&user.login)
             || !user.services.email
             || self.server_secret().is_empty()
         {
@@ -190,7 +189,7 @@ impl AppState {
             return Ok(subject);
         }
         if !caller.is_mailbox {
-            return Ok(TokenSubject::Principal);
+            return Ok(TokenSubject::Principal {});
         }
         let db = self.require_db()?;
         let sid = caller.session_id.clone().ok_or_else(denied)?;
@@ -228,6 +227,45 @@ impl AppState {
             return Err(denied());
         }
         let own_route = authz::is_token_self_route(path, method);
+        let policy = if own_route {
+            None
+        } else {
+            let policy = authz::policy_for_request(path, method).map_err(ApiError::from_xpanel)?;
+            let scope = authz::required_scope(&policy, method);
+            if policy.root_only && !caller.is_root() {
+                return Err(denied());
+            }
+            if !authz::has_api_scope(&token.scopes, &scope) {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Forbidden,
+                    format!("the API token lacks the {scope} scope"),
+                ));
+            }
+            if !token.accounts.is_empty() && token.domains.is_empty() {
+                self.assert_token_account_path(&token.accounts, path)
+                    .await?;
+            }
+            Some(policy)
+        };
+        if let Principal::Reseller { id, username } = &caller.principal {
+            let store = self.store.clone();
+            let id = id.clone();
+            let reseller = tokio::task::spawn_blocking(move || store.get_reseller(&id))
+                .await
+                .map_err(unavailable)?
+                .map_err(ApiError::from_xpanel)?
+                .filter(|r| r.username == *username && !r.suspended.unwrap_or(false))
+                .ok_or_else(denied)?;
+            if let Some(acl) = policy.as_ref().and_then(|p| p.acl.as_ref())
+                && !reseller.acl.iter().any(|a| a == acl.as_str())
+            {
+                return Err(denied());
+            }
+        }
+        let mut tools = vec!["api-tokens"];
+        if let Some(policy) = &policy {
+            tools.extend(policy.tool_ids.iter().map(String::as_str));
+        }
         if let TokenSubject::Mailbox {
             service_user_id, ..
         } = &token.subject
@@ -252,7 +290,7 @@ impl AppState {
             caller.is_mailbox = true;
             caller.mailbox = Some(user.login);
             caller.mailbox_user_id = Some(user.id);
-            self.authorize_mailbox(caller, &["api-tokens"]).await?;
+            self.authorize_mailbox(caller, &tools).await?;
             return Ok(());
         }
         if is_mailbox_principal_username(caller.username())
@@ -269,11 +307,12 @@ impl AppState {
             {
                 return Err(denied());
             }
-            self.assert_account_features(caller, &account, &["api-tokens"])
+            if matches!(token.subject, TokenSubject::Team { .. }) {
+                tools.push("manage-team");
+            }
+            self.assert_account_features(caller, &account, &tools)
                 .await?;
             if let TokenSubject::Team { member_id, .. } = &token.subject {
-                self.assert_account_features(caller, &account, &["manage-team"])
-                    .await?;
                 let (team, live) = self.team_binding(&account, member_id).await?;
                 if live != token.subject {
                     return Err(denied());
@@ -291,6 +330,19 @@ impl AppState {
             let domain = self.token_domain(caller, target).await?;
             if !token.domains.contains(&domain) {
                 return Err(domain_denied());
+            }
+            // DNS zones have their own ownership. Even a root grant must still match both.
+            if path.starts_with("/api/dns/zones/") {
+                let store = self.store.clone();
+                let name = target.to_owned();
+                let zone = tokio::task::spawn_blocking(move || store.get_zone(&name))
+                    .await
+                    .map_err(unavailable)?
+                    .map_err(ApiError::from_xpanel)?
+                    .ok_or_else(domain_denied)?;
+                if zone.account_id.as_deref() != Some(&domain.account_id) {
+                    return Err(domain_denied());
+                }
             }
         }
         Ok(())
