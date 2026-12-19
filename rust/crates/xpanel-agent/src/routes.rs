@@ -163,6 +163,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         // Host info, telemetry, health & limits
         .route("/host/drift", get(host_drift_handler))
         .route("/host/info", get(host_info_handler))
+        .route("/host/tuning/profile", get(host_tuning_profile_handler))
         .route("/host/server-health", get(host_server_health_handler))
         .route(
             "/host/monitoring-alerts/evaluate",
@@ -1580,6 +1581,23 @@ async fn host_info_handler(
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
         Ok(json_response(StatusCode::OK, &info))
+    })
+    .await
+}
+
+async fn host_tuning_profile_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let profile = crate::host_tuning::profile(&state)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &profile))
     })
     .await
 }

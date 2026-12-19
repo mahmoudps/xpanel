@@ -72,7 +72,7 @@ fn save(store: &StateStore, next: &ServerSettings, opts: &MutationOptions) -> Re
     store.save_server_settings(next, None, opts).map(|_| ())
 }
 
-fn built_in_pool() -> FpmSettings {
+pub(crate) fn built_in_pool() -> FpmSettings {
     serde_json::from_value(json!(xpanel_os::FpmSettings::default()))
         .expect("the built-in FPM settings are valid")
 }

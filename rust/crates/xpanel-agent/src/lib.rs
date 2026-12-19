@@ -55,6 +55,7 @@ pub mod host_ops;
 pub mod host_packages;
 pub mod host_php_software;
 pub mod host_security_tools;
+pub mod host_tuning;
 pub mod host_watch;
 pub mod htaccess_blocks;
 pub mod htaccess_editor;

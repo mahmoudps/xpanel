@@ -63,6 +63,7 @@ mod server_nodes;
 mod server_php;
 mod server_settings;
 mod server_ssh;
+mod server_tuning;
 pub mod session;
 mod site_software;
 pub(crate) mod site_staging;

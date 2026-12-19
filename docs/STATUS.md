@@ -22,8 +22,8 @@ Counted from the current Pure-Rust + `apps/ui/` source, without treating a rende
 | Rust workspace crates (`rust/crates/*`) | 12 | Pure-Rust backend, CLI, lifecycle, and confined host helpers |
 | Production Rust executables (`rust/bin/*`) | 11 | 9 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`) |
 | Catalog tool definitions (`catalog_manifest.json`) | 600 | 536 in-scope (516 `0.1.69`-sealed single-server + 20 `researched` multi-server/external), 64 `out-of-scope` |
-| Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 200 | 68 xPanel, 113 xWHM, 19 xMail |
-| Registered route aliases | 18 | 7 xPanel, 7 xWHM, 4 xMail (`218` total registered SPA routes) |
+| Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 201 | 68 xPanel, 114 xWHM, 19 xMail |
+| Registered route aliases | 18 | 7 xPanel, 7 xWHM, 4 xMail (`219` total registered SPA routes) |
 
 In `rust/crates/xpanel-core/src/catalog.rs`, unverified or host-gated tools stay closed/disabled unless host admission and prerequisites agree (`qualify_host_tools` is demotion-only: a probe cannot promote `researched`, `implemented`, or `integrated` to `verified`).
 

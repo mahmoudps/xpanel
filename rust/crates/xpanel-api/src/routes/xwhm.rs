@@ -58,6 +58,8 @@ pub fn router() -> Router<AppState> {
             get(server_settings_get).put(server_settings_put),
         )
         .route("/api/server/settings-index", get(server_settings_index))
+        .route("/api/server/tuning", get(server_tuning_get))
+        .route("/api/server/tuning/{action}", post(server_tuning_post))
         .route("/api/server/hostname", post(server_hostname_post))
         .route("/api/server/quotas/init", post(server_quotas_init))
         .route("/api/server/info", get(server_info_get))
@@ -1983,6 +1985,49 @@ async fn server_settings_put(
         .store_mutate(&caller, "server.settings.put", Value::Object(parsed))
         .await?;
     crate::server_network::ensure_primary_ipv4(&state, &caller).await?;
+    Ok(json_response(res))
+}
+
+/// `GET /api/server/tuning`: the configuration wizard's host profile, goals, plan and last run.
+async fn server_tuning_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/tuning",
+        "server.tuning.read",
+    )
+    .await?;
+    Ok(json_response(crate::server_tuning::view(&state, &caller).await?))
+}
+
+/// `POST /api/server/tuning/{plan|apply|revert}`.
+async fn server_tuning_post(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/server/tuning/{action}");
+    let label = match action.as_str() {
+        "plan" => "server.tuning.read",
+        "apply" | "revert" => "server.tuning.write",
+        _ => return Err(ApiError::unchanged(ErrorCode::NotFound, "unknown tuning action")),
+    };
+    let caller =
+        require_root_admin(&state, &headers, meta.as_deref(), &Method::POST, &path, label).await?;
+    let parsed = parse_json_object(&body)?;
+    let res = match action.as_str() {
+        "plan" => crate::server_tuning::plan_for(&state, &caller, &parsed).await?,
+        "apply" => crate::server_tuning::apply(&state, &caller, &parsed).await?,
+        _ => crate::server_tuning::revert(&state, &caller, &parsed).await?,
+    };
     Ok(json_response(res))
 }
 
