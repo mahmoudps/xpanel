@@ -521,7 +521,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         let archive = cpanel_archive();
                         fs::create_dir_all(&dir).unwrap();
                         fs::write(dir.join(format!("{id}.tar.gz")), &archive).unwrap();
-                        let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)) });
+                        let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": 1_766_140_000 });
                         Box::leak(got.to_string().into_boxed_str())
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
                         r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[]}"#
@@ -15479,6 +15479,17 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(done["result"]["home"]["compared"], json!(true));
     assert_eq!(done["result"]["leechProtectionApplied"], json!(1));
     assert_eq!(done["result"]["phpFallback"], json!({}), "{done}");
+    let (st, refused) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": done["revision"], "action": "sync" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::PRECONDITION_FAILED,
+        "an upload has no source to sync from: {refused}"
+    );
 
     // The saved account: domains, database and user, mailbox, zone, paused cron, leech folder.
     let store = &fix.base_state.store;
@@ -21068,6 +21079,77 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
         log.contains(&format!(
             r#"POST /transfers/cpanel-imports/{id}/inspect HTTP/1.1 {{"targetUsername":"bobimp"}}"#
         )),
+        "{log}"
+    );
+
+    // Imported, then synced before the cut-over: only what changed since the source's own clock
+    // read at the fetch, applied over the site without certificates; the account stays.
+    let settle = |want: &'static str| {
+        let root = &root;
+        async move {
+            let mut rec = Value::Null;
+            for _ in 0..200 {
+                let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
+                rec = ws["cpanelImports"][0].clone();
+                if rec["state"] == want && rec["running"] == false {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            rec
+        }
+    };
+    let path = format!("/api/transfers/cpanel-imports/{id}");
+    let (st, early) = root(
+        Method::PATCH,
+        path.clone(),
+        Some(json!({ "action": "sync", "expectedRevision": review["revision"] })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "only an imported account syncs: {early}"
+    );
+    let (st, body) = root(
+        Method::PATCH,
+        path.clone(),
+        Some(json!({ "action": "import", "planFromSource": true, "expectedRevision": review["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let imported = settle("imported").await;
+    assert_eq!(imported["state"], json!("imported"), "{imported}");
+    let (st, body) = root(
+        Method::PATCH,
+        path.clone(),
+        Some(json!({ "action": "sync", "expectedRevision": imported["revision"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let synced = settle("imported").await;
+    assert_eq!(
+        synced["lastSync"]["changedSince"],
+        json!(1_766_140_000),
+        "{synced}"
+    );
+    assert_eq!(synced["lastSync"]["home"]["compared"], json!(true));
+    assert!(synced["syncError"].is_null(), "{synced}");
+    assert!(synced["createdAccountId"].is_string());
+    let log = agent_log(&fix);
+    assert!(log.contains(&format!(
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","port":22}}"#
+    )), "{log}");
+    assert_eq!(
+        log.matches(&format!("POST /transfers/cpanel-imports/{id}/restore "))
+            .count(),
+        2,
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            r#""certificates":[],"databases":[{"sourceName":"bob_wp","target":"bobimp_wp"}]"#
+        ),
         "{log}"
     );
 }

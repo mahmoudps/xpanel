@@ -136,6 +136,13 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     let mut imports = read_all(store)?;
     let mut changed = false;
     for rec in &mut imports {
+        // A sync cut off by a restart leaves the imported site as it was; it can run again.
+        if rec["state"] == "syncing" && !rec["id"].as_str().is_some_and(running) {
+            rec["state"] = json!("imported");
+            rec["syncError"] = json!("the sync stopped when the panel restarted; sync again");
+            changed = true;
+            continue;
+        }
         let pending = matches!(
             rec["state"].as_str(),
             Some("queued" | "fetching" | "inspecting" | "importing")
@@ -365,6 +372,8 @@ pub(crate) fn fetch_create(
                 "id": Uuid::new_v4().to_string(), "origin": "ssh",
                 "filename": format!("cpmove-{}.tar.gz", source["cpanelUser"].as_str().unwrap_or_default()),
                 "source": source["host"], "hostKeyFingerprint": source["hostKeyFingerprint"],
+                // Kept so the account can be synced again before the cut-over.
+                "ssh": source, "sourceFetchedAt": null, "lastSync": null, "syncError": null,
                 "actor": caller.username(), "createdAt": now, "updatedAt": now,
                 "state": if n == 0 { "fetching" } else { "queued" },
                 "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
@@ -439,6 +448,7 @@ pub(crate) async fn fetch(state: AppState, caller: CallerContext, id: String, so
         Ok(got) => update(&store, &id_c, |rec| {
             rec["bytes"] = got["bytes"].clone();
             rec["sha256"] = got["sha256"].clone();
+            rec["sourceFetchedAt"] = got["sourceStartedAt"].clone();
             rec["state"] = json!("inspecting");
             Ok(())
         })
@@ -1420,6 +1430,128 @@ async fn restore_steps(
         )
         .await?;
     Ok(())
+}
+
+/// `transfers.cpanel_imports.sync`: marks an account imported over SSH for a sync of what
+/// changed on the source since its last fetch. The host work runs in [`sync`].
+pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default().to_owned();
+    only_keys(&params["body"], &["expectedRevision", "action"])?;
+    let _guard = DOC_LOCK.lock().map_err(|_| {
+        XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
+    })?;
+    let mut imports = read_all(store)?;
+    let rec = imports
+        .iter_mut()
+        .find(|r| r["id"] == id.as_str())
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    check_revision(rec, &params["body"])?;
+    if rec["state"] != "imported" || running(&id) {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "only an imported account that is not running can be synced",
+        ));
+    }
+    if !rec["ssh"].is_object() || !rec["sourceFetchedAt"].is_u64() {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "only an account fetched over SSH can be synced from its source",
+        ));
+    }
+    rec["state"] = json!("syncing");
+    rec["syncError"] = Value::Null;
+    rec["updatedAt"] = json!(crate::session::now_iso_utc());
+    let out = project(rec);
+    write_all(store, &imports)?;
+    set_running(&id, true);
+    Ok(json!({ "cpanelImport": out }))
+}
+
+/// Copies what changed on the source since the last fetch over the imported site: home files
+/// changed since then, and every database again. A failed sync leaves the site and its account
+/// in place and says why; nothing is removed.
+pub(crate) async fn sync(state: AppState, caller: CallerContext, id: String) {
+    let outcome = sync_steps(&state, &caller, &id).await;
+    let store = state.store.clone();
+    let id_c = id.clone();
+    let settled = tokio::task::spawn_blocking(move || {
+        update(&store, &id_c, |rec| {
+            rec["state"] = json!("imported");
+            match outcome {
+                Ok(done) => rec["lastSync"] = done,
+                Err(e) => {
+                    rec["syncError"] = json!(e.message.chars().take(500).collect::<String>());
+                }
+            }
+            Ok(())
+        })
+    })
+    .await;
+    if !matches!(settled, Ok(Ok(()))) {
+        set_running(&id, false);
+    }
+}
+
+async fn sync_steps(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+) -> std::result::Result<Value, ApiError> {
+    let rec = read_all(&state.store)
+        .map_err(ApiError::from_xpanel)?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let mut source = rec["ssh"].clone();
+    source["changedSince"] = rec["sourceFetchedAt"].clone();
+    let got = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            &format!("/transfers/cpanel-imports/{id}/fetch"),
+            Some(source),
+        )
+        .await?;
+    let store = state.store.clone();
+    let (id_c, fetched) = (id.to_owned(), got.clone());
+    tokio::task::spawn_blocking(move || {
+        update(&store, &id_c, |rec| {
+            rec["bytes"] = fetched["bytes"].clone();
+            rec["sha256"] = fetched["sha256"].clone();
+            rec["sourceFetchedAt"] = fetched["sourceStartedAt"].clone();
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "the sync stopped"))?
+    .map_err(ApiError::from_xpanel)?;
+    let plan = &rec["plan"];
+    let databases: Vec<Value> = plan["databases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| json!({ "sourceName": d["sourceName"], "target": d["name"] }))
+        .collect();
+    // Certificates were placed by the import; a sync moves only files and data.
+    let restored = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            &format!("/transfers/cpanel-imports/{id}/restore"),
+            Some(json!({
+                "username": plan["account"]["username"],
+                "sha256": got["sha256"],
+                "databases": databases,
+                "certificates": [],
+            })),
+        )
+        .await?;
+    Ok(json!({
+        "at": crate::session::now_iso_utc(),
+        "changedSince": rec["sourceFetchedAt"],
+        "home": restored["home"],
+        "databases": restored["databases"],
+    }))
 }
 
 /// Removes the account an import created (by id) and records the failure honestly.

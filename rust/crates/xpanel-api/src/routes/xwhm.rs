@@ -9062,14 +9062,23 @@ async fn transfers_cpanel_imports_patch(
     let op = match parsed.get("action").and_then(Value::as_str) {
         Some("discard") => "transfers.cpanel_imports.discard",
         Some("import") => "transfers.cpanel_imports.import",
+        Some("sync") => "transfers.cpanel_imports.sync",
         _ => {
             return Err(ApiError::unchanged(
                 ErrorCode::Validation,
-                "action must be import or discard",
+                "action must be import, sync or discard",
             ));
         }
     };
     let params = json!({ "id": id, "body": parsed });
+    if op == "transfers.cpanel_imports.sync" {
+        let res = state.store_mutate(&caller, op, params).await?;
+        tokio::spawn(crate::cpanel_imports::sync(state.clone(), caller, id));
+        return Ok(json_status(
+            json!({ "cpanelImport": res["cpanelImport"] }),
+            StatusCode::ACCEPTED,
+        ));
+    }
     if op == "transfers.cpanel_imports.discard" {
         return Ok(json_response(
             state.store_mutate(&caller, op, params).await?,

@@ -26,7 +26,7 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { formatBytes } from '../../../lib/formatters.ts'
+import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import {
   bi,
   extractErrorInfo,
@@ -49,8 +49,10 @@ interface CpanelImportRecord {
   readonly origin: 'upload' | 'ssh'
   readonly filename: string
   readonly source: string | null
-  readonly state: 'uploading' | 'queued' | 'fetching' | 'inspecting' | 'review' | 'importing' | 'imported' | 'failed'
+  readonly state: 'uploading' | 'queued' | 'fetching' | 'inspecting' | 'review' | 'importing' | 'imported' | 'syncing' | 'failed'
   readonly targetUsername: string | null
+  readonly lastSync?: { readonly at: string } | null
+  readonly syncError?: string | null
   readonly bytes: number | null
   readonly sha256: string | null
   readonly conflicts: readonly { readonly kind: 'username' | 'domain'; readonly value: string }[]
@@ -108,7 +110,7 @@ function importStateTone(state: CpanelImportRecord['state']): 'ok' | 'warn' | 'b
   if (state === 'imported') return 'ok'
   if (state === 'review') return 'info'
   if (state === 'failed') return 'bad'
-  if (state === 'uploading' || state === 'queued' || state === 'fetching' || state === 'inspecting' || state === 'importing') return 'warn'
+  if (state === 'uploading' || state === 'queued' || state === 'fetching' || state === 'inspecting' || state === 'importing' || state === 'syncing') return 'warn'
   return 'neutral'
 }
 
@@ -363,6 +365,28 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     })
     setSubmitting(false)
     await loadAll()
+  }
+
+  const handleSyncImport = async (item: CpanelImportRecord) => {
+    try {
+      await apiPatch(`/api/transfers/cpanel-imports/${item.id}`, {
+        expectedRevision: item.revision,
+        action: 'sync',
+      })
+      pushToast({
+        title: bi(locale, 'Sync started', 'بدأت المزامنة'),
+        description: bi(
+          locale,
+          'Files changed on the source since the last copy and every database are copied over the site here.',
+          'تُنسخ الملفات التي تغيّرت على المصدر منذ آخر نسخ، وكل قواعد البيانات، فوق الموقع هنا.',
+        ),
+        tone: 'info',
+      })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+    }
   }
 
   const handleDiscardImport = async (item: CpanelImportRecord) => {
@@ -894,7 +918,18 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={importStateTone(row.state)} label={stateLabel(locale, row.state)} />,
+      cell: row => (
+        <div className="space-y-1">
+          <StatusBadge tone={importStateTone(row.state)} label={stateLabel(locale, row.state)} />
+          {row.syncError ? (
+            <p className="text-[12px] text-bad">{row.syncError}</p>
+          ) : row.lastSync ? (
+            <p className="text-[12px] text-text-2">
+              {bi(locale, 'Last synced', 'آخر مزامنة')} <Bdi>{formatDateTime(row.lastSync.at, locale)}</Bdi>
+            </p>
+          ) : null}
+        </div>
+      ),
       mobileRole: 'metric',
     },
     {
@@ -903,14 +938,27 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       align: 'end',
       mobileRole: 'actions',
       cell: row => (
-        <Button
-          variant="ghost"
-          size="sm"
-          leadingIcon={<Trash2 className="size-4" />}
-          onClick={() => void handleDiscardImport(row)}
-        >
-          {row.state === 'queued' ? bi(locale, 'Remove from queue', 'إزالة من الطابور') : t('common.delete')}
-        </Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          {row.origin === 'ssh' && row.state === 'imported' && (
+            <Button
+              variant="secondary"
+              size="sm"
+              leadingIcon={<RefreshCw className="size-4" />}
+              onClick={() => void handleSyncImport(row)}
+            >
+              {bi(locale, 'Sync changes', 'مزامنة التغييرات')}
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            leadingIcon={<Trash2 className="size-4" />}
+            disabled={row.state === 'syncing'}
+            onClick={() => void handleDiscardImport(row)}
+          >
+            {row.state === 'queued' ? bi(locale, 'Remove from queue', 'إزالة من الطابور') : t('common.delete')}
+          </Button>
+        </div>
       ),
     },
   ], [locale, t])

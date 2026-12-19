@@ -6006,6 +6006,7 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "transfers.cpanel_imports.fetch",
         "transfers.cpanel_imports.put",
         "transfers.cpanel_imports.discard",
+        "transfers.cpanel_imports.sync",
     ];
     !PANEL_ONLY_PREFIXES.iter().any(|p| op.starts_with(p)) && !PANEL_ONLY_OPS.contains(&op)
 }
@@ -6267,6 +6268,7 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.fetch" => cpanel_imports::fetch_create(store, caller, body),
         "transfers.cpanel_imports.put" => cpanel_imports::put(store, params),
         "transfers.cpanel_imports.discard" => cpanel_imports::discard(store, params),
+        "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
         "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
         "transfers.accounts.import" => transfer_runs::import_account(store, params),

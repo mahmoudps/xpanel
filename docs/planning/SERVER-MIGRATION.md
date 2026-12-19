@@ -160,6 +160,13 @@ sections listed in section 7 (plans and packages move with their accounts).
   busy source keeps serving its sites. The archive part is checked against the source's SHA-256; the whole file is
   digested here, read like an upload and compared file by file after the restore. A file that changed while it was
   read (tar exit 1) does not fail the fetch. The home path comes from `getent passwd` and must be a plain path.
+- An account fetched over SSH can be synced before the cut-over ("Sync changes", action `sync` on its import
+  record): a new fetch takes only the home files changed since the last fetch (`tar --newer-mtime`, measured by the
+  source's own clock read when that fetch started, so the two clocks need not agree) and fresh dumps of every
+  database, and the same restore applies them over the site, extracted as the account and compared file by file.
+  Certificates stay as the import placed them. A file or table deleted on the source after the first copy stays
+  here. A failed sync keeps the site and the account and records why; a sync cut off by a panel restart can run
+  again. An uploaded archive has no source to sync from and is refused.
 - A PHP version keeps working: each domain runs the PHP version it ran on the source when this server has PHP-FPM
   for it. A version this server does not run is named in the review with its domains ("install PHP 8.1 under
   Software, PHP before importing"); an import that goes ahead runs those domains on the default version and lists

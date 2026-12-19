@@ -544,6 +544,15 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         .as_str()
         .filter(|f| is_host_key_fingerprint(f))
         .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
+    // A sync before the cut-over takes only the home files changed since the last fetch.
+    let changed_since = match &body["changedSince"] {
+        Value::Null => None,
+        v => Some(
+            v.as_u64()
+                .filter(|s| (1..=4_102_444_800).contains(s))
+                .ok_or_else(|| invalid("changedSince is a time in seconds since the epoch"))?,
+        ),
+    };
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
     let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
 
@@ -559,6 +568,7 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         &remote_file,
         &target_dir,
         id,
+        changed_since,
     )
     .await;
     let _ = executor
@@ -568,8 +578,8 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
             &["/usr/bin/rm", "-rf", "--", &remote_dir],
         ))
         .await;
-    let (bytes, sha256) = outcome?;
-    Ok(json!({ "archive": id, "bytes": bytes, "sha256": sha256 }))
+    let (bytes, sha256, started) = outcome?;
+    Ok(json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -582,7 +592,8 @@ async fn copy_archive(
     remote_file: &str,
     target_dir: &Path,
     id: &str,
-) -> Result<(u64, String)> {
+    changed_since: Option<u64>,
+) -> Result<(u64, String, u64)> {
     let run = |remote: Vec<&str>, step: &'static str| {
         let argv = ssh_argv(source, known_hosts, &remote);
         async move {
@@ -599,6 +610,12 @@ async fn copy_archive(
         "preparing the export folder",
     )
     .await?;
+    // The source's own clock, so the next sync's "changed since" needs no clock agreement.
+    let started: u64 = run(vec!["/usr/bin/date", "+%s"], "reading the source clock")
+        .await?
+        .trim()
+        .parse()
+        .map_err(|_| fetch_failed("reading the source clock", "unexpected answer"))?;
     let home = passwd_home(
         &run(
             vec![GETENT, "passwd", "--", user],
@@ -679,27 +696,23 @@ async fn copy_archive(
         "--directory={}",
         if parent.is_empty() { "/" } else { parent }
     );
-    let (mut child, stdout) = spawn_ssh(&ssh_argv(
-        source,
-        known_hosts,
-        &[
-            NICE,
-            "-n",
-            "19",
-            IONICE,
-            "-c",
-            "3",
-            TAR,
-            "--create",
-            "--gzip",
-            "--one-file-system",
-            "--numeric-owner",
-            &directory,
-            &transform,
-            "--",
-            base,
-        ],
-    ))?;
+    let newer = changed_since.map(|t| format!("--newer-mtime=@{t}"));
+    let mut remote = vec![
+        NICE,
+        "-n",
+        "19",
+        IONICE,
+        "-c",
+        "3",
+        TAR,
+        "--create",
+        "--gzip",
+        "--one-file-system",
+        "--numeric-owner",
+    ];
+    remote.extend(newer.as_deref());
+    remote.extend([directory.as_str(), transform.as_str(), "--", base]);
+    let (mut child, stdout) = spawn_ssh(&ssh_argv(source, known_hosts, &remote))?;
     let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
         let added = append_stream(stdout, &part, MAX_TOTAL_BYTES.saturating_sub(bytes)).await;
         (added, child.wait().await)
@@ -727,7 +740,7 @@ async fn copy_archive(
         })??;
     std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
     std::mem::forget(guard);
-    Ok((bytes + added, whole))
+    Ok((bytes + added, whole, started))
 }
 
 fn spawn_ssh(argv: &[String]) -> Result<(tokio::process::Child, tokio::process::ChildStdout)> {
