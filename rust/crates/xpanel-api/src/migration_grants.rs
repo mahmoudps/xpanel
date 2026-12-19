@@ -367,7 +367,7 @@ pub fn session_auth(store: &StateStore, node_id: &str) -> Result<Value> {
         .ok_or_else(|| {
             nodes::refuse(
                 ErrorCode::PreconditionFailed,
-                "this node has not granted migration; allow it on the source under Server nodes",
+                "this node has not granted migration; allow it on the source under Server migration",
                 Some("migration_grant_missing"),
             )
         })?;
@@ -401,7 +401,7 @@ mod tests {
             window(&json!({ "hours": 24 })).unwrap(),
             (86_400_000, false)
         );
-        assert_eq!(window(&json!({ "hours": MAX_HOURS })).unwrap().1, false);
+        assert!(!window(&json!({ "hours": MAX_HOURS })).unwrap().1);
         assert_eq!(
             window(&json!({ "standing": true })).unwrap(),
             (STANDING_MS, true)

@@ -123,3 +123,25 @@ server's address, certificate or credential is not portable and is listed as suc
 - Feature (API with a fake agent and a fake source): whole-server session from a granted node; a revoked grant
   refuses; resume after a simulated restart; a failed verification blocks cutover; settings diff, apply and rollback.
 - Journey (`slow`): one per flow on the lab pair of servers.
+
+## 10. Delivered in batch 1 (2026-12-19)
+
+Built and covered by feature tests in `rust/crates/xpanel-api/tests/phase4b_contract_rbac.rs`:
+- Source trust: a grant per linked node for 1 to 168 hours or until withdrawn, from the page `/whm/transfers/server`
+  on the source; withdrawing revokes the token and tells the peer. A node with no live grant is refused as a source.
+- Session from a node: discovery, selection of one, several or all accounts ("Select the whole server"), conflicts
+  answered one by one or together (`resolve-many`, applied atomically), the review digest.
+- Pre-flight, run again at start: free space for `/home` and the staging folder (added together on one mount), PHP
+  versions the product supports, the xPanel major version. An unreadable fact is a warning, never a pass.
+- Run: per-account phases published live, a `verifying` phase after the restore, per-run and per-account audit
+  entries, retry of the accounts not moved after a failure or stop. A live move does not cut over a failed check.
+- Verification: files, databases, mailboxes and DNS zones against what was copied, and the primary domain requested
+  from this server and through public DNS; a check that cannot run is `unverified`.
+- Server settings: the four portable sections (panel settings, update preferences, maintenance schedule, sign-in
+  policy) compared section by section, taken only when the source is unchanged since the preview, through the
+  configuration cluster validators, with an exact rollback of the last take.
+
+Not built yet (the design above stands): the two-stage pipeline and its parallelism, resume of a run after an API
+restart (an account cut off mid-move needs review before a retry), bytes and ETA per account, the per-account log,
+DNS and dedicated-IP pre-flight checks, the source-versus-destination title comparison, and the further settings
+sections listed in section 7 (plans and packages move with their accounts).

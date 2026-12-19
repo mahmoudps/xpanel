@@ -1049,7 +1049,7 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "roles": [
             "root"
           ],
-          "disposition": "unavailable",
+          "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.server-migration"
         }
       ]

@@ -1,0 +1,307 @@
+import { RotateCcw, Square } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import {
+  Bdi,
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  ConfirmDialog,
+  DataTable,
+  ErrorState,
+  StatusBadge,
+  useToast,
+  type DataTableColumn,
+} from '../../../components/index.ts'
+import { apiPatch } from '../../../lib/api-client.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
+import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
+import type { TransferRevertLoss, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
+
+// Final states of a run; a session in one of them can be removed.
+export const TRANSFER_FINAL_STATES = ['completed', 'failed', 'cancelled']
+
+export function sessionStateTone(state: string): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
+  if (state === 'completed') return 'ok'
+  if (state === 'failed') return 'bad'
+  if (state === 'applying') return 'warn'
+  if (state === 'cancelled') return 'neutral'
+  return 'info'
+}
+
+function checkTone(state: string): 'ok' | 'warn' | 'bad' | 'neutral' {
+  if (state === 'passed') return 'ok'
+  if (state === 'failed') return 'bad'
+  if (state === 'differs') return 'warn'
+  return 'neutral'
+}
+
+function checkName(locale: LocaleCode, name: string): string {
+  switch (name) {
+    case 'files': return bi(locale, 'Files', 'الملفات')
+    case 'databases': return bi(locale, 'Databases', 'قواعد البيانات')
+    case 'mail': return bi(locale, 'Mail', 'البريد')
+    case 'dns': return 'DNS'
+    case 'web': return bi(locale, 'Website', 'الموقع')
+    default: return name
+  }
+}
+
+function Verification({ locale, verification }: { readonly locale: LocaleCode; readonly verification: TransferVerification }) {
+  return (
+    <ul className="space-y-1 p-0 list-none text-[12px]">
+      {verification.checks.map(c => (
+        <li key={c.name} className="flex flex-wrap items-center gap-2">
+          <StatusBadge tone={checkTone(c.state)} label={`${checkName(locale, c.name)}: ${stateLabel(locale, c.state)}`} />
+          <span className="text-text-2">{c.detail}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+interface TransferRunPanelProps {
+  readonly entry: TransferSessionEntry
+  readonly locale: LocaleCode
+  readonly onChanged: () => Promise<void>
+}
+
+/** One run as it moves: each account's phase, what was copied and checked, with stop, retry and revert. */
+export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelProps) {
+  const { pushToast } = useToast()
+  const { session, summary } = entry
+  const [busy, setBusy] = useState(false)
+  const [revertPreview, setRevertPreview] = useState<TransferRevertLoss | null>(null)
+  const errorTitle = bi(locale, 'The action was not done', 'لم يُنفَّذ الإجراء')
+
+  const act = async (body: Record<string, unknown>, done: string) => {
+    setBusy(true)
+    try {
+      await apiPatch(`/api/transfers/sessions/${session.id}`, body)
+      pushToast({ title: done, tone: 'ok' })
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: errorTitle, description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      setBusy(false)
+      await onChanged()
+    }
+  }
+
+  // A revert is confirmed against the preview of what it drops, observed now.
+  const previewRevert = async (account: string) => {
+    setBusy(true)
+    try {
+      const res = await apiPatch<{ preview: TransferRevertLoss }>(`/api/transfers/sessions/${session.id}`, { action: 'revert-preview', account })
+      setRevertPreview(res.preview)
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: errorTitle, description: info.message, tone: 'bad' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const describeLoss = (loss: TransferRevertLoss): string => {
+    const unknown = bi(locale, 'unknown', 'غير معروف')
+    const mail = loss.mail === 'unknown' ? unknown : formatCount(loss.mail.reduce((n, m) => n + m.messages, 0), locale)
+    const files = loss.files === 'unknown' ? unknown : formatCount(loss.files, locale)
+    const zones = loss.zones === 'unknown' ? unknown : `${formatCount(loss.zones.changed, locale)} / ${formatCount(loss.zones.total, locale)}`
+    const edge = loss.edgeNotCarriedBack === 'unknown' ? unknown : loss.edgeNotCarriedBack.join(', ') || '—'
+    return bi(
+      locale,
+      `The source serves the account again with its zones as they were at the cutover, and the copy here is removed. Nothing is carried back. Since the cutover: mail messages ${mail}; other files ${files}; databases on the copy ${formatCount(loss.databases.onCopy, locale)} (changes unknown); zones changed ${zones}; edge settings saved ${edge}.`,
+      `يعود المصدر لخدمة الحساب بمناطقه كما كانت عند التحويل، وتُحذف النسخة هنا. لا يُعاد شيء إلى المصدر. منذ التحويل: رسائل البريد ${mail}؛ ملفات أخرى ${files}؛ قواعد البيانات على النسخة ${formatCount(loss.databases.onCopy, locale)} (تغييراتها غير معروفة)؛ مناطق تغيّرت ${zones}؛ إعدادات الحافة المحفوظة ${edge}.`,
+    )
+  }
+
+  const rows = useMemo(() => {
+    const progress = session.progress ?? {}
+    const results = session.results ?? {}
+    return [...new Set([...Object.keys(progress), ...Object.keys(results)])].sort().map(source => ({
+      source,
+      progress: progress[source] ?? null,
+      result: results[source] ?? null,
+    }))
+  }, [session.progress, session.results])
+
+  const counts = useMemo(() => {
+    const phases = rows.map(r => r.progress?.phase ?? 'pending')
+    return {
+      done: phases.filter(p => p === 'done').length,
+      failed: phases.filter(p => p === 'failed').length,
+      total: rows.length,
+    }
+  }, [rows])
+  const left = counts.total - counts.done
+  const canRetry = (session.state === 'failed' || session.state === 'cancelled') && left > 0 && entry.digest !== null
+
+  const columns: DataTableColumn<(typeof rows)[number]>[] = [
+    {
+      id: 'account',
+      header: bi(locale, 'Account', 'الحساب'),
+      cell: row => (
+        <div>
+          <div className="font-mono font-medium"><Bdi>{row.source}</Bdi></div>
+          {row.progress && row.progress.targetUsername !== row.source && (
+            <div className="text-[12px] text-muted font-mono"><Bdi>{`→ ${row.progress.targetUsername}`}</Bdi></div>
+          )}
+        </div>
+      ),
+      mobileRole: 'primary',
+    },
+    {
+      id: 'phase',
+      header: bi(locale, 'Phase', 'المرحلة'),
+      cell: row => {
+        const phase = row.progress?.phase ?? 'pending'
+        const tone = row.progress?.error || row.result?.rollbackFailed ? 'bad' : row.result?.rolledBack ? 'warn' : phase === 'done' ? 'ok' : 'info'
+        return (
+          <div className="space-y-1">
+            <StatusBadge tone={tone} label={stateLabel(locale, phase)} />
+            {row.progress?.error && <p className="text-[12px] text-bad">{row.progress.error}</p>}
+            {row.result?.rolledBack && (
+              <p className="text-[12px] text-muted">
+                {row.result.rollbackFailed
+                  ? bi(locale, 'Rollback failed: check the account by hand', 'فشل التراجع: افحص الحساب يدوياً')
+                  : bi(locale, 'Rolled back', 'تم التراجع')}
+              </p>
+            )}
+            {row.result?.live && (
+              <p className="text-[12px] text-muted">
+                {row.result.live.revertedAt
+                  ? <>{bi(locale, 'Cutover reverted', 'تم التراجع عن التحويل')} <Bdi>{formatTimestamp(row.result.live.revertedAt, locale)}</Bdi></>
+                  : <>{bi(locale, 'Cut over', 'تم التحويل')} <Bdi>{formatTimestamp(row.result.live.cutoverAt, locale)}</Bdi></>}
+              </p>
+            )}
+            {row.result?.live && !row.result.live.revertedAt && (
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void previewRevert(row.source)}>
+                {bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
+              </Button>
+            )}
+          </div>
+        )
+      },
+      mobileRole: 'metric',
+    },
+    {
+      id: 'copied',
+      header: bi(locale, 'Copied', 'المنسوخ'),
+      cell: row => row.result?.domains ? (
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[12px]">
+          <dt className="text-muted">{bi(locale, 'Domains', 'النطاقات')}</dt>
+          <dd className="tabular-nums">{formatCount(row.result.domains.length, locale)}</dd>
+          <dt className="text-muted">{bi(locale, 'Databases', 'قواعد البيانات')}</dt>
+          <dd className="tabular-nums">{formatCount(row.result.databases?.length ?? 0, locale)}</dd>
+          <dt className="text-muted">{bi(locale, 'Database users', 'مستخدمو قواعد البيانات')}</dt>
+          <dd className="tabular-nums">{formatCount(row.result.databaseUsers ?? 0, locale)}</dd>
+          <dt className="text-muted">{bi(locale, 'Mailboxes', 'صناديق البريد')}</dt>
+          <dd className="tabular-nums">{formatCount(row.result.mailboxes ?? 0, locale)}</dd>
+          <dt className="text-muted">{bi(locale, 'DNS zones', 'مناطق DNS')}</dt>
+          <dd className="tabular-nums">{formatCount(row.result.zones?.length ?? 0, locale)}</dd>
+          <dt className="text-muted">{bi(locale, 'Cron jobs', 'مهام Cron')}</dt>
+          <dd className="tabular-nums">{formatCount(row.result.cronJobs ?? 0, locale)}</dd>
+        </dl>
+      ) : '—',
+      mobileRole: 'secondary',
+    },
+    {
+      id: 'checks',
+      header: bi(locale, 'Checked here', 'التحقق هنا'),
+      cell: row => row.result?.verification
+        ? <Verification locale={locale} verification={row.result.verification} />
+        : '—',
+    },
+    {
+      id: 'dropped',
+      header: bi(locale, 'Not copied', 'لم يُنسخ'),
+      cell: row => row.result?.droppedDomains?.length ? (
+        <ul className="space-y-1 text-[12px] font-mono">
+          {row.result.droppedDomains.map(d => <li key={d}><Bdi>{d}</Bdi></li>)}
+        </ul>
+      ) : '—',
+      mobileRole: 'secondary',
+    },
+  ]
+
+  return (
+    <Card>
+      <CardHeader
+        title={bi(locale, 'Transfer progress', 'تقدّم النقل')}
+        subtitle={<Bdi>{summary.source || session.id}</Bdi>}
+        actions={
+          <div className="inline-flex flex-wrap items-center gap-2">
+            <StatusBadge tone={sessionStateTone(session.state)} label={stateLabel(locale, session.state)} />
+            {session.state === 'applying' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={<Square className="size-4" />}
+                disabled={busy}
+                onClick={() => void act({ action: 'stop', expectedRevision: entry.revision }, bi(locale, 'Stop requested', 'طُلب الإيقاف'))}
+              >
+                {bi(locale, 'Stop after the current account', 'إيقاف بعد الحساب الحالي')}
+              </Button>
+            )}
+            {canRetry && (
+              <Button
+                variant="primary"
+                size="sm"
+                leadingIcon={<RotateCcw className="size-4" />}
+                loading={busy}
+                disabled={busy}
+                onClick={() => void act(
+                  { action: 'retry', expectedRevision: entry.revision, digest: entry.digest },
+                  bi(locale, 'Retry started', 'بدأت إعادة المحاولة'),
+                )}
+              >
+                {bi(locale, `Retry the accounts not moved (${left})`, `إعادة محاولة الحسابات غير المنقولة (${formatCount(left, locale)})`)}
+              </Button>
+            )}
+          </div>
+        }
+      />
+      <CardBody className="space-y-4">
+        <p role="status" className="text-sm text-text-2 tabular-nums">
+          {bi(
+            locale,
+            `Accounts moved: ${counts.done} of ${counts.total}${counts.failed ? `; failed: ${counts.failed}` : ''}.`,
+            `الحسابات المنقولة: ${formatCount(counts.done, locale)} من ${formatCount(counts.total, locale)}${counts.failed ? `؛ الفاشلة: ${formatCount(counts.failed, locale)}` : ''}.`,
+          )}
+          {session.state === 'applying' && ` ${bi(locale, 'This view updates as each account moves.', 'يتحدّث هذا العرض مع نقل كل حساب.')}`}
+        </p>
+        {session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
+        <DataTable
+          rows={rows}
+          columns={columns}
+          getRowId={r => r.source}
+          getRowLabel={r => r.source}
+          searchable={rows.length > 10}
+          emptyTitle={bi(locale, 'Nothing has run yet', 'لم يُشغَّل شيء بعد')}
+          emptyDescription={bi(
+            locale,
+            'Run a reviewed session to copy its accounts. Each account shows its phase and what was copied.',
+            'شغّل جلسة تمت مراجعتها لنسخ حساباتها. يظهر لكل حساب مرحلته وما نُسخ منه.',
+          )}
+        />
+      </CardBody>
+      <ConfirmDialog
+        open={revertPreview !== null}
+        onOpenChange={(open) => { if (!open) setRevertPreview(null) }}
+        title={bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
+        description={revertPreview ? describeLoss(revertPreview) : ''}
+        targetLabel={revertPreview?.account}
+        confirmLabel={bi(locale, 'Revert', 'تراجع')}
+        destructive
+        onConfirm={async () => {
+          if (!revertPreview) return
+          await act(
+            { action: 'revert', account: revertPreview.account, confirmation: revertPreview.digest },
+            bi(locale, 'Cutover reverted', 'تم التراجع عن التحويل'),
+          )
+        }}
+      />
+    </Card>
+  )
+}

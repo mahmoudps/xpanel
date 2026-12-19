@@ -42,6 +42,28 @@ export interface TransferAccountResult {
   readonly rolledBack?: boolean
   readonly rollbackFailed?: boolean
   readonly live?: TransferLiveResult
+  readonly verification?: TransferVerification
+}
+
+// The checks a moved account passed here before it counted as moved.
+export interface TransferVerification {
+  readonly state: 'passed' | 'differs' | 'unverified' | 'failed'
+  readonly checks: readonly { readonly name: string; readonly state: string; readonly detail: string }[]
+  readonly checkedAt: string
+}
+
+interface PreflightProblem {
+  readonly code: string
+  readonly message: string
+  readonly fix: string
+}
+
+interface Preflight {
+  readonly blocking: readonly PreflightProblem[]
+  readonly warnings: readonly PreflightProblem[]
+  readonly accounts: number
+  readonly diskBytes: number
+  readonly checkedAt: string
 }
 
 // What a revert of a live cutover drops here; a category this server could not read is 'unknown'.
@@ -178,6 +200,8 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
   const selection = useLiveForm(savedSelection, savedSelection)
   // Edited resolution rows; a row nobody edited shows the live saved choice.
   const [drafts, setDrafts] = useState<Readonly<Record<string, { action: string; to: string }>>>({})
+  const [bulk, setBulk] = useState<{ action: string; to: string }>({ action: '', to: '' })
+  const [preflight, setPreflight] = useState<Preflight | null>(null)
 
   const selected = session.state === 'selected' || session.state === 'reviewed'
   const accounts = session.inventory?.accounts ?? []
@@ -208,6 +232,38 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
       const list = current[key].includes(name) ? current[key].filter(x => x !== name) : [...current[key], name].sort()
       return { ...current, [key]: list }
     })
+  }
+
+  const openConflicts = session.conflicts.filter(c => !session.resolutions[c.id])
+  // Choices every open conflict of a kind accepts with one answer; a rename needs a name per row.
+  const bulkChoices = [...new Set(openConflicts.flatMap(c => c.choices))].filter(c => c !== 'rename')
+  const bulkTargets = openConflicts.filter(c => c.choices.includes(bulk.action))
+  const resolutionOf = (d: { action: string; to: string }): TransferResolution =>
+    d.action === 'rename' || d.action === 'map-plan' ? { action: d.action, to: d.to } : { action: d.action }
+  const editedDrafts = Object.entries(drafts).filter(([, d]) =>
+    d.action && !((d.action === 'rename' || d.action === 'map-plan') && !d.to))
+
+  const resolveMany = (items: readonly (readonly [string, { action: string; to: string }])[]) =>
+    act(
+      { action: 'resolve-many', resolutions: items.map(([conflictId, d]) => ({ conflictId, resolution: resolutionOf(d) })) },
+      bi(locale, 'Resolutions saved', 'تم حفظ الحلول'),
+    ).then(ok => {
+      if (!ok) return
+      setDrafts({})
+      setBulk({ action: '', to: '' })
+    })
+
+  const runChecks = async () => {
+    setBusy(true)
+    setStepError(null)
+    try {
+      const res = await apiPatch<{ preflight: Preflight }>(`/api/transfers/sessions/${session.id}`, { action: 'preflight' })
+      setPreflight(res.preflight)
+    } catch (err) {
+      setStepError(extractErrorInfo(err, locale).message)
+    } finally {
+      setBusy(false)
+    }
   }
 
   const accountColumns: DataTableColumn<SourceAccount>[] = [
@@ -372,6 +428,27 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
       content: (
         <div className="space-y-6">
           <LiveFormNotice form={selection} />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy || accounts.length === 0}
+              onClick={() => selection.setValues(current => ({
+                accounts: accounts.map(a => a.username).sort(),
+                plans: [...new Set([...current.plans, ...sourcePlans])].sort(),
+              }))}
+            >
+              {bi(locale, 'Select the whole server', 'تحديد الخادم كاملاً')}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy || (selection.values.accounts.length === 0 && selection.values.plans.length === 0)}
+              onClick={() => selection.setValues({ accounts: [], plans: [] })}
+            >
+              {bi(locale, 'Clear the selection', 'مسح التحديد')}
+            </Button>
+          </div>
           <DataTable
             rows={accounts}
             columns={accountColumns}
@@ -433,6 +510,55 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
               description={bi(locale, 'Nothing in the selection clashes with this server.', 'لا شيء في التحديد يتعارض مع هذا الخادم.')}
             />
           ) : (
+            <>
+            {openConflicts.length > 1 && bulkChoices.length > 0 && (
+              <div className="rounded-control border border-line bg-subtle p-4 space-y-4">
+                <p className="text-sm font-medium text-text">
+                  {bi(locale, `Answer the open conflicts together (${openConflicts.length})`, `حلّ التعارضات المفتوحة معاً (${formatCount(openConflicts.length, locale)})`)}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+                  <Field label={bi(locale, 'For every conflict that allows it', 'لكل تعارض يقبله')}>
+                    {({ id }) => (
+                      <Select
+                        id={id}
+                        value={bulk.action}
+                        onValueChange={action => setBulk({ action, to: '' })}
+                        placeholder={bi(locale, 'Choose', 'اختر')}
+                        options={bulkChoices.map(c => ({ value: c, label: choiceLabel(locale, c) }))}
+                      />
+                    )}
+                  </Field>
+                  {bulk.action === 'map-plan' && (
+                    <Field label={bi(locale, 'Plan here', 'الخطة هنا')}>
+                      {({ id }) => (
+                        <Select
+                          id={id}
+                          value={bulk.to}
+                          onValueChange={to => setBulk({ ...bulk, to })}
+                          placeholder={bi(locale, 'Choose', 'اختر')}
+                          options={planTargets.map(p => ({ value: p, label: p }))}
+                        />
+                      )}
+                    </Field>
+                  )}
+                  <div>
+                    <Button
+                      variant="secondary"
+                      loading={busy}
+                      disabled={busy || bulkTargets.length === 0 || (bulk.action === 'map-plan' && !bulk.to)}
+                      onClick={() => void resolveMany(bulkTargets.map(c => [c.id, bulk] as const))}
+                    >
+                      {bi(locale, `Apply to ${bulkTargets.length}`, `تطبيق على ${formatCount(bulkTargets.length, locale)}`)}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {editedDrafts.length > 1 && (
+              <Button variant="primary" loading={busy} disabled={busy} onClick={() => void resolveMany(editedDrafts)}>
+                {bi(locale, `Save the ${editedDrafts.length} edited answers`, `حفظ الإجابات المعدّلة (${formatCount(editedDrafts.length, locale)})`)}
+              </Button>
+            )}
             <ul className="space-y-4 p-0 list-none">
               {session.conflicts.map(conflict => {
                 const saved = session.resolutions[conflict.id]
@@ -507,6 +633,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
                 )
               })}
             </ul>
+            </>
           )}
           {errorLine}
         </div>
@@ -516,7 +643,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
       id: 'review',
       title: bi(locale, 'Review', 'المراجعة'),
       description: bi(locale, 'Check what the run creates here. Running starts the copy in the background.', 'تحقق مما سيُنشئه التشغيل هنا. يبدأ النسخ في الخلفية عند التشغيل.'),
-      validate: () => session.state === 'reviewed' && entry.digest !== null && canRun,
+      validate: () => session.state === 'reviewed' && entry.digest !== null && canRun && (preflight?.blocking.length ?? 0) === 0,
       content: (
         <div className="space-y-4">
           {session.state === 'selected' && (
@@ -543,6 +670,40 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
               searchable={false}
               emptyTitle={bi(locale, 'No accounts are transferred', 'لا تُنقل أي حسابات')}
             />
+          )}
+          {session.state === 'reviewed' && (
+            <section aria-labelledby={`preflight-${session.id}`} className="rounded-control border border-line p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-2">
+                  <h3 id={`preflight-${session.id}`} className="text-[14px] font-semibold text-text">
+                    {bi(locale, 'Checks before the move', 'فحوص ما قبل النقل')}
+                  </h3>
+                  <p className="text-[13px] text-text-2">
+                    {bi(locale, 'Free space, PHP versions and the xPanel version here. They run again when the transfer starts.', 'المساحة الحرة ونسخ PHP وإصدار xPanel هنا. تُعاد عند بدء النقل.')}
+                  </p>
+                </div>
+                <Button variant="secondary" loading={busy} disabled={busy} onClick={() => void runChecks()}>
+                  {preflight ? bi(locale, 'Check again', 'فحص مجدداً') : bi(locale, 'Run the checks', 'تشغيل الفحوص')}
+                </Button>
+              </div>
+              {preflight && (
+                <div className="space-y-2" role="status">
+                  {preflight.blocking.length === 0 && preflight.warnings.length === 0 && (
+                    <StatusBadge tone="ok" label={bi(locale, 'Nothing stops the move', 'لا شيء يمنع النقل')} />
+                  )}
+                  {[...preflight.blocking.map(p => ['bad', p] as const), ...preflight.warnings.map(p => ['warn', p] as const)].map(([tone, p]) => (
+                    <div key={`${p.code}-${p.message}`} className="flex flex-wrap items-start gap-2 text-[13px]">
+                      <StatusBadge tone={tone} label={tone === 'bad' ? bi(locale, 'Blocks the move', 'يمنع النقل') : bi(locale, 'Check', 'للتحقق')} />
+                      <span className="text-text">{p.message}</span>
+                      <span className="text-muted">{p.fix}</span>
+                    </div>
+                  ))}
+                  <p className="text-[12px] text-muted tabular-nums">
+                    {bi(locale, 'Accounts', 'الحسابات')}: {formatCount(preflight.accounts, locale)} · <Bdi>{formatBytes(preflight.diskBytes, locale)}</Bdi>
+                  </p>
+                </div>
+              )}
+            </section>
           )}
           {!canRun && (
             <p className="text-sm text-muted">

@@ -39,9 +39,9 @@ import {
 import {
   TRANSFER_SETUP_STATES,
   TransferSessionWizard,
-  type TransferRevertLoss,
   type TransferSessionEntry,
 } from './TransferSessionWizard.tsx'
+import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface CpanelImportRecord {
@@ -82,17 +82,6 @@ interface TransferWorkspaceResponse {
     readonly cpanelImport: boolean
     readonly cpanelUploadMaxBytes: number
   }
-}
-
-// Final states of a run; a session in one of them can be removed.
-const TRANSFER_FINAL_STATES = ['completed', 'failed', 'cancelled']
-
-function sessionStateTone(state: string): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
-  if (state === 'completed') return 'ok'
-  if (state === 'failed') return 'bad'
-  if (state === 'applying') return 'warn'
-  if (state === 'cancelled') return 'neutral'
-  return 'info'
 }
 
 function importStateTone(state: CpanelImportRecord['state']): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
@@ -142,7 +131,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const sourceCredId = credChoice || credentials.items[0]?.id || ''
   const [sourceTlsPin, setSourceTlsPin] = useState('')
   const [liveMove, setLiveMove] = useState(false)
-  const [revertPreview, setRevertPreview] = useState<{ readonly sessionId: string; readonly preview: TransferRevertLoss } | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [sessionChoice, setSelectedSessionId] = useState('')
   const [removeSession, setRemoveSession] = useState<TransferSessionEntry | null>(null)
@@ -327,33 +315,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     } finally {
       setSubmitting(false)
     }
-  }
-
-  // A revert is confirmed against the preview of what it drops, observed now.
-  const handleRevertPreview = async (sessionId: string, account: string) => {
-    setSubmitting(true)
-    try {
-      const res = await apiPatch<{ preview: TransferRevertLoss }>(`/api/transfers/sessions/${sessionId}`, { action: 'revert-preview', account })
-      setRevertPreview({ sessionId, preview: res.preview })
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const describeLoss = (loss: TransferRevertLoss): string => {
-    const unknown = bi(locale, 'unknown', 'غير معروف')
-    const mail = loss.mail === 'unknown' ? unknown : formatCount(loss.mail.reduce((n, m) => n + m.messages, 0), locale)
-    const files = loss.files === 'unknown' ? unknown : formatCount(loss.files, locale)
-    const zones = loss.zones === 'unknown' ? unknown : `${formatCount(loss.zones.changed, locale)} / ${formatCount(loss.zones.total, locale)}`
-    const edge = loss.edgeNotCarriedBack === 'unknown' ? unknown : loss.edgeNotCarriedBack.join(', ') || '—'
-    return bi(
-      locale,
-      `The source serves the account again with its zones as they were at the cutover, and the copy here is removed. Nothing is carried back. Since the cutover: mail messages ${mail}; other files ${files}; databases on the copy ${formatCount(loss.databases.onCopy, locale)} (changes unknown); zones changed ${zones}; edge settings saved ${edge}.`,
-      `يعود المصدر لخدمة الحساب بمناطقه كما كانت عند التحويل، وتُحذف النسخة هنا. لا يُعاد شيء إلى المصدر. منذ التحويل: رسائل البريد ${mail}؛ ملفات أخرى ${files}؛ قواعد البيانات على النسخة ${formatCount(loss.databases.onCopy, locale)} (تغييراتها غير معروفة)؛ مناطق تغيّرت ${zones}؛ إعدادات الحافة المحفوظة ${edge}.`,
-    )
   }
 
   // Each action carries the revision of the row the operator acted on.
@@ -663,102 +624,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
   ], [locale, t, submitting, workspace])
 
-  const progressRows = useMemo(() => {
-    const progress = activeSession?.session.progress ?? {}
-    const results = activeSession?.session.results ?? {}
-    return [...new Set([...Object.keys(progress), ...Object.keys(results)])].sort().map(source => ({
-      source,
-      progress: progress[source] ?? null,
-      result: results[source] ?? null,
-    }))
-  }, [activeSession])
-
-  const progressColumns = useMemo<DataTableColumn<(typeof progressRows)[number]>[]>(() => [
-    {
-      id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
-      cell: row => (
-        <div>
-          <div className="font-mono font-medium"><Bdi>{row.source}</Bdi></div>
-          {row.progress && row.progress.targetUsername !== row.source && (
-            <div className="text-[12px] text-muted font-mono"><Bdi>{`→ ${row.progress.targetUsername}`}</Bdi></div>
-          )}
-        </div>
-      ),
-      mobileRole: 'primary',
-    },
-    {
-      id: 'phase',
-      header: bi(locale, 'Phase', 'المرحلة'),
-      cell: row => {
-        const phase = row.progress?.phase ?? '—'
-        const tone = row.progress?.error || row.result?.rollbackFailed ? 'bad' : row.result?.rolledBack ? 'warn' : row.result ? 'ok' : 'info'
-        return (
-          <div className="space-y-1">
-            <StatusBadge tone={tone} label={phase} />
-            {row.progress?.error && <p className="text-[12px] text-bad">{row.progress.error}</p>}
-            {row.result?.rolledBack && (
-              <p className="text-[12px] text-muted">
-                {row.result.rollbackFailed
-                  ? bi(locale, 'Rollback failed: check the account by hand', 'فشل التراجع: افحص الحساب يدوياً')
-                  : bi(locale, 'Rolled back', 'تم التراجع')}
-              </p>
-            )}
-            {row.result?.live && (
-              <p className="text-[12px] text-muted">
-                {row.result.live.revertedAt
-                  ? <>{bi(locale, 'Cutover reverted', 'تم التراجع عن التحويل')} <Bdi>{formatTimestamp(row.result.live.revertedAt, locale)}</Bdi></>
-                  : <>{bi(locale, 'Cut over', 'تم التحويل')} <Bdi>{formatTimestamp(row.result.live.cutoverAt, locale)}</Bdi></>}
-              </p>
-            )}
-            {row.result?.live && !row.result.live.revertedAt && activeSession && (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={submitting}
-                onClick={() => void handleRevertPreview(activeSession.session.id, row.source)}
-              >
-                {bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
-              </Button>
-            )}
-          </div>
-        )
-      },
-      mobileRole: 'metric',
-    },
-    {
-      id: 'copied',
-      header: bi(locale, 'Copied', 'المنسوخ'),
-      cell: row => row.result?.domains ? (
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[12px]">
-          <dt className="text-muted">{bi(locale, 'Domains', 'النطاقات')}</dt>
-          <dd className="tabular-nums">{formatCount(row.result.domains.length, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'Databases', 'قواعد البيانات')}</dt>
-          <dd className="tabular-nums">{formatCount(row.result.databases?.length ?? 0, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'Database users', 'مستخدمو قواعد البيانات')}</dt>
-          <dd className="tabular-nums">{formatCount(row.result.databaseUsers ?? 0, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'Mailboxes', 'صناديق البريد')}</dt>
-          <dd className="tabular-nums">{formatCount(row.result.mailboxes ?? 0, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'DNS zones', 'مناطق DNS')}</dt>
-          <dd className="tabular-nums">{formatCount(row.result.zones?.length ?? 0, locale)}</dd>
-          <dt className="text-muted">{bi(locale, 'Cron jobs', 'مهام Cron')}</dt>
-          <dd className="tabular-nums">{formatCount(row.result.cronJobs ?? 0, locale)}</dd>
-        </dl>
-      ) : '—',
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'dropped',
-      header: bi(locale, 'Not copied', 'لم يُنسخ'),
-      cell: row => row.result?.droppedDomains?.length ? (
-        <ul className="space-y-1 text-[12px] font-mono">
-          {row.result.droppedDomains.map(d => <li key={d}><Bdi>{d}</Bdi></li>)}
-        </ul>
-      ) : '—',
-      mobileRole: 'secondary',
-    },
-  ], [locale, activeSession, submitting])
-
   const importColumns = useMemo<DataTableColumn<CpanelImportRecord>[]>(() => [
     {
       id: 'filename',
@@ -969,63 +834,9 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   )}
 
                   {activeSession && !TRANSFER_SETUP_STATES.includes(activeSession.session.state) && (
-                    <Card>
-                      <CardHeader
-                        title={bi(locale, 'Transfer progress', 'تقدّم النقل')}
-                        subtitle={<Bdi>{activeSession.summary.source || activeSession.session.id}</Bdi>}
-                        actions={<StatusBadge tone={sessionStateTone(activeSession.session.state)} label={stateLabel(locale, activeSession.session.state)} />}
-                      />
-                      <CardBody className="space-y-4">
-                        {activeSession.session.state === 'applying' && (
-                          <p role="status" className="text-sm text-text-2">
-                            {bi(locale, 'The copy is running. This view updates as each account moves.', 'النسخ قيد التشغيل. يتحدّث هذا العرض مع نقل كل حساب.')}
-                          </p>
-                        )}
-                        {activeSession.session.error && TRANSFER_FINAL_STATES.includes(activeSession.session.state) && (
-                          <ErrorState message={activeSession.session.error} />
-                        )}
-                        <DataTable
-                          rows={progressRows}
-                          columns={progressColumns}
-                          getRowId={r => r.source}
-                          getRowLabel={r => r.source}
-                          searchable={false}
-                          emptyTitle={bi(locale, 'Nothing has run yet', 'لم يُشغَّل شيء بعد')}
-                          emptyDescription={bi(
-                            locale,
-                            'Run a reviewed session to copy its accounts. Each account shows its phase and what was copied.',
-                            'شغّل جلسة تمت مراجعتها لنسخ حساباتها. يظهر لكل حساب مرحلته وما نُسخ منه.',
-                          )}
-                        />
-                      </CardBody>
-                    </Card>
+                    <TransferRunPanel key={activeSession.session.id} entry={activeSession} locale={locale} onChanged={loadAll} />
                   )}
 
-                  <ConfirmDialog
-                    open={revertPreview !== null}
-                    onOpenChange={(open) => { if (!open) setRevertPreview(null) }}
-                    title={bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
-                    description={revertPreview ? describeLoss(revertPreview.preview) : ''}
-                    targetLabel={revertPreview?.preview.account}
-                    confirmLabel={bi(locale, 'Revert', 'تراجع')}
-                    destructive
-                    onConfirm={async () => {
-                      if (!revertPreview) return
-                      try {
-                        await apiPatch(`/api/transfers/sessions/${revertPreview.sessionId}`, {
-                          action: 'revert',
-                          account: revertPreview.preview.account,
-                          confirmation: revertPreview.preview.digest,
-                        })
-                        pushToast({ title: bi(locale, 'Cutover reverted', 'تم التراجع عن التحويل'), tone: 'ok' })
-                        await loadAll()
-                      } catch (err) {
-                        const info = extractErrorInfo(err, locale)
-                        pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
-                        await loadAll()
-                      }
-                    }}
-                  />
                   <ConfirmDialog
                     open={removeSession !== null}
                     onOpenChange={(open) => { if (!open) setRemoveSession(null) }}

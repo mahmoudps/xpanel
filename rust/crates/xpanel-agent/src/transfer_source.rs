@@ -381,8 +381,21 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
         _ => return Err(invalid("local is true or false")),
     };
     let mut argv: Vec<String> = [
-        CURL, "-q", "-sS", "-k", "-L", "--max-redirs", "5", "--max-time", "15",
-        "--max-filesize", "262144", "-o", "-", "-w", "\n%{http_code}",
+        CURL,
+        "-q",
+        "-sS",
+        "-k",
+        "-L",
+        "--max-redirs",
+        "5",
+        "--max-time",
+        "15",
+        "--max-filesize",
+        "262144",
+        "-o",
+        "-",
+        "-w",
+        "\n%{http_code}",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -408,7 +421,10 @@ pub fn page_title(page: &str) -> Option<String> {
     let open = lower.find("<title")?;
     let start = open + lower[open..].find('>')? + 1;
     let end = start + lower[start..].find("</title")?;
-    let title: String = page[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    let title: String = page[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     Some(title.chars().take(200).collect())
 }
 
@@ -463,7 +479,12 @@ pub fn is_node_peer_path(method: &str, path: &str) -> bool {
     match path.strip_prefix(NODE_PEER_PREFIX) {
         Some("identity" | "config/export") => method == "GET",
         Some(
-            "join" | "pin" | "unlink" | "config/apply" | "config/rollback" | "migration-grant"
+            "join"
+            | "pin"
+            | "unlink"
+            | "config/apply"
+            | "config/rollback"
+            | "migration-grant"
             | "migration-grant/revoke",
         ) => method == "POST",
         Some(rest) => method == "POST" && is_live_step(rest),
@@ -594,7 +615,10 @@ mod tests {
 
     #[test]
     fn a_page_title_is_read_whatever_its_case_and_spacing() {
-        assert_eq!(page_title("<html><TITLE lang=en>\n My  Shop </TITLE>").as_deref(), Some("My Shop"));
+        assert_eq!(
+            page_title("<html><TITLE lang=en>\n My  Shop </TITLE>").as_deref(),
+            Some("My Shop")
+        );
         assert_eq!(page_title("<title></title>").as_deref(), Some(""));
         assert_eq!(page_title("<h1>no title</h1>"), None);
         assert_eq!(page_title("<title>open"), None);
