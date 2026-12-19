@@ -1920,6 +1920,10 @@ async fn host_services_sub_get_handler(
     let run = state.executor.as_ref();
     let settings = state.store.get_server_settings().ok().flatten();
     let out = match rest.as_str() {
+        "web-status" => {
+            crate::web_status::observe(run, settings.as_ref().map(|s| s.engine), state.os.family)
+                .await
+        }
         "certificates" => {
             crate::service_detail::certificates(settings.as_ref().map(|s| s.hostname.as_str()))
         }

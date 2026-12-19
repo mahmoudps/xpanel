@@ -739,6 +739,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.services"
         },
         {
+          "id": "web-status",
+          "name": "Apache status",
+          "route": "/whm/services/web-status",
+          "template": "dashboard",
+          "primaryAction": null,
+          "roles": [
+            "root"
+          ],
+          "disposition": "host-gated",
+          "summaryKey": "nav.pages.xwhm.web-status"
+        },
+        {
           "id": "web-server",
           "name": "Web server",
           "route": "/whm/services/web",

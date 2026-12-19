@@ -15,9 +15,8 @@ Background work runs in the agent's existing minute timer: no new daemon, timer 
 
 ## Choices
 
-- **Web status.** Hosting accounts can reach the loopback Apache port, and the mod_status scoreboard shows other accounts'
-  request lines. The status path therefore carries a 256-bit token from a root-only file, in an include of mode 0640.
-  `Require local` alone would not be enough. nginx `stub_status` shows only counters, so it sits on a unix socket.
+- **Web status.** The agent reads the private Apache scoreboard and the nginx status socket. The
+  [web status runbook](../operations/web-status.md) describes the root-only view and the isolation boundary.
 - **Fork bomb protection.** cPanel uses `/etc/profile.d`, which a non-login `ssh host cmd` skips. `pam_limits` covers every SSH
   session, and terminal units get the same values as systemd properties because no PAM session starts there. The page reports
   `pam_missing` when PAM does not load the module or `sshd_config` sets `UsePAM no`, so the switch never claims protection the host does not enforce. Linux does

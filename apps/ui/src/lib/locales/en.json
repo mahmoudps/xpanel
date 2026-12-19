@@ -437,7 +437,8 @@
         "whmcs": "WHMCS",
         "api-tokens": "API tokens",
         "developer-tools": "Developer tools",
-        "my-preferences": "My preferences"
+        "my-preferences": "My preferences",
+        "web-status": "Apache status"
       },
       "xmail": {
         "inbox": "Inbox",
@@ -722,6 +723,55 @@
       "firewall": "A firewall should be on. Manage it on the Firewall page.",
       "sshBan": "Blocking an address after repeated failed SSH sign-ins stops password guessing.",
       "backups": "A backup schedule should be on, so a failed disk or a bad change can be recovered."
+    }
+  },
+  "webStatus": {
+    "version": "Apache version",
+    "uptime": "Uptime",
+    "requestsRate": "Requests per second",
+    "bytesRate": "Bytes per second",
+    "requestsTotal": "Total requests {count}",
+    "workers": "Apache workers",
+    "workerCounts": "Busy {busy} · Idle {idle}",
+    "current": "Current requests",
+    "redaction": "Paths that may contain private data and all query strings are hidden. Request details appear after headers arrive.",
+    "truncated": "Requests shown {count}. More requests are active.",
+    "site": "Site and request",
+    "client": "Client and process",
+    "elapsed": "State and elapsed time",
+    "milliseconds": "{value} ms",
+    "search": "Search by site, request, client or process",
+    "empty": "No active requests",
+    "emptyDetail": "Apache had no requests in progress when sampled.",
+    "otherEngine": "This server uses OpenLiteSpeed. Apache workers are unavailable.",
+    "apacheMissing": "Could not read the Apache scoreboard. Check the service and its managed configuration.",
+    "nginxMissing": "Could not read nginx counters. Check the service and its private socket.",
+    "edge": "nginx activity",
+    "edgeDetail": "Connection and request totals include the status check itself.",
+    "sampled": "Last sample",
+    "failed": "Could not refresh web server activity. Try again.",
+    "modes": {
+      "reading": "Reading request",
+      "writing": "Sending reply",
+      "logging": "Logging",
+      "lookup": "DNS lookup",
+      "keepAlive": "Keep-alive",
+      "closing": "Closing",
+      "finishing": "Finishing",
+      "cleanup": "Cleaning up",
+      "starting": "Starting",
+      "ready": "Ready",
+      "free": "Free slot",
+      "disabled": "Disabled"
+    },
+    "nginx": {
+      "active": "Active connections",
+      "reading": "Reading",
+      "writing": "Writing",
+      "waiting": "Waiting",
+      "accepted": "Connections accepted",
+      "handled": "Connections handled",
+      "requests": "Total requests"
     }
   }
 }
