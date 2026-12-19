@@ -3155,7 +3155,7 @@ fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
 
 /// Restores the reviewed archive into the account: the home as the account user, each dump by a
 /// MariaDB user confined to its database, and the chosen certificates through the SSL store.
-pub async fn restore(
+pub(crate) async fn restore(
     executor: &LinuxHostExecutor,
     store: &crate::state_store::FileDesiredStateStore,
     id: &str,

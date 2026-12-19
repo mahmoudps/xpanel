@@ -87,6 +87,10 @@ Mailbox grants serve their own xMail operations, excluding credential settings, 
 a separate password and attachment links carrying a separate secret. A mailbox grant cannot reach the local
 CLI, xPanel or xWHM.
 
+The database migration adds a required subject and domain list to each token. Existing tokens keep the
+principal subject and an empty domain list. The earlier account list remains unchanged. The migration
+audit checks the ordered migration names, a repeat run and the defaults on the token table.
+
 A domain grant accepts only single-domain paths in `token_domain_target` in the core authorization policy.
 These cover site settings, reading custom configuration, HTTPS and redirect settings, domain logs, website
 analytics and DNSSEC or zone file reads. A DNS zone must still belong to the same hosting account, even

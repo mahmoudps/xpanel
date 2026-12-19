@@ -1236,13 +1236,21 @@ mod tests {
     async fn account_commands_create_files_without_group_write() {
         let probe = |argv0: &str| {
             let mut cmd = tokio::process::Command::new("/bin/sh");
+            // Simulate the agent's mask in the child, independently of the test runner.
+            // SAFETY: umask is async-signal-safe and the parent remains untouched.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::umask(0o007);
+                    Ok(())
+                });
+            }
             super::account_umask(&mut cmd, &[argv0.to_owned()]);
             cmd.args(["-c", "umask"]).output()
         };
         let account = probe("/usr/sbin/runuser").await.unwrap();
         assert_eq!(String::from_utf8_lossy(&account.stdout).trim(), "0027");
         let root = probe("/usr/bin/tar").await.unwrap();
-        assert_ne!(String::from_utf8_lossy(&root.stdout).trim(), "0027");
+        assert_eq!(String::from_utf8_lossy(&root.stdout).trim(), "0007");
     }
 
     #[tokio::test]
