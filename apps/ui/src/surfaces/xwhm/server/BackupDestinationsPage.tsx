@@ -161,6 +161,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
   const [ftpPassword, setFtpPassword] = useState('')
 
   const [deleteTarget, setDeleteTarget] = useState<BackupDestinationRow | null>(null)
+  const [profileDeleteTarget, setProfileDeleteTarget] = useState<CredentialProfile | null>(null)
   const [retentionDialog, setRetentionDialog] = useState<{
     dest: BackupDestinationRow
     preview: RetentionPreviewResponse | null
@@ -640,7 +641,22 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                       <span className="font-mono text-[13px] font-semibold text-text">
                         <Bdi>{prof.ref}</Bdi>
                       </span>
-                      <StatusBadge tone="info" label={prof.kinds.join(', ')} />
+                      <div className="flex items-center gap-2">
+                        <StatusBadge tone="info" label={prof.kinds.join(', ')} />
+                        {prof.ref !== 'local-disk' && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={bi(locale, `Delete profile ${prof.ref}`, `حذف الملف ${prof.ref}`)}
+                            onClick={() => {
+                              setKeyDialogOpen(false)
+                              setProfileDeleteTarget(prof)
+                            }}
+                          >
+                            <Trash2 className="size-4" aria-hidden="true" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
                     {prof.publicKey && (
                       <code dir="ltr" className="block text-[12px] font-mono break-all text-muted">
@@ -722,6 +738,25 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             expectedRevision: data.revision,
           })
           pushToast({ title: bi(locale, 'Destination deleted', 'تم حذف الوجهة'), tone: 'ok' })
+          await loadAll()
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(profileDeleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) setProfileDeleteTarget(null)
+        }}
+        title={bi(locale, 'Delete credential profile', 'حذف ملف الاعتماد')}
+        description={bi(locale, 'The profile and its secret are removed from this server; an SSH key pair is deleted. A profile a destination still uses is refused. Type the profile name to confirm.', 'يُحذف الملف وسرّه من هذا الخادم، ويُحذف زوج مفاتيح SSH معه. يُرفض حذف ملف ما زالت وجهة تستخدمه. اكتب اسم الملف للتأكيد.')}
+        targetLabel={profileDeleteTarget?.ref}
+        requireTypedTarget
+        destructive
+        confirmLabel={t('common.delete')}
+        onConfirm={async () => {
+          if (!profileDeleteTarget) return
+          await apiDelete(`/api/backups/workspace/credentials/${encodeURIComponent(profileDeleteTarget.ref)}`, {})
+          pushToast({ title: bi(locale, 'Credential profile deleted', 'تم حذف ملف الاعتماد'), tone: 'ok' })
           await loadAll()
         }}
       />

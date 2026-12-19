@@ -533,7 +533,9 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route(
             "/host/backups/credentials",
-            get(host_backup_credentials_handler).post(host_backup_credentials_handler),
+            get(host_backup_credentials_handler)
+                .post(host_backup_credentials_handler)
+                .delete(host_backup_credentials_handler),
         )
         .route(
             "/host/backups/destinations/{id}/test",
@@ -6993,8 +6995,8 @@ async fn host_db_profile_action_handler(
 }
 
 /// `/host/backups/credentials`: profiles without secrets (the built-in local-disk profile first);
-/// POST creates an SSH key pair for SFTP and rsync, or saves an S3 key pair or an FTP login. Root
-/// only.
+/// POST creates an SSH key pair for SFTP and rsync, or saves an S3 key pair or an FTP login; DELETE
+/// `{ref}` removes a profile no destination uses. Root only.
 async fn host_backup_credentials_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -7012,6 +7014,17 @@ async fn host_backup_credentials_handler(
         return Ok(json_response(StatusCode::OK, &out));
     }
     let parsed = parse_json_value(&body, &uri)?;
+    if method == Method::DELETE {
+        let r = parsed
+            .get("ref")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let used_by = crate::backup_transport::destinations_using(state.store.root_dir(), r)
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let out = crate::backup_transport::delete_profile(&paths, r, &used_by)
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_response(StatusCode::OK, &out));
+    }
     let out = crate::backup_transport::create_profile(&state.executor, &paths, &parsed)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;

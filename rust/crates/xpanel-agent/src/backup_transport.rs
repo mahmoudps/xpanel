@@ -449,6 +449,53 @@ pub async fn create_profile(
     Ok(json!({ "profile": profile }))
 }
 
+/// Removes the profile `r` when no destination names it (`used_by` lists those that do); an SSH
+/// key profile's key pair is deleted with it, so no unused secret stays on the server.
+pub fn delete_profile(paths: &TransportPaths, r: &str, used_by: &[String]) -> Result<Value> {
+    if !is_credential_ref(r) || r == LOCAL_DISK_REF {
+        return Err(xpanel_err(
+            ErrorCode::Validation,
+            "this credential profile cannot be removed",
+        ));
+    }
+    let mut file = read_file(paths)?;
+    let at = file
+        .profiles
+        .iter()
+        .position(|c| c.r#ref() == r)
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "backup credential profile not found"))?;
+    if !used_by.is_empty() {
+        return Err(xpanel_err_detail(
+            ErrorCode::Conflict,
+            "a backup destination uses this profile; change or delete the destination first",
+            &[
+                ("stateChanged", json!(false)),
+                ("destinations", json!(used_by)),
+            ],
+        ));
+    }
+    let removed = file.profiles.remove(at);
+    atomic_write_json(&paths.credentials, &file, 0o600)?;
+    if let StoredCredential::Sftp {
+        private_key_path, ..
+    } = &removed
+    {
+        for key in [private_key_path.clone(), format!("{private_key_path}.pub")] {
+            match std::fs::remove_file(&key) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(xpanel_err_detail(
+                        ErrorCode::PreconditionFailed,
+                        "the profile is removed, but its key file could not be deleted",
+                        &[("stateChanged", json!(true)), ("path", json!(key))],
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(json!({ "ref": r, "removed": true }))
+}
+
 // ---------------------------------------------------------------- SigV4
 
 /// AWS Signature Version 4 headers for one S3 request (path-style, `path` already canonical).
@@ -1159,6 +1206,35 @@ pub fn read_destination(state_root: &Path, id: &str) -> Result<Option<BackupDest
             .join("server/backups/destinations")
             .join(format!("{id}.json")),
     )
+}
+
+/// The names of the destinations whose profile is `r`. A destination file that cannot be read
+/// counts as using it, so a profile is never removed under a destination nobody can check.
+pub fn destinations_using(state_root: &Path, r: &str) -> Result<Vec<String>> {
+    let dir = state_root.join("server/backups/destinations");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(unavailable("the backup destinations cannot be read")),
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        match read_json_if_exists::<BackupDestination>(&path) {
+            Ok(Some(d)) if d.credential_ref.as_deref() != Some(r) => {}
+            Ok(Some(d)) => names.push(d.name),
+            _ => names.push(
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        }
+    }
+    Ok(names)
 }
 
 fn is_destination_id(id: &str) -> bool {
@@ -2324,6 +2400,55 @@ mod tests {
             archive_root: dir.join("archives"),
         };
         (dir, paths)
+    }
+
+    #[test]
+    fn a_profile_no_destination_uses_is_removed_with_its_key_pair() {
+        let (dir, paths) = temp_paths();
+        std::fs::create_dir_all(&paths.key_dir).unwrap();
+        let key = paths.key_dir.join("ssh-offsite");
+        std::fs::write(&key, "private").unwrap();
+        std::fs::write(paths.key_dir.join("ssh-offsite.pub"), "ssh-ed25519 AAAA x").unwrap();
+        let file = CredentialFile {
+            version: 1,
+            profiles: vec![StoredCredential::Sftp {
+                r#ref: "ssh-offsite".into(),
+                label: "SSH offsite".into(),
+                kinds: vec!["sftp".into()],
+                private_key_path: key.to_string_lossy().into(),
+            }],
+        };
+        atomic_write_json(&paths.credentials, &file, 0o600).unwrap();
+
+        let used = delete_profile(&paths, "ssh-offsite", &["d1".into()]).unwrap_err();
+        assert_eq!(used.code, ErrorCode::Conflict);
+        assert!(key.exists(), "a profile in use stays with its key");
+        assert_eq!(
+            delete_profile(&paths, LOCAL_DISK_REF, &[])
+                .unwrap_err()
+                .code,
+            ErrorCode::Validation
+        );
+        assert_eq!(
+            delete_profile(&paths, "missing", &[]).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+
+        delete_profile(&paths, "ssh-offsite", &[]).unwrap();
+        assert!(!key.exists() && !paths.key_dir.join("ssh-offsite.pub").exists());
+        let rows = profiles_view(&paths).unwrap()["profiles"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(rows, 1, "only the built-in local-disk profile is left");
+
+        // A destination file nobody can read keeps every profile in use.
+        assert!(destinations_using(&dir, "ssh-offsite").unwrap().is_empty());
+        let dests = dir.join("server/backups/destinations");
+        std::fs::create_dir_all(&dests).unwrap();
+        std::fs::write(dests.join("broken.json"), "{}").unwrap();
+        assert_eq!(destinations_using(&dir, "ssh-offsite").unwrap(), ["broken"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

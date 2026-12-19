@@ -7716,6 +7716,17 @@ async fn backups_workspace_sub_delete(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if let Some(r) = rest.strip_prefix("credentials/") {
+        let res = state
+            .forward_agent_json(
+                Some(&caller),
+                Method::DELETE,
+                "/host/backups/credentials",
+                Some(json!({ "ref": r })),
+            )
+            .await?;
+        return Ok(json_response(res));
+    }
     let res = state
         .store_mutate(
             &caller,
