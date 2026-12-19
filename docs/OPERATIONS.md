@@ -19,6 +19,15 @@ systemctl status xpanel-agent.service xpanel-api.service xpanel-lifecycle.socket
 journalctl -u xpanel-agent.service -n 100 --no-pager
 ```
 
+### Monitoring alerts
+
+With **Monitoring alert** enabled in xWHM notifications, **Critical only** defers email for a warning.
+Other configured channels receive the warning once. The first evaluation outside quiet hours that
+finds the same incident at critical severity queues the deferred email for normal delivery.
+It keeps the original incident start time. A restart or another rise in severity does not schedule
+another firing for that channel. A clear result triggers the usual resolution notice, and disabling
+the rule closes the incident silently.
+
 ## Command-line tools
 
 | Tool | Purpose |
