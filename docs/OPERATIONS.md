@@ -61,7 +61,7 @@ Everyday server commands read `xwhmapi <noun> <verb> [<target>] [key=value ...]`
 | `ssl renew` | Issue and renew the certificates that are due |
 | `login create`, `login list`, `login revoke <id>` | A one-time root sign-in link (15 minutes unless `lifetimeMinutes:=` 5 to 1440); the reply carries the link once |
 | `token create <name>`, `token list`, `token revoke <id>` | API tokens; `scopes:=[..]`, `readOnly:=true`, `expiresInDays:=`, `allowedIps:=[..]` |
-| `node list`, `node invite`, `node link <code> hostname=<host>` | Linked servers: make a link code here, link with it there |
+| `node list`, `node invite`, `node link <code>` | Linked servers: make a link code on one, link with it on the other (`code=@-` reads it from standard input; the code names its server) |
 
 Sign-in links, link codes and API tokens are issued only by a signed-in session or by root on the server's own command line, which the kernel proves over the local socket; an API token or a borrowed session never issues them. Treat a printed link or token as a password: it is shown once and the server keeps only its hash.
 

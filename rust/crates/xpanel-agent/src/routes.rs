@@ -10528,7 +10528,9 @@ async fn nodes_certificate_handler(
     headers: HeaderMap,
     uri: Uri,
 ) -> RouteResult<Response> {
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The fingerprint is what port 2087 shows anyone; the API reads it with no caller when it
+    // names this server to a peer, so the service check is the boundary.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     Ok(json_response(
         StatusCode::OK,
         &crate::transfer_source::management_certificate().await,
