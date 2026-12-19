@@ -18929,17 +18929,34 @@ async fn webmail_requests_reach_the_agent_in_the_shape_the_pages_send() {
     };
     let rev = "a".repeat(64);
 
-    let draft = json!({ "to": "b@x.test", "cc": "", "bcc": "", "subject": "S", "text": "T",
+    let draft = json!({ "to": "b@x.test", "cc": "", "bcc": "", "subject": "S", "text": "T", "requestReadReceipt": true,
         "identityId": "0b6f7d4e-1c2a-4b3d-8e9f-0a1b2c3d4e5f", "expectedIdentityRevision": rev,
         "expectedDraft": { "uid": 4, "uidValidity": 9, "revision": "g" } });
     let (st, _) = call(Method::POST, "/api/webmail/drafts", Some(draft)).await;
     assert_eq!(st, StatusCode::OK);
-    let send = json!({ "to": "b@x.test", "cc": "", "bcc": "", "subject": "S", "text": "T",
+    let send = json!({ "to": "b@x.test", "cc": "", "bcc": "", "subject": "S", "text": "T", "requestReadReceipt": true,
         "html": "<p>T</p>", "identityId": "0b6f7d4e-1c2a-4b3d-8e9f-0a1b2c3d4e5f",
         "expectedIdentityRevision": rev,
         "attachments": [{ "filename": "a.txt", "contentType": "text/plain", "contentBase64": "aA==" }] });
     let (st, _) = call(Method::POST, "/api/webmail/send", Some(send)).await;
     assert_eq!(st, StatusCode::OK);
+    for path in [
+        "/api/webmail/send",
+        "/api/webmail/drafts",
+        "/api/webmail/messages",
+    ] {
+        for bad in [json!("other@example.test"), json!(1), Value::Null] {
+            let (st, _) = call(
+                Method::POST,
+                path,
+                Some(json!({
+                    "to":"b@x.test", "text":"T", "requestReadReceipt":bad
+                })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+        }
+    }
     let (st, _) = call(
         Method::POST,
         "/api/webmail/send",
@@ -19038,6 +19055,10 @@ async fn webmail_requests_reach_the_agent_in_the_shape_the_pages_send() {
         "{log}"
     );
     assert!(line("webmail.drafts.save")[0].contains("\"expectedIdentityRevision\""));
+    for op in ["webmail.send", "webmail.drafts.save"] {
+        assert_eq!(line(op).len(), 1);
+        assert!(line(op)[0].contains(r#""requestReadReceipt":true"#));
+    }
     let sent = &line("webmail.send")[0];
     assert!(
         sent.contains("\"text\":\"T\"") && sent.contains("\"attachments\""),

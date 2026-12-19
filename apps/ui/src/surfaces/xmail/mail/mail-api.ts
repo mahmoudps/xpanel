@@ -177,6 +177,7 @@ export interface SendMessagePayload {
   readonly bcc: string
   readonly subject: string
   readonly text: string
+  readonly requestReadReceipt?: boolean
   readonly html?: string
   readonly identityId?: string
   readonly expectedIdentityRevision?: string

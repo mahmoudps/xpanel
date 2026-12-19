@@ -68,6 +68,7 @@ import {
   sendMailMessage,
   updateMessageFlag,
 } from './mail-api.ts'
+import { newDisplayReports, ReceiptNotice } from './ReceiptNotice.tsx'
 import type {
   AttachmentManifestItem,
   MailFolderCount,
@@ -77,7 +78,7 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 
-type MailListFilter = 'all' | 'unread' | 'starred' | 'attachments'
+type MailListFilter = 'all' | 'unread' | 'starred' | 'attachments' | 'reports'
 
 const PAGE_LIMIT = 25
 const MAIL_EVENT_TOPICS = ['mail.received', 'mail.flags', 'mail.changed'] as const
@@ -148,6 +149,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const contextData = meta?.contextData ?? null
   const imapFolders: readonly MailFolderView[] = meta?.imapFolders ?? []
 
+  const seenReports = useRef(new Set<string>())
   const [messages, setMessages] = useState<readonly MailMessageSummary[]>([])
   const [totalMessages, setTotalMessages] = useState<number>(0)
   const [hasMore, setHasMore] = useState<boolean>(false)
@@ -230,7 +232,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         if (token !== readGenerationRef.current) return
         setActiveMessage(detail)
         setMessages(prev =>
-          prev.map(item => (item.uid === uid ? { ...item, unread: detail.unread, flagged: detail.flagged } : item)),
+          prev.map(item => (item.uid === uid ? { ...item, unread: detail.unread, flagged: detail.flagged, readReceipt: detail.readReceipt ?? null } : item)),
         )
 
         if (detail.attachments && detail.attachments.length > 0 && detail.uidValidityObserved && detail.uidValidity) {
@@ -273,6 +275,14 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         const res = await fetchFolderMessages(folder, 0, PAGE_LIMIT)
         if (token !== listGenerationRef.current) return
         const messagesList = Array.isArray(res.messages) ? res.messages : []
+        const reports = newDisplayReports(res, seenReports.current)
+        if (reports > 0) {
+          pushToast({
+            title: mailText(locale, 'newDisplayReport'),
+            description: mailText(locale, 'reportCount', { count: reports }),
+            tone: 'info',
+          })
+        }
         setMessages(messagesList)
         setTotalMessages(res.total ?? messagesList.length)
         setHasMore(res.hasMore === true)
@@ -313,7 +323,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         if (token === listGenerationRef.current) setListLoading(false)
       }
     },
-    [activeUid, locale, openMessageByUid, t],
+    [activeUid, locale, openMessageByUid, pushToast, t],
   )
 
   const runServerSearch = useCallback(
@@ -491,6 +501,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
     const localQuery = serverSearchState?.active ? '' : searchInput.trim().toLowerCase()
     return messages.filter((msg) => {
       if (filterMode === 'unread' && !msg.unread) return false
+      if (filterMode === 'reports' && !msg.receiptCandidate && !msg.readReceipt) return false
       if (filterMode === 'starred' && msg.flagged !== true) return false
       if (filterMode === 'attachments' && !(msg.attachments && msg.attachments.length > 0)) return false
       if (localQuery) {
@@ -1112,6 +1123,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     ['unread', mailText(locale, 'filterUnread')],
                     ['starred', mailText(locale, 'filterStarred')],
                     ['attachments', mailText(locale, 'filterAttachments')],
+                    ['reports', mailText(locale, 'filterReports')],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -1344,6 +1356,13 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           >
                             {displaySubject}
                           </div>
+                          {(msg.readReceipt || msg.receiptCandidate || msg.readReceiptRequested) && (
+                            <span className="block truncate text-[12px] leading-[18px] text-text-2">
+                              {msg.readReceipt ? (
+                                <>{mailText(locale, 'reportedDisplay')} <Bdi>{msg.readReceipt.recipient}</Bdi></>
+                              ) : mailText(locale, msg.receiptCandidate ? 'reportCandidate' : 'receiptRequested')}
+                            </span>
+                          )}
                           {msg.preview && (
                             <div dir="auto" className="truncate text-[12px] leading-[18px] text-muted">
                               {msg.preview}
@@ -1599,6 +1618,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     </div>
                   </div>
                 </header>
+
+                <ReceiptNotice message={activeMessage} folder={activeFolder} locale={locale} />
 
                 {/* Remote images privacy notice */}
                 {activeMessage.hasRemoteImages && activeMessage.remoteImages === undefined && (

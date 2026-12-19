@@ -25,6 +25,13 @@ export interface MailMessageSummary {
   readonly preview?: string
   readonly unread: boolean
   readonly flagged?: boolean
+  readonly receiptCandidate?: boolean
+  readonly readReceiptRequested?: boolean
+  readonly readReceipt?: {
+    readonly recipient: string
+    readonly originalMessageId: string
+    readonly matchesSent?: boolean
+  } | null
   readonly sizeBytes: number
   readonly attachments?: readonly MailAttachmentSummary[]
 }
