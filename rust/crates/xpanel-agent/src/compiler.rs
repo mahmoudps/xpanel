@@ -1417,6 +1417,7 @@ pub(crate) fn render_nftables_file(
     os_prof: &XpanelOsProfile,
     nfs_clients: &[String],
     panel_ports: &BTreeSet<u16>,
+    flood: &xpanel_state::types::SecFloodPolicy,
 ) -> Result<(RenderedConfigFile, bool)> {
     let fw = stored_firewall(snapshot, settings)?;
     let fw_enabled = fw.enabled.unwrap_or(!fw.rules.is_empty());
@@ -1492,11 +1493,19 @@ pub(crate) fn render_nftables_file(
         .collect::<Vec<_>>()
         .join(", ");
 
+    let mut protected_ports = panel_ports.clone();
+    protected_ports.extend(ssh_ports(settings));
+    protected_ports.insert(settings.panel_port);
+    let limits = crate::traffic_limits::TrafficLimits::render(flood, &protected_ports, block_ping);
     let mut input_lines = vec![
         "iif \"lo\" accept".to_string(),
         "ct state invalid drop".to_string(),
         format!("ip saddr @xpanel_banned tcp dport {{ {banned_list} }} drop"),
         format!("ip6 saddr @xpanel_banned6 tcp dport {{ {banned_list} }} drop"),
+    ];
+    // Echo and UDP packets can already belong to a tracked flow.
+    input_lines.extend(limits.packets);
+    input_lines.extend([
         "ct state established,related accept".to_string(),
         format!(
             "tcp dport {{ {}, {}, 12083, 12087, 12096 }} drop comment \"xpanel: backend is loopback-only\"",
@@ -1507,7 +1516,8 @@ pub(crate) fn render_nftables_file(
         "icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept".to_string(),
         "icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr fe80::/10 accept".to_string(),
         "ip6 daddr fe80::/64 udp dport 546 accept comment \"xpanel: dhcpv6 client\"".to_string(),
-    ];
+    ]);
+    input_lines.extend(limits.connections);
     if block_ping {
         input_lines
             .push("icmp type echo-request drop comment \"xpanel: ping blocked\"".to_string());
@@ -1662,6 +1672,7 @@ pub(crate) fn render_nftables_file(
     let mut sets = String::from(
         "  set xpanel_banned {\n    type ipv4_addr\n    flags timeout\n    timeout 3600s\n    size 65536\n  }\n  set xpanel_banned6 {\n    type ipv6_addr\n    flags timeout\n    timeout 3600s\n    size 65536\n  }\n",
     );
+    sets.push_str(&limits.sets);
     sets.push_str(&nft_set_block("xpanel_dbremote4", "ipv4_addr", &db4));
     sets.push_str(&nft_set_block("xpanel_dbremote6", "ipv6_addr", &db6));
     for (name, [v4, v6]) in &lists {
@@ -4482,6 +4493,10 @@ Require local\n\
             &os_prof,
             &applied_nfs_clients(state_root)?,
             &firewall_ports,
+            edge_waf
+                .as_ref()
+                .map(|edge| &edge.flood)
+                .unwrap_or(&Default::default()),
         )?;
         let nft_path = nft_file.path.clone();
         files.push(nft_file);

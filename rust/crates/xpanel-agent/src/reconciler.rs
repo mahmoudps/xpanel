@@ -4565,8 +4565,15 @@ mod tests {
         let os = xpanel_os::profile_for_supported_os(&test_os()).unwrap();
         // A trial: the new xWHM port 8443 beside the old 2087 kept open.
         let ports = std::collections::BTreeSet::from([2083, 2087, 2096, 8443]);
-        let (nft, _) =
-            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let (nft, _) = crate::compiler::render_nftables_file(
+            &snapshot,
+            &settings,
+            &os,
+            &[],
+            &ports,
+            &Default::default(),
+        )
+        .unwrap();
         let c = &nft.content;
         assert!(
             c.contains("tcp dport { 80, 443, 2083, 2087, 2096, 2222, 8443 } accept comment \"xpanel: management ports\""),
@@ -4577,8 +4584,15 @@ mod tests {
         );
         // After the trial only the confirmed ports remain; 2087 stays as the saved panel port.
         let ports = std::collections::BTreeSet::from([2083, 2096, 8443]);
-        let (nft, _) =
-            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let (nft, _) = crate::compiler::render_nftables_file(
+            &snapshot,
+            &settings,
+            &os,
+            &[],
+            &ports,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(
             nft.content
                 .contains("ip6 saddr @xpanel_banned6 tcp dport { 2222, 2083, 2096, 8443 } drop")
@@ -4609,8 +4623,15 @@ mod tests {
         settings.ssh_port = 4022;
         settings.ssh = Some(ssh(Some(2222)));
         let ports = std::collections::BTreeSet::from([2083, 2087, 2096]);
-        let (nft, _) =
-            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let (nft, _) = crate::compiler::render_nftables_file(
+            &snapshot,
+            &settings,
+            &os,
+            &[],
+            &ports,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(
             nft.content.contains(
                 "tcp dport { 80, 443, 2083, 2087, 2096, 2222, 4022 } accept comment \"xpanel: management ports\""
@@ -4629,8 +4650,15 @@ mod tests {
 
         // Once the new port answered, only it stays.
         settings.ssh = Some(ssh(None));
-        let (nft, _) =
-            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let (nft, _) = crate::compiler::render_nftables_file(
+            &snapshot,
+            &settings,
+            &os,
+            &[],
+            &ports,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(
             nft.content
                 .contains("tcp dport { 80, 443, 2083, 2087, 2096, 4022 } accept")
