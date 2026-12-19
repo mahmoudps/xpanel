@@ -59,6 +59,7 @@ flate2 = "1.1.11"
 tar = "0.4.47"
 zip = { version = "9.9.0", default-features = false, features = ["deflate", "bzip2", "zstd", "time"] }
 zstd = "0.13.6"
+roxmltree = "0.21.3"
 bzip2 = "0.6.1"
 
 # Cryptography, auth & tokens (MIT / Apache-2.0)

@@ -15670,7 +15670,7 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert!(!cron[0].enabled);
     assert_eq!(
         cron[0].comment,
-        "Imported from cPanel; review before enabling"
+        "Imported from the old server; review before enabling"
     );
     let leech = saved_json(
         &fix,
@@ -15704,6 +15704,177 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
     assert_eq!(ws["cpanelImports"], json!([]));
     assert!(store.get_account("bobimp").unwrap().is_some());
+}
+
+/// A HestiaCP account backup: a plain tar whose site and mail are archives of their own.
+fn hestia_archive() -> Vec<u8> {
+    fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for (path, data) in files {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, path, *data).unwrap();
+        }
+        b.into_inner().unwrap()
+    }
+    fn gz(data: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+    let hash = format!("$6$saltsalt${}", "a".repeat(86));
+    let site = tar_of(&[("./public_html/index.php", b"<?php echo 1;")]);
+    let mail = tar_of(&[("info/cur/1", b"Subject: hi\n")]);
+    let accounts = format!(
+        "ACCOUNT='info' ALIAS='' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
+    );
+    tar_of(&[
+        ("./pam/passwd", b"hes:x:1001:1001::/home/hes:/bin/bash\n"),
+        ("./hestia/user.conf", b"PACKAGE='default'\nCONTACT='owner@hes.example.test'\nDISK_QUOTA='2048'\nDATABASES='5'\n"),
+        ("./web/hes.example.test/hestia/web.conf", b"DOMAIN='hes.example.test' IP='192.0.2.7' ALIAS='www.hes.example.test' CUSTOM_DOCROOT='' BACKEND='PHP-8_2'\n"),
+        ("./web/hes.example.test/domain_data.tar.gz", &gz(&site)),
+        ("./mail/hes.example.test/hestia/mail.conf", b"DOMAIN='hes.example.test' DKIM='no'\n"),
+        ("./mail/hes.example.test/hestia/hes.example.test.conf", accounts.as_bytes()),
+        ("./mail/hes.example.test/accounts.tar.gz", &gz(&mail)),
+        ("./db/hes_wp/hestia/db.conf", b"DB='hes_wp' DBUSER='hes_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql'\n"),
+        ("./db/hes_wp/hes_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
+        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
+    ])
+}
+
+#[tokio::test]
+async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_review() {
+    use base64::Engine as _;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let archive = hestia_archive();
+    let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (rc.unwrap(), rx);
+    let call = |method: Method, path: String, body: Option<Value>| {
+        let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
+        async move {
+            authed_request(
+                &whm,
+                EntryPoint::Xwhm,
+                method,
+                &path,
+                &cookie,
+                csrf.as_deref(),
+                body,
+            )
+            .await
+        }
+    };
+    let (st, refused) = call(
+        Method::POST,
+        "/api/transfers/cpanel-imports".into(),
+        Some(json!({ "filename": "hes.zip", "bytes": archive.len() })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    let (st, init) = call(
+        Method::POST,
+        "/api/transfers/cpanel-imports".into(),
+        Some(json!({ "filename": "hes.2026-12-19_10-00-00.tar", "bytes": archive.len(), "targetUsername": "hesimp" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{init}");
+    let id = init["cpanelImport"]["id"].as_str().unwrap().to_owned();
+    let item = format!("/api/transfers/cpanel-imports/{id}");
+    let data = base64::engine::general_purpose::STANDARD.encode(&archive);
+    let (st, put) = call(
+        Method::PUT,
+        item.clone(),
+        Some(json!({ "offset": 0, "data": data })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{put}");
+
+    let wait_for = |want: &'static str| async move {
+        for _ in 0..200 {
+            let (_, ws) = call(Method::GET, "/api/transfers/sessions".into(), None).await;
+            let rec = ws["cpanelImports"][0].clone();
+            if rec["state"] == want || rec["state"] == "failed" {
+                return rec;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the import never reached {want}");
+    };
+    // The panel is read from the archive, not from its name.
+    let review = wait_for("review").await;
+    assert_eq!(review["state"], json!("review"), "{review}");
+    assert_eq!(review["plan"]["format"], json!("hestia"));
+    assert_eq!(review["source"], json!("hes"));
+    assert_eq!(review["targetUsername"], json!("hesimp"));
+    assert!(
+        !review.to_string().contains("saltsalt") && !review.to_string().contains("6BB4837E"),
+        "a password hash never reaches a page"
+    );
+
+    let (st, started) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{started}");
+    let done = wait_for("imported").await;
+    assert_eq!(done["state"], json!("imported"), "{done}");
+
+    let store = &fix.base_state.store;
+    let acc = store
+        .get_account("hesimp")
+        .unwrap()
+        .expect("imported account");
+    let site = store
+        .list_domains(Some(&acc.id))
+        .unwrap()
+        .into_iter()
+        .find(|d| d.name == "hes.example.test")
+        .unwrap();
+    assert_eq!(
+        site.doc_root,
+        "/home/hesimp/web/hes.example.test/public_html"
+    );
+    assert_eq!(site.php.version, "8.2");
+    let dbs = store.list_databases(Some(&acc.id)).unwrap();
+    assert_eq!(
+        dbs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+        ["hesimp_wp"]
+    );
+    let snap = store.read_snapshot().unwrap();
+    let user = snap
+        .database_users
+        .iter()
+        .find(|u| u.name == "hesimp_wp")
+        .unwrap();
+    assert_eq!(
+        user.auth_string,
+        "*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9"
+    );
+    let stored = store.list_stored_service_users(Some(&acc.id)).unwrap();
+    let info = stored
+        .iter()
+        .find(|u| u.login == "info@hes.example.test")
+        .unwrap();
+    assert_eq!(
+        info.password_hash,
+        format!("{{SHA512-CRYPT}}$6$saltsalt${}", "a".repeat(86))
+    );
+    let zone = store.get_zone("hes.example.test").unwrap().unwrap();
+    assert!(
+        zone.records
+            .iter()
+            .any(|r| r.name == "@" && r.content == acc.ipv4),
+        "the old address becomes this server's: {zone:?}"
+    );
+    assert!(agent_log(&fix).contains(&format!(
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
+        hex::encode(Sha256::digest(&archive))
+    )));
 }
 
 #[tokio::test]

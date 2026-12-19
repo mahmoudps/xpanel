@@ -25,6 +25,12 @@ use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::ports::{AccountRecord, DatabaseRecord};
 
+mod cyberpanel;
+mod directadmin;
+mod formats;
+mod hestia;
+mod plesk;
+
 /// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
 pub const IMPORT_STAGING_DIR: &str = "/var/lib/xpanel-import-staging";
 pub const MAX_ENTRIES: u64 = 500_000;
@@ -782,8 +788,8 @@ struct ReadState {
     mail_shadow: BTreeMap<String, BTreeMap<String, String>>,
     /// The `proftpdpasswd` file: the account's FTP logins.
     ftp: Option<String>,
-    /// DKIM private keys by domain, from `domainkeys/private/<domain>`.
-    dkim: BTreeMap<String, String>,
+    /// DKIM selector and private key by domain, from `domainkeys/private/<domain>`.
+    dkim: BTreeMap<String, (String, String)>,
     /// The source server's own name, from `meta/hostname`.
     source_hostname: Option<String>,
     maildirs: BTreeSet<String>,
@@ -1124,6 +1130,21 @@ fn on_home(
         }
     }
     note_mail_store(s, rel, e.path);
+    let link = linked.or_else(|| e.link.clone());
+    store_home(s, &e, link, replaced, body, sink)
+}
+
+/// Counts a home entry and, when restoring, writes it into the staged home tar. `link` is a
+/// symlink's target or a hardlink's path in the new home; `replaced` is a rewritten file body.
+fn store_home(
+    s: &mut ReadState,
+    e: &HomeEntry<'_>,
+    link: Option<String>,
+    replaced: Option<Vec<u8>>,
+    body: &mut impl Read,
+    sink: Option<&mut Sink>,
+) -> Result<()> {
+    let rel = e.rel;
     match e.kind {
         Kind::Dir => s.directories += 1,
         Kind::Symlink => s.symlinks += 1,
@@ -1144,7 +1165,7 @@ fn on_home(
             w.append_data(&mut h, rel, std::io::empty())
         }
         Kind::Symlink | Kind::Hardlink => {
-            let target = linked.or(e.link).unwrap_or_default();
+            let target = link.unwrap_or_default();
             h.set_entry_type(if e.kind == Kind::Symlink {
                 EntryType::Symlink
             } else {
@@ -1204,40 +1225,7 @@ fn on_meta_file(
             );
             return Ok(());
         }
-        let mut out = match &sink {
-            Some(k) => Some(
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(k.sql_dir.join(name))
-                    .map_err(io_err)?,
-            ),
-            None => None,
-        };
-        let mut hash = Sha256::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut total = 0u64;
-        loop {
-            let n = body.read(&mut buf).map_err(unreadable)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-            total += n as u64;
-            if let Some(f) = out.as_mut() {
-                std::io::Write::write_all(f, &buf[..n]).map_err(io_err)?;
-            }
-        }
-        s.sql.insert(
-            db.to_owned(),
-            SqlRef {
-                archive_path: path.to_owned(),
-                size: total,
-                sha256: hex_lower(&hash.finalize()),
-            },
-        );
-        return Ok(());
+        return stage_dump(s, db, path, body, sink);
     }
     if dir == "dnszones" && flat {
         if let Some(zone) = name.strip_suffix(".db")
@@ -1385,7 +1373,10 @@ fn on_meta_file(
         if let Some(pem) =
             text_of(s, body, META_CAP, path)?.filter(|t| t.contains("PRIVATE KEY-----"))
         {
-            s.dkim.insert(domain.to_ascii_lowercase(), pem);
+            s.dkim.insert(
+                domain.to_ascii_lowercase(),
+                (CPANEL_DKIM_SELECTOR.to_owned(), pem),
+            );
         }
         return Ok(());
     }
@@ -1409,6 +1400,51 @@ fn on_meta_file(
     Ok(())
 }
 
+/// Streams one SQL dump: its size and digest go into the plan, and with a sink its bytes go to
+/// the root-only dump folder as `<db>.sql`. `db` is a checked database name.
+fn stage_dump(
+    s: &mut ReadState,
+    db: &str,
+    path: &str,
+    body: &mut impl Read,
+    sink: Option<&mut Sink>,
+) -> Result<()> {
+    let mut out = match &sink {
+        Some(k) => Some(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(k.sql_dir.join(format!("{db}.sql")))
+                .map_err(io_err)?,
+        ),
+        None => None,
+    };
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = body.read(&mut buf).map_err(unreadable)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        total += n as u64;
+        if let Some(f) = out.as_mut() {
+            std::io::Write::write_all(f, &buf[..n]).map_err(io_err)?;
+        }
+    }
+    s.sql.insert(
+        db.to_owned(),
+        SqlRef {
+            archive_path: path.to_owned(),
+            size: total,
+            sha256: hex_lower(&hash.finalize()),
+        },
+    );
+    Ok(())
+}
+
 fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -1428,8 +1464,8 @@ pub struct ReadResult {
     pub plan: Value,
     pub unmapped: Vec<Value>,
     pub certificates: Vec<CertificateChoice>,
-    /// DKIM private keys of the account's domains; never part of the plan.
-    pub dkim: BTreeMap<String, String>,
+    /// DKIM selector and private key of each of the account's domains; never part of the plan.
+    pub dkim: BTreeMap<String, (String, String)>,
 }
 
 /// Streams a cPanel account archive once. Traversal, absolute names, writes through links and
@@ -1694,7 +1730,10 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
         );
     }
     let ip = source_ip(s);
-    let kept = s.account_shadow.as_deref().and_then(|t| sha512_crypt(t.trim()));
+    let kept = s
+        .account_shadow
+        .as_deref()
+        .and_then(|t| sha512_crypt(t.trim()));
     if kept.is_none() {
         s.warn(
             "password-not-kept",
@@ -2241,24 +2280,27 @@ fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 None,
             );
         }
-        let records: Vec<Value> = parsed
-            .records
-            .iter()
-            .filter(|r| r.record_type != xpanel_os::types::ZoneRecordType::Soa)
-            .map(|r| json!({ "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content, "priority": r.priority }))
-            .collect();
-        let ns: Vec<String> = parsed
-            .records
-            .iter()
-            .filter(|r| {
-                r.record_type == xpanel_os::types::ZoneRecordType::Ns
-                    && (r.name == "@" || r.name == format!("{zone}."))
-            })
-            .map(|r| r.content.trim_end_matches('.').to_owned())
-            .collect();
-        out.push(json!({ "zone": zone, "records": records, "sourceNameservers": ns }));
+        out.push(zone_json(&zone, &parsed.records));
     }
     out
+}
+
+/// A zone of the plan: its records without the SOA, and the name servers its apex names.
+fn zone_json(zone: &str, records: &[xpanel_os::types::ZoneRecord]) -> Value {
+    let ns: Vec<String> = records
+        .iter()
+        .filter(|r| {
+            r.record_type == xpanel_os::types::ZoneRecordType::Ns
+                && (r.name == "@" || r.name == format!("{zone}."))
+        })
+        .map(|r| r.content.trim_end_matches('.').to_owned())
+        .collect();
+    let records: Vec<Value> = records
+        .iter()
+        .filter(|r| r.record_type != xpanel_os::types::ZoneRecordType::Soa)
+        .map(|r| json!({ "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content, "priority": r.priority }))
+        .collect();
+    json!({ "zone": zone, "records": records, "sourceNameservers": ns })
 }
 
 fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
@@ -2364,9 +2406,9 @@ fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value])
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = line.split(':').collect();
         let login = f[0].to_ascii_lowercase();
-        let Some((_, domain)) = login.split_once('@') else {
+        if !login.contains('@') {
             continue;
-        };
+        }
         let dir = f.get(5).copied().unwrap_or_default().trim_end_matches('/');
         let rel = dir
             .strip_prefix(home.as_str())
@@ -2377,44 +2419,56 @@ fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value])
                     .all(|seg| r.is_empty() || (!seg.is_empty() && seg != "." && seg != ".."))
                     && !has_control(r)
             });
-        let skip = |s: &mut ReadState, why: &str| {
-            s.warn(
-                "ftp-account-skipped",
-                format!("FTP account {} {why}", clip(&login, 100)),
-                None,
-            );
-        };
-        if !own.contains(domain) || !is_hosted_address(&login) {
-            skip(s, "is not on a domain of this account");
-            continue;
-        }
-        let Some(rel) = rel else {
-            skip(s, "has a folder outside the account home");
-            continue;
-        };
         let hash = f.get(1).and_then(|h| sha512_crypt(h));
-        if let Some(m) = mailboxes
-            .iter_mut()
-            .find(|m| m["address"] == login.as_str())
-        {
-            if hash.is_some() && m["authString"].as_str() == hash.as_deref() {
-                m["ftpDir"] = json!(rel);
-            } else {
-                skip(
-                    s,
-                    "shares its address with a mailbox that has another password; give the mailbox FTP access after the import",
-                );
-            }
-            continue;
-        }
-        let mut item =
-            json!({ "login": login, "ftpDir": rel, "passwordResetRequired": hash.is_none() });
-        if let Some(h) = hash {
-            item["authString"] = json!(h);
-        }
-        out.push(item);
+        add_ftp(s, own, mailboxes, &mut out, &login, rel, hash);
     }
     out
+}
+
+/// One FTP login with its folder in the new home (None: outside it) and its kept hash. A login
+/// on a mailbox with the same password becomes FTP on that mailbox.
+fn add_ftp(
+    s: &mut ReadState,
+    own: &BTreeSet<String>,
+    mailboxes: &mut [Value],
+    out: &mut Vec<Value>,
+    login: &str,
+    rel: Option<String>,
+    hash: Option<String>,
+) {
+    let skip = |s: &mut ReadState, why: &str| {
+        s.warn(
+            "ftp-account-skipped",
+            format!("FTP account {} {why}", clip(login, 100)),
+            None,
+        );
+    };
+    let domain = login.split_once('@').map_or("", |(_, d)| d);
+    if !own.contains(domain) || !is_hosted_address(login) {
+        skip(s, "is not on a domain of this account");
+        return;
+    }
+    let Some(rel) = rel else {
+        skip(s, "has a folder outside the account home");
+        return;
+    };
+    if let Some(m) = mailboxes.iter_mut().find(|m| m["address"] == login) {
+        if hash.is_some() && m["authString"].as_str() == hash.as_deref() {
+            m["ftpDir"] = json!(rel);
+        } else {
+            skip(
+                s,
+                "shares its address with a mailbox that has another password; give the mailbox FTP access after the import",
+            );
+        }
+        return;
+    }
+    let mut item =
+        json!({ "login": login, "ftpDir": rel, "passwordResetRequired": hash.is_none() });
+    if let Some(h) = hash {
+        item["authString"] = json!(h);
+    }
+    out.push(item);
 }
 
 /// `va/<domain>` into forwarders and default addresses. Pipes and file deliveries are never kept.
@@ -2787,9 +2841,50 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         );
     }
     let mail = build_mail(&mut s, &own);
+    let planned = Planned {
+        account,
+        domains,
+        databases,
+        db_users,
+        remote,
+        zones,
+        mailboxes,
+        ftp_accounts,
+        mail,
+    };
+    assemble(s, planned, now_iso)
+}
+
+/// What a format's reader made from its own records; `assemble` adds what every format shares.
+struct Planned {
+    account: Value,
+    domains: Vec<PlanDomain>,
+    databases: Vec<Value>,
+    db_users: Vec<Value>,
+    remote: Vec<String>,
+    zones: Vec<Value>,
+    mailboxes: Vec<Value>,
+    ftp_accounts: Vec<Value>,
+    mail: Vec<Value>,
+}
+
+/// Certificates, DKIM keys, cron jobs and Leech Protection, then the plan and its notices.
+fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
+    let Planned {
+        account,
+        domains,
+        databases,
+        db_users,
+        remote,
+        zones,
+        mailboxes,
+        ftp_accounts,
+        mail,
+    } = p;
+    let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let certificates = select_certificates(&mut s, &domains, now_iso);
-    // A moved key keeps signing under cPanel's selector, which the imported zone already publishes.
-    let dkim: BTreeMap<String, String> = std::mem::take(&mut s.dkim)
+    // A moved key keeps signing under the source's selector, which the imported zone publishes.
+    let dkim: BTreeMap<String, (String, String)> = std::mem::take(&mut s.dkim)
         .into_iter()
         .filter(|(d, _)| own.contains(d))
         .collect();
@@ -2838,13 +2933,17 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         })
         .collect();
     if forwarders > 0 {
-        unmapped.push(json!({ "tag": "skipped", "code": "forwarders-not-imported", "message": format!("{forwarders} forwarders are listed in the review but not written; recreate them after the import"), "path": "va/" }));
+        let mut item = json!({ "tag": "skipped", "code": "forwarders-not-imported", "message": format!("{forwarders} forwarders are listed in the review but not written; recreate them after the import") });
+        if matches!(s.format, "cpmove" | "backup") {
+            item["path"] = json!("va/");
+        }
+        unmapped.push(item);
     }
     unmapped.extend(leech_refused);
     let plan = json!({
         "format": s.format,
         "topDir": s.top,
-        "sourceUsername": source,
+        "sourceUsername": s.source_user,
         "account": account,
         "domains": domains.iter().map(PlanDomain::to_json).collect::<Vec<_>>(),
         "databases": databases,
@@ -2918,8 +3017,7 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     };
     let (path, mut f) = open_archive(state_root, id)?;
     let (bytes, sha256) = sha256_of(&mut f)?;
-    let f = crate::peer_auth::open_nofollow_readonly(&path)?;
-    let read = read_archive(f, target, Limits::default(), None, &now_iso())?;
+    let read = formats::read_path(&path, target, Limits::default(), None, &now_iso())?;
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
     )
@@ -3106,9 +3204,8 @@ async fn restore_in(
             .open(&home_path)
             .map_err(io_err)?;
         let mut sink = Sink::new(out, sql_dir);
-        let f = crate::peer_auth::open_nofollow_readonly(&archive_path)?;
-        let read = read_archive(
-            f,
+        let read = formats::read_path(
+            &archive_path,
             Some(&target),
             Limits::default(),
             Some(&mut sink),
@@ -3223,8 +3320,8 @@ async fn restore_in(
         certificates.push(json!({ "domain": domain, "certificate": ack["certificate"] }));
     }
     let mut dkim = Vec::new();
-    for (domain, pem) in &read.dkim {
-        if crate::opendkim::offer_moved_key(executor, domain, CPANEL_DKIM_SELECTOR, pem).await? {
+    for (domain, (selector, pem)) in &read.dkim {
+        if crate::opendkim::offer_moved_key(executor, domain, selector, pem).await? {
             dkim.push(domain.clone());
         }
     }
@@ -3396,7 +3493,10 @@ DROP DATABASE bob_wp;\n";
             .plan
         };
         let kept = read_with(b"$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
-        assert_eq!(kept["account"]["authString"], "{SHA512-CRYPT}$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(
+            kept["account"]["authString"],
+            "{SHA512-CRYPT}$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
         assert_eq!(kept["account"]["passwordResetRequired"], false);
         assert!(!kept["warnings"].to_string().contains("account password"));
         let md5 = read_with(b"$1$salt$abcdefghijklmnopqrstuv\n");
@@ -3409,8 +3509,14 @@ DROP DATABASE bob_wp;\n";
     fn a_database_name_keeps_its_capitals_and_loses_only_its_dashes() {
         let read = read_archive(
             sample(&[
-                Item::File("cpmove-bob/mysql/bob_ShopDB.sql", b"CREATE TABLE t (id int);\n"),
-                Item::File("cpmove-bob/mysql/bob_my-db.sql", b"CREATE TABLE t (id int);\n"),
+                Item::File(
+                    "cpmove-bob/mysql/bob_ShopDB.sql",
+                    b"CREATE TABLE t (id int);\n",
+                ),
+                Item::File(
+                    "cpmove-bob/mysql/bob_my-db.sql",
+                    b"CREATE TABLE t (id int);\n",
+                ),
             ])
             .as_slice(),
             None,
