@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -519,7 +520,7 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
         '/api/server/databases/tuning/preview',
         { settings: collectSettings() },
       )
-      setDiffText(res.changed ? res.diff || res.proposedContent : bi(locale, 'No changes against current drop-in.', 'لا توجد تغييرات مقارنة بالملف الحالي.'))
+      setDiffText(res.changed ? res.diff || res.proposedContent : '')
     } catch (err) {
       setError(parseApiFailure(err, locale))
     } finally {
@@ -727,11 +728,11 @@ export function DatabaseTuningPage(props: WorkspacePageProps) {
                         </Button>
                       </div>
 
-                      {diffText !== null && (
-                        <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
-                          {diffText}
-                        </pre>
-                      )}
+                      {diffText ? (
+                        <CodeBlock title={bi(locale, 'Drop-in preview', 'معاينة الملف')} language="Diff" code={diffText} copyable={false} />
+                      ) : diffText === '' ? (
+                        <p role="status" className="text-[13px] text-text-2">{bi(locale, 'No changes against current drop-in.', 'لا توجد تغييرات مقارنة بالملف الحالي.')}</p>
+                      ) : null}
                     </CardBody>
                   </Card>
                 </div>

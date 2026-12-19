@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CodeBlock,
   ConfirmDialog,
   DataTable,
   ErrorState,
@@ -29,6 +30,7 @@ import {
   formatCount,
   formatTimestamp,
   usePageIdentity,
+  type ParsedErrorInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
 
@@ -71,7 +73,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
   const bundleForm = useLiveForm(savedBundle, { bundleJsonText: '', revision: '' })
   const { bundleJsonText } = bundleForm.values
   const setBundleJsonText = (value: string) => bundleForm.set('bundleJsonText', value)
-  const [previewOutput, setPreviewOutput] = useState<string | null>(null)
+  const [previewOutput, setPreviewOutput] = useState<string | ParsedErrorInfo | null>(null)
   const [overwriteRestore, setOverwriteRestore] = useState(false)
 
   const [creatingBackup, setCreatingBackup] = useState(false)
@@ -166,7 +168,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
-      setPreviewOutput(parsed.message)
+      setPreviewOutput(parsed)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
         title: bi(locale, 'Preview failed', 'فشلت المعاينة'),
@@ -400,10 +402,11 @@ export default function PanelDataPage(props: WorkspacePageProps) {
                       )}
                     </Field>
 
-                    {previewOutput ? (
-                      <pre dir="ltr" className="ds-code text-[12px] max-h-[260px] overflow-auto whitespace-pre-wrap">
-                        {previewOutput}
-                      </pre>
+                    {typeof previewOutput === 'string' ? (
+                      // The diff may include arbitrary values from the operator's edited bundle.
+                      <CodeBlock title={bi(locale, 'Preview diff', 'معاينة الفروقات')} language="JSON" code={previewOutput} copyable={false} />
+                    ) : previewOutput ? (
+                      <ErrorState message={previewOutput.message} unknownOutcome={previewOutput.unknownOutcome} />
                     ) : null}
                   </CardBody>
                   <CardFooter className="flex flex-wrap items-center gap-3">

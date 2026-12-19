@@ -865,6 +865,7 @@
     "title": "API & integrations",
     "copy": "Copy",
     "copied": "Copied",
+    "copyFailed": "Could not copy. Select the text and copy it manually.",
     "roleNote": "A new token inherits your role ({role}). You can limit what it can do, where it works and when it expires.",
     "create": "Create API token",
     "createButton": "Create token",
@@ -925,7 +926,7 @@
     },
     "snippet": {
       "curl": "Check the token",
-      "sdk": "TypeScript SDK",
+      "sdk": "Create the client",
       "mcp": "MCP client over HTTP",
       "stdio": "MCP on this server (stdio)"
     }

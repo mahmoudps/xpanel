@@ -20,6 +20,7 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -363,9 +364,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                 </Button>
               </div>
               {previewText && (
-                <pre dir="ltr" tabIndex={0} role="region" aria-label={tr(locale, 'INI preview', 'معاينة INI')} className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto">
-                  {previewText}
-                </pre>
+                <CodeBlock title={tr(locale, 'INI preview', 'معاينة INI')} language="INI" code={previewText} />
               )}
             </CardBody>
           </Card>

@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
@@ -1061,11 +1062,11 @@ export function DbServicePanel({
                     disabled={settingsLocked}
                     label={bi(locale, 'Disable TCP/IP networking (skip_networking)', 'تعطيل شبكات TCP/IP (skip_networking)')}
                   />
-                  {mysqlPreviewDiff !== null && (
-                    <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
-                      {mysqlPreviewDiff || bi(locale, 'No changes to preview.', 'لا توجد تغييرات للمعاينة.')}
-                    </pre>
-                  )}
+                  {mysqlPreviewDiff ? (
+                    <CodeBlock title={bi(locale, 'Drop-in preview', 'معاينة الملف')} language="Diff" code={mysqlPreviewDiff} copyable={false} />
+                  ) : mysqlPreviewDiff === '' ? (
+                    <p role="status" className="text-[13px] text-text-2">{bi(locale, 'No changes to preview.', 'لا توجد تغييرات للمعاينة.')}</p>
+                  ) : null}
                 </div>
               )}
 

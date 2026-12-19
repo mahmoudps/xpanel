@@ -1,4 +1,4 @@
-import { Copy, KeyRound, Plus, ShieldOff } from 'lucide-react'
+import { KeyRound, Plus, ShieldOff } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import {
   Bdi,
@@ -6,6 +6,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CodeBlock,
   ConfirmDialog,
   DataTable,
   Dialog,
@@ -224,21 +225,32 @@ export function ApiAccessPanel({
   const snippets = [
     {
       id: 'curl',
+      language: 'Shell',
       title: t('apiAccess.snippet.curl'),
-      code: `curl -H "Authorization: Bearer $XPANEL_TOKEN" ${origin}/api/access`,
+      code: ['curl -H "Authorization: Bearer $XPANEL_TOKEN" \\', `  "${origin}/api/access"`].join('\n'),
     },
     {
       id: 'sdk',
+      language: 'TypeScript',
       title: t('apiAccess.snippet.sdk'),
       code: [
         "import { createClient } from '@xpanel/sdk'",
         '',
-        `const api = createClient({ surface: '${surface}', baseUrl: '${origin}', token: process.env.XPANEL_TOKEN })`,
+        'const token = process.env.XPANEL_TOKEN',
+        "if (!token) throw new Error('Set XPANEL_TOKEN')",
+        '',
+        'const api = createClient({',
+        `  surface: '${surface}',`,
+        `  baseUrl: '${origin}',`,
+        '  token,',
+        '})',
+        '',
         "const access = await api.call('access.get')",
       ].join('\n'),
     },
     {
       id: 'mcp',
+      language: 'JSON',
       title: t('apiAccess.snippet.mcp'),
       code: JSON.stringify(
         { mcpServers: { xpanel: { type: 'http', url: `${origin}/api/mcp`, headers: { Authorization: 'Bearer ${XPANEL_TOKEN}' } } } },
@@ -248,10 +260,11 @@ export function ApiAccessPanel({
     },
     {
       id: 'stdio',
+      language: 'Shell',
       title: t('apiAccess.snippet.stdio'),
       code: surface === 'server' ? 'xpanel-mcp server' : 'xpanel-mcp account',
     },
-  ].filter((item) => item.id !== 'stdio' || (role !== 'team' && surface !== 'mailbox'))
+  ].filter((item) => item.id !== 'stdio' || (surface !== 'mailbox' && (role === 'root' || role === 'reseller' || role === 'user')))
 
   return (
     <div className="min-w-0 space-y-6">
@@ -306,13 +319,8 @@ export function ApiAccessPanel({
           }
         />
         <CardBody>
-          <div className="grid gap-6 lg:grid-cols-2">
-            {snippets.map((s) => (
-              <section key={s.id} aria-labelledby={`api-snippet-${s.id}`} className="space-y-2">
-                <h3 id={`api-snippet-${s.id}`} className="text-[14px] font-medium text-text-1">{s.title}</h3>
-                <pre dir="ltr" className="ds-code text-[12px] whitespace-pre-wrap break-all">{s.code}</pre>
-              </section>
-            ))}
+          <div className="grid min-w-0 grid-cols-1 gap-4">
+            {snippets.map(({ id, ...snippet }) => <CodeBlock key={id} {...snippet} />)}
           </div>
         </CardBody>
       </Card>
@@ -392,24 +400,12 @@ export function ApiAccessPanel({
         }}
         title={t('apiAccess.secretTitle')}
         footer={
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              variant="secondary"
-              leadingIcon={<Copy className="size-4" />}
-              onClick={() => {
-                void navigator.clipboard?.writeText(secret ?? '')
-                pushToast({ tone: 'ok', title: t('apiAccess.copied') })
-              }}
-            >
-              {t('apiAccess.copy')}
-            </Button>
-            <Button variant="primary" onClick={() => setSecret(null)}>{t('common.close')}</Button>
-          </div>
+          <Button variant="primary" onClick={() => setSecret(null)}>{t('common.close')}</Button>
         }
       >
         <div className="space-y-4 text-[14px]">
           <p className="text-text-2">{t('apiAccess.secretBody')}</p>
-          <pre dir="ltr" className="ds-code text-[13px] break-all whitespace-pre-wrap">{secret ?? ''}</pre>
+          {secret && <CodeBlock title={t('apiAccess.column.name')} language="Bearer" code={secret} />}
         </div>
       </Dialog>
 

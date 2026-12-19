@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import { IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -396,14 +397,14 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                     </CardBody>
                   </Card>
 
-                  <Card className="lg:col-span-6">
-                    <CardHeader title={bi(locale, 'Drop-in preview', 'معاينة الملف')} />
-                    <CardBody>
-                      <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
-                        {cfgPreview || '—'}
-                      </pre>
-                    </CardBody>
-                  </Card>
+                  <div className="min-w-0 lg:col-span-6">
+                    <CodeBlock
+                      title={bi(locale, 'Drop-in preview', 'معاينة الملف')}
+                      language="systemd"
+                      code={cfgPreview}
+                      copyable={previewText !== null}
+                    />
+                  </div>
                 </div>
               ),
             },
