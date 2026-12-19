@@ -45,6 +45,7 @@ import {
 import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'
 import { TransferSourcePlan, type SourceInventory } from './TransferSourcePlan.tsx'
 import { TransferCleanup, cleanupIndices, type CleanupRow } from './TransferCleanup.tsx'
+import { TransferMailRouting, type DomainMail } from './TransferMailRouting.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface CpanelImportRecord {
@@ -64,6 +65,7 @@ interface CpanelImportRecord {
   readonly plan?: {
     readonly format?: string
     readonly cleanup?: readonly CleanupRow[]
+    readonly mail?: readonly DomainMail[]
     readonly mailboxes?: readonly {
       readonly mainInbox?: boolean
       readonly address: string
@@ -77,7 +79,7 @@ interface CpanelImportRecord {
 }
 
 const mainInbox = (item: CpanelImportRecord) => item.plan?.mailboxes?.find(mailbox => mailbox.mainInbox)
-const hasImportChoices = (item: CpanelImportRecord) => Boolean(item.plan?.cleanup?.length || mainInbox(item))
+const hasImportChoices = (item: CpanelImportRecord) => Boolean(item.plan?.cleanup?.length || item.plan?.mail?.length || mainInbox(item))
 
 // The panel that made the archive, as the agent read it from the archive itself.
 const SOURCE_PANELS: Readonly<Record<string, string>> = {
@@ -231,11 +233,14 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [planChoice, setSelectedPlanId] = useState('')
   const selectedPlanId = planChoice || plans[0]?.id || ''
   const [cleanup, setCleanup] = useState<Readonly<Record<string, readonly number[]>>>({})
+  const [mailRouting, setMailRouting] = useState<Readonly<Record<string, boolean>>>({})
+  const mailReviewed = (item: CpanelImportRecord) => !item.plan?.mail?.length || mailRouting[item.revision] !== undefined
   const [reviewed, setReviewed] = useState<Readonly<Record<string, boolean>>>({})
   // The plan the archive names, made here from its limits when no plan has that name.
   const planBody = (item: CpanelImportRecord) => ({
     ...(selectedPlanId === SOURCE_PLAN ? { planFromSource: true } : { planId: selectedPlanId }),
     cleanup: cleanupIndices(item.plan?.cleanup ?? [], cleanup[item.revision]),
+    importMailRouting: mailRouting[item.revision] ?? false,
   })
   const [importProgress, setImportProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
 
@@ -438,7 +443,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   }
 
   const handleExecuteImport = async () => {
-    if (!activeImport || !selectedPlanId) return
+    if (!activeImport || !selectedPlanId || !mailReviewed(activeImport)) return
     setSubmitting(true)
     setImportProgress({ status: 'running', message: bi(locale, 'Importing account...', 'جارٍ استيراد الحساب...'), percent: 50 })
     try {
@@ -462,7 +467,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   // Each ready archive is imported on its own with the chosen plan; one refusal does not stop the rest.
   const readyImports = (workspace?.cpanelImports ?? []).filter(i => i.state === 'review' && i.conflicts.length === 0)
   const mailbox = activeImport ? mainInbox(activeImport) : undefined
-  const batchReviewed = readyImports.every(item => !hasImportChoices(item) || reviewed[item.revision])
+  const batchReviewed = readyImports.every(item => !hasImportChoices(item) || (reviewed[item.revision] && mailReviewed(item)))
   const handleImportAllReady = async () => {
     if (!selectedPlanId || readyImports.length === 0 || !batchReviewed) return
     setSubmitting(true)
@@ -901,6 +906,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'review',
+      validate: () => Boolean(activeImport && mailReviewed(activeImport)),
       title: bi(locale, 'Review & map plan', 'المراجعة وتعيين الخطة'),
       description: bi(locale, 'Inspect unmapped warnings, name/domain conflicts, and select the local hosting plan.', 'راجع التحذيرات والتعارضات واختر خطة الاستضافة المحلية.'),
       content: (
@@ -995,6 +1001,15 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               )}
               {activeImport.state === 'review' && hasImportChoices(activeImport) && (
                 <div className="grid min-w-0 gap-4">
+                  {Boolean(activeImport.plan?.mail?.length) && <TransferMailRouting
+                    rows={activeImport.plan?.mail ?? []}
+                    selection={mailRouting[activeImport.revision]}
+                    disabled={submitting}
+                    onChange={choice => {
+                      setMailRouting(prev => ({ ...prev, [activeImport.revision]: choice }))
+                      setReviewed(prev => ({ ...prev, [activeImport.revision]: false }))
+                    }}
+                  />}
                   {Boolean(activeImport.plan?.cleanup?.length) && <TransferCleanup
                     rows={activeImport.plan?.cleanup ?? []}
                     selected={cleanup[activeImport.revision]}
@@ -1006,7 +1021,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   />}
                   {readyImports.length > 1 && activeImport.conflicts.length === 0 && (
                     <label className="flex gap-2 min-h-[44px] items-center">
-                      <input type="checkbox" disabled={submitting} checked={Boolean(reviewed[activeImport.revision])}
+                      <input type="checkbox" disabled={submitting || !mailReviewed(activeImport)} checked={Boolean(reviewed[activeImport.revision])}
                         onChange={event => {
                           const checked = event.target.checked
                           setReviewed(prev => ({ ...prev, [activeImport.revision]: checked }))
@@ -1037,7 +1052,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'import',
       title: bi(locale, 'Execute import', 'تنفيذ الاستيراد'),
-      validate: () => Boolean(activeImport && activeImport.state === 'review' && selectedPlanId),
+      validate: () => Boolean(activeImport && activeImport.state === 'review' && selectedPlanId && mailReviewed(activeImport)),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
           <p>
@@ -1051,7 +1066,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, sshSettings, transferKey, activeImport, plans, selectedPlanId, cleanup, reviewed])
+  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, sshSettings, transferKey, activeImport, plans, selectedPlanId, cleanup, mailRouting, reviewed])
 
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {

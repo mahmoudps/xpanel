@@ -160,20 +160,17 @@ fn reject_unknown(body: &Value, allowed: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn forwarders_create(
-    store: &StateStore,
-    caller: &CallerContext,
+pub(crate) fn forwarder_record(
+    ctx: &RoutingContext,
+    scope: &Option<BTreeSet<String>>,
     body: &Value,
-    opts: &MutationOptions,
 ) -> Result<Value> {
     reject_unknown(
         body,
         &["sourceAddress", "action", "destinations", "rejectMessage"],
     )?;
-    let scope = scope(store, caller)?;
-    let ctx = context(store)?;
     let src = normalize_hosted_email(str_field(body, "sourceAddress"), "source address")?;
-    let account = owner_of(&ctx, &scope, &src.domain)?;
+    let account = owner_of(ctx, scope, &src.domain)?;
     let action = match str_field(body, "action") {
         "" | "forward" => "forward",
         "reject" => "reject",
@@ -206,6 +203,18 @@ pub fn forwarders_create(
         }
         rec["destinations"] = json!(to);
     }
+    Ok(rec)
+}
+
+pub fn forwarders_create(
+    store: &StateStore,
+    caller: &CallerContext,
+    body: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let scope = scope(store, caller)?;
+    let ctx = context(store)?;
+    let rec = forwarder_record(&ctx, &scope, body)?;
     store.update_mail_routing(opts, |routing| {
         let before = routing.clone();
         routing.forwarders.push(rec.clone());
@@ -242,17 +251,14 @@ pub fn domain_forwarders_create(
     })
 }
 
-pub fn default_address_put(
-    store: &StateStore,
-    caller: &CallerContext,
+pub(crate) fn default_address_record(
+    ctx: &RoutingContext,
+    scope: &Option<BTreeSet<String>>,
     body: &Value,
-    opts: &MutationOptions,
 ) -> Result<Value> {
     reject_unknown(body, &["domain", "kind", "destination"])?;
-    let scope = scope(store, caller)?;
-    let ctx = context(store)?;
     let domain = normalize_hostname(str_field(body, "domain"), "domain")?;
-    let account = owner_of(&ctx, &scope, &domain)?;
+    let account = owner_of(ctx, scope, &domain)?;
     let kind = str_field(body, "kind");
     let mut rec =
         json!({ "accountId": account, "domain": domain, "kind": kind, "updatedAt": now_iso_utc() });
@@ -269,11 +275,25 @@ pub fn default_address_put(
             ));
         }
     }
+    Ok(rec)
+}
+
+pub fn default_address_put(
+    store: &StateStore,
+    caller: &CallerContext,
+    body: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let scope = scope(store, caller)?;
+    let ctx = context(store)?;
+    let rec = default_address_record(&ctx, &scope, body)?;
+    let domain = str_field(&rec, "domain");
+    let kind = str_field(&rec, "kind");
     store.update_mail_routing(opts, |routing| {
         let before = routing.clone();
         routing
             .default_addresses
-            .retain(|r| r.get("domain").and_then(Value::as_str) != Some(domain.as_str()));
+            .retain(|r| r.get("domain").and_then(Value::as_str) != Some(domain));
         // reject is what a domain does without a record
         if kind != "reject" {
             routing.default_addresses.push(rec.clone());

@@ -424,7 +424,10 @@ fn parse_valiases(text: &str) -> Vec<(String, Vec<Dest>)> {
             continue;
         }
         let rest = t[colon + 1..].trim();
-        let dests = if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case(":fail:") {
+        let dests = if rest
+            .get(..6)
+            .is_some_and(|s| s.eq_ignore_ascii_case(":fail:"))
+        {
             vec![Dest::Fail]
         } else {
             rest.split(',')
@@ -2506,7 +2509,6 @@ fn add_ftp(
 
 /// `va/<domain>` into forwarders and default addresses. Pipes and file deliveries are never kept.
 fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
-    let max = xpanel_os::mail_routing::MAX_FORWARD_TARGETS;
     let mut out = Vec::new();
     for (domain, text) in s.valiases.clone() {
         if !own.contains(&domain) {
@@ -2567,31 +2569,9 @@ fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                     ),
                 }
             }
-            if to.len() > max {
-                s.warn(
-                    "forwarder-truncated",
-                    format!("{source} keeps its first {max} destinations"),
-                    None,
-                );
-            }
-            to.truncate(max);
-            match forwarders.iter_mut().find(|(l, _)| *l == local) {
-                Some((_, existing)) => {
-                    for t in to {
-                        if !existing.contains(&t) && existing.len() < max {
-                            existing.push(t);
-                        }
-                    }
-                }
-                None if !to.is_empty() => forwarders.push((local, to)),
-                None => {}
-            }
+            forwarders.push((local, to));
         }
-        let forwarders: Vec<Value> = forwarders
-            .into_iter()
-            .map(|(local, to)| json!({ "local": local, "to": to }))
-            .collect();
-        out.push(json!({ "domain": domain, "forwarders": forwarders, "defaultAddress": default }));
+        out.push(formats::forwarders_json(s, &domain, forwarders, default));
     }
     for (domain, n) in s.vfilters.clone() {
         if own.contains(&domain) {
@@ -2866,7 +2846,8 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     }
     let mut mailboxes = build_mailboxes(&mut s, &own);
     let ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
-    s.add_inbox(&primary, &mut mailboxes, &ftp_accounts)?;
+    let mail = build_mail(&mut s, &own);
+    s.add_inbox(&primary, &mut mailboxes, &ftp_accounts, &mail)?;
     if mailboxes
         .iter()
         .chain(&ftp_accounts)
@@ -2878,7 +2859,6 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
             None,
         );
     }
-    let mail = build_mail(&mut s, &own);
     let planned = Planned {
         account,
         domains,
@@ -2917,7 +2897,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         zones,
         mailboxes,
         ftp_accounts,
-        mail,
+        mut mail,
     } = p;
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let certificates = select_certificates(&mut s, &domains, now_iso);
@@ -2949,10 +2929,13 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
             json!({ "code": "warnings-truncated", "message": format!("{more} more warnings") }),
         );
     }
-    let forwarders: usize = mail
-        .iter()
-        .map(|d| d["forwarders"].as_array().map_or(0, Vec::len))
-        .sum();
+    // A domain already rejects unknown recipients by default. Review only active rules.
+    mail.retain(|d| {
+        d["defaultAddress"]["kind"] != "reject"
+            || d["forwarders"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+    });
     let mut unmapped: Vec<Value> = s
         .warnings
         .iter()
@@ -2970,13 +2953,6 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
             item
         })
         .collect();
-    if forwarders > 0 {
-        let mut item = json!({ "tag": "skipped", "code": "forwarders-not-imported", "message": format!("{forwarders} forwarders are listed in the review but not written; recreate them after the import") });
-        if matches!(s.format, "cpmove" | "backup") {
-            item["path"] = json!("va/");
-        }
-        unmapped.push(item);
-    }
     unmapped.extend(leech_refused);
     let plan = json!({
         "format": s.format,
@@ -3936,6 +3912,32 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         }
         assert!(!home.contains_key("mail/cur/17:2,RS"));
         assert!(!home.contains_key("mail/bob.example/bob/dovecot.index"));
+    }
+
+    #[test]
+    fn a_forwarder_does_not_become_the_main_mailbox_and_unsafe_routes_are_left_out() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/homedir/mail/new/1", b"private"),
+            Item::File(
+                "cpmove-bob/va/bob.example",
+                b"bob@bob.example: team@bob.example, |command, /tmp/file\n*: :blackhole:\n",
+            ),
+            Item::File(
+                "cpmove-bob/va/foreign.example",
+                b"owner@foreign.example: team@bob.example\n",
+            ),
+        ]);
+        let (plan, _, _) =
+            staged_with_inbox(&data, &[], false, Some("bob-inbox@bob.example")).unwrap();
+        assert_eq!(
+            plan["mail"],
+            json!([{
+                "domain":"bob.example", "defaultAddress":{"kind":"discard"},
+                "forwarders":[{"local":"bob","to":["team@bob.example"]}]
+            }])
+        );
+        assert!(codes(&plan).iter().any(|code| code == "forwarder-unsafe"));
     }
 
     #[test]

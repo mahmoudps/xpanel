@@ -358,6 +358,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains(" /host/site-software")
                     || head.contains(" /host/dns-cluster")
                     || head.starts_with("POST /transfers/source-call ")
+                    || head.starts_with("POST /transfers/site-probe ")
                     || head.contains(" /transfers/tasks")
                     || head.starts_with("GET /transfers/packages/")
                     || head.contains(" /accounts/alice/database-engines/phppgadmin")
@@ -740,7 +741,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","username":"alice"},"sites":[],"report":null}"#
                     } else if head.starts_with("POST /transfers/site-probe ") {
                         // A moved site answers here as it does at the source.
-                        r#"{"status":200,"title":"Carol's shop"}"#
+                        r#"{"status":200,"title":"Carol's shop","bytes":1024,"finalUrl":"https://carol.example.org/"}"#
                     } else if head.starts_with("POST /host/nodes/call ") {
                         // The linked node as the pinned channel reached it.
                         let sent: Value =
@@ -15609,6 +15610,14 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     header.set_size(message.len() as u64);
     home.append_data(&mut header, "cpmove-bob/homedir/mail/new/77", &message[..])
         .unwrap();
+    let aliases = b"news@bobshop.example.test: info@bobshop.example.test, sales@bobshop.example.test\n*: info@bobshop.example.test\n";
+    header.set_size(aliases.len() as u64);
+    home.append_data(
+        &mut header,
+        "cpmove-bob/va/bobshop.example.test",
+        &aliases[..],
+    )
+    .unwrap();
     archive.extend(home.into_inner().unwrap().finish().unwrap());
     let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": "bobimp" });
 
@@ -15750,11 +15759,19 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
             .iter()
             .any(|p| p.name == "basic")
     );
+    assert_eq!(review["plan"]["mail"][0]["forwarders"][0]["local"], "news");
+    let (st, _) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true })),
+    ).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "mail routes require a choice");
+    assert!(store.get_account("bobimp").unwrap().is_none());
     // The plan the archive names is made here from its limits over this server's defaults.
     let (st, started) = call(
         Method::PATCH,
         item.clone(),
-        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true })),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true, "importMailRouting":true })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
@@ -15906,6 +15923,26 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert!(main.services.email && !main.services.ftp && !main.services.webdisk);
     assert_eq!(main.mailbox_quota_mb, made[0].default_mailbox_quota_mb);
     assert_ne!(hash(&main.login), hash("sales@bobshop.example.test"));
+    let routing = store.get_mail_routing().unwrap().unwrap();
+    let f = routing
+        .forwarders
+        .iter()
+        .find(|f| f["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(f["sourceAddress"], "news@bobshop.example.test");
+    assert_eq!(
+        f["destinations"],
+        json!(["info@bobshop.example.test", "sales@bobshop.example.test"])
+    );
+    let catch = routing
+        .default_addresses
+        .iter()
+        .find(|r| r["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(catch["kind"], "forward");
+    assert_eq!(catch["destination"], "info@bobshop.example.test");
+    assert_eq!(done["result"]["forwarders"], 1);
+    assert_eq!(done["result"]["defaultAddresses"], 1);
     assert!(done["result"].get("_mainInbox").is_none());
     assert!(
         !boxes
@@ -15986,14 +16023,14 @@ fn hestia_archive() -> Vec<u8> {
     ]);
     let mail = tar_of(&[("info/cur/1", b"Subject: hi\n")]);
     let accounts = format!(
-        "ACCOUNT='info' ALIAS='' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
+        "ACCOUNT='info' ALIAS='support' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
     );
     tar_of(&[
         ("./pam/passwd", b"hes:x:1001:1001::/home/hes:/bin/bash\n"),
         ("./hestia/user.conf", b"PACKAGE='default'\nCONTACT='owner@hes.example.test'\nDISK_QUOTA='2048'\nDATABASES='5'\n"),
         ("./web/hes.example.test/hestia/web.conf", b"DOMAIN='hes.example.test' IP='192.0.2.7' ALIAS='www.hes.example.test' CUSTOM_DOCROOT='' BACKEND='PHP-8_2'\n"),
         ("./web/hes.example.test/domain_data.tar.gz", &gz(&site)),
-        ("./mail/hes.example.test/hestia/mail.conf", b"DOMAIN='hes.example.test' DKIM='no'\n"),
+        ("./mail/hes.example.test/hestia/mail.conf", b"DOMAIN='hes.example.test' DKIM='no' CATCHALL='info@hes.example.test'\n"),
         ("./mail/hes.example.test/hestia/hes.example.test.conf", accounts.as_bytes()),
         ("./mail/hes.example.test/accounts.tar.gz", &gz(&mail)),
         ("./db/hes_wp/hestia/db.conf", b"DB='hes_wp' DBUSER='hes_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql'\n"),
@@ -16085,7 +16122,7 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
     let (st, started) = call(
         Method::PATCH,
         item.clone(),
-        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id, "cleanup":[dns] })),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id, "cleanup":[dns],"importMailRouting":true })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
@@ -16099,6 +16136,18 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
         .get_account("hesimp")
         .unwrap()
         .expect("imported account");
+    let routing = store.get_mail_routing().unwrap().unwrap();
+    assert!(routing.forwarders.iter().any(|f| f["accountId"] == acc.id
+        && f["sourceAddress"] == "support@hes.example.test"
+        && f["destinations"] == json!(["info@hes.example.test"])));
+    assert!(
+        routing
+            .default_addresses
+            .iter()
+            .any(|d| d["accountId"] == acc.id
+                && d["domain"] == "hes.example.test"
+                && d["destination"] == "info@hes.example.test")
+    );
     let site = store
         .list_domains(Some(&acc.id))
         .unwrap()
@@ -23660,7 +23709,10 @@ fn transfer_carol_bundle() -> Value {
                             "grants": [{ "database": "carol_shop", "privileges": ["SELECT", "INSERT"] }] }],
         "mailboxes": [{ "login": "info@carol.example.org", "passwordHash": "{SHA512-CRYPT}$6$saltsalt$abcdefghijklmnop",
                         "services": { "email": true, "ftp": false, "webdisk": false },
-                        "mailboxQuotaMb": 1024, "ftpDir": "" }],
+                        "mailboxQuotaMb": 1024, "ftpDir": "" },
+                      { "login":"files@carol.example.org", "passwordHash":"{SHA512-CRYPT}$6$saltsalt$abcdefghijklmnop",
+                        "services": { "email": false, "ftp": true, "webdisk": false },
+                        "mailboxQuotaMb": 1024, "ftpDir": "public_html" }],
         "zones": [{ "name": "carol.example.org", "records": [
             { "name": "www", "type": "CNAME", "ttl": 3600, "content": "carol.example.org.", "priority": null },
         ] }],
@@ -23975,7 +24027,11 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
         json!(["carol.example.org", "shop.carol.example.org"])
     );
     assert_eq!(result["databases"], json!(["carol_shop"]));
-    assert_eq!(result["mailboxes"], json!(1));
+    assert_eq!(
+        result["mailboxes"],
+        json!(1),
+        "FTP-only users are not mailboxes"
+    );
     assert_eq!(result["cronJobs"], json!(1));
     assert_eq!(result["home"], json!({ "bytes": 2048, "compared": true }));
     assert_eq!(result["plan"], json!("StandardPlan"));
@@ -27067,6 +27123,20 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
         first < freeze && freeze < delta && delta < incremental && apply < cutover,
         "{log}"
     );
+    let after_apply = &log[apply..cutover];
+    assert_eq!(
+        after_apply.matches("POST /transfers/site-probe ").count(),
+        2
+    );
+    assert_eq!(
+        after_apply.matches(r#""via":"here""#).count(),
+        2,
+        "the source is frozen"
+    );
+    let result = &s["results"]["carol"];
+    assert_eq!(result["initialVerification"]["state"], "passed");
+    assert_eq!(result["verification"]["state"], "passed");
+    assert_eq!(result["syncedHome"]["compared"], true);
     assert!(log[cutover..].contains(&format!(r#""ipv4":"{}""#, carol.ipv4)));
 
     // RBAC: a reseller cannot preview or revert.

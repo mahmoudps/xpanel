@@ -1,10 +1,12 @@
 //! Checks of one moved account before it counts as moved: its files, databases, mailboxes and
 //! zones are here as the source sent them, and its site answers here as it does at the source.
-//! Each check is `passed`, `differs` (worth a look, does not stop the move), `failed` (stops a
-//! live cutover) or `unverified` with the reason it could not run, never a guessed pass.
+//! A live cutover needs complete, matching evidence from the initial and final copies.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::Method;
 use serde_json::{Value, json};
+use xpanel_state::{DnsZoneState, StoredAccount};
 
 use crate::AppState;
 use crate::routes::CallerContext;
@@ -13,18 +15,12 @@ fn check(name: &str, state: &str, detail: String) -> Value {
     json!({ "name": name, "state": state, "detail": detail })
 }
 
-fn count(v: &Value) -> Option<usize> {
-    v.as_array()
-        .map(Vec::len)
-        .or_else(|| v.as_u64().and_then(|n| usize::try_from(n).ok()))
-}
-
 /// Sites of one account compared after a move; the rest are left to the reader.
 const MAX_PROBED_SITES: usize = 10;
 
 /// The site check: the page here against the page at the source.
 pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
-    let status = |v: &Value| v["status"].as_u64();
+    let status = |v: &Value| v["status"].as_u64().filter(|n| (100..600).contains(n));
     let Some(h) = status(here) else {
         return check(
             "web",
@@ -53,15 +49,21 @@ pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
             format!("{domain} answers HTTP {h} here and HTTP {t} at the source"),
         );
     }
+    if [here, there].iter().any(|page| {
+        page["finalUrl"].as_str().is_none_or(str::is_empty)
+            || page["bytes"].as_u64().is_none()
+            || !page
+                .get("title")
+                .is_some_and(|t| t.is_null() || t.is_string())
+    }) {
+        return unknown("web");
+    }
     if here["finalUrl"] != there["finalUrl"] {
+        // Redirect locations can include private query parameters.
         return check(
             "web",
             "differs",
-            format!(
-                "{domain} ends at {} here and at {} at the source",
-                here["finalUrl"].as_str().unwrap_or("?"),
-                there["finalUrl"].as_str().unwrap_or("?")
-            ),
+            format!("{domain} ends at a different address here"),
         );
     }
     if here["title"] != there["title"] {
@@ -89,129 +91,259 @@ pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
     )
 }
 
-/// The record checks, against what the import created and the restore reported.
-pub(crate) fn judge_records(
-    imported: &Value,
-    restored: &Value,
-    databases_here: usize,
-    mailboxes_here: usize,
-    zones_here: usize,
-    databases_mapped: usize,
-) -> Vec<Value> {
-    let mut out = Vec::new();
-    out.push(if restored["home"]["compared"] == true {
-        let bytes = restored["home"]["bytes"].as_u64().unwrap_or(0);
-        check(
-            "files",
-            "passed",
-            format!("the home matches the source archive ({bytes} bytes)"),
-        )
-    } else {
-        check(
-            "files",
-            "unverified",
-            "the home was not compared with the archive".to_owned(),
-        )
-    });
-    let loaded = count(&restored["databases"]).unwrap_or(0);
-    out.push(
-        if loaded == databases_mapped && databases_here >= databases_mapped {
-            check(
-                "databases",
-                "passed",
-                format!("{loaded} of {databases_mapped} databases loaded"),
-            )
-        } else {
-            check(
-                "databases",
-                "failed",
-                format!(
-                    "{loaded} of {databases_mapped} databases loaded; {databases_here} exist here"
-                ),
-            )
-        },
-    );
-    let mailboxes = count(&imported["mailboxes"]).unwrap_or(0);
-    out.push(if mailboxes_here >= mailboxes {
-        check(
-            "mail",
-            "passed",
-            format!("{mailboxes} mailboxes exist here"),
-        )
-    } else {
-        check(
-            "mail",
-            "failed",
-            format!("{mailboxes_here} of {mailboxes} mailboxes exist here"),
-        )
-    });
-    let zones = count(&imported["zones"]).unwrap_or(0);
-    out.push(if zones_here >= zones {
-        check("dns", "passed", format!("{zones} zones served here"))
-    } else {
-        check(
-            "dns",
-            "failed",
-            format!("{zones_here} of {zones} zones served here"),
-        )
-    });
-    out
+#[derive(Default)]
+struct Destination {
+    databases: Option<BTreeSet<String>>,
+    mailboxes: Option<BTreeSet<String>>,
+    zones: Option<Vec<DnsZoneState>>,
 }
 
-/// Runs every check of one account; `{ state, checks }` where `state` is the worst one.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn account(
-    state: &AppState,
-    caller: &CallerContext,
-    account_id: &str,
-    primary_domain: &str,
-    source_host: &str,
-    imported: &Value,
-    restored: &Value,
-    databases_mapped: usize,
-) -> Value {
-    let store = &state.store;
-    let len = |r: xpanel_core::Result<usize>| r.unwrap_or(0);
-    let mut checks = judge_records(
-        imported,
-        restored,
-        len(store.list_databases(Some(account_id)).map(|d| d.len())),
-        len(store.list_service_users(Some(account_id)).map(|u| u.len())),
-        len(store.list_zones(Some(account_id)).map(|z| z.len())),
-        databases_mapped,
-    );
-    // Each site of the account, the primary first, asked here and at the source server itself.
-    let mut sites = vec![primary_domain.to_owned()];
-    for d in store.list_domains(Some(account_id)).unwrap_or_default() {
-        if !sites.contains(&d.name) && sites.len() < MAX_PROBED_SITES {
-            sites.push(d.name);
+fn unknown(name: &str) -> Value {
+    check(
+        name,
+        "unverified",
+        format!("the {name} check has incomplete evidence"),
+    )
+}
+
+/// Match the addresses and MX records that were in the source zone. The importer changes
+/// the source's A address to the new account's address and preserves external destinations.
+fn zones_match(
+    zones: &[DnsZoneState],
+    names: &[String],
+    bundle: &Value,
+    ipv4: &str,
+) -> Option<bool> {
+    let source = bundle["zones"].as_array()?;
+    for name in names {
+        let old = source.iter().find(|z| z["name"] == *name)?;
+        let Some(new) = zones.iter().find(|z| z.name == *name) else {
+            return Some(false);
+        };
+        for rec in old["records"].as_array()? {
+            let kind = rec["type"].as_str()?;
+            if !matches!(kind, "A" | "AAAA" | "MX") {
+                continue;
+            }
+            let mut value = rec["content"].as_str()?;
+            if kind == "A" && bundle["account"]["ipv4"] == value {
+                value = ipv4;
+            }
+            if !new.records.iter().any(|r| {
+                rec["name"] == r.name
+                    && rec["type"] == json!(r.r#type)
+                    && r.content == value
+                    && (kind != "MX" || rec["priority"] == json!(r.priority))
+            }) {
+                return Some(false);
+            }
         }
     }
-    let probe = |domain: &str, via: &str| {
-        state.forward_agent_json(
-            Some(caller),
-            Method::POST,
-            "/transfers/site-probe",
-            Some(json!({ "domain": domain, "via": via })),
-        )
+    Some(true)
+}
+
+fn judge_records(
+    imported: &Value,
+    restored: &Value,
+    bundle: &Value,
+    ipv4: &str,
+    here: &Destination,
+    incremental: bool,
+) -> Vec<Value> {
+    let files = match (
+        restored["home"]["compared"].as_bool(),
+        restored["home"]["bytes"].as_u64(),
+    ) {
+        (Some(true), Some(bytes)) if bytes > 0 => check(
+            "files",
+            "passed",
+            if incremental {
+                format!("the changed files match the final archive ({bytes} bytes)")
+            } else {
+                format!("the home matches the source archive ({bytes} bytes)")
+            },
+        ),
+        _ => unknown("files"),
     };
-    for site in &sites {
-        checks.push(
-            match (probe(site, "here").await, probe(site, source_host).await) {
-                (Ok(here), Ok(there)) => judge_web(site, &here, &there),
+    let expected = serde_json::from_value::<BTreeSet<String>>(imported["databases"].clone()).ok();
+    let loaded = restored["databases"].as_array().and_then(|dbs| {
+        dbs.iter()
+            .map(|db| db["name"].as_str().map(str::to_owned))
+            .collect::<Option<BTreeSet<_>>>()
+    });
+    let databases = match (expected, loaded, &here.databases) {
+        (Some(expected), Some(loaded), Some(saved)) => {
+            if expected == loaded && expected == *saved {
+                check(
+                    "databases",
+                    "passed",
+                    format!(
+                        "{} databases loaded under the expected names",
+                        expected.len()
+                    ),
+                )
+            } else {
+                check(
+                    "databases",
+                    "failed",
+                    "the restored database names do not match the import".to_owned(),
+                )
+            }
+        }
+        _ => unknown("databases"),
+    };
+    let domains = imported["domains"].as_array();
+    let expected = bundle["mailboxes"]
+        .as_array()
+        .zip(domains)
+        .and_then(|(users, domains)| {
+            let mut names = BTreeSet::new();
+            for user in users {
+                if user["services"]["email"].as_bool()? {
+                    let address = user["login"].as_str()?;
+                    let (_, domain) = address.split_once('@')?;
+                    if domains.iter().any(|d| d == domain) {
+                        names.insert(address.to_owned());
+                    }
+                }
+            }
+            Some(names)
+        });
+    let mail = match (expected, imported["mailboxes"].as_u64(), &here.mailboxes) {
+        (Some(expected), Some(n), Some(saved)) => {
+            if n == expected.len() as u64 && expected == *saved {
+                check("mail", "passed", format!("{n} mailboxes exist here"))
+            } else {
+                check(
+                    "mail",
+                    "failed",
+                    "the destination mailboxes do not match the import".to_owned(),
+                )
+            }
+        }
+        _ => unknown("mail"),
+    };
+    let names = serde_json::from_value::<Vec<String>>(imported["zones"].clone()).ok();
+    let dns = match names.zip(here.zones.as_ref()).and_then(|(names, zones)| {
+        zones_match(zones, &names, bundle, ipv4).map(|ok| (ok, names.len()))
+    }) {
+        Some((true, total)) => check(
+            "dns",
+            "passed",
+            format!("{total} imported zones match the expected address and mail records"),
+        ),
+        Some((false, _)) => check(
+            "dns",
+            "failed",
+            "the destination DNS zones do not match the import".to_owned(),
+        ),
+        _ => unknown("dns"),
+    };
+    vec![files, databases, mail, dns]
+}
+
+/// A live transfer suspends the source before the final sync. Compare both destination
+/// reads against the same source pages, retained only for this account in this run.
+#[derive(Default)]
+pub(crate) struct SourcePages(BTreeMap<String, Value>);
+
+impl SourcePages {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn verify(
+        &mut self,
+        state: &AppState,
+        caller: &CallerContext,
+        account: &StoredAccount,
+        imported: &Value,
+        restored: &Value,
+        bundle: &Value,
+        source_host: Option<&str>,
+    ) -> Value {
+        let store = &state.store;
+        let id = Some(account.id.as_str());
+        let here = Destination {
+            databases: store.list_databases(id).ok().map(|dbs| {
+                dbs.into_iter()
+                    .filter(|db| db.trashed_at.is_none())
+                    .map(|db| db.name)
+                    .collect()
+            }),
+            mailboxes: store.list_service_users(id).ok().map(|users| {
+                users
+                    .into_iter()
+                    .filter(|u| u.services.email)
+                    .map(|u| u.login)
+                    .collect()
+            }),
+            zones: store.list_zones(id).ok(),
+        };
+        let mut checks = judge_records(
+            imported,
+            restored,
+            bundle,
+            &account.ipv4,
+            &here,
+            source_host.is_none(),
+        );
+        let mut sites = vec![account.primary_domain.clone()];
+        let expected = serde_json::from_value::<BTreeSet<String>>(imported["domains"].clone()).ok();
+        let actual = store
+            .list_domains(id)
+            .ok()
+            .map(|domains| domains.into_iter().map(|d| d.name).collect::<BTreeSet<_>>());
+        match expected.zip(actual) {
+            Some((expected, actual))
+                if expected == actual && actual.contains(&account.primary_domain) =>
+            {
+                sites.extend(
+                    actual
+                        .into_iter()
+                        .filter(|site| site != &account.primary_domain)
+                        .take(MAX_PROBED_SITES - 1),
+                );
+            }
+            Some(_) => {
+                checks.push(check(
+                    "web",
+                    "failed",
+                    "the destination domains do not match the import".to_owned(),
+                ));
+                sites.clear();
+            }
+            None => {
+                checks.push(unknown("web"));
+                sites.clear();
+            }
+        }
+        let probe = |domain: &str, via: &str| {
+            state.forward_agent_json(
+                Some(caller),
+                Method::POST,
+                "/transfers/site-probe",
+                Some(json!({ "domain": domain, "via": via })),
+            )
+        };
+        for site in &sites {
+            if let Some(host) = source_host
+                && let Ok(page) = probe(site, host).await
+            {
+                self.0.insert(site.clone(), page);
+            }
+            checks.push(match (probe(site, "here").await, self.0.get(site)) {
+                (Ok(page), Some(reference)) => judge_web(site, &page, reference),
                 _ => check(
                     "web",
                     "unverified",
                     format!("{site} could not be probed from this server"),
                 ),
-            },
-        );
+            });
+        }
+        let worst = ["failed", "unverified", "differs", "passed"]
+            .into_iter()
+            .find(|s| checks.iter().any(|c| c["state"] == *s))
+            .unwrap_or("unverified");
+        json!({ "state": worst, "checks": checks, "checkedAt": crate::session::now_iso_utc() })
     }
-    let worst = ["failed", "unverified", "differs", "passed"]
-        .into_iter()
-        .find(|s| checks.iter().any(|c| c["state"] == *s))
-        .unwrap_or("passed");
-    json!({ "state": worst, "checks": checks, "checkedAt": crate::session::now_iso_utc() })
 }
 
 #[cfg(test)]
@@ -220,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_site_passes_only_when_it_answers_here_as_at_the_source() {
-        let page = |s: u64, t: &str| json!({ "status": s, "title": t });
+        let page = |s: u64, t: &str| json!({ "status": s, "title": t, "bytes": 1000, "finalUrl": "https://a.test/" });
         let none = json!({ "status": null, "title": null });
         let state = |h: &Value, t: &Value| judge_web("a.test", h, t)["state"].clone();
         assert_eq!(state(&page(200, "Shop"), &page(200, "Shop")), "passed");
@@ -228,6 +360,10 @@ mod tests {
         assert_eq!(state(&page(200, "Shop"), &page(200, "Old")), "differs");
         assert_eq!(state(&page(301, "Shop"), &page(200, "Shop")), "differs");
         assert_eq!(state(&page(200, "Shop"), &none), "unverified");
+        assert_eq!(
+            state(&json!({"status":200}), &json!({"status":200})),
+            "unverified"
+        );
         assert_eq!(state(&page(500, "Error"), &page(200, "Shop")), "failed");
         assert_eq!(state(&page(404, ""), &page(404, "")), "failed");
         assert_eq!(state(&none, &page(200, "Shop")), "failed");
@@ -253,29 +389,57 @@ mod tests {
     }
 
     #[test]
-    fn records_pass_when_what_was_sent_is_here() {
-        let imported = json!({ "mailboxes": 2, "zones": ["a.test"] });
+    fn records_need_matching_names_and_readable_destination_evidence() {
+        let imported = json!({"domains":["example.test"],"databases":["account_shop"],"mailboxes":1,"zones":["example.test"]});
         let restored =
-            json!({ "home": { "bytes": 10, "compared": true }, "databases": [{ "name": "a_db" }] });
-        let states = |c: Vec<Value>| {
-            c.iter()
+            json!({"home":{"bytes":10,"compared":true},"databases":[{"name":"account_shop"}]});
+        let bundle = json!({"account":{"ipv4":"192.0.2.1"},"mailboxes":[
+            {"login":"help@example.test","services":{"email":true}},
+            {"login":"files@example.test","services":{"email":false}},
+            {"login":"help@dropped.test","services":{"email":true}}
+        ],"zones":[{"name":"example.test","records":[
+            {"name":"@","type":"A","content":"192.0.2.1"},
+            {"name":"@","type":"MX","content":"mail.example.test.","priority":10},
+            {"name":"@","type":"AAAA","content":"2001:db8::1"}
+        ]}]});
+        let zone: DnsZoneState = serde_json::from_value(json!({
+            "name":"example.test","id":"z","serial":1,"records":[
+                {"id":"a","name":"@","type":"A","ttl":300,"content":"192.0.2.2"},
+                {"id":"m","name":"@","type":"MX","ttl":300,"content":"mail.example.test.","priority":10},
+                {"id":"v","name":"@","type":"AAAA","ttl":300,"content":"2001:db8::1"}
+            ]
+        })).unwrap();
+        let mut here = Destination {
+            databases: Some(["account_shop".to_owned()].into()),
+            mailboxes: Some(["help@example.test".to_owned()].into()),
+            zones: Some(vec![zone]),
+        };
+        let states = |here: &Destination, restored: &Value| {
+            judge_records(&imported, restored, &bundle, "192.0.2.2", here, true)
+                .into_iter()
                 .map(|c| c["state"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
+        assert_eq!(states(&here, &restored), ["passed"; 4]);
         assert_eq!(
-            states(judge_records(&imported, &restored, 1, 2, 1, 1)),
-            ["passed"; 4]
+            states(&Destination::default(), &json!({})),
+            ["unverified"; 4]
         );
+        here.databases = Some(["wrong_name".to_owned()].into());
+        here.mailboxes = Some(["files@example.test".to_owned()].into());
+        here.zones.as_mut().unwrap()[0].records[1].priority = Some(20);
         assert_eq!(
-            states(judge_records(
-                &imported,
-                &json!({ "home": { "compared": false }, "databases": [] }),
-                0,
-                1,
-                0,
-                1
-            )),
-            ["unverified", "failed", "failed", "failed"]
+            states(&here, &restored),
+            ["passed", "failed", "failed", "failed"]
         );
+        let empty = judge_records(
+            &json!({"databases":[],"mailboxes":0,"zones":[],"domains":[]}),
+            &json!({"databases":[]}),
+            &json!({"mailboxes":[],"zones":[]}),
+            "",
+            &Destination::default(),
+            false,
+        );
+        assert!(empty.iter().all(|c| c["state"] == "unverified"));
     }
 }

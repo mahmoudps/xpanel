@@ -122,6 +122,7 @@ interface ReviewAccount {
   readonly mailboxes: number
   readonly diskBytes: number
   readonly phpFallback: readonly string[]
+  readonly dedicatedIpv4: boolean | null
 }
 
 export interface TransferSessionEntry {
@@ -336,7 +337,12 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
     {
       id: 'plan',
       header: bi(locale, 'Plan here', 'الخطة هنا'),
-      cell: row => <Bdi className="font-mono">{row.plan}</Bdi>,
+      cell: row => <div className="grid gap-2">
+        <Bdi className="font-mono">{row.plan}</Bdi>
+        {row.dedicatedIpv4 && <span className="text-sm text-muted">
+          {bi(locale, 'Dedicated address', 'عنوان مخصّص')} <Bdi>IPv4</Bdi>
+        </span>}
+      </div>,
       mobileRole: 'secondary',
     },
     {

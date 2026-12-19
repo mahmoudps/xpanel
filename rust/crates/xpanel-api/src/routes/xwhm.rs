@@ -8568,7 +8568,7 @@ async fn transfers_sessions_list(
     // review lines, import errors and sync errors are English messages of the catalog
     translate_texts(
         &mut res,
-        &["message", "error", "syncError"],
+        &["message", "error", "syncError", "detail"],
         reader_locale(&headers),
     );
     Ok(json_response(res))
@@ -8630,7 +8630,9 @@ async fn transfers_sessions_update(
         Some("preflight") => {
             let session =
                 crate::transfer_sessions::get(&state.store, &id).map_err(ApiError::from_xpanel)?;
-            json!({ "preflight": crate::transfer_preflight::check(&state, &caller, &session).await })
+            let mut preflight = crate::transfer_preflight::check(&state, &caller, &session).await;
+            translate_texts(&mut preflight, &["message", "fix"], reader_locale(&headers));
+            json!({ "preflight": preflight })
         }
         Some("run" | "retry") => {
             let res =
