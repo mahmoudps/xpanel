@@ -16,7 +16,6 @@ import PanelSettingsPage from './PanelSettingsPage.tsx'
 import RestoreAccountsPage from './RestoreAccountsPage.tsx'
 import RestoreFilesPage from './RestoreFilesPage.tsx'
 import ScheduledTasksPage from './ScheduledTasksPage.tsx'
-import ServerMigrationPage from './ServerMigrationPage.tsx'
 import ServerNodesPage from './ServerNodesPage.tsx'
 import ServerRolePage from './ServerRolePage.tsx'
 import SetupServerPage from './SetupServerPage.tsx'
@@ -26,9 +25,10 @@ import UpgradePage from './UpgradePage.tsx'
 import WhmcsPage from './WhmcsPage.tsx'
 import type { WorkspacePageProps } from './shared.tsx'
 
-// The transfer tool and backup destinations load on their own, keeping this section's chunk
+// The transfer pages and backup destinations load on their own, keeping this section's chunk
 // within its budget.
 const TransferToolPage = lazy(() => import('./TransferToolPage.tsx'))
+const ServerMigrationPage = lazy(() => import('./ServerMigrationPage.tsx'))
 const BackupDestinationsPage = lazy(() => import('./BackupDestinationsPage.tsx'))
 
 export type { WorkspacePageProps } from './shared.tsx'
