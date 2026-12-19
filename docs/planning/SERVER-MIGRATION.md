@@ -194,6 +194,12 @@ sections listed in section 7 (plans and packages move with their accounts).
   with a line in the review. An FTP login that is also a mailbox becomes FTP access on that mailbox when both have the
   same password; with another password the mailbox stays mail only and the review says to grant FTP after the import.
   Hashes never reach a page.
+- A domain's DKIM key moves too (`domainkeys/private/<domain>`, an RSA key of at least 2048 bits), so mail keeps
+  signing under cPanel's `default` selector, which the imported zone already publishes: no DNS change before or after
+  the cut-over. The key never enters the plan or the import record; the restore leaves it in
+  `/etc/opendkim/keys/<domain>/moved.json` (root, 0600), and OpenDKIM's reconcile, the only writer of the signing
+  tables, takes it in place of a key it made meanwhile. A domain without a usable key gets a new one, and the review
+  names it.
 - cPanel and CloudLinux internals (`.cagefs`, the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the
   empty `psql` folder, `addons`) are left out quietly or with one line each, so the review lists what needs a decision.
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped

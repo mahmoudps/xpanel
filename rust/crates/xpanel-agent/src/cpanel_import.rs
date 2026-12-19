@@ -782,6 +782,8 @@ struct ReadState {
     mail_shadow: BTreeMap<String, BTreeMap<String, String>>,
     /// The `proftpdpasswd` file: the account's FTP logins.
     ftp: Option<String>,
+    /// DKIM private keys by domain, from `domainkeys/private/<domain>`.
+    dkim: BTreeMap<String, String>,
     /// The source server's own name, from `meta/hostname`.
     source_hostname: Option<String>,
     maildirs: BTreeSet<String>,
@@ -1379,13 +1381,17 @@ fn on_meta_file(
         );
         return Ok(());
     }
+    if let Some(domain) = rel.strip_prefix("domainkeys/private/")
+        && crate::ports::is_valid_domain_name(domain).is_ok()
+    {
+        if let Some(pem) =
+            text_of(s, body, META_CAP, path)?.filter(|t| t.contains("PRIVATE KEY-----"))
+        {
+            s.dkim.insert(domain.to_ascii_lowercase(), pem);
+        }
+        return Ok(());
+    }
     if dir == "domainkeys" {
-        s.warn_once(
-            "dkim",
-            "dkim-keys-not-imported",
-            "DKIM keys are regenerated; publish the new DKIM TXT records",
-            None,
-        );
         return Ok(());
     }
     if rel == "meta/hostname" {
@@ -1424,6 +1430,8 @@ pub struct ReadResult {
     pub plan: Value,
     pub unmapped: Vec<Value>,
     pub certificates: Vec<CertificateChoice>,
+    /// DKIM private keys of the account's domains; never part of the plan.
+    pub dkim: BTreeMap<String, String>,
 }
 
 /// Streams a cPanel account archive once. Traversal, absolute names, writes through links and
@@ -2300,6 +2308,9 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
     out
 }
 
+/// The selector cPanel signs with.
+const CPANEL_DKIM_SELECTOR: &str = "default";
+
 /// The source server's address from the `cp` file.
 fn source_ip(s: &ReadState) -> Option<String> {
     s.cp.as_ref()?
@@ -2770,6 +2781,26 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     }
     let mail = build_mail(&mut s, &own);
     let certificates = select_certificates(&mut s, &domains, now_iso);
+    // A moved key keeps signing under cPanel's selector, which the imported zone already publishes.
+    let dkim: BTreeMap<String, String> = std::mem::take(&mut s.dkim)
+        .into_iter()
+        .filter(|(d, _)| own.contains(d))
+        .collect();
+    let new_keys: Vec<&str> = own
+        .iter()
+        .filter(|d| !dkim.contains_key(*d))
+        .map(String::as_str)
+        .collect();
+    if !new_keys.is_empty() {
+        s.warn(
+            "dkim-keys-not-imported",
+            format!(
+                "{} get a new DKIM key; publish its DKIM TXT record",
+                clip(&new_keys.join(", "), 300)
+            ),
+            None,
+        );
+    }
     let cron = build_cron(&mut s);
     let (leech, leech_refused) = build_leech(&s);
     if s.warning_count > s.warnings.len() {
@@ -2815,6 +2846,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         "dnsZones": zones,
         "mailboxes": mailboxes,
         "ftpAccounts": ftp_accounts,
+        "dkimKept": dkim.keys().collect::<Vec<_>>(),
         "mail": mail,
         "certificates": certificates.iter().map(|c| json!({ "names": c.names, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
         "cronJobs": cron,
@@ -2826,6 +2858,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         plan,
         unmapped,
         certificates,
+        dkim,
     })
 }
 
@@ -3182,10 +3215,17 @@ async fn restore_in(
         })??;
         certificates.push(json!({ "domain": domain, "certificate": ack["certificate"] }));
     }
+    let mut dkim = Vec::new();
+    for (domain, pem) in &read.dkim {
+        if crate::opendkim::offer_moved_key(executor, domain, CPANEL_DKIM_SELECTOR, pem).await? {
+            dkim.push(domain.clone());
+        }
+    }
     Ok(json!({
         "home": { "files": read.plan["home"]["files"], "directories": read.plan["home"]["directories"], "bytes": read.plan["home"]["bytes"], "compared": true },
         "databases": loaded,
         "certificates": certificates,
+        "dkimKept": dkim,
     }))
 }
 
@@ -3363,6 +3403,36 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         let warnings = plan["warnings"].to_string();
         assert!(
             !warnings.contains("cp.old.example") && !warnings.contains("192.0.2.5"),
+            "{warnings}"
+        );
+    }
+
+    #[test]
+    fn a_domains_dkim_key_moves_outside_the_plan_and_others_are_named_for_a_new_key() {
+        let pem: &[u8] =
+            b"-----BEGIN RSA PRIVATE KEY-----\nMIIEtest\n-----END RSA PRIVATE KEY-----\n";
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/domainkeys/private/bob.example", pem),
+                Item::File("cpmove-bob/domainkeys/private/other.example", pem),
+                Item::File(
+                    "cpmove-bob/domainkeys/public/bob.example",
+                    b"-----BEGIN PUBLIC KEY-----\n",
+                ),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(read.dkim.keys().collect::<Vec<_>>(), ["bob.example"]);
+        assert_eq!(read.plan["dkimKept"], json!(["bob.example"]));
+        assert!(!read.plan.to_string().contains("PRIVATE KEY"));
+        let warnings = read.plan["warnings"].to_string();
+        assert!(
+            !warnings.contains("bob.example get a new DKIM key"),
             "{warnings}"
         );
     }

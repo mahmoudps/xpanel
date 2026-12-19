@@ -39,6 +39,50 @@ pub fn key_path(domain: &str, selector: &str) -> String {
     format!("{KEYS}/{domain}/{selector}.private")
 }
 
+/// A key moved from another server waits here until [`ensure_signing`], the only writer of the
+/// signing tables, takes it in place of the domain's current key.
+fn moved_path(domain: &str) -> String {
+    format!("{KEYS}/{domain}/moved.json")
+}
+
+/// Leaves `private` for `domain` to sign under `selector` once OpenDKIM next reconciles. Returns
+/// false, and leaves nothing, when OpenDKIM is not installed or the key is not an RSA key of at
+/// least 2048 bits.
+pub async fn offer_moved_key(
+    executor: &LinuxHostExecutor,
+    domain: &str,
+    selector: &str,
+    private: &str,
+) -> Result<bool> {
+    let domain = is_valid_domain_name(domain)?;
+    if !Path::new(OPENDKIM).exists()
+        || !valid_selector(selector)
+        || public_pem(executor, private).await.is_none()
+    {
+        return Ok(false);
+    }
+    // the same folders, modes and groups as ensure_signing
+    for (path, mode, group) in [
+        (DIR.to_owned(), 0o755, "root"),
+        (KEYS.to_owned(), 0o750, "opendkim"),
+        (format!("{KEYS}/{domain}"), 0o750, "opendkim"),
+    ] {
+        executor
+            .run_action(&HostAction::EnsureDir {
+                path,
+                mode,
+                owner: "root".to_string(),
+                group: group.to_string(),
+            })
+            .await?;
+    }
+    let body = json!({ "selector": selector, "privateKeyPem": private }).to_string();
+    executor
+        .write_file(&moved_path(&domain), &body, 0o600, "root", "root")
+        .await?;
+    Ok(true)
+}
+
 /// The DKIM TXT value of a public key PEM.
 pub fn dns_txt(public_pem: &str) -> String {
     let body: String = public_pem
@@ -214,8 +258,37 @@ pub async fn ensure_signing(executor: &LinuxHostExecutor, domains: &[String]) ->
 
     let mut changed = false;
     let mut signing = BTreeMap::new();
+    let mut adopted: BTreeMap<String, Value> = BTreeMap::new();
     for domain in &wanted {
-        let kept = previous.get(domain);
+        let mut kept = previous.get(domain);
+        let moved = moved_path(domain);
+        if let Some(m) = executor
+            .read_file(&moved)
+            .await?
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        {
+            let selector = m["selector"].as_str().filter(|s| valid_selector(s));
+            let private = m["privateKeyPem"].as_str();
+            if let (Some(selector), Some(private)) = (selector, private)
+                && public_pem(executor, private).await.is_some()
+            {
+                executor
+                    .write_file(
+                        &key_path(domain, selector),
+                        private,
+                        0o600,
+                        "opendkim",
+                        "opendkim",
+                    )
+                    .await?;
+                adopted.insert(domain.clone(), json!({ "selector": selector }));
+                kept = adopted.get(domain);
+                changed = true;
+            }
+            executor
+                .run_action(&HostAction::RemovePath { path: moved })
+                .await?;
+        }
         let selector = kept
             .and_then(|k| k["selector"].as_str())
             .filter(|s| valid_selector(s))
