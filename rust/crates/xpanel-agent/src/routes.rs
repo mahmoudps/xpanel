@@ -5779,13 +5779,26 @@ async fn host_account_cleanup_handler(
     }
 
     // 3. Clear disk quota, remove Linux user & group, and remove home directory
+    // the quota sits on the filesystem holding the home, which need not be /
+    let mut quota_fs = None;
+    if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/setquota").exists() {
+        let base = if home.is_empty() {
+            "/home"
+        } else {
+            home.as_str()
+        };
+        match resolve_home_quota_filesystem(&state.executor, base).await {
+            Ok(fs) => quota_fs = Some(fs),
+            Err(e) => failures.push(format!("disk quota: {}", e.message)),
+        }
+    }
     let mut run_step =
         async |label: &str, argv: Vec<String>| match state.executor.run_command(&argv).await {
             Ok(res) if res.ok => {}
             Ok(res) => failures.push(format!("{label}: {}", res.stderr.trim())),
             Err(e) => failures.push(format!("{label}: {}", e.message)),
         };
-    if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/setquota").exists() {
+    if let Some(fs) = quota_fs {
         run_step(
             "disk quota",
             [
@@ -5796,7 +5809,7 @@ async fn host_account_cleanup_handler(
                 "0",
                 "0",
                 "0",
-                "/",
+                &fs,
             ]
             .map(str::to_string)
             .to_vec(),
