@@ -60,11 +60,23 @@ interface CpanelImportRecord {
   readonly conflicts: readonly { readonly kind: 'username' | 'domain'; readonly value: string }[]
   readonly unmapped: readonly { readonly tag: string; readonly code: string; readonly message: string }[]
   readonly error: string | null
-  readonly plan?: { readonly format?: string; readonly cleanup?: readonly CleanupRow[] } | null
+  readonly plan?: {
+    readonly format?: string
+    readonly cleanup?: readonly CleanupRow[]
+    readonly mailboxes?: readonly {
+      readonly mainInbox?: boolean
+      readonly address: string
+      readonly messageCount?: number
+      readonly passwordResetRequired: boolean
+    }[]
+  } | null
   readonly result?: { readonly cleanupTrashId?: string | null } | null
   readonly revision: string
   readonly createdAt: string
 }
+
+const mainInbox = (item: CpanelImportRecord) => item.plan?.mailboxes?.find(mailbox => mailbox.mainInbox)
+const hasImportChoices = (item: CpanelImportRecord) => Boolean(item.plan?.cleanup?.length || mainInbox(item))
 
 // The panel that made the archive, as the agent read it from the archive itself.
 const SOURCE_PANELS: Readonly<Record<string, string>> = {
@@ -376,7 +388,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   // Each ready archive is imported on its own with the chosen plan; one refusal does not stop the rest.
   const readyImports = (workspace?.cpanelImports ?? []).filter(i => i.state === 'review' && i.conflicts.length === 0)
-  const batchReviewed = readyImports.every(item => !item.plan?.cleanup?.length || reviewed[item.revision])
+  const mailbox = activeImport ? mainInbox(activeImport) : undefined
+  const batchReviewed = readyImports.every(item => !hasImportChoices(item) || reviewed[item.revision])
   const handleImportAllReady = async () => {
     if (!selectedPlanId || readyImports.length === 0 || !batchReviewed) return
     setSubmitting(true)
@@ -803,7 +816,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <span className="text-sm text-muted">
                 {batchReviewed
                   ? bi(locale, 'Archives with conflicts wait for their own review.', 'تنتظر الأرشيفات ذات التعارضات مراجعتها الخاصة.')
-                  : bi(locale, 'Review each archive’s cleanup choices before importing the group.', 'راجع خيارات التنظيف لكل أرشيف قبل استيراد المجموعة.')}
+                  : bi(locale, 'Review each archive’s settings before importing the group.', 'راجع إعدادات كل أرشيف قبل استيراد المجموعة.')}
               </span>
             </div>
           )}
@@ -834,9 +847,29 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   ))}
                 </div>
               )}
-              {activeImport.state === 'review' && Boolean(activeImport.plan?.cleanup?.length) && (
+              {mailbox && (
                 <div className="grid min-w-0 gap-4">
-                  <TransferCleanup
+                  <dl className="grid grid-cols-2 gap-4">
+                    <div className="grid content-start gap-2 min-w-0">
+                      <dt className="text-muted">{bi(locale, 'Main inbox', 'صندوق البريد الرئيسي')}</dt>
+                      <dd><Bdi className="font-mono wrap-anywhere">{mailbox.address}</Bdi></dd>
+                    </div>
+                    <div className="grid content-start gap-2">
+                      <dt className="text-muted">{bi(locale, 'Messages', 'الرسائل')}</dt>
+                      <dd><Bdi>{formatCount(mailbox.messageCount, locale)}</Bdi></dd>
+                    </div>
+                  </dl>
+                  {mailbox.passwordResetRequired && (
+                    <p className="text-sm">{bi(locale,
+                      'This mailbox uses the plan’s default quota. Set a new mailbox password after import.',
+                      'تسري على هذا الصندوق حصة البريد الافتراضية للخطة. عيّن كلمة مرور جديدة للصندوق بعد الاستيراد.',
+                    )}</p>
+                  )}
+                </div>
+              )}
+              {activeImport.state === 'review' && hasImportChoices(activeImport) && (
+                <div className="grid min-w-0 gap-4">
+                  {Boolean(activeImport.plan?.cleanup?.length) && <TransferCleanup
                     rows={activeImport.plan?.cleanup ?? []}
                     selected={cleanup[activeImport.revision]}
                     disabled={submitting}
@@ -844,7 +877,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                       setCleanup(prev => ({ ...prev, [activeImport.revision]: selection }))
                       setReviewed(prev => ({ ...prev, [activeImport.revision]: false }))
                     }}
-                  />
+                  />}
                   {readyImports.length > 1 && activeImport.conflicts.length === 0 && (
                     <label className="flex gap-2 min-h-[44px] items-center">
                       <input type="checkbox" disabled={submitting} checked={Boolean(reviewed[activeImport.revision])}

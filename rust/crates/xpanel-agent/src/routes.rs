@@ -10665,7 +10665,7 @@ async fn transfers_cpanel_restore_handler(
         });
     let out = crate::cpanel_import::restore(
         &state.executor,
-        state.store.root_dir(),
+        &state.store,
         &id,
         &acc,
         &databases,

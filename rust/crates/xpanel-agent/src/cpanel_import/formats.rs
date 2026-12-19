@@ -508,7 +508,7 @@ impl<'k> Walk<'k> {
         if let Some((target, reason)) = (self.leftover)(rel, e) {
             self.s.clean("file", &target, reason);
         }
-        note_mail_store(&mut self.s, rel, &e.path);
+        note_mail_store(&mut self.s, rel);
         self.stored.insert(rel.to_owned());
         if link.is_some() {
             self.links.insert(rel.to_owned());

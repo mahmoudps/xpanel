@@ -118,6 +118,9 @@ fn revision(rec: &Value) -> String {
 
 fn project(rec: &Value) -> Value {
     let mut out = rec.clone();
+    if let Some(result) = out["result"].as_object_mut() {
+        result.remove("_mainInbox");
+    }
     // A password hash stays in the record for the build and never reaches a page.
     for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
         for user in out["plan"][list].as_array_mut().into_iter().flatten() {
@@ -1181,25 +1184,52 @@ fn build(
             .map_or_else(|| mailbox_hash.clone(), str::to_owned)
     };
     let mailboxes = list(&plan["mailboxes"]);
+    let mut main_inbox = Value::Null;
     for m in &mailboxes {
+        let main = m["mainInbox"] == true;
         let ftp_dir = m["ftpDir"].as_str();
-        store.create_service_user(
+        let quota = if main {
+            let quota = store
+                .get_plan(&account.plan_id)?
+                .ok_or_else(|| unchanged(ErrorCode::NotFound, "plan not found"))?
+                .default_mailbox_quota_mb;
+            let bytes = m["mailboxBytes"]
+                .as_u64()
+                .ok_or_else(|| invalid("the main inbox does not match the reviewed mailbox"))?;
+            if !quota.fits(0, bytes.div_ceil(1024 * 1024)) {
+                return Err(unchanged(
+                    ErrorCode::LimitExceeded,
+                    "the main inbox exceeds the available mailbox quota",
+                ));
+            }
+            quota
+        } else {
+            limit_of(&m["quotaMb"])
+        };
+        let mailbox = store.create_service_user(
             &NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
-                password_hash: hash_of(m),
+                password_hash: if main {
+                    crate::auth::hash_service_password(&crate::auth::random_token_b64url(32))
+                } else {
+                    hash_of(m)
+                },
                 services: ServiceUserServices {
                     email: true,
                     ftp: ftp_dir.is_some(),
                     webdisk: false,
                 },
-                mailbox_quota_mb: limit_of(&m["quotaMb"]),
+                mailbox_quota_mb: quota,
                 ftp_dir: ftp_dir.unwrap_or_default().to_owned(),
                 webdisk_read_only: None,
             },
             &opts,
         )?;
+        if main {
+            main_inbox = json!({"address":mailbox.login,"id":mailbox.id});
+        }
     }
     let ftp_accounts = list(&plan["ftpAccounts"]);
     for f in &ftp_accounts {
@@ -1254,6 +1284,7 @@ fn build(
         "databases": databases.keys().collect::<Vec<_>>(),
         "databaseUsers": users.len(),
         "mailboxes": mailboxes.len(),
+        "_mainInbox": main_inbox,
         "zones": zones,
         "cronJobsPaused": cron.len(),
         "phpFallback": php_missing(&plan["domains"], observed),
@@ -1430,6 +1461,18 @@ fn certificate_choices(plan: &Value) -> Vec<Value> {
     out
 }
 
+/// The service mailbox identity stays private and stable across subsequent syncs.
+fn restore_request(rec: &Value, request: Value, delta: bool) -> Value {
+    let mut request = cleanup::restore(&rec["plan"], request, delta);
+    if let Some(inbox) = rec["result"].get("_mainInbox").filter(|v| v.is_object()) {
+        request["mainInbox"] = inbox.clone();
+        if delta {
+            request["delta"] = json!(true);
+        }
+    }
+    request
+}
+
 /// Restores the archive into the account the import created, then records the result. Any
 /// failure removes that account, so a retry starts clean.
 pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String) {
@@ -1465,8 +1508,8 @@ async fn restore_steps(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(cleanup::restore(
-                plan,
+            Some(restore_request(
+                &rec,
                 json!({
                     "username": username,
                     "sha256": rec["sha256"],
@@ -1619,8 +1662,8 @@ async fn sync_steps(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(cleanup::restore(
-                plan,
+            Some(restore_request(
+                &rec,
                 json!({
                     "username": plan["account"]["username"],
                     "sha256": got["sha256"],

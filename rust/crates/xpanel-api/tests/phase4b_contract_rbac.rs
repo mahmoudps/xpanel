@@ -15325,7 +15325,18 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     use base64::Engine as _;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let archive = cpanel_archive();
+    let mut archive = cpanel_archive();
+    let mut home = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o600);
+    let message = b"Subject: main inbox\n";
+    header.set_size(message.len() as u64);
+    home.append_data(&mut header, "cpmove-bob/homedir/mail/new/77", &message[..])
+        .unwrap();
+    archive.extend(home.into_inner().unwrap().finish().unwrap());
     let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": "bobimp" });
 
     // RBAC: a reseller cannot import accounts, and nothing is saved.
@@ -15419,6 +15430,15 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(review["source"], json!("bob"));
     assert_eq!(review["targetUsername"], json!("bobimp"));
     assert_eq!(review["conflicts"], json!([]));
+    let inbox = review["plan"]["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mainInbox"] == true)
+        .unwrap();
+    assert_eq!(inbox["address"], "bob@bobshop.example.test");
+    assert_eq!(inbox["passwordResetRequired"], true);
+    assert!(inbox.get("authString").is_none());
     assert!(
         review["unmapped"]
             .as_array()
@@ -15586,10 +15606,18 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         .unwrap();
     assert!(dev.services.ftp && !dev.services.email);
     assert_eq!(dev.ftp_dir, "public_html/dev");
+    let main = boxes
+        .iter()
+        .find(|u| u.login == "bob@bobshop.example.test")
+        .unwrap();
+    assert!(main.services.email && !main.services.ftp && !main.services.webdisk);
+    assert_eq!(main.mailbox_quota_mb, made[0].default_mailbox_quota_mb);
+    assert_ne!(hash(&main.login), hash("sales@bobshop.example.test"));
+    assert!(done["result"].get("_mainInbox").is_none());
     assert!(
         !boxes
             .iter()
-            .any(|u| u.login.starts_with("out@") || u.login.starts_with("bob"))
+            .any(|u| u.login.starts_with("out@") || (u.login.starts_with("bob") && u.services.ftp))
     );
     let zone = store.get_zone("bobshop.example.test").unwrap().unwrap();
     assert!(
@@ -15620,8 +15648,8 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let log = agent_log(&fix);
     assert!(log.contains("POST /state/apply "), "{log}");
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"sha256":"{}","username":"bobimp"}}"#,
-        hex::encode(Sha256::digest(&archive))
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"mainInbox":{{"address":"bob@bobshop.example.test","id":"{}"}},"sha256":"{}","username":"bobimp"}}"#,
+        main.id, hex::encode(Sha256::digest(&archive))
     )), "{log}");
     assert!(log.contains(r#"POST /accounts/bobimp/leech-protection HTTP/1.1 {"op":"apply","path":"public_html/members"}"#), "{log}");
 
