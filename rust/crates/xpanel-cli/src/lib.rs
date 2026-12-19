@@ -987,7 +987,7 @@ mod tests {
     #[test]
     fn catalog_has_complete_unique_entries() {
         assert_eq!(XUAPI_FUNCTIONS.len(), 340);
-        assert_eq!(XWHMAPI_FUNCTIONS.len(), 842);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 848);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
             let mut names = HashSet::new();
