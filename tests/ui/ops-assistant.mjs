@@ -253,13 +253,14 @@ async function checkLayout(page, language, theme) {
 async function auditSizes(page, language, theme, name) {
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 900 })
-    const { overflow, height, searchHeight, violations } = await page.evaluate(async () => {
+    const { overflow, height, searchHeight, tabRows, violations } = await page.evaluate(async () => {
       await document.fonts.ready
       const { violations } = await window.axe.run(document, {
         runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
       })
       return {
         searchHeight: document.querySelector('.tg-header__search').getBoundingClientRect().height,
+        tabRows: Array.from(document.querySelectorAll('main [role="tablist"] > [role="tab"]'), el => el.offsetTop),
         overflow: [document.documentElement, ...document.querySelectorAll('main, .ds-table-wrap')]
           .some(el => el.scrollWidth > el.clientWidth),
         height: document.body.scrollHeight,
@@ -268,6 +269,12 @@ async function auditSizes(page, language, theme, name) {
     })
     const mode = `${language} ${theme} ${name} ${width}px`
     if (width <= 390) assert.ok(searchHeight >= 44, mode)
+    if (width <= 390 && name !== 'Firewall') {
+      // The Arabic web font used to push just the last tab onto a new row after first paint.
+      assert.equal(tabRows.length, 4, mode)
+      assert.deepEqual(tabRows, [tabRows[0], tabRows[0], tabRows[2], tabRows[2]], mode)
+      assert.ok(tabRows[2] >= tabRows[0] + 44, mode)
+    }
     assert.equal(overflow, false, mode)
     assert.deepEqual(violations, [], mode)
     console.log(`${mode} passed, body height ${height}px`)
