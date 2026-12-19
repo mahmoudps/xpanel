@@ -31,6 +31,17 @@ test('the generated operations match the published OpenAPI documents', () => {
   assert.equal(readFileSync(new URL('../src/operations.ts', import.meta.url), 'utf8'), render());
 });
 
+test('each surface exports its own OpenAPI document through the package', async () => {
+  for (const [surface, endpoint] of [
+    ['account', '/api/account/developer/openapi'],
+    ['server', '/api/server/panel/developer/openapi'],
+    ['mailbox', '/api/webmail/developer/openapi'],
+  ] as const) {
+    const { default: document } = await import(`@xpanel/sdk/openapi/${surface}.json`, { with: { type: 'json' } });
+    assert.ok(document.paths[endpoint]?.get, surface);
+  }
+});
+
 test('a call fills its path, sends the token and answers the body', async () => {
   const { fn, seen } = fakeFetch([json(200, { username: 'alice' })]);
   const xwhm = createClient({ surface: 'server', baseUrl: 'https://panel.example.test:2087/', token: 'xp_t', fetch: fn });

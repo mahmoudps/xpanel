@@ -4,6 +4,10 @@ Typed client for the xPanel account API (port 2083), xWHM server API (port 2087)
 generated from the OpenAPI documents in `openapi/`, which the Rust contract crate (`xpanel-contract`) keeps
 current. See [docs/API-PLATFORM.md](../../docs/API-PLATFORM.md) for tokens, roles and scopes.
 
+Import the contract for your listener from `@xpanel/sdk/openapi/account.json`,
+`@xpanel/sdk/openapi/server.json` or `@xpanel/sdk/openapi/mailbox.json`. Node.js requires
+the `with { type: 'json' }` import attribute for these documents.
+
 ```ts
 import { createClient, XpanelApiError } from '@xpanel/sdk'
 
