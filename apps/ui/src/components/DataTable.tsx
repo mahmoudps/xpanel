@@ -32,6 +32,8 @@ export interface DataTableProps<T> {
   readonly getRowId: (row: T) => string
   readonly getRowLabel?: (row: T) => string
   readonly selectable?: boolean
+  /** Opt into selecting all local matches. A new filter scope or search clears the selection. */
+  readonly matchingSelection?: { readonly scope: string; readonly label: string }
   readonly bulkActions?: readonly DataTableBulkAction<T>[]
   /** Controls shown in the bulk bar beside the actions, such as a value to apply to the selection. */
   readonly bulkContent?: (selectedRows: readonly T[], clearSelection: () => void) => ReactNode
@@ -53,6 +55,7 @@ export function DataTable<T>({
   getRowId,
   getRowLabel,
   selectable = false,
+  matchingSelection,
   bulkActions = [],
   bulkContent,
   searchable = true,
@@ -107,8 +110,17 @@ export function DataTable<T>({
   const visibleRowIds = useMemo(() => pagedRows.map(getRowId), [pagedRows, getRowId])
   const allVisibleSelected = visibleRowIds.length > 0 && visibleRowIds.every(id => selectedIds.has(id))
   const someVisibleSelected = !allVisibleSelected && visibleRowIds.some(id => selectedIds.has(id))
-  const rowIdSet = useMemo(() => new Set(rows.map(getRowId)), [rows, getRowId])
-  const selectedRows = useMemo(() => rows.filter(r => selectedIds.has(getRowId(r))), [rows, selectedIds, getRowId])
+  const selectionScope = matchingSelection?.scope
+  const candidates = matchingSelection ? filtered : rows
+  const rowIdSet = useMemo(() => new Set(candidates.map(getRowId)), [candidates, getRowId])
+  const selectedRows = useMemo(() => candidates.filter(r => selectedIds.has(getRowId(r))), [candidates, selectedIds, getRowId])
+  const canSelectMatches = selectable && selectedRows.length < candidates.length
+
+  useEffect(() => {
+    if (selectionScope === undefined) return
+    setPage(1)
+    setSelectedIds(prev => prev.size ? new Set() : prev)
+  }, [selectionScope, query, selectable])
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -198,7 +210,7 @@ export function DataTable<T>({
       {selectedRows.length > 0 && (
         <div className="ds-bulk-bar" data-bulk-bar="true" role="region" aria-label={t('table.selectedCount', { count: formatNumber(selectedRows.length, locale) })}>
           <div className="flex items-center gap-3">
-            <span className="text-[13px] leading-[20px] font-semibold text-accent tabular-nums">
+            <span role={matchingSelection ? 'status' : undefined} className="text-[13px] leading-[20px] font-semibold text-accent tabular-nums">
               {t('table.selectedCount', { count: formatNumber(selectedRows.length, locale) })}
             </span>
             <Button
@@ -209,6 +221,15 @@ export function DataTable<T>({
               {t('table.clearSelection')}
             </Button>
           </div>
+          {matchingSelection && filtered.length > 1 && (
+            <Button
+              size="sm"
+              aria-disabled={!canSelectMatches}
+              onClick={canSelectMatches ? () => setSelectedIds(rowIdSet) : undefined}
+            >
+              <span>{matchingSelection.label} (<bdi dir="ltr">{formatNumber(filtered.length, locale)}</bdi>)</span>
+            </Button>
+          )}
           {(bulkContent || bulkActions.length > 0) && (
             <div className="flex flex-wrap items-center gap-2">
               {bulkContent?.(selectedRows, () => setSelectedIds(new Set()))}

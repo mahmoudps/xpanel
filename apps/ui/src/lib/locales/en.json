@@ -550,6 +550,7 @@
     "filterAccount": "Filter by account",
     "searchAccount": "Search accounts...",
     "allAccounts": "All accounts",
+    "selectMatching": "Select all matching domains",
     "setVersion": "Set PHP version",
     "movedOne": "{domain} now runs PHP {version}.",
     "movedMany": "Moved {count} domains to PHP {version}.",

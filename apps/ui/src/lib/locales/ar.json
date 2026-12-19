@@ -550,6 +550,7 @@
     "filterAccount": "التصفية حسب الحساب",
     "searchAccount": "ابحث في الحسابات...",
     "allAccounts": "كل الحسابات",
+    "selectMatching": "تحديد كل النطاقات المطابقة",
     "setVersion": "تعيين إصدار PHP",
     "movedOne": "أصبح {domain} يعمل بـ PHP {version}.",
     "movedMany": "النطاقات المنقولة إلى PHP {version}: {count}.",

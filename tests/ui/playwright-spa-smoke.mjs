@@ -845,6 +845,56 @@ async function attachErrorCollectors(page) {
   }
 }
 
+async function checkPhpAssignments(page, origin) {
+  const names = Array.from({ length: 26 }, (_, i) => `web${i + 1}.example.test`)
+  const domain = (name, account) => ({ name, account, version: '8.2', handler: 'fpm', inherited: true })
+  const domains = [...names.map(name => domain(name, 'alice')), domain('other.example.test', 'alice'), domain('web.example.test', 'bob')]
+  const versions = ['8.2', '8.3'].map(version => ({
+    version, fpmInstalled: true, lifecycle: { state: 'active' }, extensions: [],
+    domainCount: version === '8.2' ? domains.length : 0, accountCount: version === '8.2' ? 2 : 0,
+  }))
+  const changes = []
+  await page.route('**/api/server/php/*', async route => {
+    const request = route.request()
+    if (request.method() === 'POST' && request.url().endsWith('/assign')) {
+      changes.push(request.postDataJSON())
+      return route.fulfill({ json: { changed: names, unchanged: [] } })
+    }
+    return route.fulfill({ json: request.url().endsWith('/manage')
+      ? { state: 'read', revision: 'php-rev', defaultVersion: '8.3', versions, domains, installable: [], exceptions: [] }
+      : {} })
+  })
+
+  await page.goto(`${origin}/whm/software/php?ui=standard&lang=en&theme=light`)
+  await page.getByRole('tab', { name: 'Domain assignments' }).click()
+  const selectPage = page.getByRole('checkbox', { name: 'Select all rows on this page' })
+  const selection = page.locator('[data-bulk-bar]')
+  await selectPage.check()
+  assert.equal(await selection.getAttribute('aria-label'), '25 selected')
+  await page.getByRole('button', { name: 'Filter by account' }).click()
+  await page.getByRole('option', { name: 'alice' }).click()
+  await selection.waitFor({ state: 'hidden' })
+  await selectPage.check()
+  await page.getByRole('searchbox', { name: 'Search domains...' }).fill('web')
+  await selection.waitFor({ state: 'hidden' })
+  await selectPage.check()
+  assert.equal(await selection.getAttribute('aria-label'), '25 selected')
+  await page.getByRole('button', { name: 'Select all matching domains (26)' }).press('Enter')
+  assert.equal(await selection.getAttribute('aria-label'), '26 selected')
+  await page.getByRole('button', { name: /Next page/ }).click()
+  const last = page.getByRole('checkbox', { name: `Select ${names.at(-1)}` })
+  await last.uncheck()
+  assert.equal(await selection.getAttribute('aria-label'), '25 selected')
+  await selection.getByRole('button', { name: 'Apply' }).click()
+  await page.getByRole('dialog', { name: 'Move 25 domains to PHP 8.3?' }).getByRole('button', { name: 'Cancel' }).click()
+  assert.deepEqual(changes, [])
+  await last.check()
+  await selection.getByRole('button', { name: 'Apply' }).click()
+  await page.getByRole('dialog', { name: 'Move 26 domains to PHP 8.3?' }).getByRole('button', { name: 'Move domains' }).click()
+  await selection.waitFor({ state: 'hidden' })
+  assert.deepEqual(changes, [{ domains: names, version: '8.3', expectedRevision: 'php-rev' }])
+}
+
 export async function runSpaSmoke({
   baseUrl,
   distDir = DEFAULT_DIST_DIR,
@@ -1018,6 +1068,11 @@ export async function runSpaSmoke({
       await page.keyboard.press('Escape')
       await palette.waitFor({ state: 'hidden', timeout: 10_000 })
       report.checks.push({ step: 'command-palette-ctrl-k', passed: true })
+
+      if (ownedServer && surface === 'xwhm') {
+        await checkPhpAssignments(page, targetOrigin)
+        report.checks.push({ step: 'php-domain-selection', passed: true })
+      }
 
       // The tools-grid theme on a phone: the menu button opens the navigation drawer on screen,
       // and following a link in it closes the drawer, also a group link that changes only the hash.
