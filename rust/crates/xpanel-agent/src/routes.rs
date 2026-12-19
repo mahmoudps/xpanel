@@ -8102,10 +8102,10 @@ async fn job_cancel_handler(
     Path(id): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let job = state
         .jobs
-        .cancel(&id)
+        .cancel(&id, &caller.actor)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(

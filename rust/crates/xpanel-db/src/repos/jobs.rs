@@ -24,6 +24,7 @@ static JOB_KIND_RE: LazyLock<Regex> =
 pub const DEFAULT_LEASE_MS: i64 = 30_000;
 pub const MIN_LEASE_MS: i64 = 50;
 pub const MAX_LEASE_MS: i64 = 3_600_000;
+pub const UPGRADE_JOB_KIND: &str = "lifecycle.upgrade";
 /// The detail key of the message a job's summary was written from. `summary` keeps its English
 /// rendering for logs and searches; a reader is served the message in their own language.
 pub const SUMMARY_MESSAGE_KEY: &str = "summaryMessage";
@@ -1101,6 +1102,64 @@ pub fn save_job_checkpoint(db: &Db, input: &SaveJobCheckpointInput) -> Result<Du
     })
 }
 
+fn cancel_queued_job_tx(
+    tx: &Connection,
+    job_id: &str,
+    summary: &str,
+    reason: &str,
+    now: &str,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE jobs SET status = 'cancelled', summary = ?1, finished_at = ?2, updated_at = ?2 WHERE id = ?3",
+        params![summary, now, job_id],
+    )
+    .map_db()?;
+    tx.execute(
+        "UPDATE job_runtime_leases
+         SET cancel_requested = 1, cancel_reason = ?1, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?2
+         WHERE job_id = ?3",
+        params![reason, now, job_id],
+    )
+    .map_db()?;
+    Ok(())
+}
+
+/// Close a queue record for which the lifecycle coordinator has no queue worker.
+/// Check the actual lease row under the same immediate transaction as the write.
+/// A missing lease looks idle in the read model and cannot establish inactivity.
+pub fn cancel_unstarted_upgrade(db: &Db, id: &str, actor: &str) -> Result<DurableJobRecord> {
+    let id = assert_id(id, "jobId")?;
+    let actor = assert_line(actor, 255, "actor", false)?;
+    let mode = db.migration_mode();
+    db.transaction(|tx| {
+        require_operational_identity_tx(tx, mode)?;
+        let summary: Option<String> = tx
+            .query_row(
+                "SELECT j.summary FROM jobs j JOIN job_runtime_leases l ON l.job_id = j.id
+                 WHERE j.id = ?1 AND j.kind = ?2 AND j.account_id IS NULL
+                   AND j.status = 'queued' AND j.progress = 0 AND j.updated_at = j.created_at
+                   AND j.started_at IS NULL AND j.finished_at IS NULL AND j.error IS NULL
+                   AND j.log_path IS NULL AND json_type(j.detail, '$.runner') IS NULL
+                   AND json_type(j.detail, '$.steps') IS NULL AND json_type(j.detail, '$.log') IS NULL
+                   AND l.target_revision IS NULL AND l.attempt = 0 AND l.fencing_token = 0
+                   AND l.lease_owner IS NULL AND l.lease_expires_at IS NULL
+                   AND l.checkpoint_step IS NULL AND json(l.checkpoint_json) = '{}'
+                   AND json(l.completed_steps_json) = '[]' AND l.failure_class IS NULL
+                   AND l.needs_attention = 0 AND l.cancel_requested = 0 AND l.cancel_reason IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM upgrades WHERE status IN ('pending', 'running'))",
+                params![id, UPGRADE_JOB_KIND],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_db()?;
+        let Some(summary) = summary else {
+            return Err(fail_precondition("operation cannot be cancelled in this state"));
+        };
+        cancel_queued_job_tx(tx, &id, &summary, &format!("cancelled by {actor}"), &now_iso())?;
+        must_exist(query_durable_job_tx(tx, &id)?, "job", &id)
+    })
+}
+
 pub fn request_job_cancellation(
     db: &Db,
     input: &RequestJobCancellationInput,
@@ -1131,18 +1190,7 @@ pub fn request_job_cancellation(
             )));
         }
         if current.status == JobStatus::Queued {
-            tx.execute(
-                "UPDATE jobs SET status = 'cancelled', summary = ?1, finished_at = ?2, updated_at = ?2 WHERE id = ?3",
-                params![reason, now, job_id],
-            )
-            .map_db()?;
-            tx.execute(
-                "UPDATE job_runtime_leases
-                 SET cancel_requested = 1, cancel_reason = ?1, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?2
-                 WHERE job_id = ?3",
-                params![reason, now, job_id],
-            )
-            .map_db()?;
+            cancel_queued_job_tx(tx, &job_id, &reason, &reason, &now)?;
         } else {
             tx.execute(
                 "UPDATE job_runtime_leases SET cancel_requested = 1, cancel_reason = ?1, updated_at = ?2 WHERE job_id = ?3",
@@ -1292,4 +1340,122 @@ pub fn complete_job_with_lease(
         .map_db()?;
         must_exist(query_durable_job_tx(tx, &job_id)?, "job", &job_id)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repos::upgrades::{
+        CreateUpgradeInput, UpgradePhase, create_upgrade, set_upgrade_phase,
+    };
+    use xpanel_core::ErrorCode;
+
+    fn queued(db: &Db) -> DurableJobRecord {
+        enqueue_durable_job(
+            db,
+            &EnqueueDurableJobInput {
+                kind: UPGRADE_JOB_KIND.into(),
+                actor: "requester".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .job
+    }
+
+    fn assert_refused(db: &Db, id: &str) {
+        let before = get_durable_job(db, id).unwrap().unwrap();
+        let err = cancel_unstarted_upgrade(db, id, "operator").unwrap_err();
+        assert_eq!(err.code, ErrorCode::PreconditionFailed);
+        assert_eq!(get_durable_job(db, id).unwrap().unwrap(), before);
+    }
+
+    #[test]
+    fn unstarted_upgrade_cancellation_requires_positive_evidence_of_an_idle_queue_record() {
+        let db = Db::open_test().unwrap();
+        for change in [
+            "UPDATE jobs SET kind='host.reconcile' WHERE id=?1",
+            "UPDATE jobs SET kind='account.provision' WHERE id=?1",
+            "UPDATE jobs SET account_id=id WHERE id=?1",
+            "UPDATE jobs SET status='running' WHERE id=?1",
+            "UPDATE jobs SET status='succeeded' WHERE id=?1",
+            "UPDATE jobs SET progress=1 WHERE id=?1",
+            "UPDATE jobs SET started_at=created_at WHERE id=?1",
+            "UPDATE jobs SET finished_at=created_at WHERE id=?1",
+            "UPDATE jobs SET updated_at='2000-01-01T00:00:00.000Z' WHERE id=?1",
+            "UPDATE jobs SET error='interrupted' WHERE id=?1",
+            "UPDATE jobs SET log_path='/logs/job' WHERE id=?1",
+            r#"UPDATE jobs SET detail='{"runner":"worker"}' WHERE id=?1"#,
+            r#"UPDATE jobs SET detail='{"runner":null}' WHERE id=?1"#,
+            r#"UPDATE jobs SET detail='{"steps":[]}' WHERE id=?1"#,
+            r#"UPDATE jobs SET detail='{"log":"started"}' WHERE id=?1"#,
+            "UPDATE job_runtime_leases SET target_revision=1 WHERE job_id=?1",
+            "UPDATE job_runtime_leases SET lease_owner='worker' WHERE job_id=?1",
+            "UPDATE job_runtime_leases SET lease_expires_at='2000-01-01T00:00:00.000Z' WHERE job_id=?1",
+            "UPDATE job_runtime_leases SET attempt=1 WHERE job_id=?1",
+            "UPDATE job_runtime_leases SET fencing_token=1 WHERE job_id=?1",
+            "UPDATE job_runtime_leases SET checkpoint_step='precheck' WHERE job_id=?1",
+            r#"UPDATE job_runtime_leases SET checkpoint_json='{"ok":true}' WHERE job_id=?1"#,
+            r#"UPDATE job_runtime_leases SET completed_steps_json='["precheck"]' WHERE job_id=?1"#,
+            "UPDATE job_runtime_leases SET failure_class='retryable' WHERE job_id=?1",
+            "UPDATE job_runtime_leases SET needs_attention=1 WHERE job_id=?1",
+            "UPDATE job_runtime_leases SET cancel_requested=1 WHERE job_id=?1",
+            "UPDATE job_runtime_leases SET cancel_reason='prior request' WHERE job_id=?1",
+        ] {
+            let job = queued(&db);
+            assert_eq!(
+                db.with_conn(|tx| tx.execute(change, [&job.id]).map_db())
+                    .unwrap(),
+                1
+            );
+            assert_refused(&db, &job.id);
+        }
+
+        let id = Uuid::new_v4().to_string();
+        db.with_conn(|tx| {
+            tx.execute(
+                "INSERT INTO jobs (id,kind,actor) VALUES (?1,?2,'requester')",
+                params![id, UPGRADE_JOB_KIND],
+            )
+            .map_db()
+        })
+        .unwrap();
+        assert_refused(&db, &id);
+    }
+
+    #[test]
+    fn unstarted_upgrade_cancellation_rechecks_a_claim_and_an_active_lifecycle_transaction() {
+        let db = Db::open_test().unwrap();
+        let job = queued(&db);
+        acquire_job_lease(
+            &db,
+            &AcquireJobLeaseInput {
+                job_id: Some(job.id.clone()),
+                kind: None,
+                worker_id: "worker".into(),
+                lease_duration_ms: None,
+                now: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_refused(&db, &job.id);
+
+        let waiting = queued(&db);
+        let upgrade = create_upgrade(
+            &db,
+            &CreateUpgradeInput {
+                id: None,
+                from_version: "1.0.0".into(),
+                to_version: "1.1.0".into(),
+                actor: "operator".into(),
+                from_schema_version: None,
+                snapshot_path: None,
+            },
+        )
+        .unwrap();
+        assert_refused(&db, &waiting.id);
+        set_upgrade_phase(&db, &upgrade.id, UpgradePhase::Precheck, None).unwrap();
+        assert_refused(&db, &waiting.id);
+    }
 }

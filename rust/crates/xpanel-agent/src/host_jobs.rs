@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use xpanel_core::{ErrorCode, Locale, Result, StoredMessage};
-use xpanel_db::repos::jobs::SUMMARY_MESSAGE_KEY;
+use xpanel_db::repos::jobs::{SUMMARY_MESSAGE_KEY, UPGRADE_JOB_KIND};
 
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
@@ -446,13 +446,24 @@ impl HostJobRunner {
     }
 
     /// Stop before the next step, or ask a running package manager to interrupt safely.
-    pub async fn cancel(&self, id: &str) -> Result<DurableJobRecord> {
+    pub async fn cancel(&self, id: &str, actor: &str) -> Result<DurableJobRecord> {
         let job = self
             .db
             .get_durable_job(id)
             .await?
             .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Job not found"))?;
         if !is_runner_job(&job) {
+            // Upgrades use the lifecycle socket. A queue record with no executor
+            // can only be closed if the store proves it has never started.
+            if job.kind == UPGRADE_JOB_KIND {
+                if (self.fenced)() || self.live.lock().expect("job map").contains_key(&job.id) {
+                    return Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        "operation cannot be cancelled in this state",
+                    ));
+                }
+                return self.db.cancel_unstarted_upgrade(&job.id, actor).await;
+            }
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
                 "this job runs as one request and cannot be cancelled",
@@ -932,6 +943,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unstarted_upgrade_cancellation_preserves_history_and_never_runs_a_step() {
+        let store = Db::open_test().unwrap();
+        let db = Arc::new(SqliteAgentDb::from_db(store.clone(), None));
+        let rec = Arc::new(RecordingRunner::default());
+        let fenced = Arc::new(AtomicBool::new(true));
+        let runner = HostJobRunner::start(db.clone(), rec.clone(), {
+            let fenced = fenced.clone();
+            Arc::new(move || fenced.load(Ordering::SeqCst))
+        });
+        let mut job = runner.submit_record_for_test();
+        job.kind = UPGRADE_JOB_KIND.into();
+        job.actor = "requester".into();
+        let (queued, _) = db.enqueue_durable_job(job).await.unwrap();
+        assert_eq!(runner.recover().await.unwrap(), 0);
+        assert!(runner.cancel(&queued.id, "operator").await.is_err());
+        fenced.store(false, Ordering::SeqCst);
+        let result = runner.cancel(&queued.id, "operator").await.unwrap();
+        assert_eq!(result.status, "cancelled");
+        assert!(result.cancel_requested);
+        assert_eq!(result.reference_code, queued.reference_code);
+        assert_eq!(result.actor, queued.actor);
+        assert_eq!(result.summary, queued.summary);
+        assert_eq!(result.detail, queued.detail);
+        let saved = xpanel_db::repos::jobs::get_durable_job(&store, &queued.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.progress, 0);
+        assert!(saved.started_at.is_none());
+        assert!(saved.finished_at.is_some());
+        assert_eq!(
+            saved.cancel_reason.as_deref(),
+            Some("cancelled by operator")
+        );
+        assert!(runner.cancel(&queued.id, "second").await.is_err());
+
+        let other = runner.submit_record_for_test();
+        let (other, _) = db.enqueue_durable_job(other).await.unwrap();
+        assert!(runner.cancel(&other.id, "operator").await.is_err());
+        assert_eq!(db.get_durable_job(&other.id).await.unwrap().unwrap(), other);
+        assert!(rec.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn restart_marks_left_over_jobs_failed() {
         let db = db();
         let rec = Arc::new(RecordingRunner::default());
@@ -1042,7 +1096,13 @@ mod tests {
         assert!(log.contains("pmstatus git 57.5%"));
         assert!(!log.contains(&"p".repeat(100)));
         assert!(log.len() <= LOG_TAIL_BYTES);
-        assert!(runner.cancel(&job.id).await.unwrap().cancel_requested);
+        assert!(
+            runner
+                .cancel(&job.id, "root")
+                .await
+                .unwrap()
+                .cancel_requested
+        );
         let done = settle(&db, &job.id).await;
         assert_eq!(done.status, "cancelled");
         assert_eq!(done.detail["cancelRequested"], true);
@@ -1077,7 +1137,7 @@ mod tests {
             .submit(plan(vec![step("b")], vec![]), "root")
             .await
             .unwrap();
-        runner.cancel(&b.id).await.unwrap();
+        runner.cancel(&b.id, "root").await.unwrap();
         gate.notify_one();
         assert_eq!(settle(&db, &a.id).await.status, "succeeded");
         assert_eq!(settle(&db, &b.id).await.status, "cancelled");

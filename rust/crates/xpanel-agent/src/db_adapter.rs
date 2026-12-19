@@ -530,6 +530,19 @@ impl AgentDbPort for SqliteAgentDb {
         run_blocking(move || Ok(jobs::get_durable_job(&db, &id)?.map(map_durable_job)))
     }
 
+    fn cancel_unstarted_upgrade(
+        &self,
+        id: &str,
+        actor: &str,
+    ) -> BoxFuture<'_, Result<DurableJobRecord>> {
+        let db = self.db.clone();
+        let id = id.to_owned();
+        let actor = actor.to_owned();
+        self.run_write(move || {
+            jobs::cancel_unstarted_upgrade(&db, &id, &actor).map(map_durable_job)
+        })
+    }
+
     fn list_durable_jobs(
         &self,
         kind_prefix: Option<&str>,

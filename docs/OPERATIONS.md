@@ -91,6 +91,21 @@ After an upgrade settles, the agent installs any OS packages the new release dec
 
 `GET /api/server/upgrade/packages` lists, per release feature, the declared packages and source builds that are missing, with a revision. `POST /api/server/upgrade/packages/retry` with that `expectedRevision` queues one job that installs only the missing packages (a list refresh first on Debian, one install per feature, then the EL source builds through `install.sh --el-source-build=<id>`); it refuses a stale revision, a release with nothing missing, a running job of the release, another running package manager, or a package database that needs repair. The job succeeds only when a re-read of the package database finds nothing missing.
 
+### Closing an unstarted upgrade job
+
+An old `lifecycle.upgrade` queue entry can remain visible even though upgrades now run through
+the lifecycle socket. First check **Server > Upgrade** for any active transition or recovery.
+As root, inspect the exact job with `GET /api/jobs/{id}` and choose **Cancel** for that row
+in xWHM Jobs (`POST /api/jobs/{id}/cancel`). Re-read the same ID and verify `cancelled`,
+zero progress, an empty `startedAt` and a populated `finishedAt`.
+
+The agent requires an unfenced queue entry with no account, runner, execution plan or log.
+It checks the unchanged queued record and its runtime lease in one write transaction.
+Missing lease metadata, a claim or prior attempt, any execution evidence, a pending or
+running upgrade, or a previous cancellation prevents this action. Age alone proves nothing.
+The job keeps its reference, original actor and summary. The cancellation reason records
+the authenticated operator. Closing this record never stops, starts or rolls back an upgrade.
+
 ### Operating system updates
 
 **Server > Updates** reads the plan from `apt-get -s upgrade` (security, kernel and version of each package, a revision, the reboot flag) and the package safety: package manager processes running now and `dpkg --audit` (`rpm -q rpm` on EL). `POST /api/server/updates/refresh` queues `apt-get update` (`dnf makecache` on EL); `POST /api/server/updates/apply` with the plan `revision` and `mode` `security`, `all` or `selected` (`packages`, each a planned package) re-reads the plan, refuses a changed one, and queues `apt-get install --only-upgrade` of exactly those names. Both run as host jobs and are refused while another package manager runs or the database needs repair. An apply job is verified by a new plan that no longer lists its packages.
