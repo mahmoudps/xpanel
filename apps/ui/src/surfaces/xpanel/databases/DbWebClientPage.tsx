@@ -187,7 +187,7 @@ function DbWebClientView({ client, surface, section, page }: WorkspacePageProps 
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadStatus() }}
+          onRetry={loadStatus}
         />
       )}
 

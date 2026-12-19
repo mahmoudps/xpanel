@@ -580,6 +580,8 @@ pub fn summary(row: &Map<String, Value>, uid_validity: u32) -> Option<Value> {
         "unread": !flags.contains(&"\\Seen"),
         "flagged": flags.contains(&"\\Flagged"),
         "sizeBytes": uint(row.get("size.virtual")).unwrap_or(0),
+        "receiptCandidate": parsed.as_ref().is_some_and(|m| crate::mail_receipts::report_type(&m.root_part())),
+        "readReceiptRequested": parsed.as_ref().and_then(crate::mail_receipts::destination).is_some(),
     }))
 }
 
@@ -618,6 +620,12 @@ pub fn detail(row: &Map<String, Value>, raw: &str, uid_validity: u32, with_image
         view["hasRemoteImages"] = json!(false);
         return view;
     };
+    view["readReceiptRequested"] = json!(crate::mail_receipts::destination(&message).is_some());
+    let candidate = crate::mail_receipts::report_type(&message.root_part());
+    view["receiptCandidate"] = json!(candidate);
+    if candidate && let Some(report) = crate::mail_receipts::displayed(raw) {
+        view["readReceipt"] = report;
+    }
     let from = mailbox_list(message.from());
     if let Some((name, address)) = from.first() {
         view["from"] = json!(address);
@@ -714,6 +722,97 @@ async fn summaries(
     Ok(out)
 }
 
+// A list refresh never marks a message seen. Read only a bounded set of small
+// report candidates in one local operation. Larger reports remain available on open.
+fn receipt_candidates(messages: &[Value]) -> Vec<u32> {
+    messages
+        .iter()
+        .filter(|message| {
+            message["receiptCandidate"] == true
+                && message["unread"] == true
+                && matches!(message["sizeBytes"].as_u64(), Some(1..=65536))
+        })
+        .filter_map(|message| u32::try_from(message["uid"].as_u64()?).ok())
+        .take(4)
+        .collect()
+}
+
+fn attach_receipts(messages: &mut [Value], rows: &[Map<String, Value>]) {
+    for row in rows {
+        let Some(uid) = uid_of(row) else { continue };
+        let Some(raw) = row.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(message) = messages
+            .iter_mut()
+            .find(|m| m["uid"] == uid && m["receiptCandidate"] == true)
+            && let Some(receipt) = crate::mail_receipts::displayed(raw)
+        {
+            message["readReceipt"] = receipt;
+        }
+    }
+}
+
+// A message in this mailbox's Sent folder corroborates the correspondence only.
+// Even a matching report is a claim by a mail client, never proof of human identity.
+fn matches_sent(headers: &str, sender: &str, recipient: &str, id: &str) -> bool {
+    let Some(message) = MessageParser::new().parse_headers(headers.as_bytes()) else {
+        return false;
+    };
+    let from = mailbox_list(message.from());
+    message.message_id() == Some(id)
+        && message.headers().all("Message-ID").count() == 1
+        && crate::mail_receipts::destination(&message)
+            .is_some_and(|address| address.eq_ignore_ascii_case(sender))
+        && from.len() == 1
+        && from[0].1.eq_ignore_ascii_case(sender)
+        && mailbox_list(message.to())
+            .into_iter()
+            .chain(mailbox_list(message.cc()))
+            .any(|(_, address)| address.eq_ignore_ascii_case(recipient))
+}
+
+async fn check_sent_copy(dovecot: &Dovecot<'_>, sender: &str, message: &mut Value) {
+    if let Some(report) = message.get_mut("readReceipt")
+        && let Ok(matched) = match_receipt(dovecot, sender, report).await
+    {
+        report["matchesSent"] = json!(matched);
+    }
+}
+
+async fn match_receipt(dovecot: &Dovecot<'_>, sender: &str, receipt: &Value) -> Result<bool> {
+    let Some(id) = receipt["originalMessageId"].as_str() else {
+        return Ok(false);
+    };
+    let Some(recipient) = receipt["recipient"].as_str() else {
+        return Ok(false);
+    };
+    // Only search for IDs in the exact shape emitted by new_message_id.
+    let Some((local, domain)) = id.split_once('@') else {
+        return Ok(false);
+    };
+    if local.len() != 32
+        || !local.bytes().all(|b| b.is_ascii_hexdigit())
+        || sender.split_once('@').map(|(_, d)| d) != Some(domain)
+    {
+        return Ok(false);
+    }
+    let matches = dovecot
+        .search("Sent", &["header", "message-id", id])
+        .await?;
+    if matches.len() != 1 {
+        return Ok(false);
+    }
+    let rows = dovecot
+        .fetch("Sent", "uid hdr", &matches, 128 * 1024)
+        .await?;
+    Ok(rows.iter().any(|row| {
+        row.get("hdr")
+            .and_then(Value::as_str)
+            .is_some_and(|headers| matches_sent(headers, sender, recipient, id))
+    }))
+}
+
 /// `GET /api/webmail/inbox`: one page of a folder, newest first.
 pub async fn list(dovecot: &Dovecot<'_>, ctx: &ResolvedMailbox, payload: &Value) -> Result<Value> {
     let folder = folder_arg(query_str(payload, "folder"))?;
@@ -724,7 +823,18 @@ pub async fn list(dovecot: &Dovecot<'_>, ctx: &ResolvedMailbox, payload: &Value)
     uids.reverse();
     let total = uids.len();
     let page: Vec<u32> = uids.into_iter().skip(offset).take(limit).collect();
-    let messages = summaries(dovecot, &folder, &page, status.uid_validity).await?;
+    let mut messages = summaries(dovecot, &folder, &page, status.uid_validity).await?;
+    if folder.eq_ignore_ascii_case("INBOX") && offset == 0 {
+        let candidates = receipt_candidates(&messages);
+        if !candidates.is_empty()
+            && let Ok(rows) = dovecot
+                .fetch(&folder, "uid text", &candidates, 1024 * 1024)
+                .await
+            && dovecot.selected(&folder, status.uid_validity).await.is_ok()
+        {
+            attach_receipts(&mut messages, &rows);
+        }
+    }
     let has_more = offset + page.len() < total;
     Ok(json!({
         "mailbox": ctx.email,
@@ -753,10 +863,12 @@ pub async fn read(dovecot: &Dovecot<'_>, ctx: &ResolvedMailbox, payload: &Value)
     {
         row.insert("flags".to_owned(), json!(flags.join(" ")));
     }
+    let mut message = detail(&row, &raw, status.uid_validity, with_images);
+    check_sent_copy(dovecot, &ctx.email, &mut message).await;
     Ok(json!({
         "mailbox": ctx.email,
         "folder": folder,
-        "message": detail(&row, &raw, status.uid_validity, with_images),
+        "message": message,
     }))
 }
 
@@ -1053,7 +1165,8 @@ pub async fn search_message(
     )?;
     dovecot.selected(&folder, validity).await?;
     let (row, raw) = dovecot.raw_message(&folder, uid).await?;
-    let message = detail(&row, &raw, validity, false);
+    let mut message = detail(&row, &raw, validity, false);
+    check_sent_copy(dovecot, &ctx.email, &mut message).await;
     let truncated = message["body"].as_str().map(str::len) == Some(BODY_MAX_BYTES)
         || message["body"]
             .as_str()
@@ -1159,6 +1272,7 @@ pub struct Outgoing {
     pub cc: Vec<String>,
     pub bcc: Vec<String>,
     pub subject: String,
+    pub request_read_receipt: bool,
     pub text: String,
     pub html: Option<String>,
     pub attachments: Vec<(String, String, Vec<u8>)>,
@@ -1230,6 +1344,16 @@ pub fn outgoing(body: &Value, require_recipient: bool) -> Result<Outgoing> {
         cc: recipients(body.get("cc"), "cc")?,
         bcc: recipients(body.get("bcc"), "bcc")?,
         subject: clean_line(&text_field("subject", 998, true)?),
+        request_read_receipt: match body.get("requestReadReceipt") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            _ => {
+                return Err(unchanged(
+                    ErrorCode::Validation,
+                    "requestReadReceipt must be a boolean",
+                ));
+            }
+        },
         text: text_field("text", TEXT_MAX_BYTES, false)?,
         html: Some(text_field("html", TEXT_MAX_BYTES, false)?)
             .filter(|h| !h.trim().is_empty())
@@ -1304,6 +1428,16 @@ pub fn build(
         .message_id(message_id.to_owned())
         .subject(out.subject.clone())
         .text_body(out.text.clone());
+    if out.request_read_receipt {
+        // Only the authenticated envelope sender can receive a receipt. Reply-To is independent.
+        if !is_address(from) {
+            return Err(unchanged(ErrorCode::Validation, "invalid mailbox address"));
+        }
+        builder = builder.header(
+            "Disposition-Notification-To",
+            mail_builder::headers::address::Address::from(from.to_owned()),
+        );
+    }
     if !out.to.is_empty() {
         builder = builder.to(out.to.clone());
     }
@@ -1398,6 +1532,7 @@ pub async fn send_plain(
         cc: Vec::new(),
         bcc: Vec::new(),
         subject: subject.to_owned(),
+        request_read_receipt: false,
         text: text.to_owned(),
         html: None,
         attachments: Vec::new(),
@@ -2123,6 +2258,97 @@ mod tests {
         assert_eq!(d["remoteImages"][0]["alt"], "logo");
         let hidden = detail(&row, raw, 7, false);
         assert!(hidden.get("remoteImages").is_none());
+    }
+
+    #[test]
+    fn read_receipts_are_opt_in_and_tied_to_the_authenticated_sender() {
+        let mut body =
+            json!({"to":"b@y.test", "cc":"c@y.test", "bcc":"hidden@z.test", "text":"Hello"});
+        let id = "0123456789abcdef0123456789abcdef@x.test";
+        let emit = |body: &Value| {
+            let out = outgoing(body, true).unwrap();
+            String::from_utf8(build(&out, "Ann", "a@x.test", Some("replies@y.test"), id).unwrap())
+                .unwrap()
+        };
+        assert!(!emit(&body).contains("Disposition-Notification-To"));
+        body["requestReadReceipt"] = json!(false);
+        assert!(!emit(&body).contains("Disposition-Notification-To"));
+        body["requestReadReceipt"] = json!(true);
+        let raw = emit(&body);
+        let fields: Vec<_> = raw
+            .lines()
+            .filter(|l| l.starts_with("Disposition-Notification-To:"))
+            .collect();
+        assert_eq!(fields.len(), 1);
+        assert!(fields[0].contains("a@x.test"));
+        assert!(!fields[0].contains("replies@y.test"));
+        assert!(!raw.contains("hidden@z.test"));
+        let row = json!({"uid":2,"hdr":raw});
+        assert_eq!(
+            summary(row.as_object().unwrap(), 1).unwrap()["readReceiptRequested"],
+            true
+        );
+        assert_eq!(
+            detail(row.as_object().unwrap(), &raw, 1, false)["readReceiptRequested"],
+            true
+        );
+        assert!(matches_sent(&raw, "a@x.test", "b@y.test", id));
+        assert!(!matches_sent(
+            &raw.replace(fields[0], "Disposition-Notification-To: <other@x.test>"),
+            "a@x.test",
+            "b@y.test",
+            id
+        ));
+        assert!(matches_sent(&raw, "a@x.test", "c@y.test", id));
+        assert!(!matches_sent(&raw, "a@x.test", "hidden@z.test", id));
+        assert!(!matches_sent(&raw, "d@x.test", "b@y.test", id));
+        assert!(!matches_sent(
+            &raw,
+            "a@x.test",
+            "b@y.test",
+            "different@x.test"
+        ));
+        assert!(!matches_sent(
+            &raw.replace("Disposition-Notification-To:", "X-Other:"),
+            "a@x.test",
+            "b@y.test",
+            id
+        ));
+        for invalid in [json!("other@x.test"), json!(1), json!(null)] {
+            body["requestReadReceipt"] = invalid;
+            assert!(outgoing(&body, true).is_err());
+            assert!(outgoing(&body, false).is_err());
+        }
+    }
+
+    #[test]
+    fn inbox_checks_only_a_bounded_batch_of_small_unread_reports() {
+        let headers = "Content-Type: multipart/report; report-type=disposition-notification; boundary=report\r\n";
+        let raw = format!(
+            "{headers}\r\n--report\r\nContent-Type: text/plain\r\n\r\nNotice\r\n--report\r\nContent-Type: message/disposition-notification\r\n\r\nFinal-Recipient: rfc822; b@y.test\r\nOriginal-Message-ID: <a@x.test>\r\nDisposition: manual-action/MDN-sent-manually; displayed\r\n--report--\r\n"
+        );
+        let mut list: Vec<_> = (1..=8)
+            .map(|uid| {
+                let row = json!({"uid":uid,"hdr":headers,"size.virtual":raw.len()});
+                summary(row.as_object().unwrap(), 5).unwrap()
+            })
+            .collect();
+        list[0]["unread"] = json!(false);
+        list[1]["sizeBytes"] = json!(65537);
+        list[2]["receiptCandidate"] = json!(false);
+        assert_eq!(receipt_candidates(&list), [4, 5, 6, 7]);
+        let rows = [
+            json!({"uid":4,"text":raw}),
+            json!({"uid":5,"text":"Subject: displayed\r\n\r\nfake"}),
+        ]
+        .map(|r| r.as_object().unwrap().clone());
+        attach_receipts(&mut list, &rows);
+        assert_eq!(list[3]["readReceipt"]["recipient"], "b@y.test");
+        assert!(list[4].get("readReceipt").is_none());
+        let view = detail(&rows[0], &raw, 5, false);
+        assert_eq!(view["receiptCandidate"], true);
+        assert_eq!(view["readReceipt"]["originalMessageId"], "a@x.test");
+        assert!(view["readReceipt"].get("matchesSent").is_none());
     }
 
     #[test]

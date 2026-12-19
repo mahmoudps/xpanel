@@ -78,6 +78,10 @@ pub(crate) struct SourceAccount {
     pub databases: Vec<String>,
     pub mailboxes: u64,
     pub php_versions: Vec<String>,
+    /// Observed address role, never inferred from plan entitlement or a count of sites.
+    pub dedicated_ipv4: Option<bool>,
+    /// Maximum TTL for address and MX records saved on the primary zone, if present.
+    pub primary_zone_ttl: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +188,15 @@ pub(crate) struct Progress {
     pub target_username: String,
     pub phase: String,
     pub error: Option<String>,
+    /// When the current phase began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_started_at: Option<String>,
+    /// The size of the account's package on the source, once it is exported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// The bytes of the package copied here so far, while it copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -201,6 +214,8 @@ pub(crate) struct ReviewAccount {
     pub uid: &'static str,
     /// Source PHP versions this server does not ship; those sites get the default version.
     pub php_fallback: Vec<String>,
+    pub dedicated_ipv4: Option<bool>,
+    pub primary_zone_ttl: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -632,6 +647,8 @@ pub(crate) fn build_review(s: &Session) -> Review {
                 mailboxes: a.mailboxes,
                 disk_bytes: a.disk_bytes,
                 uid: "new",
+                dedicated_ipv4: a.dedicated_ipv4,
+                primary_zone_ttl: a.primary_zone_ttl,
                 php_fallback: a
                     .php_versions
                     .iter()
@@ -1564,7 +1581,35 @@ pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value
             .collect();
         databases.sort_unstable();
         let php: BTreeSet<&str> = domains.iter().map(|d| d.php.version.as_str()).collect();
+        let dedicated = snap
+            .ip_pool
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|e| e.version == 4 && e.address == a.ipv4)
+            .map(|e| e.role == xpanel_state::IpRole::Dedicated);
+        let ttl = snap
+            .zones
+            .iter()
+            .find(|zone| {
+                zone.account_id.as_deref() == Some(a.id.as_str()) && zone.name == a.primary_domain
+            })
+            .and_then(|zone| {
+                zone.records
+                    .iter()
+                    .filter(|r| {
+                        matches!(
+                            r.r#type,
+                            xpanel_state::DnsRecordType::A
+                                | xpanel_state::DnsRecordType::Aaaa
+                                | xpanel_state::DnsRecordType::Mx
+                        )
+                    })
+                    .map(|r| r.ttl)
+                    .max()
+            });
         out.push(json!({
+            "dedicatedIpv4": dedicated, "primaryZoneTtl": ttl,
             "username": a.username, "uid": a.uid, "primaryDomain": a.primary_domain,
             "domains": names, "plan": plan, "diskBytes": disk_bytes, "databases": databases,
             "mailboxes": snap.service_users.iter().filter(|u| u.account_id == a.id && u.services.email).count(),
@@ -1594,6 +1639,8 @@ mod tests {
             databases: vec![format!("{name}_wp")],
             mailboxes: 2,
             php_versions: vec!["8.3".into(), "5.6".into()],
+            dedicated_ipv4: Some(false),
+            primary_zone_ttl: Some(300),
         }
     }
 

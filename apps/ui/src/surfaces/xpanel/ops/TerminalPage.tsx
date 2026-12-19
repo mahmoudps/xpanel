@@ -415,7 +415,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
       capability={capability}
       loading={loading}
       error={loadError}
-      onRetry={handedOff ? undefined : () => void loadWorkspace()}
+      onRetry={handedOff ? undefined : loadWorkspace}
       primaryAction={
         phase === 'connected'
           ? {

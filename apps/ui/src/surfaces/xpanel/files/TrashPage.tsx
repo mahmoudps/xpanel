@@ -286,7 +286,7 @@ export function TrashPage(props: WorkspacePageProps) {
       {loading ? (
         <FilesTableLoading rows={5} columns={4} />
       ) : loadError ? (
-        <FilesLoadError error={loadError} onRetry={() => { void loadTrash() }} />
+        <FilesLoadError error={loadError} onRetry={loadTrash} />
       ) : (
         <DataTable
           rows={items}

@@ -86,6 +86,13 @@ pub struct CallerContext {
     pub session_id: Option<String>,
     pub api_token_id: Option<String>,
     pub scopes: Vec<String>,
+    /// Account ids an API token is limited to; empty for every other caller.
+    #[serde(default)]
+    pub token_accounts: Vec<String>,
+    #[serde(default)]
+    pub token_domains: Vec<String>,
+    #[serde(default)]
+    pub mailbox_user_id: Option<String>,
     pub mfa_verified: bool,
     pub force_password_change: bool,
     pub totp_enabled: bool,
@@ -96,6 +103,16 @@ pub struct CallerContext {
 }
 
 impl CallerContext {
+    /// A person acting now: a signed-in interactive session, or root on the server's own shell,
+    /// proved by the kernel over the local socket. Never an API token or a borrowed session, so
+    /// a stolen credential cannot issue further sign-ins, links or tokens.
+    pub fn in_person(&self) -> bool {
+        (self.session_id.is_some() || self.cli_peer)
+            && self.api_token_id.is_none()
+            && self.impersonator.is_none()
+            && self.team.is_none()
+    }
+
     pub fn principal_id(&self) -> &str {
         match &self.principal {
             Principal::Root { id, .. }
@@ -599,6 +616,26 @@ mod reader_language_tests {
     }
 
     #[test]
+    fn import_review_lines_are_served_in_the_reader_language() {
+        let mut ws = json!({ "cpanelImports": [{ "plan": { "warnings": [
+            { "code": "cron-paused", "message": "2 cron jobs imported and paused until the owner reviews them" },
+            { "code": "ftp-account-skipped", "message": "FTP account dev@a.example is not on a domain of this account" },
+            { "code": "x", "message": "a name the owner typed" },
+        ] } }] });
+        translate_texts(&mut ws, &["message"], Locale::Ar);
+        let w = &ws["cpanelImports"][0]["plan"]["warnings"];
+        assert_eq!(
+            w[0]["message"],
+            "استُوردت 2 من مهام cron وهي متوقفة حتى يراجعها المالك"
+        );
+        assert_eq!(
+            w[1]["message"],
+            "حساب FTP \u{200f}dev@a.example ليس على نطاق من نطاقات هذا الحساب"
+        );
+        assert_eq!(w[2]["message"], "a name the owner typed");
+    }
+
+    #[test]
     fn marked_item_text_is_served_in_the_reader_language() {
         let mut view = json!({ "components": [
             { "id": "diagnostics", "name": "Diagnostic tools" },
@@ -618,5 +655,50 @@ mod reader_language_tests {
             report["diagnostics"][0]["cause"],
             "لم يُبلّغ APT عن اعتماديات حزم معطوبة."
         );
+    }
+}
+
+#[cfg(test)]
+mod in_person_tests {
+    use super::*;
+
+    fn root(session: bool, cli: bool) -> CallerContext {
+        CallerContext {
+            principal: Principal::Root {
+                id: "root-1".to_owned(),
+                username: "root".to_owned(),
+            },
+            team: None,
+            session_id: session.then(|| "s1".to_owned()),
+            api_token_id: None,
+            scopes: vec!["*".to_owned()],
+            token_accounts: Vec::new(),
+            token_domains: Vec::new(),
+            mailbox_user_id: None,
+            mfa_verified: true,
+            force_password_change: false,
+            totp_enabled: false,
+            is_mailbox: false,
+            mailbox: None,
+            impersonator: None,
+            cli_peer: cli,
+        }
+    }
+
+    #[test]
+    fn only_a_signed_in_session_or_the_servers_own_shell_acts_in_person() {
+        assert!(root(true, false).in_person(), "a signed-in session");
+        assert!(root(false, true).in_person(), "root on the server's shell");
+        assert!(!root(false, false).in_person(), "neither");
+        let token = CallerContext {
+            api_token_id: Some("t1".to_owned()),
+            ..root(false, false)
+        };
+        assert!(!token.in_person(), "an API token never issues credentials");
+        let token_on_shell = CallerContext {
+            api_token_id: Some("t1".to_owned()),
+            ..root(false, true)
+        };
+        assert!(!token_on_shell.in_person());
     }
 }

@@ -41,22 +41,23 @@ export function ActionMenu({ items, label, trigger, align = 'end' }: ActionMenuP
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           align={align}
-          sideOffset={6}
-          className="z-[110] min-w-48 rounded-card border border-line bg-surface p-1.5 shadow-[var(--shadow)]"
+          sideOffset={4}
+          collisionPadding={8}
+          className="z-[110] min-w-48 max-w-(--radix-dropdown-menu-content-available-width) max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain rounded-card border border-line bg-surface p-1 shadow-[var(--shadow)]"
         >
           {items.map(item => (
             <DropdownMenu.Item
               key={item.id}
               disabled={item.disabled}
               onSelect={item.onSelect}
-              className={`flex items-center gap-2 rounded-control px-3 py-2 text-[14px] leading-[22px] cursor-pointer outline-none select-none data-[disabled]:opacity-50 data-[disabled]:cursor-not-allowed ${
+              className={`flex min-h-11 sm:min-h-9 items-center gap-2 rounded-control px-3 py-2 text-start text-[14px] leading-(--ds-lh-14) cursor-pointer select-none data-[highlighted]:ring-2 data-[highlighted]:ring-inset data-[highlighted]:ring-focus data-[disabled]:text-muted data-[disabled]:cursor-not-allowed ${
                 item.destructive
                   ? 'text-bad data-[highlighted]:bg-bad-soft'
-                  : 'text-text data-[highlighted]:bg-subtle'
+                  : 'text-text data-[highlighted]:bg-accent-soft'
               }`}
             >
               {item.icon && <span className="shrink-0" aria-hidden="true">{item.icon}</span>}
-              <span>{item.label}</span>
+              <span className="min-w-0 wrap-anywhere">{item.label}</span>
             </DropdownMenu.Item>
           ))}
         </DropdownMenu.Content>

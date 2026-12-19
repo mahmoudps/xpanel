@@ -17,6 +17,7 @@ import {
   type DataTableColumn,
   type WizardStep,
 } from '../../../components/index.ts'
+import { useWizardReview } from '../../../components/Wizard.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
@@ -76,7 +77,11 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
   const domainId = domainChoice || data?.candidates[0]?.domainId || ''
   const planId = planChoice || data?.plans[0]?.id || ''
   const [confirmText, setConfirmText] = useState('')
-  const [preview, setPreview] = useState<{ plan: ConvertAddonPlan; revision: string } | null>(null)
+  const { preflightKey, publish, refresh, review: preview } = useWizardReview<{ plan: ConvertAddonPlan; revision: string }>(
+    domainId, username, planId,
+  )
+  const canApply = Boolean(data?.capabilities.apply && preview?.revision && preview.plan.conflicts.length === 0
+    && confirmText === `convert ${preview.plan.source.domain}`)
   const [submitting, setSubmitting] = useState(false)
 
   const selectedCandidate = useMemo(
@@ -84,7 +89,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     [data, domainId],
   )
 
-  const runPreflight = useCallback(async () => {
+  const runPreflight = useCallback(async (signal: AbortSignal) => {
     if (!domainId || !planId || !/^[a-z0-9]{1,32}$/.test(username.trim())) {
       return { ok: false, message: bi(locale, 'Enter a valid lowercase username', 'أدخل اسم مستخدم صالحاً بأحرف صغيرة') }
     }
@@ -92,18 +97,21 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
       domainId,
       username: username.trim(),
       planId,
-    })
-    setPreview(res)
+    }, { signal })
+    if (!res.revision || res.plan.source.domainId !== domainId || res.plan.target.username !== username.trim()
+      || res.plan.target.planId !== planId) return { ok: false, message: t('wizard.preflightWarning') }
+    publish(signal, res)
+    setConfirmText('')
     return {
       ok: res.plan.conflicts.length === 0,
       message: res.plan.conflicts.length === 0
         ? t('wizard.preflightPassed')
         : bi(locale, `${formatCount(res.plan.conflicts.length, locale)} conflicts found`, `تم العثور على ${formatCount(res.plan.conflicts.length, locale)} تعارضات`),
     }
-  }, [domainId, planId, username, locale, t])
+  }, [domainId, planId, username, locale, t, publish])
 
   const handleApply = async () => {
-    if (!preview) return
+    if (!preview || !canApply || submitting) return
     setSubmitting(true)
     try {
       await apiPost('/api/transfers/convert-addon/apply', {
@@ -114,12 +122,13 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
         confirm: confirmText.trim(),
       })
       pushToast({ title: bi(locale, 'Addon domain converted', 'تم تحويل النطاق الإضافي'), tone: 'ok' })
-      setConfirmText('')
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
+      setConfirmText('')
+      refresh()
       setSubmitting(false)
     }
   }
@@ -173,12 +182,14 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     {
       id: 'preview',
       title: bi(locale, 'Impact & conflict check', 'فحص الأثر والتعارضات'),
+      blockedReason: preview && !preview.plan.conflicts.length ? undefined
+        : bi(locale, 'Review and resolve conflicts before continuing.', 'راجع التعارضات وعالجها قبل المتابعة.'),
       content: !preview ? (
         <div className="space-y-3">
           <p className="text-[14px] text-text-2">
-            {bi(locale, 'Run a dry-run preview to inspect domains, mailboxes, DNS zones, and conflicts.', 'قم بتشغيل معاينة جافة لفحص النطاقات وصناديق البريد ومناطق DNS والتعارضات.')}
+            {bi(locale, 'Run a dry-run preview to inspect domains, mailboxes, DNS zones, and conflicts.', 'راجع النطاقات وصناديق البريد ومناطق DNS والتعارضات قبل التحويل.')}
           </p>
-          <Button variant="secondary" onClick={() => void runPreflight()}>
+          <Button variant="secondary" onClick={refresh}>
             {bi(locale, 'Run preview', 'تشغيل المعاينة')}
           </Button>
         </div>
@@ -210,7 +221,6 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     {
       id: 'confirm',
       title: bi(locale, 'Confirm conversion', 'تأكيد التحويل'),
-      validate: () => Boolean(preview && preview.plan.conflicts.length === 0 && confirmText.trim() === `convert ${preview.plan.source.domain}`),
       content: (
         <div className="ds-form">
           {!data?.capabilities.apply && (
@@ -237,7 +247,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, data, domainId, username, planId, preview, runPreflight, selectedCandidate, confirmText])
+  ], [locale, data, domainId, username, planId, preview, refresh, selectedCandidate, confirmText, canApply])
 
   const journalColumns = useMemo<DataTableColumn<JournalEntry>[]>(() => [
     {
@@ -295,7 +305,8 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
         <div className="space-y-6">
           <Wizard
             steps={steps}
-            preflightKey={`${domainId}:${username}:${planId}`}
+            preflightKey={preflightKey}
+            submitDisabled={!canApply}
             onPreflight={domainId && planId && /^[a-z0-9]{1,32}$/.test(username.trim()) ? runPreflight : undefined}
             dryRunPlan={
               preview

@@ -1,10 +1,13 @@
 import { Play, RefreshCw, RotateCw, ShieldCheck, Square } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
+import { IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
@@ -394,14 +397,14 @@ export function AddonServicesPage(props: WorkspacePageProps) {
                     </CardBody>
                   </Card>
 
-                  <Card className="lg:col-span-6">
-                    <CardHeader title={bi(locale, 'Drop-in preview', 'معاينة الملف')} />
-                    <CardBody>
-                      <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
-                        {cfgPreview || '—'}
-                      </pre>
-                    </CardBody>
-                  </Card>
+                  <div className="min-w-0 lg:col-span-6">
+                    <CodeBlock
+                      title={bi(locale, 'Drop-in preview', 'معاينة الملف')}
+                      language="systemd"
+                      code={cfgPreview}
+                      copyable={previewText !== null}
+                    />
+                  </div>
                 </div>
               ),
             },
@@ -468,7 +471,7 @@ interface UpdatePlanPayload {
 }
 
 export function SystemUpdatesPage(props: WorkspacePageProps) {
-  const { locale, pageTitle, breadcrumbs } = useWhmPageMeta(props)
+  const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
   const { pushToast } = useToast()
 
   const [busy, setBusy] = useState(false)
@@ -480,7 +483,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     readonly packages?: readonly string[]
   } | null>(null)
 
-  const { data, loading, error: loadError, reload } = useLiveResource(
+  const { data, loading, stale, error: loadError, reload } = useLiveResource(
     (signal) => {
       const suffix = excludeKernel ? '?excludeKernel=true' : ''
       return apiGet<UpdatePlanPayload>(`/api/server/updates/plan${suffix}`, { signal })
@@ -493,11 +496,9 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     await reload()
   }
 
-  const capState: CapabilityState = useMemo(() => {
-    if (!data) return error ? 'unavailable' : 'verified'
-    if (data.plan.state === 'unavailable') return 'host-gated'
-    return 'verified'
-  }, [data, error])
+  const capState: CapabilityState = !data || stale || loadError ? 'unavailable'
+    : data.plan.state === 'unavailable' ? 'host-gated'
+    : data.safety.state === 'read' ? 'verified' : 'unavailable'
 
   const stats = useMemo<StatItem[]>(() => {
     const counts = data?.plan.counts
@@ -626,33 +627,53 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     }
   }
 
-  const safetyBlocked =
-    data !== null &&
-    (data.safety.state !== 'read' || data.safety.writers.length > 0 || data.safety.database !== 'clean')
+  const safety = !loading && !stale ? data?.safety : undefined
+  const cmds = safety?.writers.map(w => `${w.command}:${w.pid}`).join(', ')
+  const needsRepair = safety?.database === 'interrupted' || safety?.database === 'damaged'
+  const warning = cmds ? (
+    <IsolatedText
+      tokens={[cmds]}
+      text={biTpl(locale, 'Another package manager is active ({cmds}). Updates are paused.', 'مدير حزم آخر قيد التشغيل ({cmds}). التحديثات متوقفة مؤقتاً.', { cmds })}
+    />
+  ) : needsRepair ? bi(locale, 'Package database requires repair before updates can be applied.', 'قاعدة الحزم تحتاج إلى إصلاح قبل تطبيق التحديثات.')
+    : safety && (safety.state !== 'read' || safety.database === 'not-read')
+      ? <>{bi(locale, 'Package database', 'قاعدة الحزم')} · {t('common.unavailable')}</>
+      : null
+  const canApply = !loading && !busy && !stale && !!data?.actions.apply
 
   return (
     <div className="space-y-4">
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={capState} />}
+        statusPill={!loading && <LiveReadState state={capState} />}
+        subtitle={warning && (
+          <span role="status" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 font-medium text-warn">
+            <span className="min-w-0 wrap-anywhere">{warning}</span>
+            {needsRepair && (
+              <Link to="/whm/monitoring/repair" className="ds-link">
+                {bi(locale, 'Open repair center', 'فتح مركز الإصلاح')}
+              </Link>
+            )}
+          </span>
+        )}
         primaryAction={{
           label: bi(locale, 'Update security', 'تحديثات الأمان'),
           icon: <ShieldCheck className="size-4" />,
-          disabled: loading || busy || !data?.actions.apply || (data?.plan.counts.security ?? 0) === 0,
+          disabled: !canApply || (data?.plan.counts.security ?? 0) === 0,
           onClick: () => setConfirmApply({ mode: 'security' }),
         }}
         secondaryActions={[
           {
             id: 'apply-all',
             label: bi(locale, 'Apply all updates', 'تطبيق كل التحديثات'),
-            disabled: loading || busy || !data?.actions.apply || (data?.plan.counts.total ?? 0) === 0,
+            disabled: !canApply || (data?.plan.counts.total ?? 0) === 0,
             onSelect: () => setConfirmApply({ mode: 'all' }),
           },
           {
             id: 'refresh-lists',
             label: bi(locale, 'Refresh package lists', 'تحديث قوائم الحزم'),
-            disabled: loading || busy || !data?.actions.refresh,
+            disabled: loading || busy || stale || !data?.actions.refresh,
             onSelect: () => setConfirmApply({ mode: 'refresh' }),
           },
           {
@@ -664,37 +685,23 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
         ]}
       />
 
-      <ApiErrorBanner error={error} onRetry={() => void load()} locale={locale} />
+      <ApiErrorBanner error={error} onRetry={load} locale={locale} />
       {jobReceipt && <JobReceiptBanner jobId={jobReceipt.id} locale={locale} />}
 
-      {safetyBlocked && (
-        <div className="rounded-card border border-warn-line bg-warn-soft p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1 text-[13px] text-text">
-            {data.safety.writers.length > 0
-              ? biTpl(locale, 'Another package manager is active ({cmds}). Updates are paused.', 'مدير حزم آخر قيد التشغيل ({cmds}). التحديثات متوقفة مؤقتاً.', {
-                  cmds: data.safety.writers.map(w => `${w.command}:${w.pid}`).join(', '),
-                })
-              : bi(locale, 'Package database requires repair before updates can be applied.', 'قاعدة الحزم تحتاج إلى إصلاح قبل تطبيق التحديثات.')}
-          </div>
-          {data.safety.database !== 'clean' && (
-            <Link to="/whm/monitoring/repair" className="ds-btn ds-btn--secondary ds-btn--sm">
-              {bi(locale, 'Open repair center', 'فتح مركز الإصلاح')}
-            </Link>
-          )}
-        </div>
-      )}
-
-      {loading && !data ? (
+      {loading ? (
         <TableSkeleton rows={6} columns={5} />
+      ) : stale ? (
+        <ErrorState message={t('states.stale')} onRetry={load} />
+      ) : !data ? null : data.plan.state === 'unavailable' ? (
+        <ErrorState hostGated message={t('states.errorDefaultTitle')} />
       ) : (
         <div className="space-y-4">
-
           <DataTable
-            rows={data?.plan.packages ?? []}
+            rows={data.plan.packages}
             columns={columns}
             getRowId={r => r.name}
             getRowLabel={r => r.name}
-            selectable
+            selectable={canApply}
             bulkActions={bulkActions}
             searchMatcher={(r, q) =>
               r.name.toLowerCase().includes(q) || r.origin.toLowerCase().includes(q)

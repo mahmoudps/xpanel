@@ -8,9 +8,10 @@ use axum::response::{IntoResponse, Response};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::AppState;
@@ -387,6 +388,27 @@ struct HistoryEntry {
 struct RegisteredClient {
     subscriber: EventSubscriber,
     tx: mpsc::Sender<SequencedLiveEvent>,
+    features: Option<AccountFeatures>,
+}
+
+#[derive(Clone)]
+struct AccountFeatures {
+    plan_id: String,
+    checked_at: u64,
+    disabled: Option<u64>,
+}
+
+// Short-lived change detection only. The API always authorizes against saved state.
+fn fingerprint<T: Hash + ?Sized>(value: &T) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+struct FeatureRead {
+    account: u64,
+    disabled: Option<u64>,
+    at: Instant,
 }
 
 struct HubInner {
@@ -394,6 +416,8 @@ struct HubInner {
     history: VecDeque<HistoryEntry>,
     history_bytes: usize,
     last_seq: u64,
+    last_feature_write: u64,
+    feature_reads: VecDeque<FeatureRead>,
     next_client_id: u64,
     clients: std::collections::HashMap<u64, RegisteredClient>,
 }
@@ -421,6 +445,8 @@ impl LiveEventHub {
                 history: VecDeque::with_capacity(clamped),
                 history_bytes: 0,
                 last_seq: 0,
+                last_feature_write: 0,
+                feature_reads: VecDeque::new(),
                 next_client_id: 1,
                 clients: std::collections::HashMap::new(),
             }),
@@ -443,13 +469,36 @@ impl LiveEventHub {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.last_seq += 1;
         let seq = guard.last_seq;
+        // A plan or feature list may affect more accounts than a scoped event can name.
+        // Mark the catalog dirty without disclosing that write to other subscribers.
+        if event.kind == STATE_CHANGED
+            && matches!(
+                event.data.get("op").and_then(serde_json::Value::as_str),
+                Some(
+                    "feature_lists.update"
+                        | "plans.update"
+                        | "transfers.cpanel_settings.apply"
+                        | "server.config_as_code.apply"
+                )
+            )
+        {
+            guard.last_feature_write = seq;
+        }
         let sequenced = SequencedLiveEvent { event, seq };
         let bytes = serde_json::to_string(&sequenced)
             .map(|s| s.len())
             .unwrap_or(WS_MAX_FRAME_BYTES + 1);
-        // Host observations are refetch hints sampled every few seconds; replaying them after a
-        // reconnect adds nothing (the page refetches) and would push real events out of history.
-        if bytes <= WS_MAX_FRAME_BYTES && sequenced.event.kind != HOST_CHANGED {
+        // Host and account feature hints are refreshed on reconnect. Replaying a stale
+        // hint at login would duplicate the session read.
+        let ephemeral = sequenced.event.kind == HOST_CHANGED
+            || (sequenced.event.kind == STATE_CHANGED
+                && sequenced
+                    .event
+                    .data
+                    .get("op")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("account.features.changed"));
+        if bytes <= WS_MAX_FRAME_BYTES && !ephemeral {
             guard.history.push_back(HistoryEntry {
                 seq,
                 event: sequenced.clone(),
@@ -562,10 +611,91 @@ impl LiveEventHub {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let id = guard.next_client_id;
         guard.next_client_id += 1;
-        guard
-            .clients
-            .insert(id, RegisteredClient { subscriber, tx });
+        guard.clients.insert(
+            id,
+            RegisteredClient {
+                subscriber,
+                tx,
+                features: None,
+            },
+        );
         (id, rx)
+    }
+
+    /// Bridge the read-to-subscribe gap without storing session identifiers or
+    /// overwriting a different observation made by another tab of the same account.
+    pub(crate) fn record_feature_read(&self, account_id: &str, disabled: Option<&[String]>) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let account = fingerprint(account_id);
+        let disabled = disabled.map(fingerprint);
+        guard.feature_reads.retain(|r| {
+            r.at.elapsed() < self.heartbeat_interval
+                && (r.account != account || r.disabled != disabled)
+        });
+        if guard.feature_reads.len() >= WS_MAX_NETWORK_CLIENTS {
+            guard.feature_reads.pop_front();
+        }
+        guard.feature_reads.push_back(FeatureRead {
+            account,
+            disabled,
+            at: Instant::now(),
+        });
+    }
+
+    fn feature_check_due(&self, id: u64, plan_id: &str) -> Option<u64> {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let last = guard.last_feature_write;
+        let previous = guard.clients.get(&id)?.features.as_ref();
+        previous
+            .is_none_or(|p| p.plan_id != plan_id || p.checked_at != last || p.disabled.is_none())
+            .then_some(last)
+    }
+
+    fn observe_features(&self, id: u64, next: AccountFeatures) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if next.checked_at != guard.last_feature_write
+            && guard.clients.get(&id).is_some_and(|c| c.features.is_some())
+        {
+            return;
+        }
+        let Some(EventSubscriber::User {
+            account_id,
+            mailbox_login: None,
+            ..
+        }) = guard.clients.get(&id).map(|c| &c.subscriber)
+        else {
+            return;
+        };
+        let account_id = account_id.clone();
+        // One observation covers all open tabs for this hosting account. Never include
+        // the plan, feature keys or another account in a refresh hint.
+        let account = fingerprint(&account_id);
+        let mut changed = guard.clients.get(&id).is_some_and(|c| c.features.is_none())
+            && guard.feature_reads.iter().any(|r| {
+                r.account == account
+                    && r.at.elapsed() < self.heartbeat_interval
+                    && r.disabled != next.disabled
+            });
+        for client in guard.clients.values_mut() {
+            if matches!(&client.subscriber, EventSubscriber::User { account_id: aid, mailbox_login: None, .. } if aid == &account_id)
+            {
+                changed |= client
+                    .features
+                    .as_ref()
+                    .is_some_and(|p| p.disabled != next.disabled);
+                client.features = Some(next.clone());
+            }
+        }
+        drop(guard);
+        if changed {
+            let actor = ChangeActor::User {
+                account_id: &account_id,
+                mailbox: None,
+            };
+            for event in state_changed_events(actor, "account.features.changed", &[]) {
+                self.broadcast(event);
+            }
+        }
     }
 
     fn update_subscriber(&self, id: u64, subscriber: EventSubscriber) {
@@ -741,11 +871,35 @@ async fn handle_ws_upgrade_inner(
         })
 }
 
+struct VerifiedSubscriber {
+    subscriber: EventSubscriber,
+    plan_id: Option<String>,
+}
+
+fn active_plan(
+    account_id: &str,
+    read: Result<Option<xpanel_core::Account>, crate::routes::ApiError>,
+) -> xpanel_core::Result<Option<String>> {
+    let account = read.map_err(|_| {
+        xpanel_core::XpanelError::new(
+            xpanel_core::ErrorCode::ServiceUnavailable,
+            "hosting account could not be verified",
+        )
+    })?;
+    Ok(account
+        .filter(|a| {
+            a.id == account_id
+                && a.status == xpanel_core::AccountStatus::Active
+                && !a.plan_id.is_empty()
+        })
+        .map(|a| a.plan_id))
+}
+
 async fn authenticate_ws_subscriber(
     state: &AppState,
     headers: &HeaderMap,
     meta: &RequestMeta,
-) -> xpanel_core::Result<Option<EventSubscriber>> {
+) -> xpanel_core::Result<Option<VerifiedSubscriber>> {
     if state.admission.is_managed() {
         let adm = state.admission.clone();
         let allowed = tokio::task::spawn_blocking(move || adm.assert_writes_allowed())
@@ -799,45 +953,78 @@ async fn authenticate_ws_subscriber(
             .clone()
             .unwrap_or_else(|| caller.username().to_string());
         let account_id = caller.account_id().unwrap_or("").to_string();
-        return Ok(Some(EventSubscriber::User {
-            id: caller.principal_id().to_string(),
-            username: caller.username().to_string(),
-            account_id,
-            mailbox_login: Some(mailbox),
+        return Ok(Some(VerifiedSubscriber {
+            plan_id: None,
+            subscriber: EventSubscriber::User {
+                id: caller.principal_id().to_string(),
+                username: caller.username().to_string(),
+                account_id,
+                mailbox_login: Some(mailbox),
+            },
         }));
     }
 
-    match caller.kind_str() {
-        "root" => Ok(Some(EventSubscriber::Root {
+    let mut plan_id = None;
+    let subscriber = match caller.kind_str() {
+        "root" => EventSubscriber::Root {
             id: caller.principal_id().to_string(),
             username: caller.username().to_string(),
-        })),
+        },
         "reseller" => {
             let owned = state
                 .list_reseller_active_account_ids(caller.principal_id())
                 .await
                 .unwrap_or_default();
-            Ok(Some(EventSubscriber::Reseller {
+            EventSubscriber::Reseller {
                 id: caller.principal_id().to_string(),
                 username: caller.username().to_string(),
                 owned_account_ids: owned.into_iter().collect(),
-            }))
+            }
         }
         "user" => {
-            let account_id = caller.account_id().unwrap_or("").to_string();
-            if let Ok(Some(acct)) = state.read_account_by_id(&account_id).await
-                && acct.status != xpanel_core::AccountStatus::Active
-            {
+            let Some(account_id) = caller.account_id().filter(|id| !id.is_empty()) else {
                 return Ok(None);
-            }
-            Ok(Some(EventSubscriber::User {
+            };
+            let Some(plan) = active_plan(account_id, state.read_account_by_id(account_id).await)?
+            else {
+                return Ok(None);
+            };
+            plan_id = Some(plan);
+            EventSubscriber::User {
                 id: caller.principal_id().to_string(),
                 username: caller.username().to_string(),
-                account_id,
+                account_id: account_id.to_owned(),
                 mailbox_login: None,
-            }))
+            }
         }
-        _ => Ok(None),
+        _ => return Ok(None),
+    };
+    Ok(Some(VerifiedSubscriber {
+        subscriber,
+        plan_id,
+    }))
+}
+
+async fn refresh_features(state: &AppState, id: u64, plan_id: Option<String>) {
+    // Reuse the account already read by the handshake or heartbeat. An unchanged
+    // subscription needs no further state access.
+    if let Some(plan_id) = plan_id
+        && let Some(checked_at) = state.hub.feature_check_due(id, &plan_id)
+    {
+        let disabled = state
+            .disabled_plan_features(&plan_id)
+            .await
+            .ok()
+            .as_deref()
+            .map(fingerprint);
+        state.hub.observe_features(
+            id,
+            AccountFeatures {
+                plan_id,
+                checked_at,
+                disabled,
+            },
+        );
     }
 }
 
@@ -847,13 +1034,15 @@ async fn run_ws_session(
     headers: HeaderMap,
     meta: RequestMeta,
     query: WsQueryParams,
-    initial: EventSubscriber,
+    verified: VerifiedSubscriber,
 ) {
+    let initial = verified.subscriber;
     state
         .hub
         .active_network_clients
         .fetch_add(1, Ordering::Relaxed);
     let (client_id, mut rx) = state.hub.register(initial.clone());
+    refresh_features(&state, client_id, verified.plan_id).await;
 
     let after_seq = query.after_seq.or(query.cursor);
     let do_replay =
@@ -899,6 +1088,7 @@ async fn run_ws_session(
                 let Ok(Some(fresh)) = authenticate_ws_subscriber(&state, &headers, &meta).await else {
                     break;
                 };
+                let fresh = fresh.subscriber;
                 if !fresh.matches_identity(&initial) {
                     break;
                 }
@@ -929,10 +1119,11 @@ async fn run_ws_session(
                 let Ok(Some(fresh)) = authenticate_ws_subscriber(&state, &headers, &meta).await else {
                     break;
                 };
-                if !fresh.matches_identity(&initial) {
+                if !fresh.subscriber.matches_identity(&initial) {
                     break;
                 }
-                state.hub.update_subscriber(client_id, fresh);
+                state.hub.update_subscriber(client_id, fresh.subscriber);
+                refresh_features(&state, client_id, fresh.plan_id).await;
                 let mut nonce = vec![0u8; 8];
                 rand::RngExt::fill(&mut rand::rng(), &mut nonce[..]);
                 if ws_tx.send(Message::Ping(nonce.clone().into())).await.is_err() {
@@ -997,6 +1188,130 @@ mod tests {
             username: id.into(),
             owned_account_ids: owned.iter().map(|s| (*s).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn hosting_subscription_requires_a_readable_active_account() {
+        use xpanel_core::{Account, AccountStatus, ErrorCode, ShellAccess};
+        let account = Account {
+            id: "a1".into(),
+            username: "test".into(),
+            uid: 1200,
+            gid: 1200,
+            home: "/home/test".into(),
+            primary_domain: "example.test".into(),
+            plan_id: "basic".into(),
+            owner_id: None,
+            status: AccountStatus::Active,
+            suspend_reason: None,
+            contact_email: "test@example.test".into(),
+            ipv4: "192.0.2.1".into(),
+            ipv6: None,
+            shell: ShellAccess::None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        assert_eq!(
+            active_plan("a1", Ok(Some(account.clone())))
+                .unwrap()
+                .as_deref(),
+            Some("basic")
+        );
+        assert!(
+            active_plan("other", Ok(Some(account.clone())))
+                .unwrap()
+                .is_none()
+        );
+        for status in [AccountStatus::Suspended, AccountStatus::Terminating] {
+            assert!(
+                active_plan(
+                    "a1",
+                    Ok(Some(Account {
+                        status,
+                        ..account.clone()
+                    }))
+                )
+                .unwrap()
+                .is_none()
+            );
+        }
+        assert!(active_plan("a1", Ok(None)).unwrap().is_none());
+        let error =
+            crate::routes::ApiError::unchanged(ErrorCode::ServiceUnavailable, "unavailable");
+        assert!(active_plan("a1", Err(error)).is_err());
+    }
+
+    #[test]
+    fn account_feature_reads_cover_a_change_before_two_sessions_subscribe() {
+        let hub = LiveEventHub::default();
+        let denied = vec!["file-manager".to_owned()];
+        hub.record_feature_read("a1", Some(&[]));
+        hub.record_feature_read("a1", Some(&denied));
+        hub.record_feature_read("a2", Some(&denied));
+        let (first, mut tab) = hub.register(user("a1", None));
+        let (second, mut other_tab) = hub.register(user("a1", None));
+        let (other, mut neighbor) = hub.register(user("a2", None));
+        for id in [other, first] {
+            hub.observe_features(
+                id,
+                AccountFeatures {
+                    plan_id: "restricted".into(),
+                    checked_at: 0,
+                    disabled: Some(fingerprint(denied.as_slice())),
+                },
+            );
+        }
+        assert_eq!(tab.try_recv().unwrap(), other_tab.try_recv().unwrap());
+        assert!(neighbor.try_recv().is_err());
+        assert_eq!(hub.feature_check_due(second, "restricted"), None);
+        assert!(
+            hub.resync_for(&user("a1", None), &EventResyncOptions::default())
+                .events
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn account_feature_changes_refresh_only_affected_hosting_sessions() {
+        let hub = LiveEventHub::default();
+        let (alice, mut owner) = hub.register(user("a1", None));
+        let (second, mut tab) = hub.register(user("a1", None));
+        let (bob, mut neighbor) = hub.register(user("a2", None));
+        let (_, mut mailbox) = hub.register(user("a1", Some("inbox@example.test")));
+        let observe = |id, plan: &str, disabled: &[&str]| {
+            let checked_at = hub.feature_check_due(id, plan).expect("plan needs a check");
+            hub.observe_features(
+                id,
+                AccountFeatures {
+                    plan_id: plan.into(),
+                    checked_at,
+                    disabled: Some(fingerprint(disabled)),
+                },
+            );
+        };
+        observe(alice, "basic", &[]);
+        observe(bob, "other", &[]);
+        assert_eq!(hub.feature_check_due(second, "basic"), None);
+        assert!(owner.try_recv().is_err());
+        observe(alice, "restricted", &["file-manager"]);
+        let hint = owner.try_recv().unwrap();
+        assert_eq!(hint.event.kind, STATE_CHANGED);
+        assert_eq!(
+            hint.event.data,
+            serde_json::json!({"op":"account.features.changed","resource":"account.features"})
+        );
+        assert_eq!(hint.event.scope.account_id.as_deref(), Some("a1"));
+        assert_eq!(tab.try_recv().unwrap(), hint);
+        assert_eq!(hub.feature_check_due(second, "restricted"), None);
+        assert_eq!(hub.feature_check_due(bob, "other"), None);
+        for event in state_changed_events(ChangeActor::Root, "feature_lists.update", &[]) {
+            hub.broadcast(event);
+        }
+        observe(bob, "other", &[]);
+        observe(second, "restricted", &[]);
+        assert_eq!(owner.try_recv().unwrap(), tab.try_recv().unwrap());
+        assert!(owner.try_recv().is_err());
+        assert!(neighbor.try_recv().is_err());
+        assert!(mailbox.try_recv().is_err());
     }
 
     #[test]

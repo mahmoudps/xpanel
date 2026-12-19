@@ -1,0 +1,164 @@
+import { toAsciiDigits } from '../../../lib/formatters.ts'
+
+export const reportPath = '/api/server/ops-assistant'
+
+export type Mode = 'denied' | 'approval' | 'automatic'
+export interface Policy {
+  action: string
+  module: string
+  mode: Mode
+  revision: number
+  granted: boolean
+  proposalsScheduled?: boolean
+  trigger: 'scheduled' | 'condition' | 'request'
+}
+
+export type Impact = Record<string, number | boolean> | null
+export interface Review {
+  preview: string
+  action: string
+  impact: Impact
+  expiresAt: number
+  rollbackOf?: string | null
+  canApprove: boolean
+}
+
+export interface Advice {
+  text: string
+  action: string | null
+  decision: 'none' | 'review' | 'queued' | 'executed' | 'deferred'
+}
+
+export interface Entry {
+  id: string
+  action: string
+  status: string
+  at: number
+  metrics: Record<string, number | boolean>
+  rollback: string | null
+  rollbackOf?: string | null
+  mode: string
+  previousMode?: Mode | null
+  revision: number
+  advice?: Advice | null
+}
+
+export interface Operations {
+  simulation?: boolean
+  actions: string[]
+  policies: Policy[]
+  pending: Review[]
+  history: Entry[]
+}
+
+function modelText(value: string) {
+  if (typeof value !== 'string' || value.length > 2048) return null
+  const text = toAsciiDigits(value.normalize('NFKC'))
+  const markup = /[\p{C}\p{Zl}\p{Zp}<>\[\]*_~`#|\\]|^\s*(?:[-+=]|\d+[.)])\s/u
+  const links = /\/\/|(?:https?|ftp|mailto|tel|data|javascript|file):|[\p{L}\d][.。]\p{L}|(?:\d+\.){3}\d+/iu
+  return text.trim() && !markup.test(text) && !links.test(text) ? text.trim() : null
+}
+
+// Keep the server's decision visible even when the model text is withheld.
+export function recommendation(entry: Entry, policies: Policy[]) {
+  const advice = entry.advice
+  if (entry.action !== 'hermes-review' || entry.status !== 'completed' || !advice ||
+    !['none', 'review', 'queued', 'executed', 'deferred'].includes(advice.decision)) return null
+  const action = policies.find(p => p.action === advice.action)?.action ?? null
+  return { text: modelText(advice.text), action, decision: advice.decision }
+}
+
+export type Request =
+  | { kind: 'policy'; policy: Policy; mode: Mode; scheduleProposals?: boolean }
+  | { kind: 'run'; policy: Policy }
+  | { kind: 'preview'; policy: Policy }
+  | { kind: 'execute'; review: Review }
+  | { kind: 'reject'; review: Review }
+  | { kind: 'rollback'; entry: Entry }
+  | { kind: 'acknowledge'; entry: Entry }
+  | { kind: 'cycle' }
+
+export function unresolved(entry: Entry) {
+  return entry.status === 'unconfirmed' || entry.status === 'running' || entry.status === 'verify'
+}
+
+export function blocked(ops: Operations, action: string) {
+  const inverse = action.replace(/^(enable|disable):/, verb => verb === 'enable:' ? 'disable:' : 'enable:')
+  return ops.history.some(e => unresolved(e) && (e.action === action || e.action === inverse))
+}
+
+export function permitted(ops: Operations, action: string) {
+  return ops.actions.includes(action) &&
+    !blocked(ops, action) &&
+    ops.policies.some(p => p.action === action && p.granted && (p.mode === 'approval' || p.mode === 'automatic'))
+}
+
+export function previousPolicy(ops: Operations, entry: Entry) {
+  const policy = ops.policies.find(p => p.action === entry.action)
+  const mode = entry.previousMode
+  if (entry.rollback !== 'policy' || !mode || !policy?.granted ||
+    policy.revision !== entry.revision || policy.mode !== entry.mode) return null
+  const previous = entry.metrics.previousProposals
+  if (policy.trigger === 'condition' && mode === 'approval' && typeof previous === 'boolean') {
+    if (policy.mode === mode && (policy.proposalsScheduled !== entry.metrics.scheduledProposals ||
+      policy.proposalsScheduled === previous)) return null
+    return { policy, mode, scheduleProposals: previous }
+  }
+  return mode !== policy.mode ? { policy, mode } : null
+}
+
+// Keep a confirmation bound to the exact revision or approval the operator saw.
+export function payload(ops: Operations, request: Request, now: number) {
+  if (ops.simulation) return null
+  switch (request.kind) {
+    case 'policy':
+    case 'preview':
+    case 'run': {
+      const { action, revision, mode } = request.policy
+      const current = ops.policies.find(p => p.action === action)
+      if (!current?.granted || current.revision !== revision || current.mode !== mode) return null
+      if (request.kind === 'policy') {
+        const change = { action, mode: request.mode, revision, confirm: action }
+        if (request.scheduleProposals !== undefined) {
+          if (current.trigger !== 'condition' || request.mode !== 'approval' ||
+            current.proposalsScheduled !== request.policy.proposalsScheduled ||
+            (mode === 'approval' && (typeof current.proposalsScheduled !== 'boolean' ||
+              current.proposalsScheduled === request.scheduleProposals))) return null
+          return { ...change, scheduleProposals: request.scheduleProposals }
+        }
+        return request.mode !== mode ? change : null
+      }
+      if (!permitted(ops, action)) return null
+      if (request.kind === 'preview') return mode === 'approval' ? { action } : null
+      return mode === 'automatic' ? { action, revision } : null
+    }
+    case 'execute':
+    case 'reject': {
+      const { preview, action, expiresAt, rollbackOf } = request.review
+      const active = ops.pending.some(p => p.preview === preview && p.action === action &&
+        p.canApprove && p.expiresAt === expiresAt && p.expiresAt > now && p.rollbackOf === rollbackOf)
+      if (!active) return null
+      if (request.kind === 'reject') return { preview }
+      if (!permitted(ops, action)) return null
+      if (rollbackOf) {
+        const source = ops.history.find(e => e.id === rollbackOf)
+        if (source?.rollback !== action || !permitted(ops, source.action)) return null
+      } else if (!ops.policies.some(p => p.action === action && p.mode === 'approval')) return null
+      return { preview, confirm: action }
+    }
+    case 'rollback': {
+      const { id, rollback } = request.entry
+      return rollback && rollback !== 'policy' && permitted(ops, rollback) && permitted(ops, request.entry.action) &&
+        ops.history.some(e => e.id === id && e.action === request.entry.action && e.rollback === rollback)
+        ? { id } : null
+    }
+    case 'acknowledge': {
+      const { id, action } = request.entry
+      return ops.history.some(e => e.id === id && e.action === action && unresolved(e))
+        ? { id, confirm: action } : null
+    }
+    case 'cycle':
+      return ops.policies.some(p => (p.trigger === 'condition' || (p.trigger === 'scheduled' && p.mode === 'automatic')) &&
+        permitted(ops, p.action)) ? {} : null
+  }
+}

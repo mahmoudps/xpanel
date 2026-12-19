@@ -469,9 +469,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => {
-            void loadMailboxesAndFilters()
-          }}
+          onRetry={loadMailboxesAndFilters}
         />
       ) : (
         <DataTable

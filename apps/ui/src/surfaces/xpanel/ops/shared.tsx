@@ -130,14 +130,14 @@ export function OpsPageShell({
   // A host-gated read is a state, not a failure: it names what is missing beside the status pill
   // instead of a banner above the data (docs/STANDARDS.md, no static notice walls).
   const hostGated = error?.hostGated ? error : null
-  const resolvedState = hostGated ? 'host-gated' : (capability ?? page.disposition ?? 'verified')
+  const resolvedState = hostGated ? 'host-gated' : error ? 'unavailable' : (capability ?? page.disposition ?? 'verified')
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={statusPill ?? <LiveReadState state={resolvedState} detail={hostGated?.message} />}
+        statusPill={!loading && (statusPill ?? <LiveReadState state={resolvedState} detail={hostGated?.message} />)}
         primaryAction={primaryAction}
         secondaryActions={secondaryActions}
       />
@@ -188,7 +188,7 @@ export function FormattedTime({
 
 export function TechnicalCode({ children, className = '' }: { readonly children: ReactNode; readonly className?: string }) {
   return (
-    <code dir="ltr" className={`font-mono text-[13px] leading-[20px] text-text ${className}`.trim()}>
+    <code dir="ltr" className={`min-w-0 wrap-anywhere font-mono text-[13px] leading-(--ds-lh-13) text-text ${className}`.trim()}>
       <Bdi>{children}</Bdi>
     </code>
   )

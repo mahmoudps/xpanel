@@ -24,6 +24,14 @@ use xpanel_db::NewAuditEntry;
 pub fn router() -> Router<AppState> {
     Router::new()
         // Account Home, Security Summary & Preferences / Sessions / Tokens / Team
+        // The caller’s own access and the MCP endpoint on each listener.
+        .route("/api/access", get(crate::api_platform::access_get))
+        .route(
+            "/api/mcp",
+            post(crate::api_platform::mcp_post)
+                .get(crate::api_platform::mcp_other)
+                .delete(crate::api_platform::mcp_other),
+        )
         .route("/api/account/home", get(account_home))
         .route(
             "/api/account/security/summary",
@@ -935,16 +943,14 @@ async fn assert_database_item_access(
         return Ok(acct);
     }
 
-    let accts_val = state.store_read("accounts.list_scoped", json!({})).await?;
+    let accts_val = state
+        .store_read("accounts.list_scoped", json!({ "caller": caller }))
+        .await?;
     let candidates: Vec<String> = accts_val
         .get("accounts")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter(|a| {
-                    caller.is_root()
-                        || a.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id())
-                })
                 .filter_map(|a| a.get("id").and_then(Value::as_str).map(str::to_owned))
                 .collect()
         })
@@ -1196,14 +1202,18 @@ async fn account_security_summary(
         && caller.api_token_id.is_none()
         && caller.team.is_none()
         && caller.impersonator.is_none();
-    let tokens_allowed = if original_owner {
-        state
-            .assert_account_features(&caller, &account, &["api-tokens"])
-            .await
-            .is_ok()
+    let disabled = if original_owner {
+        state.disabled_plan_features(&account.plan_id).await.ok()
     } else {
-        false
+        None
     };
+    let allowed = |key: &str| {
+        disabled
+            .as_ref()
+            .is_some_and(|ids| !ids.iter().any(|id| id == key))
+    };
+    let tokens_allowed = allowed("api-tokens");
+    let ssh_allowed = allowed("ssh-access");
 
     let summary = if original_owner {
         let ssh_keys_path = format!("/accounts/{}/ssh/keys", account.username);
@@ -1226,7 +1236,15 @@ async fn account_security_summary(
                     Ok(Value::Null)
                 }
             },
-            state.forward_agent_json(Some(&caller), Method::GET, &ssh_keys_path, None,),
+            async {
+                if ssh_allowed {
+                    state
+                        .forward_agent_json(Some(&caller), Method::GET, &ssh_keys_path, None)
+                        .await
+                } else {
+                    Ok(Value::Null)
+                }
+            },
         );
         let active_sessions = sessions_res
             .ok()
@@ -1267,8 +1285,9 @@ async fn account_security_summary(
             "canChangePassword": original_owner,
             "canReadSessions": original_owner,
             "canRevokeSessions": original_owner,
-            "canReadApiTokens": original_owner && tokens_allowed,
-            "canManageApiTokens": original_owner && tokens_allowed,
+            "canReadSshKeys": ssh_allowed,
+            "canReadApiTokens": tokens_allowed,
+            "canManageApiTokens": tokens_allowed,
         }
     })))
 }
@@ -1444,22 +1463,44 @@ async fn auth_sessions_revoke_one(
         .await
 }
 
+async fn token_owner(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    revoking: bool,
+) -> Result<CallerContext, ApiError> {
+    require_any_entry_point(
+        state,
+        &[EntryPoint::Xpanel, EntryPoint::Xwhm, EntryPoint::Xmail],
+    )?;
+    let caller = state.authenticate_request(headers, meta).await?;
+    if !caller.manages_own_tokens() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "a direct sign-in is required to manage API tokens",
+        ));
+    }
+    // A plan change must not prevent a principal from revoking their own credentials.
+    if caller.is_mailbox {
+        let tools: &[&str] = if revoking { &[] } else { &["api-tokens"] };
+        state.authorize_mailbox(&caller, tools).await?;
+    } else if caller.is_user() && !revoking {
+        let tools: &[&str] = if caller.team.is_some() {
+            &["api-tokens", "manage-team"]
+        } else {
+            &["api-tokens"]
+        };
+        resolve_scoped_account_for_body(state, &caller, None, "api_tokens.manage", tools).await?;
+    }
+    Ok(caller)
+}
+
 async fn owner_api_tokens_list(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let res = state
         .db_op(
             Some(&caller),
@@ -1476,23 +1517,85 @@ async fn owner_api_tokens_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &[
+            "name",
+            "scopes",
+            "accounts",
+            "domains",
+            "expiresInDays",
+            "allowedIps",
+            "readOnly",
+        ],
+        "API token",
+    )?;
+    // Named accounts are resolved and authorized here, as any account route would; the token
+    // stores their ids, so a later rename cannot widen it.
+    let mut account_ids = Vec::new();
+    if let Some(names) = parsed.get("accounts") {
+        let names = names
+            .as_array()
+            .filter(|list| list.len() <= 64)
+            .ok_or_else(|| {
+                ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "accounts must be a list of at most 64 account names",
+                )
+            })?;
+        if !names.is_empty() && (caller.is_user() || caller.is_mailbox) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "an account owner's token already reaches one account",
+            ));
+        }
+        for name in names {
+            let name = name.as_str().ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Validation, "accounts must be account names")
+            })?;
+            let account = state
+                .assert_can_access_account(&caller, name, "api_tokens.create", false)
+                .await?;
+            account_ids.push(account.id);
+        }
+    }
+    let mut domains = Vec::new();
+    if let Some(raw) = parsed.get("domains") {
+        let invalid = || {
+            ApiError::unchanged(
+                ErrorCode::Validation,
+                "domains must be a list of 1 to 64 domain names or ids",
+            )
+        };
+        let names = raw
+            .as_array()
+            .filter(|v| !v.is_empty() && v.len() <= 64 && !caller.is_mailbox)
+            .ok_or_else(invalid)?;
+        for name in names {
+            let target = name
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(invalid)?;
+            let domain = state.token_domain(&caller, target).await?;
+            if !account_ids.is_empty() && !account_ids.contains(&domain.account_id) {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Forbidden,
+                    "this API token is limited to other accounts",
+                ));
+            }
+            if !domains.contains(&domain) {
+                domains.push(domain);
+            }
+        }
+    }
+    let subject = state.issuance_subject(&caller).await?;
     let res = state
         .db_op(
             Some(&caller),
             "owner_api_tokens.create",
-            json!({ "caller": caller, "body": parsed }),
+            json!({ "body": parsed, "accountIds": account_ids, "domains": domains, "subject": subject }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
@@ -1504,17 +1607,7 @@ async fn owner_api_tokens_revoke_body(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), true).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .db_op(
@@ -1533,23 +1626,13 @@ async fn owner_api_tokens_update(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "API token not found",
         ));
     }
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .db_op(
@@ -1567,23 +1650,13 @@ async fn owner_api_tokens_revoke_one(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "API token not found",
         ));
     }
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), true).await?;
     let res = state
         .db_op(
             Some(&caller),
@@ -2297,10 +2370,20 @@ async fn domains_list(
             .await?;
         return Ok(json_response(ws));
     }
+    let account_id = if let Some(id) = query.get("accountId") {
+        Some(
+            state
+                .assert_can_access_account(&caller, id, "domains.list", false)
+                .await?
+                .id,
+        )
+    } else {
+        None
+    };
     let res = state
         .store_read(
             "domains.list_scoped",
-            json!({ "caller": caller, "accountId": query.get("accountId") }),
+            json!({ "caller": caller, "accountId": account_id }),
         )
         .await?;
     Ok(json_response(res))
@@ -2326,12 +2409,19 @@ async fn domains_create(
         .get("accountId")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let mut features = vec!["domains", "create-domain"];
+    if parsed.contains_key("php") {
+        features.push("php-version-selector");
+    }
+    if parsed.contains_key("forceHttps") {
+        features.push("force-https-redirect");
+    }
     let acct = resolve_scoped_account_for_body(
         &state,
         &caller,
         req_aid.as_deref(),
         "domains.create",
-        &["domains"],
+        &features,
     )
     .await?;
     let username = acct.username.clone();
@@ -2391,8 +2481,14 @@ async fn domains_force_https(
         .and_then(Value::as_str)
         .map(str::to_owned)
     {
-        let _ = assert_domain_access(&state, &caller, &did, "domains.force_https", &["domains"])
-            .await?;
+        let _ = assert_domain_access(
+            &state,
+            &caller,
+            &did,
+            "domains.force_https",
+            &["domains", "force-https-redirect"],
+        )
+        .await?;
     } else if let Some(arr) = parsed.get("domainIds").and_then(Value::as_array) {
         if arr.is_empty() {
             return Err(ApiError::unchanged(
@@ -2409,9 +2505,14 @@ async fn domains_force_https(
                 .ok_or_else(|| {
                     ApiError::unchanged(ErrorCode::Validation, "domainIds must contain valid IDs")
                 })?;
-            let (acct, _dom) =
-                assert_domain_access(&state, &caller, did, "domains.force_https", &["domains"])
-                    .await?;
+            let (acct, _dom) = assert_domain_access(
+                &state,
+                &caller,
+                did,
+                "domains.force_https",
+                &["domains", "force-https-redirect"],
+            )
+            .await?;
             match &resolved_aid {
                 Some(aid) if aid != &acct.id => {
                     return Err(ApiError::unchanged(
@@ -2436,7 +2537,7 @@ async fn domains_force_https(
             &caller,
             req_aid.as_deref(),
             "domains.force_https",
-            &["domains"],
+            &["domains", "force-https-redirect"],
         )
         .await?;
         parsed.insert("accountId".to_owned(), Value::String(acct.id));
@@ -2466,7 +2567,7 @@ async fn domains_update(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ =
+    let (account, _) =
         assert_domain_access(&state, &caller, &domain_id, "domains.update", &["domains"]).await?;
     if caller.is_user() {
         ensure_no_query(
@@ -2475,6 +2576,16 @@ async fn domains_update(
         )?;
     }
     let parsed = parse_json_object(&body)?;
+    if caller.is_user() && parsed.contains_key("php") {
+        state
+            .assert_account_features(&caller, &account, &["php-version-selector"])
+            .await?;
+    }
+    if caller.is_user() && parsed.contains_key("forceHttps") {
+        state
+            .assert_account_features(&caller, &account, &["force-https-redirect"])
+            .await?;
+    }
     if parsed.contains_key("indexFiles") {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
@@ -5002,7 +5113,7 @@ fn website_backup_query(
     let query = ensure_allowed_single_query(q, keys, "unsupported website backup selectors")?;
     if query
         .get("domainId")
-        .is_some_and(|d| !crate::config::is_uuid_lower_or_mixed(d))
+        .is_some_and(|d| !xpanel_core::validation::is_uuid(d))
     {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
@@ -5175,10 +5286,16 @@ async fn databases_list(
             "application": { "status": "unverified", "targetVerified": false },
         })));
     }
+    let account_id = query
+        .get("accountId")
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "accountId is required"))?;
+    let account = state
+        .assert_can_access_account(&caller, account_id, "database.list", false)
+        .await?;
     let res = state
         .store_read(
             "databases.list_scoped",
-            json!({ "caller": caller, "accountId": query.get("accountId"), "includeTrashed": include_trashed }),
+            json!({ "caller": caller, "accountId": account.id, "includeTrashed": include_trashed }),
         )
         .await?;
     Ok(json_response(res))
@@ -6663,7 +6780,7 @@ async fn service_users_list(
             &caller,
             query.get("accountId").map(String::as_str),
             "service_users.read",
-            &[],
+            &["user-manager"],
         )
         .await?;
         Some(acct.id)
@@ -6710,7 +6827,7 @@ async fn service_users_create(
         &caller,
         req_aid.as_deref(),
         "service_users.create",
-        &[],
+        &["user-manager"],
     )
     .await?;
     parsed.insert("accountId".to_owned(), Value::String(acct.id));
@@ -6741,7 +6858,14 @@ async fn service_users_update(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_service_user_access(&state, &caller, &id, "service_users.update", &[]).await?;
+    let _ = assert_service_user_access(
+        &state,
+        &caller,
+        &id,
+        "service_users.update",
+        &["user-manager"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6769,7 +6893,14 @@ async fn service_users_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_service_user_access(&state, &caller, &id, "service_users.delete", &[]).await?;
+    let _ = assert_service_user_access(
+        &state,
+        &caller,
+        &id,
+        "service_users.delete",
+        &["user-manager"],
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,
@@ -9922,6 +10053,13 @@ async fn account_web_stats_get(
         "analytics.read",
     )
     .await?;
+    if !crate::web_stats::reports_available(&state.disabled_plan_features(&account.plan_id).await?)
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "this feature is disabled by the account plan",
+        ));
+    }
     // Only the selectors pass, re-encoded, so nothing else reaches the agent's query.
     let query = {
         let raw = q.unwrap_or_default();
@@ -11390,10 +11528,9 @@ async fn account_developer_openapi(
     state
         .assert_account_features(&caller, &account, &["api-shell"])
         .await?;
-    let res = state
-        .store_read("developer.openapi", json!({ "surface": "xpanel" }))
-        .await?;
-    Ok(json_response(res))
+    Ok(json_response(xpanel_contract::openapi::document(
+        xpanel_contract::Surface::Account,
+    )))
 }
 
 async fn account_developer_call(

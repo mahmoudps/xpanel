@@ -1166,13 +1166,11 @@ pub fn db_name(username: &str, suffix: &str) -> Result<String> {
     }
     let sb = suffix.as_bytes();
     let ok = suffix.len() <= DB_NAME_MAX
-        && (sb[0].is_ascii_lowercase() || sb[0].is_ascii_digit())
-        && sb
-            .iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_');
+        && sb[0].is_ascii_alphanumeric()
+        && sb.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_');
     if !ok {
         return Err(validation_err(
-            "database name suffix may contain only a-z, 0-9 and _, starting with a letter or digit",
+            "database name suffix may contain only letters, digits and _, starting with a letter or digit",
         ));
     }
     let full = format!("{user}_{suffix}");
@@ -1203,10 +1201,11 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
 
 pub fn db_grant_pattern(name: &str) -> Result<String> {
     static FULL_RE: OnceLock<Regex> = OnceLock::new();
-    let re = FULL_RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9]*_[a-z0-9][a-z0-9_]*$").unwrap());
+    let re =
+        FULL_RE.get_or_init(|| Regex::new(r"^[a-z][a-z0-9]*_[A-Za-z0-9][A-Za-z0-9_]*$").unwrap());
     if name.len() > DB_NAME_MAX || !re.is_match(name) {
         return Err(validation_err(
-            "database name must look like <username>_<suffix> in a-z, 0-9 and _",
+            "database name must look like <username>_<suffix> in letters, digits and _",
         ));
     }
     let idx = name.find('_').unwrap();
@@ -3256,4 +3255,18 @@ pub fn to_systemd_io_device(d: &str) -> Result<String> {
     Err(validation_err(
         "io device must be a /dev path or major:minor",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_names_may_hold_capitals_but_not_the_username() {
+        assert_eq!(db_name("alice", "ShopDB").unwrap(), "alice_ShopDB");
+        assert_eq!(db_grant_pattern("alice_ShopDB").unwrap(), "alice\\_ShopDB");
+        assert!(db_name("alice", "_x").is_err());
+        assert!(db_name("alice", "Shop-DB").is_err());
+        assert!(db_grant_pattern("Alice_shop").is_err());
+    }
 }

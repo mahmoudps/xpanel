@@ -320,7 +320,8 @@ export async function createBrowserFixture(options = {}) {
     options === null ||
     typeof options !== 'object' ||
     Array.isArray(options) ||
-    Object.keys(options).some(key => key !== 'credentialNonce' && key !== 'distDir' && key !== 'rootForcePasswordChange')
+    Object.keys(options).some(key => key !== 'credentialNonce' && key !== 'distDir' && key !== 'rootForcePasswordChange' && key !== 'stage') ||
+    (options.stage !== undefined && typeof options.stage !== 'boolean')
   ) {
     throw new TypeError('invalid_browser_fixture_options')
   }
@@ -461,13 +462,23 @@ export async function createBrowserFixture(options = {}) {
       ], null, 2),
       'utf8',
     )
+    // Reindex validates every account against the same allocation ledger as account creation.
+    const ownerUid = 20001
+    await writeFile(
+      join(stateDir, 'uid-allocator.json'),
+      JSON.stringify({
+        nextUid: ownerUid + 1,
+        allocated: [{ uid: ownerUid, username: 'browserowner', allocatedAt: createdAt }],
+      }),
+      'utf8',
+    )
     await writeFile(
       join(stateDir, 'accounts', 'browserowner', 'account.json'),
       JSON.stringify({
         id: accountId,
         username: 'browserowner',
-        uid: 20001,
-        gid: 20001,
+        uid: ownerUid,
+        gid: ownerUid,
         home: '/home/browserowner',
         primaryDomain: 'browserowner.test',
         planId,
@@ -602,7 +613,12 @@ export async function createBrowserFixture(options = {}) {
       env: {
         ...process.env,
         RUST_LOG: process.env.RUST_LOG ?? 'error',
-        XPANEL_ENV: 'development',
+        XPANEL_ENV: options.stage ? 'stage' : 'development',
+        ...(options.stage ? {
+          XPANEL_PANEL_PUBLIC_ORIGIN: 'https://panel.stage.invalid:2083',
+          XPANEL_WHM_PUBLIC_ORIGIN: 'https://whm.stage.invalid:2087',
+          XPANEL_MAIL_PUBLIC_ORIGIN: 'https://mail.stage.invalid:2096',
+        } : {}),
         XPANEL_HOST: '127.0.0.1',
         XPANEL_PANEL_PORT: String(panelPort),
         XPANEL_WHM_PORT: String(whmPort),

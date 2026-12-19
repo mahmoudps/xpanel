@@ -8,6 +8,10 @@
 //! verification are kept in the job's detail. A job that was queued or running when the agent
 //! stopped is marked failed with "interrupted by restart" when it starts again.
 
+mod packages;
+pub use packages::PackageStep;
+use packages::Transaction;
+
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -18,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use xpanel_core::{ErrorCode, Locale, Result, StoredMessage};
-use xpanel_db::repos::jobs::SUMMARY_MESSAGE_KEY;
+use xpanel_db::repos::jobs::{SUMMARY_MESSAGE_KEY, UPGRADE_JOB_KIND};
 
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
@@ -128,10 +132,15 @@ pub struct StepOutput {
     pub code: Option<i32>,
     pub output: String,
     pub timed_out: bool,
+    pub interrupted: bool,
 }
 
 pub trait StepRunner: Send + Sync {
-    fn run<'a>(&'a self, step: &'a JobStep) -> BoxFuture<'a, StepOutput>;
+    fn run<'a>(
+        &'a self,
+        step: &'a JobStep,
+        package: Option<PackageStep<'a>>,
+    ) -> BoxFuture<'a, StepOutput>;
 }
 
 /// Runs a step as its own process group with a cleared environment and a hard deadline.
@@ -139,21 +148,33 @@ pub struct HostStepRunner;
 
 const CAPTURE_BYTES: usize = 1024 * 1024;
 
-async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
+async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
+    pipe: Option<R>,
+    package: Option<&PackageStep<'_>>,
+) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(p) = pipe {
-        let _ = p.take(CAPTURE_BYTES as u64).read_to_end(&mut out).await;
+        if let Some(stream) = package {
+            stream.read(p).await;
+        } else {
+            let _ = p.take(CAPTURE_BYTES as u64).read_to_end(&mut out).await;
+        }
     }
     out
 }
 
 impl StepRunner for HostStepRunner {
-    fn run<'a>(&'a self, step: &'a JobStep) -> BoxFuture<'a, StepOutput> {
+    fn run<'a>(
+        &'a self,
+        step: &'a JobStep,
+        package: Option<PackageStep<'a>>,
+    ) -> BoxFuture<'a, StepOutput> {
         Box::pin(async move {
             let failed = |message: String| StepOutput {
                 code: None,
                 output: message,
                 timed_out: false,
+                interrupted: false,
             };
             if let Err(e) = LinuxHostExecutor::validate_argv(&step.argv) {
                 return failed(e.message);
@@ -197,19 +218,36 @@ impl StepRunner for HostStepRunner {
                 }
             };
             let (out, err) = (child.stdout.take(), child.stderr.take());
+            let wait = async {
+                match package.as_ref() {
+                    Some(stream) => stream.wait(&mut child).await,
+                    None => child.wait().await.map(|status| (status, false)),
+                }
+            };
             let run = async {
-                let ((), o, e, status) =
-                    tokio::join!(write, read_bounded(out), read_bounded(err), child.wait());
+                let ((), o, e, status) = tokio::join!(
+                    write,
+                    read_bounded(out, package.as_ref()),
+                    read_bounded(err, package.as_ref()),
+                    wait
+                );
                 (o, e, status)
             };
             match tokio::time::timeout(step.timeout, run).await {
                 Ok((o, e, status)) => {
                     let mut output = String::from_utf8_lossy(&o).into_owned();
                     output.push_str(&String::from_utf8_lossy(&e));
+                    let Ok((status, interrupted)) = status else {
+                        return failed("the command's exit status was unavailable".to_owned());
+                    };
+                    if package.is_some() {
+                        output = format!("Package manager: {status}\n");
+                    }
                     StepOutput {
-                        code: status.ok().and_then(|s| s.code()),
+                        code: status.code(),
                         output,
                         timed_out: false,
+                        interrupted,
                     }
                 }
                 Err(_) => {
@@ -226,6 +264,7 @@ impl StepRunner for HostStepRunner {
                             step.timeout.as_secs()
                         ),
                         timed_out: true,
+                        interrupted: false,
                     }
                 }
             }
@@ -237,12 +276,14 @@ impl StepRunner for HostStepRunner {
 struct Live {
     log: String,
     cancel: bool,
+    transaction: Option<Transaction>,
 }
 
 pub struct HostJobRunner {
     db: Arc<dyn AgentDbPort>,
     tx: mpsc::Sender<(String, JobPlan)>,
     live: Arc<Mutex<HashMap<String, Live>>>,
+    package_submission: tokio::sync::Mutex<()>,
     fenced: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -258,6 +299,13 @@ fn tail(text: &str) -> &str {
     &text[start..]
 }
 
+fn append_tail(log: &mut String, text: &str) {
+    log.push_str(text);
+    if log.len() > 2 * LOG_TAIL_BYTES {
+        *log = tail(log).to_owned();
+    }
+}
+
 fn last_line(text: &str) -> &str {
     text.lines()
         .rev()
@@ -271,6 +319,11 @@ fn is_runner_job(job: &DurableJobRecord) -> bool {
 }
 
 impl HostJobRunner {
+    /// Includes queued jobs. A submitted job may start after its request released the runtime lock.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.live.lock().is_ok_and(|jobs| jobs.is_empty())
+    }
+
     /// Starts the single worker. `fenced` reports the lifecycle fence; a fenced runner starts
     /// no step.
     pub fn start(
@@ -283,6 +336,7 @@ impl HostJobRunner {
             db,
             tx,
             live: Arc::new(Mutex::new(HashMap::new())),
+            package_submission: tokio::sync::Mutex::new(()),
             fenced,
         });
         let worker = Arc::downgrade(&runner);
@@ -324,6 +378,27 @@ impl HostJobRunner {
                 "the lifecycle fence is active; no job was queued",
             ));
         }
+        let transaction = Transaction::from_plan(&plan);
+        // Keep the overlap check and the durable enqueue together across concurrent requests.
+        let _submission = if let Some(tx) = &transaction {
+            let guard = self.package_submission.lock().await;
+            if self
+                .live
+                .lock()
+                .expect("job map")
+                .values()
+                .filter_map(|live| live.transaction.as_ref())
+                .any(|active| active.overlaps(tx))
+            {
+                return Err(xpanel_err(
+                    ErrorCode::Conflict,
+                    "a job for these packages is already queued or running",
+                ));
+            }
+            Some(guard)
+        } else {
+            None
+        };
         let permit = self.tx.try_reserve().map_err(|_| {
             xpanel_err(
                 ErrorCode::ServiceUnavailable,
@@ -359,22 +434,36 @@ impl HostJobRunner {
             updated_at: now,
         };
         let (saved, _) = self.db.enqueue_durable_job(job).await?;
-        self.live
-            .lock()
-            .expect("job map")
-            .insert(saved.id.clone(), Live::default());
+        self.live.lock().expect("job map").insert(
+            saved.id.clone(),
+            Live {
+                transaction,
+                ..Live::default()
+            },
+        );
         permit.send((saved.id.clone(), plan));
         Ok(saved)
     }
 
-    /// Cancels a queued job, or stops a running one before its next step.
-    pub async fn cancel(&self, id: &str) -> Result<DurableJobRecord> {
+    /// Stop before the next step, or ask a running package manager to interrupt safely.
+    pub async fn cancel(&self, id: &str, actor: &str) -> Result<DurableJobRecord> {
         let job = self
             .db
             .get_durable_job(id)
             .await?
             .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "Job not found"))?;
         if !is_runner_job(&job) {
+            // Upgrades use the lifecycle socket. A queue record with no executor
+            // can only be closed if the store proves it has never started.
+            if job.kind == UPGRADE_JOB_KIND {
+                if (self.fenced)() || self.live.lock().expect("job map").contains_key(&job.id) {
+                    return Err(xpanel_err(
+                        ErrorCode::PreconditionFailed,
+                        "operation cannot be cancelled in this state",
+                    ));
+                }
+                return self.db.cancel_unstarted_upgrade(&job.id, actor).await;
+            }
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
                 "this job runs as one request and cannot be cancelled",
@@ -383,6 +472,18 @@ impl HostJobRunner {
         let mut live = self.live.lock().expect("job map");
         match live.get_mut(id) {
             Some(entry) if matches!(job.status.as_str(), "queued" | "running") => {
+                if let Some(tx) = &entry.transaction {
+                    if tx.phase == "verifying" {
+                        return Err(xpanel_err(
+                            ErrorCode::PreconditionFailed,
+                            "the package transaction has finished and is being verified",
+                        ));
+                    }
+                    if !entry.cancel {
+                        tx.interrupt();
+                        append_tail(&mut entry.log, "Cancellation requested\n");
+                    }
+                }
                 entry.cancel = true;
                 let mut job = job;
                 job.cancel_requested = true;
@@ -419,10 +520,7 @@ impl HostJobRunner {
 
     fn append(&self, id: &str, text: &str) {
         if let Some(entry) = self.live.lock().expect("job map").get_mut(id) {
-            entry.log.push_str(text);
-            if entry.log.len() > 2 * LOG_TAIL_BYTES {
-                entry.log = tail(&entry.log).to_owned();
-            }
+            append_tail(&mut entry.log, text);
         }
     }
 
@@ -438,6 +536,7 @@ impl HostJobRunner {
         if let Value::Object(m) = &mut job.detail {
             m.insert("steps".to_owned(), json!(rows));
             m.insert("progress".to_owned(), json!(progress));
+            m.insert("cancelRequested".to_owned(), json!(self.cancelled(&job.id)));
         }
         job.updated_at = now_iso_utc();
         if let Err(e) = self.db.update_durable_job(job.clone()).await {
@@ -456,7 +555,8 @@ impl HostJobRunner {
             format!("$ {}\n", step.argv.join(" "))
         };
         self.append(id, &shown);
-        let out = steps.run(step).await;
+        let package = self.package_step(id);
+        let out = steps.run(step, package).await;
         self.append(id, &out.output);
         if !out.output.ends_with('\n') && !out.output.is_empty() {
             self.append(id, "\n");
@@ -466,6 +566,7 @@ impl HostJobRunner {
 
     async fn execute(&self, id: &str, plan: JobPlan, steps: &dyn StepRunner) {
         let Ok(Some(mut job)) = self.db.get_durable_job(id).await else {
+            self.live.lock().expect("job map").remove(id);
             tracing::warn!(job = %id, "queued host job is missing from the database");
             return;
         };
@@ -502,13 +603,29 @@ impl HostJobRunner {
             rows[i]["state"] = json!("running");
             rows[i]["startedAt"] = json!(now_iso_utc());
             self.save(&mut job, &rows, i * 100 / total).await;
-            let out = self.run_step(id, step, steps).await;
+            let run = self.run_step(id, step, steps);
+            tokio::pin!(run);
+            let out = loop {
+                tokio::select! {
+                    output = &mut run => break output,
+                    () = tokio::time::sleep(Duration::from_secs(1)), if plan.kind.starts_with("packages.") => {
+                        let percent = self.live.lock().expect("job map").get(id)
+                            .and_then(|live| live.transaction.as_ref()).and_then(|tx| tx.percent);
+                        let progress = usize::from(percent.unwrap_or_default().min(99));
+                        if job.detail["progress"] != progress || job.detail["cancelRequested"] != self.cancelled(id) {
+                            self.save(&mut job, &rows, progress).await;
+                        }
+                    }
+                }
+            };
             changed = true;
             let ok = out.code.is_some_and(|c| step.ok_codes.contains(&c));
             rows[i]["state"] = json!(if ok { "succeeded" } else { "failed" });
             rows[i]["exitCode"] = json!(out.code);
             rows[i]["finishedAt"] = json!(now_iso_utc());
-            if !ok {
+            if out.interrupted {
+                outcome = Err(("the package manager was interrupted".to_owned(), true));
+            } else if !ok {
                 let why = if out.timed_out {
                     out.output.clone()
                 } else {
@@ -530,6 +647,16 @@ impl HostJobRunner {
         if outcome.is_ok()
             && let Some(verify) = plan.verify
         {
+            if let Some(tx) = self
+                .live
+                .lock()
+                .expect("job map")
+                .get_mut(id)
+                .and_then(|live| live.transaction.as_mut())
+            {
+                tx.phase = "verifying";
+                tx.percent = None;
+            }
             match verify().await {
                 Ok(detail) => verification = json!({ "ok": true, "detail": detail }),
                 Err(reason) => {
@@ -563,13 +690,7 @@ impl HostJobRunner {
                 recovery = json!({ "steps": ran, "ok": ok });
             }
         }
-        let log = self
-            .live
-            .lock()
-            .expect("job map")
-            .remove(id)
-            .map(|e| tail(&e.log).to_owned())
-            .unwrap_or_default();
+        let log = self.log_text(&job);
         if let Value::Object(m) = &mut job.detail {
             m.insert("logBytes".to_owned(), json!(log.len()));
             m.insert("log".to_owned(), json!(log));
@@ -597,6 +718,7 @@ impl HostJobRunner {
         }
         let progress = if job.status == "succeeded" { 100 } else { 0 };
         self.save(&mut job, &rows, progress).await;
+        self.live.lock().expect("job map").remove(id);
     }
 }
 
@@ -612,7 +734,11 @@ pub mod testing {
     }
 
     impl StepRunner for RecordingRunner {
-        fn run<'a>(&'a self, step: &'a JobStep) -> BoxFuture<'a, StepOutput> {
+        fn run<'a>(
+            &'a self,
+            step: &'a JobStep,
+            _package: Option<PackageStep<'a>>,
+        ) -> BoxFuture<'a, StepOutput> {
             self.calls.lock().unwrap().push(step.clone());
             let code = self
                 .fail
@@ -626,6 +752,7 @@ pub mod testing {
                     code: Some(code),
                     output: format!("ran {}\n", step.id),
                     timed_out: false,
+                    interrupted: false,
                 }
             })
         }
@@ -816,6 +943,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unstarted_upgrade_cancellation_preserves_history_and_never_runs_a_step() {
+        let store = Db::open_test().unwrap();
+        let db = Arc::new(SqliteAgentDb::from_db(store.clone(), None));
+        let rec = Arc::new(RecordingRunner::default());
+        let fenced = Arc::new(AtomicBool::new(true));
+        let runner = HostJobRunner::start(db.clone(), rec.clone(), {
+            let fenced = fenced.clone();
+            Arc::new(move || fenced.load(Ordering::SeqCst))
+        });
+        let mut job = runner.submit_record_for_test();
+        job.kind = UPGRADE_JOB_KIND.into();
+        job.actor = "requester".into();
+        let (queued, _) = db.enqueue_durable_job(job).await.unwrap();
+        assert_eq!(runner.recover().await.unwrap(), 0);
+        assert!(runner.cancel(&queued.id, "operator").await.is_err());
+        fenced.store(false, Ordering::SeqCst);
+        let result = runner.cancel(&queued.id, "operator").await.unwrap();
+        assert_eq!(result.status, "cancelled");
+        assert!(result.cancel_requested);
+        assert_eq!(result.reference_code, queued.reference_code);
+        assert_eq!(result.actor, queued.actor);
+        assert_eq!(result.summary, queued.summary);
+        assert_eq!(result.detail, queued.detail);
+        let saved = xpanel_db::repos::jobs::get_durable_job(&store, &queued.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.progress, 0);
+        assert!(saved.started_at.is_none());
+        assert!(saved.finished_at.is_some());
+        assert_eq!(
+            saved.cancel_reason.as_deref(),
+            Some("cancelled by operator")
+        );
+        assert!(runner.cancel(&queued.id, "second").await.is_err());
+
+        let other = runner.submit_record_for_test();
+        let (other, _) = db.enqueue_durable_job(other).await.unwrap();
+        assert!(runner.cancel(&other.id, "operator").await.is_err());
+        assert_eq!(db.get_durable_job(&other.id).await.unwrap().unwrap(), other);
+        assert!(rec.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn restart_marks_left_over_jobs_failed() {
         let db = db();
         let rec = Arc::new(RecordingRunner::default());
@@ -887,6 +1057,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_running_package_stream_is_bounded_and_can_be_interrupted() {
+        let db = db();
+        let runner = HostJobRunner::start(db.clone(), Arc::new(HostStepRunner), Arc::new(|| false));
+        let package_plan = || {
+            // Emit a status after a long line, then wait for the real interrupt path.
+            let mut command = step("install-packages");
+            command.argv = vec![
+                "/usr/bin/python3".into(),
+                "-c".into(),
+                format!(
+                    "import signal,time; signal.signal(signal.SIGINT,signal.SIG_DFL); print('x'*{}); print('pmstatus:git:57.5:' + 'p'*100,flush=True); time.sleep(5)",
+                    CAPTURE_BYTES + 1
+                ),
+            ];
+            let mut p = plan(vec![command], vec![]);
+            p.detail["componentIds"] = json!(["git"]);
+            p
+        };
+        let job = runner.submit(package_plan(), "root").await.unwrap();
+        assert_eq!(runner.active_packages()["git"]["id"], job.id);
+        assert_eq!(
+            runner
+                .submit(package_plan(), "root")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while runner.active_packages()["git"]["progress"] != 57 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let log = runner.log_text(&job);
+        assert!(log.contains("pmstatus git 57.5%"));
+        assert!(!log.contains(&"p".repeat(100)));
+        assert!(log.len() <= LOG_TAIL_BYTES);
+        assert!(
+            runner
+                .cancel(&job.id, "root")
+                .await
+                .unwrap()
+                .cancel_requested
+        );
+        let done = settle(&db, &job.id).await;
+        assert_eq!(done.status, "cancelled");
+        assert_eq!(done.detail["cancelRequested"], true);
+        assert!(
+            done.detail["log"]
+                .as_str()
+                .unwrap()
+                .contains("Cancellation requested")
+        );
+        assert!(runner.active_packages().is_empty());
+    }
+
+    #[tokio::test]
     async fn cancel_stops_a_queued_job() {
         let db = db();
         let rec = Arc::new(RecordingRunner::default());
@@ -901,12 +1130,14 @@ mod tests {
                 Ok(json!({}))
             })
         }));
+        assert!(runner.is_idle());
         let a = runner.submit(first, "root").await.unwrap();
+        assert!(!runner.is_idle());
         let b = runner
             .submit(plan(vec![step("b")], vec![]), "root")
             .await
             .unwrap();
-        runner.cancel(&b.id).await.unwrap();
+        runner.cancel(&b.id, "root").await.unwrap();
         gate.notify_one();
         assert_eq!(settle(&db, &a.id).await.status, "succeeded");
         assert_eq!(settle(&db, &b.id).await.status, "cancelled");

@@ -16,7 +16,12 @@ import {
   useToast,
   type WizardStep,
 } from '../../../components/index.ts'
-import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useWizardReview } from '../../../components/Wizard.tsx'
+import {
+  componentsReady, inspected, mailReady, partsVerified, restoreVerified, useArchiveInspection,
+  type InspectedArchive, type MailPreview, type PartsResult, type RestoreResult,
+} from './restore-review.ts'
+import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
@@ -39,7 +44,7 @@ interface ArchiveRef {
 }
 
 interface InventoryResponse {
-  readonly archive: { readonly file: string; readonly sha256: string; readonly bytes: number; readonly integrity: string }
+  readonly archive: InspectedArchive
   readonly components: {
     readonly files: { readonly state: string; readonly files: number; readonly bytes: number }
     readonly mail: {
@@ -54,22 +59,9 @@ interface InventoryResponse {
     readonly dns: {
       readonly state: 'available' | 'unavailable' | 'not-in-archive'
       readonly reason: string
-      readonly zones: readonly { readonly name: string; readonly bytes: number }[]
+      readonly zones: readonly { readonly name: string; readonly bytes: number; readonly current: string }[]
     }
   }
-}
-
-interface PreviewResponse {
-  readonly revision: string
-  readonly counts: {
-    readonly messages: number
-    readonly present: number
-    readonly batch: number
-    readonly remaining: number
-    readonly refused: number
-  }
-  readonly quota: { readonly fits: boolean }
-  readonly writer: 'available' | 'unavailable'
 }
 
 export default function RestoreAccountsPage(props: WorkspacePageProps) {
@@ -101,21 +93,35 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     [archivesResource.data, selectedUser],
   )
   const [archiveChoice, setSelectedArchive] = useState('')
-  const selectedArchive = archiveChoice || archives[0]?.file || ''
-  const [inventory, setInventory] = useState<InventoryResponse | null>(null)
+  const selectedArchive = archiveChoice ? archives.find(a => a.file === archiveChoice)?.file ?? '' : archives[0]?.file ?? ''
+  const inspection = useArchiveInspection<InventoryResponse>(selectedUser, selectedArchive)
+  const inventory = inspection.data
   const [selectedMailboxes, setSelectedMailboxes] = useState<readonly string[]>([])
   const [selectedDbs, setSelectedDbs] = useState<readonly string[]>([])
   const [selectedZones, setSelectedZones] = useState<readonly string[]>([])
-  const [preview, setPreview] = useState<PreviewResponse | null>(null)
-  const [submitting, setSubmitting] = useState(false)
-  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
+  const { review: preview, publish, preflightKey, refresh } = useWizardReview<MailPreview>(
+    selectedUser, selectedArchive, inventory?.archive.sha256, selectedMailboxes,
+  )
+  const [restoring, setRestoring] = useState(false)
+  const submitting = restoring || inspection.pending
+  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
+  const hasSelection = selectedMailboxes.length + selectedDbs.length + selectedZones.length > 0
+  const canRestore = componentsReady(inventory?.archive, selectedArchive, preview, selectedMailboxes, selectedDbs, selectedZones)
 
   const setSelectedUser = (username: string) => {
     setUserChoice(username)
     setSelectedArchive('')
-    setInventory(null)
-    setPreview(null)
   }
+
+  const clearSelection = () => {
+    setSelectedMailboxes([])
+    setSelectedDbs([])
+    setSelectedZones([])
+  }
+  useEffect(() => {
+    clearSelection()
+    setJobProgress(null)
+  }, [selectedUser, selectedArchive])
 
   const archivesError = archivesResource.error
   useEffect(() => {
@@ -126,77 +132,90 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
   }, [archivesError])
 
   const loadInventory = async () => {
-    if (!selectedUser || !selectedArchive) return
-    setSubmitting(true)
-    try {
+    if (!selectedUser || !selectedArchive || submitting) return
+    clearSelection()
+    setJobProgress(null)
+    await inspection.inspect(async signal => {
       const inv = await apiPost<InventoryResponse>(
         `/api/backups/components/${encodeURIComponent(selectedUser)}/inventory`,
-        { file: selectedArchive },
+        { file: selectedArchive }, { signal },
       )
-      setInventory(inv)
-      setSelectedMailboxes(inv.components.mail.mailboxes.map(m => m.address))
-      setSelectedDbs(inv.components.databases.databases.map(d => d.name))
-      setSelectedZones(inv.components.dns.state === 'available' ? inv.components.dns.zones.map(z => z.name) : [])
-      setPreview(null)
-    } catch (err) {
+      if (!inspected(inv.archive, selectedArchive) || !Array.isArray(inv.components?.mail?.mailboxes)
+        || !Array.isArray(inv.components?.databases?.databases) || !Array.isArray(inv.components?.dns?.zones)) {
+        throw new Error(bi(locale, 'Incomplete archive inventory.', 'فهرس الأرشيف غير مكتمل.'))
+      }
+      return inv
+    }, err => {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: bi(locale, 'Archive inspection failed', 'فشل فحص الأرشيف'), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
+    })
   }
 
-  const runPreflight = useCallback(async () => {
-    if (!selectedUser || !selectedArchive) {
-      return { ok: false, message: bi(locale, 'Select an account and archive', 'اختر حساباً وأرشيفاً') }
+  const runPreflight = useCallback(async (signal: AbortSignal) => {
+    if (!inventory || !selectedMailboxes.length) return { ok: false, message: t('wizard.preflightWarning') }
+    const prev = await apiPost<MailPreview>(
+      `/api/backups/components/${encodeURIComponent(selectedUser)}/preview`,
+      { file: selectedArchive, mailboxes: selectedMailboxes }, { signal },
+    )
+    const ready = mailReady(prev, inventory.archive, selectedMailboxes)
+    if (ready) publish(signal, prev)
+    return {
+      ok: ready,
+      message: ready
+        ? bi(locale, `${formatCount(prev.counts.batch, locale)} messages in this batch`, `عدد الرسائل في هذه الدفعة ${formatCount(prev.counts.batch, locale)}`)
+        : prev.counts?.batch === 0
+          ? bi(locale, 'All messages are present. Clear the mailbox selection.', 'كل الرسائل موجودة. ألغِ تحديد صناديق البريد.')
+          : prev.quota?.fits === false
+            ? bi(locale, 'Not enough disk quota.', 'المساحة المخصصة للحساب لا تكفي.')
+            : t('wizard.preflightWarning'),
     }
-    if (!inventory) {
-      return { ok: true, message: bi(locale, 'Ready to inspect archive', 'جاهز لفحص الأرشيف') }
-    }
-    if (selectedMailboxes.length > 0) {
-      const prev = await apiPost<PreviewResponse>(
-        `/api/backups/components/${encodeURIComponent(selectedUser)}/preview`,
-        { file: selectedArchive, mailboxes: selectedMailboxes },
-      )
-      setPreview(prev)
-      return {
-        ok: prev.quota.fits && prev.writer === 'available',
-        message: prev.writer === 'available'
-          ? bi(locale, `${formatCount(prev.counts.batch, locale)} messages queued`, `${formatCount(prev.counts.batch, locale)} رسالة جاهزة`)
-          : bi(locale, 'Host mail writer unavailable', 'كاتب البريد على الخادم غير متاح'),
-      }
-    }
-    return { ok: true, message: t('wizard.preflightPassed') }
-  }, [selectedUser, selectedArchive, inventory, selectedMailboxes, locale, t])
+  }, [selectedUser, selectedArchive, inventory, selectedMailboxes, publish, locale, t])
 
   const handleRestore = async () => {
-    if (!selectedUser || !selectedArchive || !inventory) return
-    setSubmitting(true)
-    setJobProgress({ status: 'running', message: bi(locale, 'Restoring selected components...', 'جارٍ استعادة المكونات المحددة...'), percent: 35 })
+    if (submitting || !inventory || !canRestore || (selectedMailboxes.length && !preview)) return
+    setRestoring(true)
+    setJobProgress({ status: 'running', message: bi(locale, 'Restoring selected components…', 'جارٍ استعادة المكونات المحددة…') })
+    const path = `/api/backups/components/${encodeURIComponent(selectedUser)}`
+    let mailRestored = false
     try {
-      if (selectedMailboxes.length > 0 && preview) {
-        await apiPost(`/api/backups/components/${encodeURIComponent(selectedUser)}/restore`, {
-          file: selectedArchive,
-          mailboxes: selectedMailboxes,
-          expectedRevision: preview.revision,
+      if (selectedMailboxes.length && preview) {
+        const result = await apiPost<RestoreResult>(`${path}/restore`, {
+          file: selectedArchive, mailboxes: selectedMailboxes, expectedRevision: preview.revision,
         })
+        if (!restoreVerified(result, preview)) throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
+        mailRestored = true
       }
-      if (selectedDbs.length > 0 || selectedZones.length > 0) {
-        await apiPost(`/api/backups/components/${encodeURIComponent(selectedUser)}/parts`, {
-          file: selectedArchive,
-          expectedArchiveSha256: inventory.archive.sha256,
-          databases: selectedDbs,
-          zones: selectedZones,
+      if (selectedDbs.length || selectedZones.length) {
+        const parts = await apiPost<PartsResult>(`${path}/parts`, {
+          file: selectedArchive, expectedArchiveSha256: inventory.archive.sha256, databases: selectedDbs, zones: selectedZones,
         })
+        if (!partsVerified(parts, selectedArchive, selectedDbs, selectedZones)) {
+          throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
+        }
       }
-      setJobProgress({ status: 'succeeded', message: bi(locale, 'Restore completed', 'اكتملت الاستعادة'), percent: 100 })
-      pushToast({ title: bi(locale, 'Account restore submitted', 'تم إرسال طلب استعادة الحساب'), tone: 'ok' })
+      const remaining = mailRestored && preview ? preview.counts.remaining : 0
+      const message = remaining
+        ? bi(locale, `${formatCount(remaining, locale)} messages remain. Review the next mail batch.`, `تبقّى ${formatCount(remaining, locale)} من الرسائل. راجع دفعة البريد التالية.`)
+        : bi(locale, 'The selected components were restored.', 'تمت استعادة المكوّنات المحددة.')
+      setJobProgress({ status: remaining ? 'warning' : 'succeeded', message })
+      pushToast({ title: message, tone: remaining ? 'warn' : 'ok' })
+      // Never replay a database or DNS restore when reviewing another mail batch.
+      setSelectedDbs([])
+      setSelectedZones([])
+      if (remaining) refresh()
+      else setSelectedMailboxes([])
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      setJobProgress({ status: 'failed', message: info.message })
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      const review = mailRestored || info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
+      const message = mailRestored
+        ? bi(locale, 'Mail batch restored. Check databases and DNS before continuing.', 'تمت استعادة دفعة البريد. تحقق من قواعد البيانات ومناطق DNS قبل المتابعة.')
+        : review ? t('states.unknownOutcomeBody') : info.message
+      setJobProgress({ status: review ? 'warning' : 'failed', message })
+      pushToast({ title: message, tone: review ? 'warn' : 'bad' })
+      clearSelection()
+      inspection.clear()
     } finally {
-      setSubmitting(false)
+      setRestoring(false)
     }
   }
 
@@ -205,7 +224,8 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       id: 'source',
       title: bi(locale, 'Select account & archive', 'اختيار الحساب والأرشيف'),
       description: bi(locale, 'Choose an active hosting account and inspect a retained backup archive.', 'اختر حساب استضافة نشطاً وافحص أرشيف نسخ احتياطي محفوظ.'),
-      validate: () => Boolean(selectedUser && selectedArchive),
+      blockedReason: inventory || submitting ? undefined
+        : bi(locale, 'Inspect the archive before continuing.', 'افحص الأرشيف قبل المتابعة.'),
       content: (
         <div className="ds-form">
           <Field label={t('auth.usernameLabel')} required>
@@ -214,6 +234,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                 id={id}
                 value={selectedUser}
                 onChange={setSelectedUser}
+                disabled={submitting}
                 options={accounts.map(a => ({ value: a.username, label: a.username, description: a.primaryDomain }))}
                 placeholder={bi(locale, 'Select account', 'اختر حساباً')}
               />
@@ -226,7 +247,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                 id={id}
                 value={selectedArchive}
                 onValueChange={setSelectedArchive}
-                disabled={archives.length === 0}
+                disabled={submitting || archives.length === 0}
                 placeholder={bi(locale, 'No archives found for account', 'لا توجد أرشيفات لهذا الحساب')}
                 options={archives.map(a => ({
                   value: a.file,
@@ -246,7 +267,10 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
               {bi(locale, 'Inspect archive contents', 'فحص محتويات الأرشيف')}
             </Button>
             {inventory && (
-              <StatusBadge tone="ok" label={bi(locale, 'Integrity verified', 'تم التحقق من السلامة')} />
+              <StatusBadge tone={inventory.archive.integrity === 'verified' ? 'ok' : 'info'}
+                label={inventory.archive.integrity === 'verified'
+                  ? bi(locale, 'Integrity verified', 'تم التحقق من السلامة')
+                  : bi(locale, 'Inventory read. Integrity unverified.', 'تمت قراءة الفهرس. لم تُؤكَّد سلامة الأرشيف.')} />
             )}
           </div>
         </div>
@@ -256,10 +280,12 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       id: 'components',
       title: bi(locale, 'Select components', 'اختيار المكونات'),
       description: bi(locale, 'Choose mailboxes, databases, and DNS zones to restore.', 'اختر صناديق البريد وقواعد البيانات ومناطق DNS للاستعادة.'),
+      blockedReason: inventory && hasSelection ? undefined
+        : bi(locale, 'Select at least one component.', 'حدّد مكوّنًا واحدًا على الأقل.'),
       content: !inventory ? (
         <ErrorState
           message={bi(locale, 'Inspect the archive in Step 1 before choosing components.', 'افحص الأرشيف في الخطوة الأولى قبل اختيار المكونات.')}
-          onRetry={() => void loadInventory()}
+          onRetry={loadInventory}
         />
       ) : (
         <div className="space-y-4">
@@ -270,6 +296,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
             {inventory.components.mail.mailboxes.map(box => (
               <Switch
                 key={box.address}
+                disabled={box.current !== 'exists'}
                 checked={selectedMailboxes.includes(box.address)}
                 onCheckedChange={(checked) =>
                   setSelectedMailboxes(prev =>
@@ -277,7 +304,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
                   )
                 }
                 label={box.address}
-                description={`${formatCount(box.messages, locale)} · ${formatBytes(box.bytes, locale)} (${box.current})`}
+                description={`${formatCount(box.messages, locale)} · ${formatBytes(box.bytes, locale)} (${box.current === 'exists' ? bi(locale, 'Present', 'موجود') : bi(locale, 'Create the mailbox first', 'أنشئ صندوق البريد أولًا')})`}
               />
             ))}
           </div>
@@ -290,11 +317,12 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
               <Switch
                 key={db.name}
                 checked={selectedDbs.includes(db.name)}
+                disabled={db.current !== 'present'}
                 onCheckedChange={(checked) =>
                   setSelectedDbs(prev => (checked ? [...prev, db.name] : prev.filter(n => n !== db.name)))
                 }
                 label={db.name}
-                description={`${formatBytes(db.bytes, locale)} (${db.current})`}
+                description={db.current === 'present' ? formatBytes(db.bytes, locale) : bi(locale, 'Create the database first', 'أنشئ قاعدة البيانات أولًا')}
               />
             ))}
           </div>
@@ -316,12 +344,12 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
               <Switch
                 key={zone.name}
                 checked={selectedZones.includes(zone.name)}
-                disabled={inventory.components.dns.state !== 'available'}
+                disabled={inventory.components.dns.state !== 'available' || zone.current !== 'exists'}
                 onCheckedChange={(checked) =>
                   setSelectedZones(prev => (checked ? [...prev, zone.name] : prev.filter(n => n !== zone.name)))
                 }
                 label={zone.name}
-                description={formatBytes(zone.bytes, locale)}
+                description={zone.current === 'exists' ? formatBytes(zone.bytes, locale) : bi(locale, 'Create the zone first', 'أنشئ المنطقة أولًا')}
               />
             ))}
           </div>
@@ -332,7 +360,6 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       id: 'confirm',
       title: bi(locale, 'Review & restore', 'المراجعة والاستعادة'),
       description: bi(locale, 'Confirm the component restore plan before applying.', 'أكّد خطة استعادة المكونات قبل التنفيذ.'),
-      validate: () => Boolean(inventory && (selectedMailboxes.length > 0 || selectedDbs.length > 0 || selectedZones.length > 0)),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
           <p>
@@ -343,6 +370,27 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
             {bi(locale, 'Archive:', 'الأرشيف:')}{' '}
             <strong className="font-mono text-text"><Bdi>{selectedArchive}</Bdi></strong>
           </p>
+          {selectedDbs.length + selectedZones.length > 0 && (
+            <p className="text-warn">{bi(locale,
+              'The selected databases and DNS zones will receive archived data. Check their names before continuing.',
+              'ستُستعاد البيانات المؤرشفة إلى قواعد البيانات ومناطق DNS المحددة. راجع الأسماء قبل المتابعة.',
+            )}</p>
+          )}
+          {[
+            { title: bi(locale, 'Mailboxes', 'صناديق البريد'), names: selectedMailboxes },
+            { title: bi(locale, 'Databases', 'قواعد البيانات'), names: selectedDbs },
+            { title: bi(locale, 'DNS zones', 'مناطق DNS'), names: selectedZones },
+          ].map(group => group.names.length > 0 && (
+            <div key={group.title}>
+              <h3 className="text-[14px] font-semibold text-text">{group.title}</h3>
+              <ul className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {group.names.map(name => <li key={name}><Bdi>{name}</Bdi></li>)}
+              </ul>
+            </div>
+          ))}
+          {!canRestore && selectedMailboxes.length > 0 && (
+            <Button onClick={refresh} disabled={submitting}>{bi(locale, 'Refresh preview', 'تحديث المعاينة')}</Button>
+          )}
           {preview && (
             <p>
               {bi(locale, 'Mail preview:', 'معاينة البريد:')}{' '}
@@ -354,7 +402,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, t, accounts, selectedUser, archives, selectedArchive, submitting, inventory, selectedMailboxes, selectedDbs, selectedZones, preview])
+  ], [locale, t, accounts, selectedUser, archives, selectedArchive, submitting, inventory, selectedMailboxes, selectedDbs, selectedZones, preview, refresh, canRestore, hasSelection])
 
   return (
     <div className="space-y-6">
@@ -381,8 +429,9 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       ) : (
         <Wizard
           steps={steps}
-          preflightKey={`${selectedUser}:${selectedArchive}:${selectedMailboxes.length}:${Boolean(inventory)}`}
-          onPreflight={runPreflight}
+          preflightKey={preflightKey}
+          onPreflight={inventory && selectedMailboxes.length ? runPreflight : undefined}
+          submitDisabled={!canRestore}
           dryRunPlan={
             inventory
               ? [

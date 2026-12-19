@@ -13,9 +13,12 @@ pub mod account_views;
 pub mod addon_files;
 pub mod alerts;
 pub mod antivirus;
+mod assistant;
+mod assistant_review;
 pub mod autossl;
 pub mod backup_restore;
 pub mod backup_transport;
+mod backup_verification;
 pub mod backups;
 pub mod bandwidth;
 pub mod cloudflare;
@@ -55,6 +58,7 @@ pub mod host_ops;
 pub mod host_packages;
 pub mod host_php_software;
 pub mod host_security_tools;
+pub mod host_tuning;
 pub mod host_watch;
 pub mod htaccess_blocks;
 pub mod htaccess_editor;
@@ -78,6 +82,7 @@ pub mod mail_policy;
 pub mod mail_quality;
 pub mod mail_quarantine;
 pub mod mail_queue;
+mod mail_receipts;
 pub mod mail_server;
 pub mod mail_trace;
 pub mod mariadb_grants;
@@ -86,6 +91,8 @@ pub mod mariadb_upgrade;
 pub mod mongo_wire;
 pub mod network_tools;
 pub mod opendkim;
+mod ops_health;
+mod ops_maintenance;
 pub mod outbound_usage;
 pub mod panel_binding;
 pub mod peer_auth;
@@ -115,6 +122,9 @@ pub mod staging;
 pub mod state_store;
 pub mod system_updates;
 pub mod terminal;
+#[cfg(test)]
+pub(crate) mod test_dir;
+mod traffic_limits;
 pub mod transfer_source;
 pub mod transfer_tasks;
 pub mod trusted_proxies;
@@ -125,6 +135,7 @@ pub mod web_directives;
 pub mod web_engine;
 pub mod web_stack;
 pub mod web_stats;
+mod web_status;
 pub mod website_backups;
 
 use std::collections::BTreeSet;
@@ -239,6 +250,11 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             dropped = moved.dropped,
             "desired state moved into the scoped layout"
         );
+    }
+    let changed =
+        xpanel_state::StateStore::from_root(&config.state_root).migrate_feature_lists()?;
+    if changed > 0 {
+        tracing::info!(changed, "feature lists migrated to account feature ids");
     }
     let sqlite_db = SqliteAgentDb::open(&config.db_path, &config.state_root)?;
     let db: Arc<dyn AgentDbPort> = Arc::new(sqlite_db);

@@ -4,14 +4,14 @@ xPanel has three user surfaces: xPanel for account owners, xWHM for root and res
 
 ## Workspace and process boundaries
 
-The architecture is a single Pure-Rust workspace (`Cargo.toml`, 12 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
+The architecture is a single Pure-Rust workspace (`Cargo.toml`, 15 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
 
 | Crate / Module | Responsibility |
 |---|---|
 | `xpanel-core` | Pure domain types, validation rules, limits, errors, authorization policy, bilingual backend i18n, audit labels, telemetry types, and embedded `catalog_manifest.json` |
 | `xpanel-os` | Distribution profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`, EL10 plans), pure service configuration renderers, and validators |
 | `xpanel-state` | Desired-state JSON files (`/var/lib/xpanel/state`), atomic file operations, `flock(2)` writer fencing, write-intent journals, generation snapshots, and lifecycle admission |
-| `xpanel-db` | Bundled SQLite (`rusqlite`) identity, security, operational repositories, hash-chained audit log, expand-only migrations (`0001..0008`), and derived indexes |
+| `xpanel-db` | Bundled SQLite (`rusqlite`) identity, security, operational repositories, hash-chained audit log, expand-only migrations (`0001..0009`), and derived indexes |
 | `xpanel-peer-identity` | Linux `SO_PEERCRED` kernel peer-credential verification over `AF_UNIX` sockets |
 | `xpanel-account-files` | Confined tenant account file operations binary (`rust/bin/xpanel-account-files`) |
 | `xpanel-terminal-pty` | Confined terminal PTY helper binary (`rust/bin/xpanel-terminal-pty`) |
@@ -19,6 +19,9 @@ The architecture is a single Pure-Rust workspace (`Cargo.toml`, 12 crates under 
 | `xpanel-api` | Unprivileged HTTP/WS/CLI-socket daemon (`rust/bin/xpanel-api`): validation, authentication, authorization, orchestration, ingress gate, and WebSocket transport |
 | `xpanel-agent` | Privileged root daemon (`rust/bin/xpanel-agent`): reconciliation, executors, service adapters, and confined helper dispatch |
 | `xpanel-cli` | Local socket API client (`rust/bin/xpanel-cli`, installed as `xuapi` and `xwhmapi`) over `/run/xpanel-api/{xuapi,xwhmapi}.sock` |
+| `xpanel-contract` | The API contract: the route catalog joined with the route policy (scope, roles, reseller ACL, effect), and the OpenAPI 3.1 documents of both surfaces; see [API platform](API-PLATFORM.md) |
+| `xpanel-assistant` | Provider adapters, approval policy, cost accounting and the server investigation loop. See [server assistant](decisions/ai-server-assistant.md). |
+| `xpanel-mcp` | Model Context Protocol server over the contract: `/api/mcp` (streamable HTTP, API tokens) and the `xpanel-mcp` stdio binary (local socket) |
 | `xpanel-lifecycle` | Socket-activated lifecycle coordinator (`rust/bin/xpanel-lifecycle` on `xpanel-lifecycle.socket`, `0 MB` idle RSS) and `xpanel-ctl` CLI (`rust/bin/xpanel-ctl`): release packaging/verification, unit rendering, management TLS, kernel quotas and upgrades |
 | `apps/ui/` | React + TypeScript + Tailwind CSS v4 frontend compiled at build time into static `apps/ui/dist/` and served directly by nginx |
 
@@ -109,6 +112,12 @@ For explicit interactive profiles, the listener selects the audience; URL parame
 WebSocket connections require authenticated, scoped authority, origin/IP policy and continued validity. Session revocation or account changes must affect existing connections as well as future HTTP requests. A trusted socket connection does not itself authorize an arbitrary account operation.
 
 The agent combines protected service credentials, persisted principal authority and native peer identity. Native account-file execution uses a separate confined helper; missing execution prerequisites fail explicitly rather than falling back to unrestricted root I/O.
+
+### xWHM operations
+
+The [xPanel Ops Assistant](OPERATIONS.md#xpanel-ops-assistant) lives in the existing xWHM SPA and Rust router. The health collector feeds a closed summary type to local rules and a text explainer. The API intersects startup grants with versioned operator policies and binds approval to the plan digest. An authenticated journal in server settings holds decisions without browser credentials or executable payloads. A worker evaluates eligible policies inside the lifecycle writer fence. Interactive actions retain the caller's authority. Background work revalidates the granting principal and uses fixed agent routes or bounded local database queries.
+
+The optional [Hermes add-on](../addons/hermes/README.md) runs its own unprivileged process on the same host. A private Unix socket carries a summary, recent authorized numeric Linux observations, a language and an ordered grant list. The response has inert text and an optional index. Rust resolves that index against the original list, checks the current authorization and conditions and sends at most one action through the ordinary execution or approval path. The Python process never owns a root credential, an xPanel session or a privileged agent handle. The core binaries and the default installation have no Python or model dependency.
 
 ### Account mutation contracts
 

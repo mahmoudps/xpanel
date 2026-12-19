@@ -395,7 +395,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadInsights() }}
+          onRetry={loadInsights}
         />
       )}
 
@@ -421,7 +421,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
                 insights?.state === 'partial' ? td('insights.partialWarning') : '',
                 omittedTotal > 0 ? td('insights.omittedWarning', { count: formatNumber(omittedTotal, locale) }) : '',
               ].filter(Boolean).join(' ')}
-              onRetry={() => { void loadInsights() }}
+              onRetry={loadInsights}
             />
           )}
 

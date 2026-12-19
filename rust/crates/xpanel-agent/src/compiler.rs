@@ -20,10 +20,10 @@ use xpanel_os::types::{
     ServerSettings, XpanelOsProfile,
 };
 use xpanel_os::web::{
-    NGINX_DEFAULT_ACCESS_LOG, NGINX_ERROR_LOG, NGINX_PANEL_ACCESS_LOG, NginxSiteOptions,
-    PanelRedirect, account_probe_paths, default_site_file, nginx_accounts_include_file,
-    nginx_config_test, nginx_edge_dirs, nginx_site_file, render_modsecurity_custom_rules,
-    render_modsecurity_main, render_nginx_main,
+    NGINX_DEFAULT_ACCESS_LOG, NGINX_ERROR_LOG, NGINX_LIMITS_DROPIN, NGINX_PANEL_ACCESS_LOG,
+    NginxSiteOptions, PanelRedirect, account_probe_paths, default_site_file,
+    nginx_accounts_include_file, nginx_config_test, nginx_edge_dirs, nginx_limits_dropin,
+    nginx_site_file, render_modsecurity_custom_rules, render_modsecurity_main, render_nginx_main,
 };
 use xpanel_os::web_backend::{
     ApacheMpmOptions, ApacheVhostOptions, FpmIniDefault, FpmPoolOptions, OlsAccountRender,
@@ -65,7 +65,6 @@ const WEBDISK_BACKEND_DIR: &str = "/run/xpanel-webdiskd";
 const CALDAV_SOCKET_DIR: &str = "/run/xpanel-caldav";
 const DAV_ACCESS_LOG: &str = "/var/log/nginx/xpanel-dav.access.log";
 const DAV_INGRESS_INCLUDE: &str = "/etc/nginx/xpanel-management/ingress-secret.conf";
-const WEB_STATUS_TOKEN_PATH: &str = "/var/lib/xpanel/svc/web-status-token";
 const API_ENV_PATH: &str = "/etc/xpanel/api.env";
 const PURE_FTPD_PASSWD_FILE: &str = "/etc/pure-ftpd/pureftpd.passwd";
 const PURE_FTPD_PDB_FILE: &str = "/etc/pure-ftpd/pureftpd.pdb";
@@ -617,20 +616,6 @@ fn parse_api_env_origins() -> (Vec<PanelRedirect>, Vec<String>, Option<String>) 
         });
     }
     (redirects, excluded_hosts, panel_host)
-}
-
-fn read_web_status_token() -> Option<String> {
-    let raw = std::env::var("XPANEL_WEB_STATUS_TOKEN")
-        .ok()
-        .or_else(|| fs::read_to_string(WEB_STATUS_TOKEN_PATH).ok())?;
-    let tok = raw.trim().to_string();
-    if (32..=128).contains(&tok.len())
-        && tok.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        Some(tok)
-    } else {
-        None
-    }
 }
 
 fn escape_html_text(text: &str) -> String {
@@ -1417,6 +1402,7 @@ pub(crate) fn render_nftables_file(
     os_prof: &XpanelOsProfile,
     nfs_clients: &[String],
     panel_ports: &BTreeSet<u16>,
+    flood: &xpanel_state::types::SecFloodPolicy,
 ) -> Result<(RenderedConfigFile, bool)> {
     let fw = stored_firewall(snapshot, settings)?;
     let fw_enabled = fw.enabled.unwrap_or(!fw.rules.is_empty());
@@ -1492,11 +1478,19 @@ pub(crate) fn render_nftables_file(
         .collect::<Vec<_>>()
         .join(", ");
 
+    let mut protected_ports = panel_ports.clone();
+    protected_ports.extend(ssh_ports(settings));
+    protected_ports.insert(settings.panel_port);
+    let limits = crate::traffic_limits::TrafficLimits::render(flood, &protected_ports, block_ping);
     let mut input_lines = vec![
         "iif \"lo\" accept".to_string(),
         "ct state invalid drop".to_string(),
         format!("ip saddr @xpanel_banned tcp dport {{ {banned_list} }} drop"),
         format!("ip6 saddr @xpanel_banned6 tcp dport {{ {banned_list} }} drop"),
+    ];
+    // Echo and UDP packets can already belong to a tracked flow.
+    input_lines.extend(limits.packets);
+    input_lines.extend([
         "ct state established,related accept".to_string(),
         format!(
             "tcp dport {{ {}, {}, 12083, 12087, 12096 }} drop comment \"xpanel: backend is loopback-only\"",
@@ -1507,7 +1501,8 @@ pub(crate) fn render_nftables_file(
         "icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept".to_string(),
         "icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 saddr fe80::/10 accept".to_string(),
         "ip6 daddr fe80::/64 udp dport 546 accept comment \"xpanel: dhcpv6 client\"".to_string(),
-    ];
+    ]);
+    input_lines.extend(limits.connections);
     if block_ping {
         input_lines
             .push("icmp type echo-request drop comment \"xpanel: ping blocked\"".to_string());
@@ -1662,6 +1657,7 @@ pub(crate) fn render_nftables_file(
     let mut sets = String::from(
         "  set xpanel_banned {\n    type ipv4_addr\n    flags timeout\n    timeout 3600s\n    size 65536\n  }\n  set xpanel_banned6 {\n    type ipv6_addr\n    flags timeout\n    timeout 3600s\n    size 65536\n  }\n",
     );
+    sets.push_str(&limits.sets);
     sets.push_str(&nft_set_block("xpanel_dbremote4", "ipv4_addr", &db4));
     sets.push_str(&nft_set_block("xpanel_dbremote6", "ipv6_addr", &db6));
     for (name, [v4, v6]) in &lists {
@@ -2074,7 +2070,7 @@ fn cert_covers_host(cert: &Certificate, host: &str) -> bool {
 fn dav_enabled(disabled_features: &[String]) -> bool {
     !disabled_features
         .iter()
-        .any(|k| k == "calendars-contacts-config" || k == "Calendars and Contacts")
+        .any(|k| k == "calendars-contacts-config")
 }
 
 /// The account's active domains grouped by the certificate that covers them; a domain no
@@ -4220,7 +4216,6 @@ kernel.kptr_restrict = 2\n",
 
     let os_certs = to_os_certificates(&snapshot.certificates);
     let (panel_redirects, management_hosts, panel_host) = parse_api_env_origins();
-    let status_token = read_web_status_token();
 
     let server_settings = snapshot
         .server
@@ -4325,6 +4320,21 @@ kernel.kptr_restrict = 2\n",
             }
         }
         let edge_extras = edge_waf.as_ref().map(|w| &w.extras);
+        // A directory created by the agent inherits the label of /run. The nginx config
+        // test must be able to bind its socket before systemd starts the service.
+        if Path::new("/usr/sbin/restorecon").exists()
+            && Path::new("/sys/fs/selinux/enforce").exists()
+        {
+            pre_actions.push(HostAction::Exec {
+                argv: vec![
+                    "/usr/sbin/restorecon".to_string(),
+                    "-F".to_string(),
+                    "--".to_string(),
+                    xpanel_os::web::nginx_status_directory(),
+                ],
+                run_as_user: None,
+            });
+        }
         if let Ok(nginx_main) = render_nginx_main(
             settings,
             &os_prof,
@@ -4332,6 +4342,23 @@ kernel.kptr_restrict = 2\n",
             edge_extras,
         ) {
             push_rendered(&mut files, nginx_main, "root", "root");
+        }
+        if let Ok(limits) = nginx_limits_dropin(settings) {
+            pre_actions.push(HostAction::EnsureDir {
+                path: "/etc/systemd/system/nginx.service.d".to_string(),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+            push_rendered(&mut files, limits, "root", "root");
+            needs_daemon_reload = true;
+            post_actions.push(HostAction::RestartOnChange {
+                unit: "nginx.service".to_string(),
+                inputs: vec![NGINX_LIMITS_DROPIN.to_string()],
+            });
+        }
+        for f in xpanel_os::stock_awstats_files(&os_prof).unwrap_or_default() {
+            push_rendered(&mut files, f, "root", "root");
         }
         push_rendered(
             &mut files,
@@ -4366,35 +4393,30 @@ kernel.kptr_restrict = 2\n",
         {
             push_rendered(&mut files, def_site, "root", "root");
         }
-        if let Some(ref tok) = status_token {
-            files.push(root_file(
-                format!("{}/000-xpanel-status.conf", os_prof.paths.nginx_vhost_dir),
-                "# Managed by xPanel: Web Server Status\n\
-server {\n\
-    listen unix:/run/xpanel-nginx-status.sock;\n\
+        files.push(root_file(
+            format!("{}/000-xpanel-status.conf", os_prof.paths.nginx_vhost_dir),
+            format!(
+                "# Managed by xPanel: nginx status on the private service socket.\n\
+server {{\n\
+    listen unix:{};\n\
     server_name _;\n\
     access_log off;\n\
-    location = /status { stub_status; }\n\
-    location / { return 404; }\n\
-}\n",
+    location = /status {{ stub_status; }}\n\
+    location / {{ return 404; }}\n\
+}}\n",
+                xpanel_os::web::nginx_status_socket()
+            ),
+            0o644,
+        ));
+        if settings.engine == Engine::Apache {
+            files.push(root_file(
+                crate::web_status::apache_include(&os_prof),
+                format!(
+                    "# Managed by xPanel: Apache worker statistics.\nExtendedStatus On\nScoreBoardFile {}\n",
+                    crate::web_status::SCOREBOARD
+                ),
                 0o644,
             ));
-            if settings.engine == Engine::Apache {
-                files.push(root_file(
-                    format!("{}/000-xpanel-status.conf", os_prof.paths.apache_vhost_dir),
-                    format!(
-                        "# Managed by xPanel: Web Server Status\n\
-<IfModule mod_status.c>\n\
-ExtendedStatus On\n\
-<Location \"/.xpanel-status-{tok}\">\n\
-SetHandler server-status\n\
-Require local\n\
-</Location>\n\
-</IfModule>\n"
-                    ),
-                    0o640,
-                ));
-            }
         }
         files.push(render_domain_forwards(
             &read_domain_forwards(state_root)?,
@@ -4465,6 +4487,10 @@ Require local\n\
             &os_prof,
             &applied_nfs_clients(state_root)?,
             &firewall_ports,
+            edge_waf
+                .as_ref()
+                .map(|edge| &edge.flood)
+                .unwrap_or(&Default::default()),
         )?;
         let nft_path = nft_file.path.clone();
         files.push(nft_file);
@@ -5272,6 +5298,16 @@ Require local\n\
             &os_prof,
             unit_installed,
         ));
+        // A graceful reload reuses the parent process's existing scoreboard.
+        if settings.engine == Engine::Apache {
+            post_actions.push(HostAction::RestartOnChange {
+                unit: format!(
+                    "{}.service",
+                    os_prof.service_unit(xpanel_os::types::ServiceRole::Apache)
+                ),
+                inputs: vec![crate::web_status::apache_include(&os_prof)],
+            });
+        }
         let nginx_unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Nginx);
         if !nginx_unit.is_empty() {
             post_actions.push(HostAction::Systemd {

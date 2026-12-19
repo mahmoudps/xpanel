@@ -46,8 +46,19 @@ const MAX_TASKS: usize = 200;
 static OWNER: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 /// Serializes the ledger's read-modify-write.
 static LEDGER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-/// One transfer task runs at a time on this host.
+/// One task that writes here (restore, package, home changes) runs at a time on this host.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One download runs at a time, beside the writing queue, so the next account copies while
+/// the one before it is restored.
+static FETCH_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn lane(kind: &str) -> &'static tokio::sync::Mutex<()> {
+    if kind == "fetch" {
+        &FETCH_SERIAL
+    } else {
+        &SERIAL
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,9 +191,9 @@ where
         tasks.push(task.clone());
         save(root, &mut tasks)?;
     }
-    let (root, id) = (root.to_path_buf(), task.id.clone());
+    let (root, id, lane) = (root.to_path_buf(), task.id.clone(), lane(kind));
     tokio::spawn(async move {
-        let _serial = SERIAL.lock().await;
+        let _serial = lane.lock().await;
         let _ = update(&root, &id, |t| t.state = "running".to_owned()).await;
         let outcome = work(id.clone()).await;
         let _ = update(&root, &id, |t| match outcome {
@@ -400,6 +411,18 @@ pub fn verify_artifact(path: &Path, expected: &Artifact) -> Result<()> {
 }
 
 /// Downloads every signed artifact of source package `package` into `incoming/<id>/`.
+/// The bytes a running fetch task has written so far, read from its incoming folder.
+pub fn received(root: &Path, id: &str) -> u64 {
+    std::fs::read_dir(root.join("incoming").join(id))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len())
+        .sum()
+}
+
 pub async fn fetch(
     root: &Path,
     id: &str,
@@ -522,12 +545,14 @@ pub fn compare_problems(
         .map(|m| m.path.trim_end_matches('/'))
         .map(|p| if p.is_empty() { "." } else { p })
         .collect();
-    crate::cpanel_import::tar_compare_problems(stdout)
-        .into_iter()
+    stdout
+        .lines()
+        .flat_map(crate::cpanel_import::tar_compare_problems)
         .filter(|line| {
             line.strip_suffix(": Contents differ")
                 .is_none_or(|name| !folders.contains(&name))
         })
+        .take(20)
         .collect()
 }
 
@@ -674,24 +699,21 @@ pub async fn restore(
             Some(user),
         )
         .await?;
-        // An incremental archive holds only what changed; there is nothing whole to compare.
-        let compared = match incremental {
-            true => None,
-            false => Some(
-                executor
-                    .run_command_as(&compare_argv(&staged, &acc.home), Some(user))
-                    .await?,
-            ),
-        };
-        if compared.as_ref().is_some_and(|c| c.code > 1) {
+        // A final archive covers only the changed members. Compare those too, before
+        // releasing the archive, without claiming that the whole home was read again.
+        let compared = executor
+            .run_command_as(&compare_argv(&staged, &acc.home), Some(user))
+            .await?;
+        if !matches!(compared.code, 0 | 1)
+            || !compared.stderr.trim().is_empty()
+            || (compared.code == 1 && compared.stdout.trim().is_empty())
+        {
             return Err(xpanel_err(
                 ErrorCode::ConfigTestFailed,
                 "the restored home could not be compared with the archive",
             ));
         }
-        let problems = compared
-            .map(|c| compare_problems(&c.stdout, &members))
-            .unwrap_or_default();
+        let problems = compare_problems(&compared.stdout, &members);
         if !problems.is_empty() {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -734,7 +756,7 @@ pub async fn restore(
     }
     std::fs::remove_dir_all(&dir).map_err(io_err)?;
     Ok(json!({
-        "home": { "bytes": signed.bytes, "compared": !incremental },
+        "home": { "bytes": signed.bytes, "compared": true, "incremental": incremental },
         "databases": loaded,
     }))
 }
@@ -833,6 +855,18 @@ pub async fn home_changes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fetch_counts_the_bytes_written_into_its_folder() {
+        let root = std::env::temp_dir().join(format!("xpanel-received-{}", uuid::Uuid::new_v4()));
+        assert_eq!(super::received(&root, "t1"), 0);
+        let dir = root.join("incoming/t1");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("account.tar.gz.part"), [0u8; 300]).unwrap();
+        std::fs::write(dir.join("done.bin"), [0u8; 20]).unwrap();
+        assert_eq!(super::received(&root, "t1"), 320);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     use super::*;
 
     fn artifact(data: &[u8]) -> Artifact {
@@ -845,8 +879,7 @@ mod tests {
 
     #[test]
     fn a_download_is_kept_only_at_its_signed_size_and_digest() {
-        let dir = std::env::temp_dir().join(format!("xpanel-artifact-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-artifact");
         let path = dir.join("account.tar.gz.part");
         let data = b"archive bytes".to_vec();
         std::fs::write(&path, &data).unwrap();
@@ -875,7 +908,6 @@ mod tests {
         long.bytes += 1;
         assert!(verify_artifact(&path, &long).is_err());
         assert!(!path.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -959,9 +991,10 @@ mod tests {
             regular,
         });
         // A directory that holds files the archive does not list is not a difference.
-        let out = ".: Contents differ\n./public_html: Contents differ\n./public_html/index.php: Contents differ\n";
+        let out = ".: Contents differ\n./public_html: Contents differ\n".repeat(12)
+            + "./public_html/index.php: Contents differ\n";
         assert_eq!(
-            compare_problems(out, &members),
+            compare_problems(&out, &members),
             ["./public_html/index.php: Contents differ"]
         );
     }
@@ -1018,9 +1051,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tasks_run_in_order_and_a_stale_task_reads_back_interrupted() {
-        let dir = std::env::temp_dir().join(format!("xpanel-tasks-{}", uuid::Uuid::new_v4()));
+    async fn a_download_runs_while_a_restore_holds_the_writing_queue() {
+        let dir = std::env::temp_dir().join(format!("xpanel-lanes-{}", uuid::Uuid::new_v4()));
         let root = dir.as_path();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let restore = submit(root, "restore", "carol2", |_| async move {
+            let _ = held.await;
+            Ok(json!({}))
+        })
+        .await
+        .unwrap();
+        let fetch = submit(root, "fetch", "dave2", |_| async { Ok(json!({})) })
+            .await
+            .unwrap();
+        let mut seen = get(root, &fetch.id).await.unwrap();
+        for _ in 0..200 {
+            if seen.state == "succeeded" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            seen = get(root, &fetch.id).await.unwrap();
+        }
+        assert_eq!(
+            seen.state, "succeeded",
+            "the download did not wait for the restore"
+        );
+        assert_eq!(get(root, &restore.id).await.unwrap().state, "running");
+        release.send(()).unwrap();
+        assert!(std::ptr::eq(lane("package"), lane("restore")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tasks_run_in_order_and_a_stale_task_reads_back_interrupted() {
+        let dir = crate::test_dir::TestDir::new("xpanel-tasks");
+        let root = &*dir;
         let task = submit(root, "fetch", "carol2", |id| async move {
             Ok(json!({ "id": id }))
         })
@@ -1068,6 +1133,5 @@ mod tests {
         std::fs::create_dir_all(root.join("incoming").join(&task.id)).unwrap();
         discard(root, &task.id).await.unwrap();
         assert!(!root.join("incoming").join(&task.id).exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

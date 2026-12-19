@@ -1,0 +1,5737 @@
+{
+  "components": {
+    "responses": {
+      "Problem": {
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "description": "An RFC 9457 problem."
+      }
+    },
+    "schemas": {
+      "Problem": {
+        "properties": {
+          "code": {
+            "description": "Stable machine code, such as FORBIDDEN or VALIDATION.",
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "details": {
+            "type": "object"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "stateChanged": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "unknownOutcome": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "detail"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerToken": {
+        "bearerFormat": "xp_",
+        "description": "An API token from API & integrations. It cannot be combined with a session cookie.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Every function an API token may call on this listener. A token carries the role of the person who issued it (root, reseller, account owner, team member or mailbox) and can only narrow it: scopes, named accounts or domains, client addresses and an expiry. The server checks the same authorization for a token as for the signed-in interface and records each change with the token id. Send the token as `Authorization: Bearer xp_...`. Errors are RFC 9457 problems; `stateChanged: false` means nothing changed and the call may be retried, `unknownOutcome: true` means read the state before retrying.",
+    "license": {
+      "identifier": "AGPL-3.0-only",
+      "name": "AGPL-3.0-only"
+    },
+    "title": "xMail mailbox API",
+    "version": "0.1.0"
+  },
+  "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
+  "openapi": "3.1.1",
+  "paths": {
+    "/api/access": {
+      "get": {
+        "operationId": "access_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Access: get",
+        "tags": [
+          "access"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "get",
+          "module": "access"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": ""
+      }
+    },
+    "/api/webmail/attachment-workspace": {
+      "get": {
+        "operationId": "webmail_attachment_workspace_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: attachment workspace get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "attachment_workspace_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/attachments": {
+      "get": {
+        "operationId": "webmail_attachments_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: attachments get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "attachments_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/autoresponder": {
+      "get": {
+        "operationId": "webmail_autoresponder_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: autoresponder get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "autoresponder_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "put": {
+        "operationId": "webmail_autoresponder_put",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: autoresponder put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "autoresponder_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/boxtrapper": {
+      "get": {
+        "operationId": "webmail_boxtrapper_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: boxtrapper get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-boxtrapper"
+        ],
+        "x-xpanel-function": {
+          "fn": "boxtrapper_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "put": {
+        "operationId": "webmail_boxtrapper_put",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: boxtrapper put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-boxtrapper"
+        ],
+        "x-xpanel-function": {
+          "fn": "boxtrapper_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/boxtrapper/queue": {
+      "get": {
+        "operationId": "webmail_boxtrapper_queue_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: boxtrapper queue get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-boxtrapper"
+        ],
+        "x-xpanel-function": {
+          "fn": "boxtrapper_queue_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_boxtrapper_queue_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: boxtrapper queue post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-boxtrapper"
+        ],
+        "x-xpanel-function": {
+          "fn": "boxtrapper_queue_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/calendars": {
+      "get": {
+        "operationId": "webmail_calendars_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendars get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendars_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_calendars_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendars post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendars_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/calendars/{id}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_calendar_item_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar item delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_item_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "get": {
+        "operationId": "webmail_calendar_item_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar item get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_item_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "patch": {
+        "operationId": "webmail_calendar_item_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar item patch",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_item_patch",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "put": {
+        "operationId": "webmail_calendar_item_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar item put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_item_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/calendars/{id}/events": {
+      "get": {
+        "operationId": "webmail_calendar_events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar events get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_events_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_calendar_events_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar events post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_events_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/calendars/{id}/events/{event_id}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_calendar_event_item_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar event item delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_event_item_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "patch": {
+        "operationId": "webmail_calendar_event_item_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar event item patch",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_event_item_patch",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "put": {
+        "operationId": "webmail_calendar_event_item_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar event item put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_event_item_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/calendars/{id}/export": {
+      "get": {
+        "operationId": "webmail_calendar_export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar export get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_export_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/calendars/{id}/ics": {
+      "get": {
+        "operationId": "webmail_calendar_ics_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar ics get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_ics_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/calendars/{id}/import": {
+      "post": {
+        "operationId": "webmail_calendar_import_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar import post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_import_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/calendars/{id}/share": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_calendar_share_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar share delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_share_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "post": {
+        "operationId": "webmail_calendar_share_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: calendar share post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "calendar_share_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/compose-draft": {
+      "get": {
+        "operationId": "webmail_compose_draft_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: compose draft get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "compose_draft_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/connect-devices": {
+      "get": {
+        "operationId": "webmail_connect_devices_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: connect devices get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-mail-client-setup"
+        ],
+        "x-xpanel-function": {
+          "fn": "connect_devices_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/connect-devices/apple.mobileconfig": {
+      "get": {
+        "operationId": "webmail_connect_devices_mobileconfig_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: connect devices mobileconfig get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-mail-client-setup"
+        ],
+        "x-xpanel-function": {
+          "fn": "connect_devices_mobileconfig_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/connect-devices/autoconfig.xml": {
+      "get": {
+        "operationId": "webmail_connect_devices_autoconfig_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: connect devices autoconfig get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-mail-client-setup"
+        ],
+        "x-xpanel-function": {
+          "fn": "connect_devices_autoconfig_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/connect-devices/send-instructions": {
+      "post": {
+        "operationId": "webmail_connect_devices_send_instructions_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: connect devices send instructions post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-mail-client-setup"
+        ],
+        "x-xpanel-function": {
+          "fn": "connect_devices_send_instructions_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/contact-groups": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_contact_groups_delete",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact groups delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_groups_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "get": {
+        "operationId": "webmail_contact_groups_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact groups get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_groups_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_contact_groups_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact groups post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_groups_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "put": {
+        "operationId": "webmail_contact_groups_put",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact groups put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_groups_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/contact-groups/{name}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_contact_group_item_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact group item delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_group_item_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "patch": {
+        "operationId": "webmail_contact_group_item_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact group item patch",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_group_item_patch",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/contacts": {
+      "get": {
+        "operationId": "webmail_contacts_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: contacts get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contacts_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_contacts_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contacts post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contacts_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/contacts/export": {
+      "get": {
+        "operationId": "webmail_contacts_export_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: contacts export get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contacts_export_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/contacts/import": {
+      "post": {
+        "operationId": "webmail_contacts_import_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contacts import post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contacts_import_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/contacts/{id}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_contact_item_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact item delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_item_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "get": {
+        "operationId": "webmail_contact_item_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact item get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_item_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "patch": {
+        "operationId": "webmail_contact_item_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact item patch",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_item_patch",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "put": {
+        "operationId": "webmail_contact_item_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact item put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_item_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/contacts/{id}/export": {
+      "get": {
+        "operationId": "webmail_contact_item_export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact item export get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_item_export_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/contacts/{id}/groups": {
+      "put": {
+        "operationId": "webmail_contact_item_groups_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact item groups put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_item_groups_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/contacts/{id}/share": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_contact_item_share_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact item share delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_item_share_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "post": {
+        "operationId": "webmail_contact_item_share_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: contact item share post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "contact_item_share_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/context": {
+      "get": {
+        "operationId": "webmail_context_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: context get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "context_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/dav-config": {
+      "get": {
+        "operationId": "webmail_dav_config_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: dav config get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-dav-config"
+        ],
+        "x-xpanel-function": {
+          "fn": "dav_config_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/dav-config/apple.mobileconfig": {
+      "get": {
+        "operationId": "webmail_dav_mobileconfig_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: dav mobileconfig get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-dav-config"
+        ],
+        "x-xpanel-function": {
+          "fn": "dav_mobileconfig_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/developer/openapi": {
+      "get": {
+        "operationId": "webmail_openapi",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: openapi",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "openapi",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/disk-usage": {
+      "get": {
+        "operationId": "webmail_disk_usage_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: disk usage get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-disk-cleanup"
+        ],
+        "x-xpanel-function": {
+          "fn": "disk_usage_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/disk-usage/cleanup": {
+      "post": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_disk_usage_cleanup_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: disk usage cleanup post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "webmail-disk-cleanup"
+        ],
+        "x-xpanel-function": {
+          "fn": "disk_usage_cleanup_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/disk-usage/preview": {
+      "get": {
+        "operationId": "webmail_disk_usage_preview_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: disk usage preview get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-disk-cleanup"
+        ],
+        "x-xpanel-function": {
+          "fn": "disk_usage_preview_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_disk_usage_preview_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: disk usage preview post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-disk-cleanup"
+        ],
+        "x-xpanel-function": {
+          "fn": "disk_usage_preview_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/disk-usage/purge": {
+      "post": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_disk_usage_purge_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: disk usage purge post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "webmail-disk-cleanup"
+        ],
+        "x-xpanel-function": {
+          "fn": "disk_usage_purge_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/drafts": {
+      "post": {
+        "operationId": "webmail_drafts_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: drafts post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-compose"
+        ],
+        "x-xpanel-function": {
+          "fn": "drafts_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/filters": {
+      "get": {
+        "operationId": "webmail_filters_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: filters get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "filters_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_filters_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: filters post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "filters_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/filters/reorder": {
+      "post": {
+        "operationId": "webmail_filters_reorder_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: filters reorder post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "filters_reorder_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/filters/test": {
+      "post": {
+        "operationId": "webmail_filters_test_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: filters test post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "filters_test_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/filters/{id}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_filter_item_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: filter item delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "filter_item_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "patch": {
+        "operationId": "webmail_filter_item_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: filter item patch",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "filter_item_patch",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/folders": {
+      "get": {
+        "operationId": "webmail_folders_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: folders get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "folders_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_folders_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: folders post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "folders_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/folders/delete": {
+      "post": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_folders_delete_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: folders delete post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "folders_delete_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/folders/rename": {
+      "post": {
+        "operationId": "webmail_folders_rename_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: folders rename post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "folders_rename_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/folders/subscription": {
+      "post": {
+        "operationId": "webmail_folders_subscription_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: folders subscription post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "folders_subscription_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/forwarders": {
+      "get": {
+        "operationId": "webmail_forwarders_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: forwarders get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-forwarders"
+        ],
+        "x-xpanel-function": {
+          "fn": "forwarders_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "put": {
+        "operationId": "webmail_forwarders_put",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: forwarders put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-forwarders"
+        ],
+        "x-xpanel-function": {
+          "fn": "forwarders_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/identities": {
+      "get": {
+        "operationId": "webmail_identities_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: identities get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "identities_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_identities_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: identities post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "identities_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/identities/{id}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_identity_item_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: identity item delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "identity_item_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "patch": {
+        "operationId": "webmail_identity_item_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: identity item patch",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "identity_item_patch",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "put": {
+        "operationId": "webmail_identity_item_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: identity item put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "identity_item_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/inbox": {
+      "get": {
+        "operationId": "webmail_inbox_list_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: inbox list get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-message-list"
+        ],
+        "x-xpanel-function": {
+          "fn": "inbox_list_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/inbox/{uid}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_inbox_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: inbox delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "webmail-message-read"
+        ],
+        "x-xpanel-function": {
+          "fn": "inbox_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "get": {
+        "operationId": "webmail_inbox_read_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: inbox read get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-message-read"
+        ],
+        "x-xpanel-function": {
+          "fn": "inbox_read_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/inbox/{uid}/flag": {
+      "patch": {
+        "operationId": "webmail_inbox_flag_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: inbox flag patch",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-message-read"
+        ],
+        "x-xpanel-function": {
+          "fn": "inbox_flag_patch",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "post": {
+        "operationId": "webmail_inbox_flag_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: inbox flag post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-message-read"
+        ],
+        "x-xpanel-function": {
+          "fn": "inbox_flag_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/inbox/{uid}/move": {
+      "post": {
+        "operationId": "webmail_inbox_move_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: inbox move post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-message-read"
+        ],
+        "x-xpanel-function": {
+          "fn": "inbox_move_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/inbox/{uid}/report": {
+      "post": {
+        "operationId": "webmail_inbox_report_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "uid",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: inbox report post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-spam-marking"
+        ],
+        "x-xpanel-function": {
+          "fn": "inbox_report_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/mailbox-settings": {
+      "get": {
+        "operationId": "webmail_mailbox_settings_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: mailbox settings get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "mailbox_settings_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "put": {
+        "operationId": "webmail_mailbox_settings_put",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: mailbox settings put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "mailbox_settings_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/mailing-lists": {
+      "get": {
+        "operationId": "webmail_mailing_lists_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: mailing lists get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-mailing-lists"
+        ],
+        "x-xpanel-function": {
+          "fn": "mailing_lists_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/mailing-lists/moderation": {
+      "get": {
+        "operationId": "webmail_mailing_lists_moderation_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: mailing lists moderation get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-mailing-lists"
+        ],
+        "x-xpanel-function": {
+          "fn": "mailing_lists_moderation_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_mailing_lists_moderation_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: mailing lists moderation post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-mailing-lists"
+        ],
+        "x-xpanel-function": {
+          "fn": "mailing_lists_moderation_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/mailing-lists/{id}/subscription": {
+      "put": {
+        "operationId": "webmail_mailing_list_subscription_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: mailing list subscription put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "mailing_list_subscription_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/messages": {
+      "get": {
+        "operationId": "webmail_messages_collection_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: messages collection get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "messages_collection_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_messages_collection_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: messages collection post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "messages_collection_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/messages/{id}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_message_item_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: message item delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "message_item_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "get": {
+        "operationId": "webmail_message_item_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: message item get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "message_item_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/messages/{id}/attachments/{filename}": {
+      "get": {
+        "operationId": "webmail_message_attachment_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: message attachment get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "message_attachment_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/preferences": {
+      "get": {
+        "operationId": "webmail_preferences_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: preferences get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-preferences"
+        ],
+        "x-xpanel-function": {
+          "fn": "preferences_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "put": {
+        "operationId": "webmail_preferences_put",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: preferences put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-preferences"
+        ],
+        "x-xpanel-function": {
+          "fn": "preferences_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/search": {
+      "get": {
+        "operationId": "webmail_search_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: search get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "search_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/search-index": {
+      "get": {
+        "operationId": "webmail_search_index_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: search index get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-search-index"
+        ],
+        "x-xpanel-function": {
+          "fn": "search_index_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_search_index_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: search index post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-search-index"
+        ],
+        "x-xpanel-function": {
+          "fn": "search_index_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/search-message": {
+      "get": {
+        "operationId": "webmail_search_message_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: search message get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "search_message_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/send": {
+      "post": {
+        "operationId": "webmail_send_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: send post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-compose"
+        ],
+        "x-xpanel-function": {
+          "fn": "send_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/spam-preferences": {
+      "get": {
+        "operationId": "webmail_spam_preferences_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: spam preferences get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-spam-box",
+          "webmail-spam-autodelete"
+        ],
+        "x-xpanel-function": {
+          "fn": "spam_preferences_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "put": {
+        "operationId": "webmail_spam_preferences_put",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: spam preferences put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-spam-box",
+          "webmail-spam-autodelete"
+        ],
+        "x-xpanel-function": {
+          "fn": "spam_preferences_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/track-delivery": {
+      "get": {
+        "operationId": "webmail_track_delivery_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: track delivery get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-track-delivery"
+        ],
+        "x-xpanel-function": {
+          "fn": "track_delivery_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      }
+    },
+    "/api/webmail/vacation": {
+      "get": {
+        "operationId": "webmail_vacation_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: vacation get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "vacation_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "put": {
+        "operationId": "webmail_vacation_put",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: vacation put",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts"
+        ],
+        "x-xpanel-function": {
+          "fn": "vacation_put",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerToken": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "https://{host}:{port}",
+      "variables": {
+        "host": {
+          "default": "panel.example.com"
+        },
+        "port": {
+          "default": "2096",
+          "enum": [
+            "2096"
+          ]
+        }
+      }
+    }
+  ]
+}

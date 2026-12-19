@@ -1,10 +1,13 @@
 import { ChevronDown, LayoutGrid, LogOut, Menu, Moon, Search, Sun, UserRound, X } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { ActionMenu } from '../../components/ActionMenu.tsx'
 import { Bdi } from '../../components/Bdi.tsx'
 import { CommandPalette } from '../../components/CommandPalette.tsx'
+import { surfaceIcon, useSurfaceName } from '../../components/surface-brand.ts'
+import { NavigationDrawer, useNavigationDrawer } from '../../components/NavigationDrawer.tsx'
 import { useAuth } from '../../lib/auth-context.tsx'
+import { passwordSettingsRoute } from '../../lib/password-settings.ts'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { RouteSectionDef } from '../../lib/types.ts'
 import { getSurfaceManifest } from '../../surfaces/manifests.ts'
@@ -13,7 +16,7 @@ import { AccountInfo } from './AccountInfo.tsx'
 import { OVERVIEW_VIEW, TOOLS_HOME_LINK, TOOLS_HOME_ROUTES } from './catalog.ts'
 import { MailboxInfo } from './MailboxInfo.tsx'
 import { ToolsHome } from './ToolsHome.tsx'
-import { useToolGroups } from './tools.ts'
+import { toolRoute, useToolGroups } from './tools.ts'
 import { WhmTree } from './WhmTree.tsx'
 import './tools-grid.css'
 
@@ -25,7 +28,7 @@ export interface ToolsGridShellProps {
 export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridShellProps) {
   const { pathname, search, hash } = useLocation()
   const navigate = useNavigate()
-  const { locale, t } = useI18n()
+  const { locale, offeredLocales, t } = useI18n()
   const {
     surface,
     context,
@@ -39,38 +42,27 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
     setDensity,
     setLanguage,
     logout,
-    canAccessRoles,
+    canAccessPage,
   } = useAuth()
   const groups = useToolGroups()
-  const [navOpen, setNavOpen] = useState(false)
+  const { open: navOpen, setOpen: setNavOpen, trigger } = useNavigationDrawer()
+  const nextLanguage = locale === 'en' ? 'ar' : 'en'
+  const canSwitchLanguage = offeredLocales.some(item => item.tag === nextLanguage)
   const [paletteOpen, setPaletteOpen] = useState(false)
 
   const authorizedSections = useMemo<RouteSectionDef[]>(() => (
     getSurfaceManifest(surface).sections
-      .map(section => ({ ...section, pages: section.pages.filter(page => canAccessRoles(page.roles)) }))
+      .map(section => ({ ...section, pages: section.pages.filter(page => canAccessPage(page)) }))
       .filter(section => section.pages.length > 0)
-  ), [surface, canAccessRoles])
-
-  // A link to a group on the tools page changes only the hash; it closes the drawer too.
-  useEffect(() => {
-    setNavOpen(false)
-  }, [pathname, search, hash])
-
-  useEffect(() => {
-    if (!navOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setNavOpen(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [navOpen])
+  ), [surface, canAccessPage])
 
   const homeLink = TOOLS_HOME_LINK[surface]
   const onToolsHome = TOOLS_HOME_ROUTES[surface].includes(pathname)
     && new URLSearchParams(search).get('view') !== OVERVIEW_VIEW
-  const productTitle = context.branding.productName || (
-    surface === 'xwhm' ? t('shell.surfaceXwhm') : surface === 'xmail' ? t('shell.surfaceXmail') : t('shell.surfaceXpanel')
-  )
+  const passwordRoute = passwordSettingsRoute(surface, me)
+  const surfaceName = useSurfaceName()
+  const productTitle = context.branding.productName || surfaceName
+  const Icon = surfaceIcon[surface]
   const accountDisplay = mailbox ?? principal?.login ?? principal?.username ?? ''
   const wsLabel = wsStatus === 'connected'
     ? t('shell.wsConnected')
@@ -90,6 +82,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
       <header className="tg-header">
         <button
           type="button"
+          ref={trigger}
           className="tg-icon-button tg-header__menu"
           onClick={() => setNavOpen(true)}
           aria-label={t('shell.openMenu')}
@@ -99,11 +92,11 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
           <Menu aria-hidden="true" />
         </button>
 
-        <Link to={homeLink} className="tg-brand">
+        <Link to={homeLink} className="tg-brand" aria-label={productTitle}>
           {context.branding.logoUrl ? (
             <img src={context.branding.logoUrl} alt="" className="tg-brand__logo" />
           ) : (
-            <span className="tg-brand__mark" aria-hidden="true">xP</span>
+            <span className="tg-brand__mark" aria-hidden="true"><Icon className="size-4" /></span>
           )}
           <span className="tg-brand__name">{productTitle}</span>
         </Link>
@@ -112,7 +105,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
           type="button"
           className="tg-header__search"
           onClick={() => setPaletteOpen(true)}
-          aria-keyshortcuts="Control+K"
+          aria-keyshortcuts="Control+K Meta+K"
         >
           <Search aria-hidden="true" />
           <span className="tg-header__search-label">{t('toolsGrid.searchTools')}</span>
@@ -124,14 +117,16 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
             <span className="tg-live__dot" aria-hidden="true" />
             <span className="tg-visually-hidden">{wsLabel}</span>
           </span>
-          <button
-            type="button"
-            className="tg-text-button"
-            onClick={() => setLanguage(locale === 'en' ? 'ar' : 'en')}
-            aria-label={`${locale === 'en' ? 'العربية' : 'English'} — ${t('shell.switchLanguage')}`}
-          >
-            {locale === 'en' ? 'العربية' : 'English'}
-          </button>
+          {canSwitchLanguage && (
+            <button
+              type="button"
+              className="tg-text-button"
+              onClick={() => setLanguage(nextLanguage)}
+              aria-label={`${locale === 'en' ? 'العربية' : 'English'} — ${t('shell.switchLanguage')}`}
+            >
+              {locale === 'en' ? 'العربية' : 'English'}
+            </button>
+          )}
           <button
             type="button"
             className="tg-icon-button"
@@ -151,7 +146,11 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
               </button>
             )}
             items={[
-              { id: 'password', label: t('toolsGrid.tools.passwordSecurity'), onSelect: () => void navigate('/account/password') },
+              ...(passwordRoute ? [{
+                id: 'password',
+                label: t('toolsGrid.tools.passwordSecurity'),
+                onSelect: () => void navigate(passwordRoute),
+              }] : []),
               {
                 id: 'density',
                 label: density === 'compact' ? t('shell.densityComfortable') : t('shell.densityCompact'),
@@ -172,42 +171,44 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
         </div>
       </header>
 
-      {navOpen ? <div className="tg-backdrop" onClick={() => setNavOpen(false)} aria-hidden="true" /> : null}
-
       <div className="tg-body">
-        <nav id="tg-nav" className="tg-nav" data-open={navOpen ? 'true' : 'false'} aria-label={t('shell.primaryNav')}>
+        <NavigationDrawer id="tg-nav" className="tg-nav" open={navOpen} onOpenChange={setNavOpen} trigger={trigger} backdrop="tg-backdrop">
           <div className="tg-nav__head">
             <button type="button" className="tg-icon-button" onClick={() => setNavOpen(false)} aria-label={t('shell.closeMenu')}>
               <X aria-hidden="true" />
             </button>
           </div>
-          {surface === 'xwhm' ? (
-            <WhmTree groups={groups} homeLink={homeLink} />
-          ) : (
-            <ul className="tg-rail">
-              <li>
-                <Link to={homeLink} className="tg-rail__link" aria-current={onToolsHome && !hash ? 'page' : undefined}>
-                  <span className="tg-rail__icon" aria-hidden="true"><LayoutGrid /></span>
-                  <span className="tg-rail__label">{t('toolsGrid.rail.tools')}</span>
-                </Link>
-              </li>
-              {groups.map((group) => {
-                const GroupIcon = group.icon
-                const current = onToolsHome
-                  ? hash === `#${group.id}`
-                  : group.tools.some(tool => tool.route === pathname)
-                return (
-                  <li key={group.id}>
-                    <Link to={`${homeLink}#${group.id}`} className="tg-rail__link" aria-current={current ? 'location' : undefined}>
-                      <span className="tg-rail__icon" aria-hidden="true">{GroupIcon ? <GroupIcon /> : null}</span>
-                      <span className="tg-rail__label">{group.label}</span>
-                    </Link>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </nav>
+          <nav aria-label={t('shell.primaryNav')} onClick={event => {
+            if (event.target instanceof Element && event.target.closest('a')) setNavOpen(false)
+          }}>
+            {surface === 'xwhm' ? (
+              <WhmTree groups={groups} homeLink={homeLink} />
+            ) : (
+              <ul className="tg-rail">
+                <li>
+                  <Link to={homeLink} className="tg-rail__link" aria-current={onToolsHome && !hash ? 'page' : undefined}>
+                    <span className="tg-rail__icon" aria-hidden="true"><LayoutGrid /></span>
+                    <span className="tg-rail__label">{t('toolsGrid.rail.tools')}</span>
+                  </Link>
+                </li>
+                {groups.map((group) => {
+                  const GroupIcon = group.icon
+                  const current = onToolsHome
+                    ? hash === `#${group.id}`
+                    : group.tools.some(tool => tool.route === pathname)
+                  return (
+                    <li key={group.id}>
+                      <Link to={`${homeLink}#${group.id}`} className="tg-rail__link" aria-current={current ? 'location' : undefined}>
+                        <span className="tg-rail__icon" aria-hidden="true">{GroupIcon ? <GroupIcon /> : null}</span>
+                        <span className="tg-rail__label">{group.label}</span>
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </nav>
+        </NavigationDrawer>
 
         <main id="main-content" className="tg-main" tabIndex={-1}>
           {me?.impersonation ? (
@@ -219,7 +220,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
         </main>
       </div>
 
-      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} surface={surface} sections={authorizedSections} />
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} surface={surface} sections={authorizedSections} routeForPage={toolRoute} />
     </div>
   )
 }

@@ -468,7 +468,7 @@ mod tests {
 
     #[tokio::test]
     async fn cycle_sets_the_cursor_first_then_reports_each_login_once_even_in_quiet_hours() {
-        let dir = std::env::temp_dir().join(format!("xpanel-ssh-alarm-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-ssh-alarm");
         std::fs::create_dir_all(dir.join("panel")).unwrap();
         // Alerts are not selected: a login still goes to every configured channel.
         std::fs::write(
@@ -541,6 +541,5 @@ mod tests {
             1,
             "no replay after re-enabling"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

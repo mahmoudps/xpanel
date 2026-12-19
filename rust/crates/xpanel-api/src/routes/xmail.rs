@@ -37,6 +37,7 @@ use xpanel_db::NewAuditEntry;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/webmail/developer/openapi", get(mailbox_openapi))
         // Context & compose draft
         .route("/api/webmail/context", get(webmail_context))
         .route("/api/webmail/compose-draft", get(webmail_compose_draft))
@@ -443,6 +444,25 @@ async fn emit_mailbox_audit(
 // Context & Compose Draft (`apps/api/src/mail/context-routes.ts`)
 // ============================================================================
 
+async fn mailbox_openapi(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/webmail/developer/openapi",
+        &["api-tokens"],
+    )
+    .await?;
+    Ok(json_response(xpanel_contract::openapi::document(
+        xpanel_contract::Surface::Mailbox,
+    )))
+}
+
 async fn webmail_context(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -499,7 +519,7 @@ async fn webmail_compose_draft(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/compose-draft",
-        &["email", "email_accounts", "email.read", "email.send"],
+        &["webmail-read", "webmail-send"],
     )
     .await?;
     let query = ensure_allowed_single_query(
@@ -556,7 +576,7 @@ async fn webmail_inbox_list(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/inbox",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     let query = ensure_allowed_single_query(
@@ -614,7 +634,7 @@ async fn webmail_inbox_read(
         meta.as_deref(),
         &Method::GET,
         &path,
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     let uid = parse_positive_uid(&uid_raw)?;
@@ -661,7 +681,7 @@ async fn webmail_inbox_delete(
         meta.as_deref(),
         &Method::DELETE,
         &path,
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     let uid = parse_positive_uid(&uid_raw)?;
@@ -763,7 +783,7 @@ async fn webmail_inbox_move(
         meta.as_deref(),
         &Method::POST,
         &path,
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     ensure_no_query(
@@ -840,7 +860,7 @@ async fn webmail_inbox_flag(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     ensure_no_query(
@@ -894,7 +914,7 @@ async fn webmail_inbox_report(
         meta.as_deref(),
         &Method::POST,
         &path,
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     ensure_no_query(uri.query(), "inbox report accepts no query parameters")?;
@@ -961,9 +981,9 @@ async fn webmail_messages_collection(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let required: &[&str] = if method == Method::GET {
-        &["email", "email_accounts", "email.read"]
+        &["webmail-read"]
     } else {
-        &["email", "email_accounts", "email.send"]
+        &["webmail-send"]
     };
     let (caller, ctx) = require_mailbox(
         &state,
@@ -994,6 +1014,7 @@ async fn webmail_messages_collection(
             "POST /api/webmail/messages accepts no query parameters",
         )?;
         let parsed = parse_json_value(&body)?;
+        validate_receipt_request(parsed.get("requestReadReceipt"))?;
         let result = state
             .mailbox_op(
                 Some(&caller),
@@ -1034,7 +1055,7 @@ async fn webmail_message_item(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     validate_resource_id(&id, "message")?;
@@ -1085,7 +1106,7 @@ async fn webmail_message_attachment(
         meta.as_deref(),
         &Method::GET,
         &path,
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     validate_resource_id(&id, "message")?;
@@ -1116,7 +1137,7 @@ async fn webmail_attachments(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/attachments",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     let query = query_map_json(uri.query());
@@ -1146,7 +1167,7 @@ async fn webmail_attachment_workspace(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/attachment-workspace",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     let query = query_map_json(uri.query());
@@ -1178,7 +1199,7 @@ async fn webmail_attachment_download(
         meta.as_deref(),
         &Method::GET,
         &path,
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     if !is_safe_bounded_text(&token, 512)
@@ -1205,6 +1226,16 @@ async fn webmail_attachment_download(
         .await
 }
 
+fn validate_receipt_request(value: Option<&Value>) -> Result<(), ApiError> {
+    if value.is_some_and(|v| !v.is_boolean()) {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "requestReadReceipt must be a boolean",
+        ));
+    }
+    Ok(())
+}
+
 async fn webmail_drafts(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1218,7 +1249,7 @@ async fn webmail_drafts(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/drafts",
-        &["email", "email_accounts", "email.send"],
+        &["webmail-send"],
     )
     .await?;
     ensure_no_query(uri.query(), "webmail drafts accepts no query parameters")?;
@@ -1233,12 +1264,14 @@ async fn webmail_drafts(
             "text",
             "html",
             "identityId",
+            "requestReadReceipt",
             "expectedIdentityRevision",
             "attachments",
             "expectedDraft",
         ],
         "webmail draft",
     )?;
+    validate_receipt_request(map.get("requestReadReceipt"))?;
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -1266,7 +1299,7 @@ async fn webmail_send(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/send",
-        &["email", "email_accounts", "email.send"],
+        &["webmail-send"],
     )
     .await?;
     ensure_no_query(uri.query(), "webmail send accepts no query parameters")?;
@@ -1281,11 +1314,13 @@ async fn webmail_send(
             "text",
             "html",
             "identityId",
+            "requestReadReceipt",
             "expectedIdentityRevision",
             "attachments",
         ],
         "webmail send",
     )?;
+    validate_receipt_request(map.get("requestReadReceipt"))?;
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -1322,7 +1357,7 @@ async fn webmail_search(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/search",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     let query = query_map_json(uri.query());
@@ -1352,7 +1387,7 @@ async fn webmail_search_message(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/search-message",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     let query = query_map_json(uri.query());
@@ -1384,7 +1419,7 @@ async fn webmail_search_index(
         meta.as_deref(),
         &method,
         "/api/webmail/search-index",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     let op = if method == Method::POST {
@@ -1428,7 +1463,7 @@ async fn webmail_track_delivery(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/track-delivery",
-        &["email", "email_accounts", "email.read", "email.trace"],
+        &["webmail-read", "track-delivery"],
     )
     .await?;
     let query = query_map_json(uri.query());
@@ -1464,7 +1499,7 @@ async fn webmail_folders(
         meta.as_deref(),
         &method,
         "/api/webmail/folders",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     if method == Method::GET {
@@ -1533,7 +1568,7 @@ async fn webmail_folders_rename(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/folders/rename",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     ensure_no_query(uri.query(), "folder rename accepts no query parameters")?;
@@ -1572,7 +1607,7 @@ async fn webmail_folders_delete(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/folders/delete",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     ensure_no_query(uri.query(), "folder delete accepts no query parameters")?;
@@ -1621,7 +1656,7 @@ async fn webmail_folders_subscription(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/folders/subscription",
-        &["email", "email_accounts", "email.read"],
+        &["webmail-read"],
     )
     .await?;
     ensure_no_query(
@@ -1665,7 +1700,7 @@ async fn webmail_disk_usage(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/disk-usage",
-        &["email", "email_accounts", "email.disk_usage"],
+        &["email-disk-usage"],
     )
     .await?;
     ensure_no_query(uri.query(), "disk-usage accepts no query parameters")?;
@@ -1694,7 +1729,7 @@ async fn webmail_disk_usage_preview_get(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/disk-usage/preview",
-        &["email", "email_accounts", "email.disk_usage"],
+        &["email-disk-usage"],
     )
     .await?;
     let query = query_map_json(uri.query());
@@ -1725,7 +1760,7 @@ async fn webmail_disk_usage_preview(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/disk-usage/preview",
-        &["email", "email_accounts", "email.disk_usage"],
+        &["email-disk-usage"],
     )
     .await?;
     ensure_no_query(
@@ -1760,7 +1795,7 @@ async fn webmail_disk_usage_cleanup(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/disk-usage/cleanup",
-        &["email", "email_accounts", "email.disk_usage"],
+        &["email-disk-usage"],
     )
     .await?;
     ensure_no_query(
@@ -1805,7 +1840,7 @@ async fn webmail_disk_usage_purge(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/disk-usage/purge",
-        &["email", "email_accounts", "email.disk_usage"],
+        &["email-disk-usage"],
     )
     .await?;
     ensure_no_query(uri.query(), "disk-usage purge accepts no query parameters")?;
@@ -1850,7 +1885,7 @@ async fn webmail_connect_devices(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/connect-devices",
-        &["email", "email_accounts"],
+        &[],
     )
     .await?;
     ensure_no_query(uri.query(), "connect-devices accepts no query parameters")?;
@@ -1879,7 +1914,7 @@ async fn webmail_connect_devices_autoconfig(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/connect-devices/autoconfig.xml",
-        &["email", "email_accounts"],
+        &[],
     )
     .await?;
     ensure_no_query(uri.query(), "autoconfig.xml accepts no query parameters")?;
@@ -1904,7 +1939,7 @@ async fn webmail_connect_devices_mobileconfig(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/connect-devices/apple.mobileconfig",
-        &["email", "email_accounts"],
+        &[],
     )
     .await?;
     ensure_no_query(
@@ -1933,7 +1968,7 @@ async fn webmail_connect_devices_send_instructions(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/connect-devices/send-instructions",
-        &["email", "email_accounts"],
+        &[],
     )
     .await?;
     ensure_no_query(uri.query(), "send-instructions accepts no query parameters")?;
@@ -1965,7 +2000,7 @@ async fn webmail_dav_config(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/dav-config",
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     ensure_no_query(uri.query(), "dav-config accepts no query parameters")?;
@@ -1994,7 +2029,7 @@ async fn webmail_dav_mobileconfig(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/dav-config/apple.mobileconfig",
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     ensure_no_query(
@@ -2028,7 +2063,7 @@ async fn webmail_forwarders(
         meta.as_deref(),
         &method,
         "/api/webmail/forwarders",
-        &["email", "email_accounts", "email_forwarders"],
+        &["forwarders"],
     )
     .await?;
     ensure_no_query(
@@ -2085,7 +2120,7 @@ async fn webmail_spam_preferences(
         meta.as_deref(),
         &method,
         "/api/webmail/spam-preferences",
-        &["email", "email_accounts", "spam_filters"],
+        &["spam-filters"],
     )
     .await?;
     ensure_no_query(uri.query(), "spam-preferences accepts no query parameters")?;
@@ -2128,7 +2163,7 @@ async fn webmail_mailing_lists(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/mailing-lists",
-        &["email", "email_accounts", "mailing_lists"],
+        &["mailing-lists"],
     )
     .await?;
     ensure_no_query(uri.query(), "mailbox list operations accept no selectors")?;
@@ -2153,7 +2188,7 @@ async fn webmail_mailing_lists_admin(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/mailing-lists/admin",
-        &["email", "email_accounts", "mailing_lists"],
+        &["mailing-lists"],
     )
     .await?;
     ensure_no_query(uri.query(), "mailbox list operations accept no selectors")?;
@@ -2267,7 +2302,7 @@ async fn webmail_mailing_lists_moderation(
         meta.as_deref(),
         &method,
         "/api/webmail/mailing-lists/moderation",
-        &["email", "email_accounts", "mailing_lists"],
+        &["mailing-lists"],
     )
     .await?;
     let parsed = if matches!(method, Method::POST | Method::PUT) {
@@ -2306,7 +2341,7 @@ async fn webmail_mailing_list_subscription(
         meta.as_deref(),
         &Method::PUT,
         &path,
-        &["email", "email_accounts", "mailing_lists"],
+        &["mailing-lists"],
     )
     .await?;
     validate_resource_id(&id, "mailing list")?;
@@ -2351,7 +2386,7 @@ async fn webmail_boxtrapper(
         meta.as_deref(),
         &method,
         "/api/webmail/boxtrapper",
-        &["email", "email_accounts", "boxtrapper"],
+        &["sender-verification"],
     )
     .await?;
     ensure_no_query(uri.query(), "boxtrapper accepts no query parameters")?;
@@ -2392,7 +2427,7 @@ async fn webmail_boxtrapper_queue(
         meta.as_deref(),
         &method,
         "/api/webmail/boxtrapper/queue",
-        &["email", "email_accounts", "boxtrapper"],
+        &["sender-verification"],
     )
     .await?;
     let parsed = if matches!(method, Method::POST | Method::PUT) {
@@ -2642,7 +2677,7 @@ async fn webmail_mailbox_settings(
         meta.as_deref(),
         &method,
         "/api/webmail/mailbox-settings",
-        &["email", "email_accounts"],
+        &[],
     )
     .await?;
     ensure_no_query(uri.query(), "mailbox-settings accepts no query parameters")?;
@@ -2703,7 +2738,7 @@ async fn webmail_identities(
         meta.as_deref(),
         &method,
         "/api/webmail/identities",
-        &["email", "email_accounts"],
+        &[],
     )
     .await?;
     if method == Method::GET {
@@ -2759,15 +2794,8 @@ async fn webmail_identity_item(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let path = format!("/api/webmail/identities/{id}");
-    let (caller, ctx) = require_mailbox(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &method,
-        &path,
-        &["email", "email_accounts"],
-    )
-    .await?;
+    let (caller, ctx) =
+        require_mailbox(&state, &headers, meta.as_deref(), &method, &path, &[]).await?;
     if !is_canonical_uuid(&id) {
         validate_resource_id(&id, "identity")?;
     }
@@ -2863,15 +2891,8 @@ async fn webmail_autoresponder_impl(
     raw_query: Option<&str>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
-        &state,
-        &headers,
-        meta,
-        &method,
-        path,
-        &["email", "email_accounts", "autoresponders"],
-    )
-    .await?;
+    let (caller, ctx) =
+        require_mailbox(&state, &headers, meta, &method, path, &["autoresponders"]).await?;
     ensure_no_query(raw_query, "autoresponder accepts no query parameters")?;
     let result = if method == Method::GET {
         let mut view = state
@@ -2910,7 +2931,7 @@ async fn webmail_filters(
         meta.as_deref(),
         &method,
         "/api/webmail/filters",
-        &["email", "email_accounts", "email_filters"],
+        &["email-filters"],
     )
     .await?;
     ensure_no_query(uri.query(), "webmail filters accepts no query parameters")?;
@@ -2944,7 +2965,7 @@ async fn webmail_filters_reorder(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/filters/reorder",
-        &["email", "email_accounts", "email_filters"],
+        &["email-filters"],
     )
     .await?;
     ensure_no_query(uri.query(), "filters reorder accepts no query parameters")?;
@@ -2972,7 +2993,7 @@ async fn webmail_filters_test(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/filters/test",
-        &["email", "email_accounts", "email_filters"],
+        &["email-filters"],
     )
     .await?;
     ensure_no_query(uri.query(), "filters test accepts no query parameters")?;
@@ -3002,7 +3023,7 @@ async fn webmail_filter_item(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email_filters"],
+        &["email-filters"],
     )
     .await?;
     validate_resource_id(&id, "filter")?;
@@ -3041,7 +3062,7 @@ async fn webmail_contacts(
         meta.as_deref(),
         &method,
         "/api/webmail/contacts",
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     if method == Method::GET {
@@ -3087,7 +3108,7 @@ async fn webmail_contacts_export(
         meta.as_deref(),
         &Method::GET,
         "/api/webmail/contacts/export",
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     ensure_no_query(uri.query(), "contacts export accepts no query parameters")?;
@@ -3114,7 +3135,7 @@ async fn webmail_contacts_import(
         meta.as_deref(),
         &Method::POST,
         "/api/webmail/contacts/import",
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     ensure_no_query(uri.query(), "contacts import accepts no query parameters")?;
@@ -3151,7 +3172,7 @@ async fn webmail_contact_item(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "contact")?;
@@ -3214,7 +3235,7 @@ async fn webmail_contact_item_export(
         meta.as_deref(),
         &Method::GET,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "contact")?;
@@ -3245,7 +3266,7 @@ async fn webmail_contact_item_share(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "contact")?;
@@ -3286,7 +3307,7 @@ async fn webmail_contact_groups(
         meta.as_deref(),
         &method,
         "/api/webmail/contact-groups",
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     let parsed =
@@ -3330,7 +3351,7 @@ async fn webmail_contact_item_groups_put(
         meta.as_deref(),
         &Method::PUT,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "contact")?;
@@ -3370,7 +3391,7 @@ async fn webmail_contact_group_item(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&name, "contact group")?;
@@ -3417,7 +3438,7 @@ async fn webmail_calendars(
         meta.as_deref(),
         &method,
         "/api/webmail/calendars",
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     if method == Method::GET {
@@ -3467,7 +3488,7 @@ async fn webmail_calendar_item(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "calendar")?;
@@ -3517,7 +3538,7 @@ async fn webmail_calendar_share(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "calendar")?;
@@ -3559,7 +3580,7 @@ async fn webmail_calendar_import(
         meta.as_deref(),
         &Method::POST,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "calendar")?;
@@ -3594,7 +3615,7 @@ async fn webmail_calendar_export(
         meta.as_deref(),
         &Method::GET,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "calendar")?;
@@ -3626,7 +3647,7 @@ async fn webmail_calendar_ics(
         meta.as_deref(),
         &Method::GET,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "calendar")?;
@@ -3660,7 +3681,7 @@ async fn webmail_calendar_events(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "calendar")?;
@@ -3716,7 +3737,7 @@ async fn webmail_calendar_event_item(
         meta.as_deref(),
         &method,
         &path,
-        &["email", "email_accounts", "email.calendars_contacts"],
+        &["calendars-contacts-management"],
     )
     .await?;
     validate_resource_id(&id, "calendar")?;

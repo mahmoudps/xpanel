@@ -27,6 +27,7 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useDomainCopy } from './labels.ts'
@@ -45,6 +46,9 @@ const DOMAIN_NAME_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[
 export function DomainsPage(props: WorkspacePageProps) {
   const { page } = props
   const { t } = useI18n()
+  const { me } = useAuth()
+  const canCreate = !me?.disabledFeatures?.includes('create-domain')
+  const canForceHttps = !me?.disabledFeatures?.includes('force-https-redirect')
   const { locale, copy } = useDomainCopy()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
@@ -259,7 +263,7 @@ export function DomainsPage(props: WorkspacePageProps) {
         <Switch
           label={copy.domains.forceHttps}
           checked={row.forceHttps === true}
-          disabled={row.kind === 'alias' || togglingHttpsId === row.id}
+          disabled={!canForceHttps || row.kind === 'alias' || togglingHttpsId === row.id}
           onCheckedChange={checked => {
             void handleToggleForceHttps(row, checked)
           }}
@@ -327,7 +331,7 @@ export function DomainsPage(props: WorkspacePageProps) {
         )
       },
     },
-  ], [copy, kindLabel, togglingHttpsId, handleToggleForceHttps, removalMap, openDomainDrawer, navigate, t])
+  ], [copy, kindLabel, canForceHttps, togglingHttpsId, handleToggleForceHttps, removalMap, openDomainDrawer, navigate, t])
 
   const formatCap = useCallback((used: number, limit: LimitValue): string => {
     const u = formatNumber(used, locale)
@@ -502,7 +506,7 @@ export function DomainsPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={page.disposition ?? 'verified'} />}
-        primaryAction={{
+        primaryAction={canCreate ? {
           label: copy.domains.addDomain,
           icon: <Plus className="size-4" />,
           onClick: () => {
@@ -510,7 +514,7 @@ export function DomainsPage(props: WorkspacePageProps) {
             setCreateRevision(workspace?.revision ?? '')
             setCreateOpen(true)
           },
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'refresh',
@@ -536,9 +540,7 @@ export function DomainsPage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            void loadWorkspace()
-          }}
+          onRetry={loadWorkspace}
         />
       ) : loading && !workspace ? (
         <TableSkeleton rows={5} columns={5} />
@@ -550,7 +552,7 @@ export function DomainsPage(props: WorkspacePageProps) {
             getRowId={row => row.id}
             getRowLabel={row => row.name}
             selectable
-            bulkActions={bulkActions}
+            bulkActions={canForceHttps ? bulkActions : undefined}
             searchable
             searchPlaceholder={copy.domains.searchPlaceholder}
             searchMatcher={(row, q) =>

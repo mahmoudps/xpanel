@@ -85,6 +85,10 @@ function lookupPath(tree: MessageTree, key: string): string | null {
   return typeof current === 'string' ? current : null
 }
 
+export function pageLabel(locale: LocaleCode, surface: Surface, pageId: string): string | null {
+  return lookupPath(CATALOGS[locale], `nav.pages.${surface}.${pageId}`)
+}
+
 function interpolate(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return toAsciiDigits(template)
   const replaced = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, name: string) => {
@@ -149,9 +153,7 @@ export function I18nProvider({ children }: { readonly children: ReactNode }) {
   }, [locale])
 
   const tPage = useCallback((surface: Surface, pageId: string, fallback: string): string => {
-    const key = `nav.pages.${surface}.${pageId}`
-    const localized = lookupPath(CATALOGS[locale], key) ?? lookupPath(CATALOGS.en, key)
-    return localized ?? fallback
+    return pageLabel(locale, surface, pageId) ?? pageLabel('en', surface, pageId) ?? fallback
   }, [locale])
 
   const value = useMemo<I18nContextValue>(() => ({

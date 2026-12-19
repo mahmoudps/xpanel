@@ -30,16 +30,19 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../lib/auth-context.tsx'
+import { passwordSettingsRoute } from '../lib/password-settings.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import type { RouteSectionDef } from '../lib/types.ts'
-import { getSurfaceManifest } from '../surfaces/manifests.ts'
+import { getDefaultHomeRoute, getSurfaceManifest } from '../surfaces/manifests.ts'
 import { ActionMenu } from './ActionMenu.tsx'
-import { Bdi } from './Bdi.tsx'
+import { Bdi, IsolatedText } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
+import { surfaceIcon, useSurfaceName } from './surface-brand.ts'
+import { NavigationDrawer, useNavigationDrawer } from './NavigationDrawer.tsx'
 
 const SECTION_ICONS: Readonly<Record<string, ReactNode>> = {
   LayoutDashboard: <LayoutDashboard className="size-4 shrink-0" aria-hidden="true" />,
@@ -74,7 +77,7 @@ export interface AppShellProps {
 export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const { locale, t, tPage, tSection } = useI18n()
+  const { locale, offeredLocales, t, tPage, tSection } = useI18n()
   const {
     surface,
     context,
@@ -88,12 +91,18 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
     setDensity,
     setLanguage,
     logout,
-    canAccessRoles,
+    canAccessPage,
   } = useAuth()
 
-  const [collapsed, setCollapsed] = useState(false)
-  const [mobileOpen, setMobileOpen] = useState(false)
+  const [railCollapsed, setCollapsed] = useState(false)
+  const { open: mobileOpen, setOpen: setMobileOpen, mobile, trigger } = useNavigationDrawer()
+  const collapsed = railCollapsed && !mobile
+  const nextLanguage = locale === 'en' ? 'ar' : 'en'
+  const language = offeredLocales.find(item => item.tag === nextLanguage)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
+  const navigation = useRef<HTMLElement>(null)
+  const requestedGroup = useRef<string | null>(null)
 
   const manifest = useMemo(() => getSurfaceManifest(surface), [surface])
 
@@ -101,39 +110,48 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
     return manifest.sections
       .map(section => ({
         ...section,
-        pages: section.pages.filter(page => canAccessRoles(page.roles)),
+        pages: section.pages.filter(page => canAccessPage(page)),
       }))
       .filter(section => section.pages.length > 0)
-  }, [manifest, canAccessRoles])
+  }, [manifest, canAccessPage])
 
   const canonicalPath = useMemo(() => {
     const alias = manifest.aliases.find(item => item.route === pathname)
     return alias ? alias.parentRoute : pathname
   }, [manifest, pathname])
 
-  useEffect(() => {
-    setMobileOpen(false)
-  }, [pathname])
+  const passwordRoute = passwordSettingsRoute(surface, me)
+  const surfaceName = useSurfaceName()
+  const productTitle = context.branding.productName || surfaceName
+  const Icon = surfaceIcon[surface]
 
-  useEffect(() => {
-    if (!mobileOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMobileOpen(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [mobileOpen])
-
-  const productTitle = context.branding.productName || (
-    surface === 'xwhm'
-      ? t('shell.surfaceXwhm')
-      : surface === 'xmail'
-        ? t('shell.surfaceXmail')
-        : t('shell.surfaceXpanel')
-  )
-
-  const homeRoute = surface === 'xwhm' ? '/whm' : surface === 'xmail' ? '/mail/inbox' : '/home'
+  const homeRoute = getDefaultHomeRoute(surface)
   const accountDisplay = mailbox ?? principal?.login ?? principal?.username ?? ''
+  const signOut = () => {
+    if (signingOut) return
+    setSigningOut(true)
+    void logout().then(() => navigate('/login'))
+  }
+
+  useLayoutEffect(() => {
+    const nav = navigation.current
+    if (!nav || (mobile && !mobileOpen)) return
+    if (!collapsed && requestedGroup.current) {
+      const group = document.getElementById(requestedGroup.current)
+      requestedGroup.current = null
+      const link = group?.querySelector('a[aria-current]') ?? group?.querySelector('a')
+      if (link instanceof HTMLElement) link.focus()
+      return
+    }
+    // Reveal the current destination inside a long rail without moving the document.
+    const item = nav.querySelector<HTMLElement>('[aria-current]')
+    if (!item) return
+    const bounds = nav.getBoundingClientRect()
+    const current = item.getBoundingClientRect()
+    if (current.top < bounds.top || current.bottom > bounds.bottom) {
+      nav.scrollTop += current.top - bounds.top - (bounds.height - current.height) / 2
+    }
+  }, [canonicalPath, collapsed, mobile, mobileOpen, locale])
 
   const wsLabel =
     wsStatus === 'connected'
@@ -162,56 +180,68 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
         {t('common.skipToContent')}
       </a>
 
-      {mobileOpen && (
-        <div
-          className="ds-sidebar-backdrop lg:hidden"
-          onClick={() => setMobileOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-
-      <aside
-        className="ds-sidebar"
-        data-open={mobileOpen ? 'true' : 'false'}
-        aria-label={t('shell.primaryNav')}
-      >
+      <NavigationDrawer id="panel-navigation" className="ds-sidebar" open={mobileOpen} onOpenChange={setMobileOpen} trigger={trigger} backdrop="ds-sidebar-backdrop">
         <div className="h-[64px] shrink-0 flex items-center justify-between gap-2 px-4 border-b border-nav-line">
           <Link
             to={homeRoute}
-            className="flex items-center gap-2.5 min-w-0 text-[var(--nav-strong)] no-underline font-mono font-semibold text-[16px]"
+            aria-label={productTitle}
+            onClick={() => setMobileOpen(false)}
+            className="flex items-center gap-2 min-w-0 min-h-11 text-[var(--nav-strong)] no-underline font-mono font-semibold text-[16px] focus-visible:outline-[var(--nav-focus)]"
           >
             {context.branding.logoUrl ? (
               <img src={context.branding.logoUrl} alt="" className="h-7 w-7 rounded-control object-contain shrink-0" />
             ) : (
               <span className="size-7 rounded-control bg-accent-fill text-on-accent inline-flex items-center justify-center text-[13px] font-bold shrink-0">
-                xP
+                <Icon className="size-4" aria-hidden="true" />
               </span>
             )}
-            {!collapsed && <span className="truncate">{productTitle}</span>}
+            {!collapsed && <bdi className="line-clamp-2 wrap-anywhere">{productTitle}</bdi>}
           </Link>
 
-          <button
-            type="button"
-            onClick={() => setMobileOpen(false)}
-            aria-label={t('shell.closeMenu')}
-            className="lg:hidden ds-btn ds-btn--ghost ds-btn--sm ds-btn--icon text-[var(--nav-text)]"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
+          {mobile && (
+            <button
+              type="button"
+              onClick={() => setMobileOpen(false)}
+              aria-label={t('shell.closeMenu')}
+              className="ds-nav-link shrink-0 justify-center cursor-pointer"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-3 space-y-5" aria-label={t('shell.primaryNav')}>
+        <nav ref={navigation} id="panel-sections" className={`min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 ${collapsed ? 'space-y-2' : 'space-y-5'}`} aria-label={t('shell.primaryNav')}>
           {authorizedSections.map((section) => {
             const sectionLabel = tSection(surface, section.id, section.name)
+            const groupId = `panel-section-${section.id}`
+            const current = section.pages.some(page => canonicalPath === page.route)
+            const icon = SECTION_ICONS[section.icon] ?? <Icon className="size-4 shrink-0" aria-hidden="true" />
             return (
               <div key={section.id} className="space-y-1">
-                {!collapsed && (
-                  <div className="px-3 py-1 flex items-center gap-2 text-[12px] leading-[18px] font-semibold uppercase tracking-wide text-[var(--nav-muted)]">
-                    {SECTION_ICONS[section.icon]}
-                    <span className="truncate">{sectionLabel}</span>
+                {collapsed ? (
+                  <button
+                    type="button"
+                    title={sectionLabel}
+                    aria-label={sectionLabel}
+                    aria-controls={groupId}
+                    aria-expanded={false}
+                    aria-current={current ? 'true' : undefined}
+                    onClick={() => {
+                      requestedGroup.current = groupId
+                      setCollapsed(false)
+                    }}
+                    className="ds-nav-link relative w-full h-11 justify-center cursor-pointer"
+                  >
+                    {icon}
+                    {current && <span className="absolute inset-s-0 h-5 w-1 rounded-pill bg-[var(--nav-accent)]" aria-hidden="true" />}
+                  </button>
+                ) : (
+                  <div className="px-3 py-1 flex items-center gap-2 text-[12px] leading-[var(--ds-lh-12)] font-semibold ltr:uppercase ltr:tracking-wide text-[var(--nav-muted)]">
+                    {icon}
+                    <span className="min-w-0 wrap-anywhere">{sectionLabel}</span>
                   </div>
                 )}
-                <ul className="p-0 list-none space-y-0.5">
+                <ul hidden={collapsed} id={groupId} aria-label={sectionLabel} className="p-0 list-none space-y-0.5">
                   {section.pages.map((page) => {
                     const pageLabel = tPage(surface, page.id, page.name)
                     // The shell decides the current page (aliases resolve to their parent);
@@ -221,12 +251,11 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                       <li key={page.id}>
                         <Link
                           to={page.route}
+                          onClick={() => setMobileOpen(false)}
                           aria-current={isCurrent ? 'page' : undefined}
-                          title={collapsed ? pageLabel : undefined}
                           className="ds-nav-link"
                         >
-                          {collapsed ? SECTION_ICONS[section.icon] : null}
-                          <span className={collapsed ? 'sr-only' : 'truncate'}>{pageLabel}</span>
+                          <span className="min-w-0 wrap-anywhere">{pageLabel}</span>
                         </Link>
                       </li>
                     )
@@ -237,12 +266,13 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
           })}
         </nav>
 
-        <div className="hidden lg:flex shrink-0 items-center justify-between px-3 py-2 border-t border-nav-line">
+        <div className="hidden min-[960px]:flex shrink-0 items-center justify-between px-3 py-2 border-t border-nav-line">
           <button
             type="button"
             onClick={() => setCollapsed(prev => !prev)}
             aria-label={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')}
             aria-expanded={!collapsed}
+            aria-controls="panel-sections"
             className="ds-nav-link w-full justify-center"
           >
             {collapsed ? (
@@ -255,25 +285,34 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
             )}
           </button>
         </div>
-      </aside>
+      </NavigationDrawer>
 
       <div className="ds-main-column">
         <header data-topbar="true" className="ds-topbar">
           <div className="flex items-center gap-1 sm:gap-2 min-w-0">
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              onClick={() => setMobileOpen(true)}
-              aria-label={t('shell.openMenu')}
-              className="lg:hidden"
-            >
-              <Menu className="size-5" aria-hidden="true" />
-            </Button>
+            {mobile && (
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                ref={trigger}
+                aria-expanded={mobileOpen}
+                aria-haspopup="dialog"
+                aria-controls="panel-navigation"
+                onClick={() => setMobileOpen(true)}
+                aria-label={t('shell.openMenu')}
+              >
+                <Menu className="size-5" aria-hidden="true" />
+              </Button>
+            )}
 
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={paletteOpen}
+              disabled={signingOut}
+              aria-keyshortcuts="Control+K Meta+K"
               title={t('shell.searchShortcut')}
               className="ds-btn ds-btn--secondary ds-btn--sm min-w-[44px] sm:min-w-[220px] justify-center sm:justify-between px-0 sm:px-3 text-muted font-normal"
             >
@@ -291,24 +330,27 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
 
           <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink-0">
             <span
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-pill border border-line bg-subtle px-2.5 py-1 text-[12px] leading-[18px] text-text-2"
+              role="status"
+              className="sr-only sm:not-sr-only sm:inline-flex items-center gap-2 rounded-pill border border-line bg-subtle sm:px-2 sm:py-1 text-[12px] leading-[var(--ds-lh-12)] text-text-2"
               title={wsLabel}
             >
               <span className={`size-2 rounded-pill ${wsDotClass}`} aria-hidden="true" />
-              <span className="hidden xl:inline">{surface.toUpperCase()}</span>
-              <span className="sr-only">{wsLabel}</span>
+              <Bdi className="hidden lg:inline">{surfaceName}</Bdi>
+              <span className="sr-only xl:not-sr-only">{wsLabel}</span>
             </span>
 
-            <Button
-              variant="ghost"
-              size="sm"
-              data-lang-toggle="true"
-              onClick={() => setLanguage(locale === 'en' ? 'ar' : 'en')}
-              aria-label={`${locale === 'en' ? 'العربية' : 'English'} — ${t('shell.switchLanguage')}`}
-              className="px-2 sm:px-3"
-            >
-              {locale === 'en' ? 'العربية' : 'English'}
-            </Button>
+            {language && (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-lang-toggle="true"
+                onClick={() => setLanguage(nextLanguage)}
+                aria-label={`${language.nativeName} — ${t('shell.switchLanguage')}`}
+                className="px-2 sm:px-3"
+              >
+                <bdi lang={language.tag} dir={language.dir}>{language.nativeName}</bdi>
+              </Button>
+            )}
 
             <Button
               variant="ghost"
@@ -324,8 +366,19 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
             <ActionMenu
               label={t('shell.accountMenu')}
               trigger={
-                <Button variant="secondary" size="sm" className="px-2 sm:px-3" trailingIcon={<ChevronDown className="size-3.5" />}>
-                  <Bdi className="inline-block max-w-[52px] sm:max-w-[120px] truncate">{accountDisplay || productTitle}</Bdi>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={signingOut}
+                  aria-label={`${accountDisplay || productTitle} — ${t('shell.accountMenu')}`}
+                  title={accountDisplay || productTitle}
+                >
+                  {!signingOut && (
+                    <>
+                      <Bdi className="min-w-0 max-w-9 min-[360px]:max-w-14 sm:max-w-28 truncate">{accountDisplay || productTitle}</Bdi>
+                      <ChevronDown className="hidden min-[360px]:inline-block size-3.5 shrink-0" aria-hidden="true" />
+                    </>
+                  )}
                 </Button>
               }
               items={[
@@ -334,13 +387,11 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                   label: density === 'compact' ? t('shell.densityComfortable') : t('shell.densityCompact'),
                   onSelect: () => setDensity(density === 'compact' ? 'comfortable' : 'compact'),
                 },
-                {
+                ...(passwordRoute ? [{
                   id: 'password',
                   label: t('shell.changePassword'),
-                  onSelect: () => {
-                    void navigate('/account/password')
-                  },
-                },
+                  onSelect: () => void navigate(passwordRoute),
+                }] : []),
                 ...(onUseToolsInterface
                   ? [{ id: 'interface', label: t('shell.useToolsInterface'), onSelect: onUseToolsInterface }]
                   : []),
@@ -349,34 +400,36 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                   label: t('shell.signOut'),
                   icon: <LogOut className="size-4" />,
                   destructive: true,
-                  onSelect: () => {
-                    void logout().then(() => navigate('/login'))
-                  },
+                  onSelect: signOut,
                 },
               ]}
             />
           </div>
         </header>
 
-        <main id="main-content" className="ds-main">
+        <main id="main-content" className="ds-main" tabIndex={-1}>
+          {signingOut && <div role="status">{t('common.loading')}</div>}
           {me?.impersonation && (
             <div className="mb-4 rounded-card border border-warn-line bg-warn-soft px-4 py-3 text-[13px] leading-[20px] text-text" role="status">
-              {t('shell.impersonatingBanner', {
-                target: me.impersonation.target,
-                issuer: me.impersonation.issuer,
-              })}
+              <IsolatedText
+                text={t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
+                tokens={[me.impersonation.target, me.impersonation.issuer]}
+              />
             </div>
           )}
           {children}
         </main>
       </div>
 
-      <CommandPalette
-        open={paletteOpen}
-        onOpenChange={setPaletteOpen}
-        surface={surface}
-        sections={authorizedSections}
-      />
+      {!signingOut && (
+        <CommandPalette
+          open={paletteOpen}
+          onOpenChange={setPaletteOpen}
+          surface={surface}
+          sections={authorizedSections}
+          onSignOut={signOut}
+        />
+      )}
     </div>
   )
 }

@@ -300,9 +300,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
           message={error.message}
           unknownOutcome={error.unknownOutcome}
           hostGated={loadError instanceof ApiError && loadError.hostGated}
-          onRetry={() => {
-            void loadKeys()
-          }}
+          onRetry={loadKeys}
         />
       ) : (
         <DataTable

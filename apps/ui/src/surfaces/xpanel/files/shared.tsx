@@ -343,12 +343,12 @@ export function FactRow({
   readonly actions?: ReactNode
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 py-3 border-b border-line last:border-b-0">
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="text-[13px] leading-[20px] font-medium text-text-2">{label}</div>
-        <div className="text-[14px] leading-[22px] text-text break-all">{value}</div>
+    <div className="flex min-w-0 flex-wrap items-center gap-4 py-3 border-b border-line last:border-b-0">
+      <div className="min-w-0 grow basis-40 space-y-2 wrap-anywhere">
+        <div className="text-[13px] leading-(--ds-lh-13) font-medium text-text-2">{label}</div>
+        <div className="text-[14px] leading-(--ds-lh-14) text-text">{value}</div>
       </div>
-      {actions && <div className="shrink-0">{actions}</div>}
+      {actions && <div className="flex min-w-0 max-w-full flex-wrap gap-2">{actions}</div>}
     </div>
   )
 }

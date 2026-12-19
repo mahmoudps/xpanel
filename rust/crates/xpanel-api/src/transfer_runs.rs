@@ -396,7 +396,16 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
             contact_email: b["account"]["contactEmail"]
                 .as_str()
                 .map_or_else(|| format!("{target}@{primary}"), str::to_owned),
-            ipv4: crate::resolve_create_ipv4(store, &json!({}), None, &plan_id)?,
+            ipv4: crate::resolve_create_ipv4(
+                store,
+                &if params["dedicatedIpv4"] == true {
+                    json!({"ipAssignment":"dedicated:auto"})
+                } else {
+                    json!({})
+                },
+                None,
+                &plan_id,
+            )?,
             ipv6: None,
             extra_ips: None,
             shell: xpanel_core::ShellAccess::None,
@@ -632,7 +641,7 @@ fn build(
         "droppedDomains": dropped,
         "databases": databases.values().map(|(n, _)| n).collect::<Vec<_>>(),
         "databaseUsers": users.len(),
-        "mailboxes": mailboxes.len(),
+        "mailboxes": mailboxes.iter().filter(|m| m["services"]["email"] == true).count(),
         "zones": zones,
         "cronJobs": cron.len(),
         "php": versions,
@@ -787,6 +796,9 @@ pub(crate) async fn start(
                         target_username: a.target.clone(),
                         phase: "pending".to_owned(),
                         error: None,
+                        phase_started_at: None,
+                        bytes: None,
+                        copied: None,
                     },
                 );
             }
@@ -911,6 +923,16 @@ pub(crate) async fn host_task(
     caller: &CallerContext,
     body: Value,
 ) -> std::result::Result<(String, Value), ApiError> {
+    host_task_watched(state, caller, body, |_| {}).await
+}
+
+/// [`host_task`], handing each read of the running task to `watch`.
+async fn host_task_watched(
+    state: &AppState,
+    caller: &CallerContext,
+    body: Value,
+    mut watch: impl FnMut(&Value),
+) -> std::result::Result<(String, Value), ApiError> {
     let started = state
         .forward_agent_json(Some(caller), Method::POST, "/transfers/tasks", Some(body))
         .await?;
@@ -942,7 +964,10 @@ pub(crate) async fn host_task(
             _ if tokio::time::Instant::now() > deadline => {
                 return Err(api(precondition("the host task did not finish in time")));
             }
-            _ => tokio::time::sleep(POLL).await,
+            _ => {
+                watch(task);
+                tokio::time::sleep(POLL).await;
+            }
         }
     }
 }
@@ -1029,6 +1054,7 @@ async fn set_phase(
         if let Some(p) = s.progress.get_mut(source) {
             p.phase = phase.to_owned();
             p.error.clone_from(&error);
+            p.phase_started_at = Some(crate::session::now_iso_utc());
         }
         if let Some(r) = result {
             s.results.insert(source.to_owned(), r);
@@ -1085,6 +1111,19 @@ pub(crate) async fn audit(
         .await;
 }
 
+/// The host of the source's panel address, asked directly when a moved site is compared.
+fn source_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default().to_owned(),
+        None => authority.split(':').next().unwrap_or_default().to_owned(),
+    }
+}
+
+/// Accounts in flight at once in one run.
+const PIPELINE_DEPTH: usize = 2;
+
 async fn run(state: &AppState, caller: &CallerContext, id: &str) {
     let store = &state.store;
     let outcome: std::result::Result<(), ApiError> = async {
@@ -1107,20 +1146,37 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
                 .ok_or_else(|| api(precondition("the transfer source is not connected")))?,
         };
         let review = sessions::build_review(&session);
-        for account in &review.accounts {
-            let now = sessions::get(store, id).map_err(api)?;
-            if now.stop_requested_at.is_some() {
-                break;
-            }
-            if now
-                .progress
-                .get(&account.source)
-                .is_some_and(|p| p.phase == "done")
-            {
-                continue;
-            }
-            run_account(state, caller, id, &src, &review, account).await;
-        }
+        // Two accounts at a time: the next one is packaged and copied while one is built here.
+        // Building, restoring and cutting over stay one at a time, behind `build`.
+        let build = tokio::sync::Mutex::new(());
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        futures::StreamExt::for_each_concurrent(
+            futures::stream::iter(&review.accounts),
+            PIPELINE_DEPTH,
+            |account| {
+                let (src, review, build, stopped) = (&src, &review, &build, &stopped);
+                async move {
+                    let Ok(now) = sessions::get(store, id) else {
+                        return;
+                    };
+                    if now.stop_requested_at.is_some()
+                        || stopped.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    if now
+                        .progress
+                        .get(&account.source)
+                        .is_some_and(|p| p.phase == "done")
+                    {
+                        return;
+                    }
+                    run_account(state, caller, id, src, review, account, build).await;
+                }
+            },
+        )
+        .await;
         Ok(())
     }
     .await;
@@ -1160,10 +1216,32 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
     state.publish_state_change(caller, "transfers.sessions.progress", &[]);
 }
 
+fn require_verified(checks: &Value) -> Result<()> {
+    if checks["state"] == "passed"
+        && checks["checks"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty() && items.iter().all(|c| c["state"] == "passed"))
+    {
+        return Ok(());
+    }
+    let reasons: Vec<_> = checks["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["state"] != "passed")
+        .filter_map(|c| c["detail"].as_str())
+        .collect();
+    Err(precondition(format!(
+        "the checks after the copy failed, so the source was not switched over: {}",
+        reasons.join("; ")
+    )))
+}
+
 /// One account: package, verify, copy, build here, restore; a live transfer then freezes the
 /// source, copies what changed since and cuts it over. A failure after the account exists removes
 /// it, and after a freeze releases the source; the source packages and the copied files are
 /// removed either way.
+#[allow(clippy::too_many_arguments)]
 async fn run_account(
     state: &AppState,
     caller: &CallerContext,
@@ -1171,15 +1249,18 @@ async fn run_account(
     src: &Source,
     review: &sessions::Review,
     account: &ReviewAccount,
+    build: &tokio::sync::Mutex<()>,
 ) {
     let store = &state.store;
     let source = account.source.as_str();
+    let mut turn = None;
     let mut packages: [Option<String>; 2] = [None, None];
     let mut fetches: Vec<String> = Vec::new();
     let mut created: Option<xpanel_state::StoredAccount> = None;
     let mut frozen: Option<Value> = None;
     let steps: std::result::Result<Value, ApiError> = async {
         if let Some(existing) = store.get_account(&account.target).map_err(api)? {
+            turn = Some(build.lock().await);
             let left = sessions::get(store, id).map_err(api)?.results.get(source).and_then(|r| r["leftoverAccountId"].as_str().map(str::to_owned));
             if left.as_deref() != Some(existing.id.as_str()) {
                 return Err(api(precondition(format!(
@@ -1213,8 +1294,23 @@ async fn run_account(
         )
         .await?;
         let pid = manifest["package"].as_str().unwrap_or_default().to_owned();
+        let bytes: u64 = manifest["artifacts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["bytes"].as_u64())
+            .sum();
+        let _ = change(&state.store, id, |s| {
+            if let Some(p) = s.progress.get_mut(source) {
+                p.bytes = Some(bytes);
+            }
+            Ok(())
+        });
         set_phase(state, caller, id, source, "copying", None, None).await;
-        let fid = fetch_package(state, caller, src, account, &manifest, &mut fetches).await?;
+        let fid = fetch_package(state, caller, id, src, account, &manifest, &mut fetches).await?;
+        if turn.is_none() {
+            turn = Some(build.lock().await);
+        }
         set_phase(state, caller, id, source, "importing", None, None).await;
         let create_plan = review.plans.iter().any(|p| p.target == account.plan && p.action != "map");
         let imported = state
@@ -1222,6 +1318,7 @@ async fn run_account(
                 caller,
                 "transfers.accounts.import",
                 json!({ "source": source, "target": account.target, "plan": account.plan, "createPlan": create_plan,
+                        "dedicatedIpv4": account.dedicated_ipv4,
                         "droppedDomains": account.dropped_domains, "bundle": manifest["bundle"] }),
             )
             .await;
@@ -1252,34 +1349,18 @@ async fn run_account(
         result["plan"] = json!(account.plan);
         result["createdAccountId"] = json!(created.as_ref().map(|a| &a.id));
         result["rolledBack"] = json!(false);
-        if let Some(acc) = &created {
-            set_phase(state, caller, id, source, "verifying", None, None).await;
-            result["verification"] = crate::transfer_verify::account(
-                state,
-                caller,
-                &acc.id,
-                &acc.primary_domain,
-                &imported["result"],
-                &restored,
-                map.len(),
-            )
-            .await;
-        }
-        let (Some(node), Some(acc)) = (node, created.as_ref()) else {
+        let acc = created.as_ref().ok_or_else(|| {
+            api(precondition("the imported account could not be read for verification"))
+        })?;
+        let mut pages = crate::transfer_verify::SourcePages::default();
+        set_phase(state, caller, id, source, "verifying", None, None).await;
+        result["verification"] = pages.verify(
+            state, caller, acc, &imported["result"], &restored, &manifest["bundle"], Some(&source_host(&src.url)),
+        ).await;
+        let Some(node) = node else {
             return Ok(result);
         };
-        // A live move cuts over only an account whose checks found nothing missing here.
-        if result["verification"]["state"] == "failed" {
-            let failed: Vec<String> = list(&result["verification"]["checks"])
-                .into_iter()
-                .filter(|c| c["state"] == "failed")
-                .filter_map(|c| c["detail"].as_str().map(str::to_owned))
-                .collect();
-            return Err(api(precondition(format!(
-                "the checks after the copy failed, so the source was not switched over: {}",
-                failed.join("; ")
-            ))));
-        }
+        require_verified(&result["verification"]).map_err(api)?;
         set_phase(state, caller, id, source, "freezing", None, None).await;
         // From the request on the source may be frozen: a failure releases it.
         frozen = Some(node.clone());
@@ -1294,8 +1375,8 @@ async fn run_account(
                 "the account changed on the source during the copy; run the transfer again",
             )));
         }
-        let fid = fetch_package(state, caller, src, account, &last, &mut fetches).await?;
-        host_task(
+        let fid = fetch_package(state, caller, id, src, account, &last, &mut fetches).await?;
+        let (_, synced) = host_task(
             state,
             caller,
             json!({ "kind": "restore", "username": account.target, "fetch": fid, "databases": map, "incremental": true }),
@@ -1306,6 +1387,14 @@ async fn run_account(
         state
             .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})))
             .await?;
+        set_phase(state, caller, id, source, "verifying", None, None).await;
+        let checks = pages.verify(
+            state, caller, acc, &imported["result"], &synced, &last["bundle"], None,
+        ).await;
+        require_verified(&checks).map_err(api)?;
+        result["initialVerification"] = result["verification"].take();
+        result["verification"] = checks;
+        result["syncedHome"] = synced["home"].clone();
         set_phase(state, caller, id, source, "cutting-over", None, None).await;
         let cut = crate::live_transfer::step(
             state,
@@ -1417,17 +1506,37 @@ async fn run_account(
 async fn fetch_package(
     state: &AppState,
     caller: &CallerContext,
+    run: &str,
     src: &Source,
     account: &ReviewAccount,
     manifest: &Value,
     fetches: &mut Vec<String>,
 ) -> std::result::Result<String, ApiError> {
-    let (fid, _) = host_task(
+    let mut last = None;
+    let (fid, _) = host_task_watched(
         state,
         caller,
         json!({ "kind": "fetch", "username": account.target, "url": src.url, "token": src.token,
                 "tlsFingerprint": src.tls, "source": account.source, "package": manifest["package"],
                 "artifacts": manifest["artifacts"] }),
+        |task| {
+            let Some(received) = task["received"].as_u64() else {
+                return;
+            };
+            if last == Some(received) {
+                return;
+            }
+            last = Some(received);
+            let saved = change(&state.store, run, |s| {
+                if let Some(p) = s.progress.get_mut(&account.source) {
+                    p.copied = Some(received);
+                }
+                Ok(())
+            });
+            if saved.is_ok() {
+                state.publish_state_change(caller, "transfers.sessions.progress", &[]);
+            }
+        },
     )
     .await?;
     fetches.push(fid.clone());
@@ -1436,6 +1545,19 @@ async fn fetch_package(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_source_host_is_read_from_its_panel_address() {
+        assert_eq!(
+            super::source_host("https://old.example.net:2087"),
+            "old.example.net"
+        );
+        assert_eq!(
+            super::source_host("https://[2001:db8::5]:2087/x"),
+            "2001:db8::5"
+        );
+        assert_eq!(super::source_host("https://192.0.2.5"), "192.0.2.5");
+    }
+
     use super::*;
 
     const TOKEN: &str = "xp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -1453,6 +1575,16 @@ mod tests {
 
     fn signed(m: &Value, token: &str) -> Value {
         json!({ "state": "ready", "manifest": m, "signature": sign_manifest(token, m) })
+    }
+
+    #[test]
+    fn both_live_checks_must_pass_before_cutover() {
+        for state in ["failed", "unverified", "differs", ""] {
+            assert!(require_verified(&json!({"state": state})).is_err());
+        }
+        assert!(require_verified(&Value::Null).is_err());
+        assert!(require_verified(&json!({"state":"passed"})).is_err());
+        assert!(require_verified(&json!({"state":"passed","checks":[{"state":"passed"}]})).is_ok());
     }
 
     #[test]

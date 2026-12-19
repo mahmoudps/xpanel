@@ -1,0 +1,91 @@
+# Hermes Agent for xPanel Ops Assistant
+
+This optional xWHM add-on combines [Hermes Agent](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.7)
+and a local [llama.cpp server](https://github.com/ggml-org/llama.cpp/releases/tag/b13523).
+The default install contains neither runtime. No account data, provider credential,
+Internet access or hosted inference endpoint is required.
+
+## Operator controls
+
+Use the [Ops Assistant access and policy guide](../../docs/OPERATIONS.md#xpanel-ops-assistant).
+Grant `hermes-review` for inference and grant each permitted operation separately.
+For an initial trial grant only `linux-health,analyze-logs,hermes-review` and leave them
+in approval mode. Review Linux health, then request the Hermes review. Check its
+recommendation in the summary, the action in Approvals and the result in History.
+An automatic action may execute during a review. Changing an action to Denied removes
+it from subsequent model choices. Set `hermes-review` to Denied before retiring the worker.
+
+Each review uses a fresh agent with no terminal, web, memory, plugin tool or direct
+administrative handle. The worker runs [AIAgent](https://github.com/NousResearch/hermes-agent/blob/364f6582025d4c9c85690e1030924699f175b02d/run_agent.py)
+in process and refuses a nonempty tool surface. The request names only currently
+permitted operations. The returned index selects at most one. Rust checks the grant
+again and builds the actual request. It never interprets text as instructions.
+A successful review can result in no selection, a manual referral, a deferred action,
+a queued approval or a separate operation with its own result. Irreversible effects
+require the same care as the corresponding native operation.
+
+The worker and local model share a private network namespace. The inference address
+is loopback inside that namespace. The local client uses a non-secret placeholder for
+the library's required API field. The model service has no published port. The only
+application transport is a private Unix stream at `/run/xpanel-hermes/agent.sock`.
+Each direction is one UTF-8 JSON line. Rust half-closes the request, checks both
+socket ownership and peer identity, and accepts only `text` and `choice` in the reply.
+The text limit is 2048 bytes. The entire exchange expires after 45 seconds. Never
+retry an unconfirmed host change based only on the recommendation.
+
+## Package layout for an authorized installation
+
+Build this optional component separately on a trusted build machine. Keep it out of
+the default Rust package. Do not copy developer environments, profiles or caches.
+Use root-owned, read-only artifacts in `/usr/local/lib/xpanel-hermes`.
+
+| Component | Build input |
+|---|---|
+| `worker.py` | This directory |
+| `venv/bin/python` and the Hermes package | CPython 3.14 and the upstream frozen dependency lock at commit `364f6582025d4c9c85690e1030924699f175b02d`. Running `uv sync --frozen --no-dev` at that checkout creates an editable environment. Keep the matching source in its final location or build a non-editable environment there with `--no-editable`. |
+| `llama-server` with its matching shared libraries | llama.cpp build `b13523` for the target OS and CPU. Verify the release digest and dynamic loader on that OS. |
+| `model.gguf` | A reviewed local GGUF with at least 65536 tokens of actual context. The small [Qwen3.5 test artifact](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0) is for integration tests only. Evaluate decision accuracy and capacity separately before authorizing unattended changes. |
+
+The separate `xpanel-hermes.service` template requires a dedicated non-login
+`xpanel-hermes` system user with primary group `xpanel` and no supplementary
+privileges. Never add it to `xpanel-agent`. The API identity must remain distinct.
+The unit hides the panel configuration, state, logs and privileged socket directories.
+Keep the runtime directory mode at `0750` and socket mode at `0660`. Use a separate
+private temporary directory for the worker. Never reuse an operator's Hermes profile.
+Keep the model and its libraries outside writable locations.
+
+The example unit limits the worker and model together to two CPU cores and 6 GiB
+of memory. These are ceilings. The model stays loaded while the unit is running.
+For zero idle model use, disable inference and stop the optional unit. Disabling
+only the web page stops new reviews and leaves any independently started unit running.
+Slow, incompatible or missing models leave the local assessment available.
+The model's explanation is untrusted. Validate service health, applied changes and
+restore results independently.
+
+## Sizing the test configuration
+
+With the 0.8B Q4_K_M test model, two CPU threads, one request at a time and
+65536 tokens of context, the full source checkout, Python environment, CPU tools
+and model used about 1.09 GiB of disk. This excludes the operating system,
+system Python, build caches and xPanel itself. In a short isolated trial the
+worker and model together used 1.74 GiB of proportional memory while idle after
+startup and peaked at 1.89 GiB during a review. They retained 1.88 GiB afterwards.
+Allow about 3 GiB of available RAM and 2 GiB of free disk for a similar trial.
+Measure again for a different model, context size or workload. Check decision
+quality independently before authorizing unattended changes.
+
+## Verification without touching installed services
+
+Run `python3 -B addons/hermes/test_worker.py` to test the input and reply boundaries
+and peer rejection. The inference test is skipped unless explicitly configured.
+In a disposable network namespace with a fresh empty home, the pinned environment
+and an approved local GGUF, set `XPANEL_TEST_LLAMA` and `XPANEL_TEST_GGUF` to absolute
+local paths. Run the same script with the environment's Python. This starts and stops
+one private inference process, exercises Hermes on synthetic observations over a Unix
+socket pair and checks an Arabic response. It never runs the selected operation.
+
+The API tests cover the choice index, session requirements, policy revisions,
+unavailable measurements, socket identity and response framing. Run
+`cargo test --locked -p xpanel-api --lib --test phase4b_contract_rbac -- ops_assistant`.
+Validate the optional unit in an isolated filesystem containing the packaged executable
+with `systemd-analyze verify --man=no addons/hermes/xpanel-hermes.service`.

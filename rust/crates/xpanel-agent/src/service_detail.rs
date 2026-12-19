@@ -737,8 +737,7 @@ mod tests {
 
     #[tokio::test]
     async fn dns_rows_compare_zone_files_with_saved_serials() {
-        let dir = std::env::temp_dir().join(format!("xpanel-sd-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-sd");
         std::fs::write(
             dir.join("a.example.test.zone"),
             "@ 3600 IN SOA ns1. host. 2026121601 1 2 3 4\n",
@@ -754,7 +753,6 @@ mod tests {
             ("c.example.test".to_owned(), 7),
         ];
         let out = dns(&fake, None, Some(saved), &dir).await;
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             out["control"],
             json!({ "state": "reachable", "version": "4.9.1" })

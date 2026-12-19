@@ -1,5 +1,6 @@
-//! Fetching a cPanel account over SSH: the source runs its own `pkgacct` and this server copies
-//! the archive into the cPanel import folder, where it is read exactly like an uploaded archive.
+//! Fetch a reviewed account over pinned SSH. A full account archive, an archive with a
+//! separately streamed home, and a bare site with selected SQL dumps share one reader.
+//! Source export work runs at the lowest CPU and I/O priority.
 //!
 //! The connection uses the dedicated transfer key (`/root/.ssh/xpanel_transfer_ed25519`, created
 //! on first use; root adds its public half to the source) and a host key root confirmed: the
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
+use xpanel_core::validation::{is_cpanel_user, is_host_key_fingerprint, is_source_host};
 use xpanel_core::{ErrorCode, Result};
 
 use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES};
@@ -28,7 +30,17 @@ const SSH: &str = "/usr/bin/ssh";
 const KEYSCAN: &str = "/usr/bin/ssh-keyscan";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";
 const PKGACCT: &str = "/usr/local/cpanel/scripts/pkgacct";
+const NICE: &str = "/usr/bin/nice";
+const IONICE: &str = "/usr/bin/ionice";
+const TAR: &str = "/usr/bin/tar";
+const GETENT: &str = "/usr/bin/getent";
 const WHMAPI1: &str = "/usr/local/cpanel/bin/whmapi1";
+const CAT: &str = "/usr/bin/cat";
+const FIND: &str = "/usr/bin/find";
+const TAIL: &str = "/usr/bin/tail";
+const CPANEL_CONFIG: &str = "/var/cpanel/cpanel.config";
+const WWWACCT_CONF: &str = "/etc/wwwacct.conf";
+const FEATURES_DIR: &str = "/var/cpanel/features";
 const LIST_TIMEOUT_MS: u64 = 120_000;
 /// The most accounts a listing returns; a transfer session holds at most this many.
 const MAX_LISTED_ACCOUNTS: usize = 5000;
@@ -55,47 +67,6 @@ pub struct HostKey {
 
 fn invalid(message: &str) -> xpanel_core::XpanelError {
     xpanel_err(ErrorCode::Validation, message)
-}
-
-/// A DNS name or an IPv4 address, as the source host of a fetch.
-pub fn is_source_host(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 || host.starts_with('-') {
-        return false;
-    }
-    if host.parse::<std::net::Ipv4Addr>().is_ok() {
-        return true;
-    }
-    let labels: Vec<&str> = host.split('.').collect();
-    labels.len() >= 2
-        && labels.iter().all(|l| {
-            (1..=63).contains(&l.len())
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-        })
-        && labels
-            .last()
-            .is_some_and(|t| t.len() >= 2 && t.bytes().all(|b| b.is_ascii_alphabetic()))
-}
-
-/// `SHA256:` and 43 base64 characters, as `ssh-keygen -l -E sha256` prints it.
-pub fn is_host_key_fingerprint(value: &str) -> bool {
-    value.strip_prefix("SHA256:").is_some_and(|rest| {
-        let rest = rest.strip_suffix('=').unwrap_or(rest);
-        rest.len() == 43
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
-    })
-}
-
-/// A cPanel user name as pkgacct takes it.
-pub fn is_cpanel_user(value: &str) -> bool {
-    let b = value.as_bytes();
-    (1..=16).contains(&b.len())
-        && b[0].is_ascii_lowercase()
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 pub fn parse_source(body: &Value) -> Result<Source> {
@@ -329,7 +300,12 @@ pub fn parse_accounts(stdout: &str) -> Result<Vec<Value>> {
         let reason = doc["metadata"]["reason"].as_str().unwrap_or("refused");
         return Err(fetch_failed("listing the accounts", reason));
     }
-    let accounts = doc["data"]["acct"].as_array().cloned().unwrap_or_default();
+    let accounts = doc["data"]["acct"].as_array().ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the source inventory is incomplete",
+        )
+    })?;
     Ok(accounts
         .iter()
         .filter_map(|a| {
@@ -346,12 +322,10 @@ pub fn parse_accounts(stdout: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// `512M`, `1.5G` or `none` as bytes; anything else is unknown.
+/// WHM reports rounded usage such as `512M` or `1.5G`. Neither `none` nor
+/// a rounded zero establishes that an account archive will be empty.
 fn disk_bytes(text: &str) -> Option<u64> {
     let t = text.trim();
-    if t.eq_ignore_ascii_case("none") {
-        return Some(0);
-    }
     let (num, unit) = t.split_at(t.find(|c: char| c.is_ascii_alphabetic())?);
     let n: f64 = num
         .parse()
@@ -364,35 +338,248 @@ fn disk_bytes(text: &str) -> Option<u64> {
         "T" => 1 << 40,
         _ => return None,
     };
-    Some((n * scale as f64) as u64)
+    let bytes = (n * scale as f64) as u64;
+    (bytes > 0).then_some(bytes)
 }
 
-/// The accounts of a cPanel source, read over the pinned connection with its own `whmapi1`.
-pub async fn accounts(body: &Value) -> Result<Value> {
-    let source = parse_source(body)?;
-    let pinned = body["hostKeyFingerprint"]
-        .as_str()
-        .filter(|f| is_host_key_fingerprint(f))
-        .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
-    let executor = LinuxHostExecutor::with_limits(LIST_TIMEOUT_MS, 16 * 1024 * 1024);
-    let name = format!("list-{}", uuid::Uuid::new_v4());
-    let (known_hosts, _known) = pin(&executor, &source, pinned, &name).await?;
-    let out = executor
-        .run_command(&ssh_argv(
-            &source,
-            &known_hosts,
-            &[
-                WHMAPI1,
-                "--output=json",
-                "listaccts",
-                "want=user,domain,plan,diskused,suspended",
-            ],
-        ))
+mod export;
+mod inventory;
+use export::Method;
+
+/// A read-only probe of this pinned source and the destination's staging capacity.
+pub async fn accounts(body: &Value, state_root: &Path) -> Result<Value> {
+    inventory::discover(body, state_root).await
+}
+
+/// The packages defined on a cPanel server, with the limits each sets, read the same way.
+pub async fn packages(body: &Value) -> Result<Value> {
+    let out = Remote::open(body, "list")
+        .await?
+        .whmapi(&["listpkgs"], "listing the packages")
         .await?;
-    if !out.ok {
-        return Err(fetch_failed("listing the accounts", &out.stderr));
+    Ok(json!({ "packages": parse_packages(&out)? }))
+}
+
+/// A pinned connection to the source for read-only commands; the known-hosts file goes with it.
+struct Remote {
+    executor: LinuxHostExecutor,
+    source: Source,
+    known_hosts: PathBuf,
+    _known: Removed,
+}
+
+impl Remote {
+    async fn open(body: &Value, purpose: &str) -> Result<Self> {
+        let source = parse_source(body)?;
+        let pinned = body["hostKeyFingerprint"]
+            .as_str()
+            .filter(|f| is_host_key_fingerprint(f))
+            .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
+        let executor = LinuxHostExecutor::with_limits(LIST_TIMEOUT_MS, 16 * 1024 * 1024);
+        let name = format!("{purpose}-{}", uuid::Uuid::new_v4());
+        let (known_hosts, known) = pin(&executor, &source, pinned, &name).await?;
+        Ok(Self {
+            executor,
+            source,
+            known_hosts,
+            _known: known,
+        })
     }
-    Ok(json!({ "accounts": parse_accounts(&out.stdout)? }))
+
+    async fn run(&self, remote: &[&str], what: &str) -> Result<String> {
+        let out = self
+            .executor
+            .run_command(&ssh_argv(&self.source, &self.known_hosts, remote))
+            .await?;
+        if !out.ok {
+            return Err(fetch_failed(what, &out.stderr));
+        }
+        Ok(out.stdout)
+    }
+
+    async fn whmapi(&self, call: &[&str], what: &str) -> Result<String> {
+        let mut argv = vec![WHMAPI1, "--output=json"];
+        argv.extend_from_slice(call);
+        self.run(&argv, what).await
+    }
+}
+
+/// The source server's own settings as its files hold them: Tweak Settings
+/// (`cpanel.config`), the basic setup (`wwwacct.conf`), every feature list and the system PHP
+/// version. Read only; what each maps to here is decided by the API.
+pub async fn server_settings(body: &Value) -> Result<Value> {
+    let remote = Remote::open(body, "settings").await?;
+    let tweak = remote
+        .run(&[CAT, "--", CPANEL_CONFIG], "reading Tweak Settings")
+        .await?;
+    let basic = remote
+        .run(&[CAT, "--", WWWACCT_CONF], "reading the basic setup")
+        .await?;
+    let features = remote
+        .run(
+            &[
+                FIND,
+                FEATURES_DIR,
+                "-maxdepth",
+                "1",
+                "-type",
+                "f",
+                "-exec",
+                TAIL,
+                "-v",
+                "-n",
+                "+1",
+                "--",
+                "{}",
+                "+",
+            ],
+            "reading the feature lists",
+        )
+        .await?;
+    let php = remote
+        .whmapi(
+            &["php_get_system_default_version"],
+            "reading the PHP version",
+        )
+        .await?;
+    Ok(json!({
+        "tweakSettings": parse_cpanel_config(&tweak),
+        "basicSetup": parse_wwwacct(&basic),
+        "featureLists": parse_feature_lists(&features),
+        "phpDefault": parse_php_default(&php),
+    }))
+}
+
+/// Keys and values the settings readers keep; anything longer is not a setting of these files.
+const MAX_SETTINGS: usize = 2000;
+const MAX_KEY: usize = 128;
+const MAX_VALUE: usize = 512;
+const MAX_FEATURE_LISTS: usize = 200;
+const MAX_FEATURES: usize = 1024;
+
+fn is_setting_key(key: &str) -> bool {
+    (1..=MAX_KEY).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn setting_value(value: &str) -> Option<String> {
+    let v = value.trim();
+    (v.len() <= MAX_VALUE && !v.chars().any(char::is_control)).then(|| v.to_owned())
+}
+
+/// `cpanel.config`: one `key=value` per line.
+pub fn parse_cpanel_config(text: &str) -> serde_json::Map<String, Value> {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| is_setting_key(k.trim()))
+        .filter_map(|(k, v)| Some((k.trim().to_owned(), Value::String(setting_value(v)?))))
+        .take(MAX_SETTINGS)
+        .collect()
+}
+
+/// `wwwacct.conf`: one `KEY value` per line, the value possibly empty.
+pub fn parse_wwwacct(text: &str) -> serde_json::Map<String, Value> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let (k, v) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+            is_setting_key(k).then_some((k.to_owned(), Value::String(setting_value(v)?)))
+        })
+        .take(MAX_SETTINGS)
+        .collect()
+}
+
+/// `tail -v` of each file in `/var/cpanel/features`: a `==> path <==` header, then `feature=0`
+/// or `feature=1` lines. Each list keeps the features it turns off and on.
+pub fn parse_feature_lists(text: &str) -> Vec<Value> {
+    let prefix = format!("==> {FEATURES_DIR}/");
+    let mut lists: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line
+            .strip_prefix(prefix.as_str())
+            .and_then(|r| r.strip_suffix(" <=="))
+        {
+            if lists.len() >= MAX_FEATURE_LISTS {
+                break;
+            }
+            lists.push((name.to_owned(), Vec::new(), Vec::new()));
+            continue;
+        }
+        let (Some(list), Some((k, v))) = (lists.last_mut(), line.trim().split_once('=')) else {
+            continue;
+        };
+        if !is_setting_key(k) || list.1.len() + list.2.len() >= MAX_FEATURES {
+            continue;
+        }
+        match v.trim() {
+            "0" => list.1.push(k.to_owned()),
+            "1" => list.2.push(k.to_owned()),
+            _ => {}
+        }
+    }
+    lists
+        .into_iter()
+        .filter(|(name, ..)| (1..=64).contains(&name.len()) && !name.chars().any(char::is_control))
+        .map(|(name, off, on)| json!({ "name": name, "disabled": off, "enabled": on }))
+        .collect()
+}
+
+/// `whmapi1 php_get_system_default_version` as `ea-php81`; anything else is unknown.
+pub fn parse_php_default(stdout: &str) -> Option<String> {
+    let doc: Value = serde_json::from_str(stdout).ok()?;
+    doc["data"]["version"]
+        .as_str()
+        .filter(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(str::to_owned)
+}
+
+/// `whmapi1 listpkgs` as plans: the name, disk and bandwidth in MB and the counts. A value the
+/// package does not state, or states in a form not read here, is left out.
+pub fn parse_packages(stdout: &str) -> Result<Vec<Value>> {
+    let doc: Value = serde_json::from_str(stdout)
+        .map_err(|_| fetch_failed("listing the packages", "the answer is not whmapi1 JSON"))?;
+    if doc["metadata"]["result"] != 1 {
+        let reason = doc["metadata"]["reason"].as_str().unwrap_or("refused");
+        return Err(fetch_failed("listing the packages", reason));
+    }
+    let text = |v: &Value| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let mb = |v: &Value| {
+        crate::cpanel_import::limit_of(text(v).as_deref())
+            .map(|l| if l == json!(0) { json!("unlimited") } else { l })
+    };
+    Ok(doc["data"]["pkg"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| {
+            let name = p["name"]
+                .as_str()
+                .filter(|n| crate::cpanel_import::is_plan_name(n))?;
+            let mut caps = serde_json::Map::new();
+            for (key, cap) in crate::cpanel_import::CAPS {
+                if let Some(l) = crate::cpanel_import::limit_of(text(&p[*key]).as_deref()) {
+                    caps.insert((*cap).to_owned(), l);
+                }
+            }
+            Some(json!({
+                "name": name,
+                "diskQuotaMb": mb(&p["QUOTA"]),
+                "bandwidthMbMonth": mb(&p["BWLIMIT"]),
+                "caps": caps,
+                "featureList": p["FEATURELIST"].as_str(),
+            }))
+        })
+        .take(MAX_LISTED_ACCOUNTS)
+        .collect())
 }
 
 /// Removes a file when dropped, so a temporary known-hosts file never outlives the fetch.
@@ -468,7 +655,7 @@ fn fetch_failed(step: &str, stderr: &str) -> xpanel_core::XpanelError {
     )
 }
 
-/// Runs pkgacct for `cpanelUser` on the source over the pinned connection and stores its
+/// Exports the reviewed account on the source over the pinned connection and stores its
 /// archive as `<state>/server/transfers/cpanel/<id>.tar.gz`.
 pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
@@ -483,10 +670,31 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         .as_str()
         .filter(|f| is_host_key_fingerprint(f))
         .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
+    // A sync before the cut-over takes only the home files changed since the last fetch.
+    let changed_since = match &body["changedSince"] {
+        Value::Null => None,
+        v => Some(
+            v.as_u64()
+                .filter(|s| (1..=4_102_444_800).contains(s))
+                .ok_or_else(|| invalid("changedSince is a time in seconds since the epoch"))?,
+        ),
+    };
+    let method = Method::parse(user, body, changed_since.is_some())?;
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
     let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
 
-    let remote_dir = format!("/root/xpanel-transfer-{id}");
+    // A new scratch directory per attempt. Clean up only a directory this attempt created.
+    let remote_dir = format!("/root/xpanel-transfer-{}", uuid::Uuid::new_v4());
+    let created = executor
+        .run_command(&ssh_argv(
+            &source,
+            &known_hosts,
+            &["/usr/bin/mkdir", "-m", "0700", "--", &remote_dir],
+        ))
+        .await?;
+    if !created.ok {
+        return Err(fetch_failed("preparing the export folder", ""));
+    }
     let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
     let target_dir = state_root.join("server/transfers/cpanel");
     let outcome = copy_archive(
@@ -498,6 +706,8 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         &remote_file,
         &target_dir,
         id,
+        changed_since,
+        &method,
     )
     .await;
     let _ = executor
@@ -507,8 +717,8 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
             &["/usr/bin/rm", "-rf", "--", &remote_dir],
         ))
         .await;
-    let (bytes, sha256) = outcome?;
-    Ok(json!({ "archive": id, "bytes": bytes, "sha256": sha256 }))
+    let (bytes, sha256, started) = outcome?;
+    Ok(json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -521,7 +731,9 @@ async fn copy_archive(
     remote_file: &str,
     target_dir: &Path,
     id: &str,
-) -> Result<(u64, String)> {
+    changed_since: Option<u64>,
+    method: &Method<'_>,
+) -> Result<(u64, String, u64)> {
     let run = |remote: Vec<&str>, step: &'static str| {
         let argv = ssh_argv(source, known_hosts, &remote);
         async move {
@@ -533,16 +745,52 @@ async fn copy_archive(
             }
         }
     };
-    run(
-        vec!["/usr/bin/mkdir", "-m", "0700", "--", remote_dir],
-        "preparing the export folder",
+    // The source's own clock, so the next sync's "changed since" needs no clock agreement.
+    let started: u64 = run(vec!["/usr/bin/date", "+%s"], "reading the source clock")
+        .await?
+        .trim()
+        .parse()
+        .map_err(|_| fetch_failed("reading the source clock", "unexpected answer"))?;
+    let home = passwd_home(
+        &run(
+            vec![GETENT, "passwd", "--", user],
+            "reading the account home",
+        )
+        .await?,
+        user,
     )
-    .await?;
-    run(
-        vec![PKGACCT, "--skipbwdata", user, remote_dir],
-        "cPanel pkgacct",
-    )
-    .await?;
+    .ok_or_else(|| fetch_failed("reading the account home", "unexpected answer"))?;
+    if let Method::Site {
+        uid,
+        domain,
+        databases,
+    } = method
+    {
+        if home != format!("/home/{user}") {
+            return Err(invalid("the source site owner is invalid"));
+        }
+        let owner = uid.to_string();
+        let mut words = vec![
+            NICE, "-n", "19", IONICE, "-c", "3", "/bin/sh", "-s", "--", user, &owner, *domain,
+            remote_dir,
+        ];
+        words.extend(databases.iter().copied());
+        let out = executor
+            .run_command_input(
+                &ssh_argv(source, known_hosts, &words),
+                None,
+                Some(export::SITE_EXPORT.as_bytes()),
+            )
+            .await?;
+        if !out.ok {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the site or database export failed on the source",
+            ));
+        }
+    } else {
+        run(method.package_command(user, remote_dir), "cPanel pkgacct").await?;
+    }
     let size = run(
         vec!["/usr/bin/stat", "-c", "%s", "--", remote_file],
         "reading the archive size",
@@ -568,14 +816,89 @@ async fn copy_archive(
     .ok_or_else(|| fetch_failed("digesting the archive", "unexpected answer"))?;
 
     let part = target_dir.join(format!("{id}.part"));
-    let argv = ssh_argv(source, known_hosts, &["/usr/bin/cat", "--", remote_file]);
-    LinuxHostExecutor::validate_argv(&argv)?;
+    let _guard = Removed(part.clone());
+    let (mut child, stdout) = spawn_stream(
+        &ssh_argv(source, known_hosts, &["/usr/bin/cat", "--", remote_file]),
+        false,
+    )?;
+    let copied = tokio::time::timeout(STEP_TIMEOUT, async {
+        let stored = store_stream(stdout, &part, bytes, &digest).await;
+        (stored, child.wait().await)
+    })
+    .await
+    .map_err(|_| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "copying the cPanel archive did not finish in time",
+        )
+    })?;
+    copied.0?;
+    if !copied.1.is_ok_and(|s| s.success()) {
+        return Err(fetch_failed("copying the archive", ""));
+    }
+
+    if matches!(method, Method::Full) {
+        std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
+        return Ok((bytes, digest, started));
+    }
+    // A second gzip part always names the files the way the account reader expects.
+    let (argv, script) =
+        export::home_command(method, source, known_hosts, &home, user, changed_since);
+    let (mut child, stdout) = spawn_stream(&argv, script.is_some())?;
+    let streamed = tokio::time::timeout(STEP_TIMEOUT, async {
+        if let (Some(script), Some(mut input)) = (script, child.stdin.take()) {
+            use tokio::io::AsyncWriteExt as _;
+            if let Err(e) = input.write_all(script.as_bytes()).await {
+                return (Err(io_err(e)), child.wait().await);
+            }
+        }
+        let added = append_stream(stdout, &part, MAX_TOTAL_BYTES.saturating_sub(bytes)).await;
+        (added, child.wait().await)
+    })
+    .await
+    .map_err(|_| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "copying the account home did not finish in time",
+        )
+    })?;
+    let added = streamed.0?;
+    // tar exits 1 when a file changed while it was read: the copy is still whole.
+    if !streamed
+        .1
+        .is_ok_and(|s| s.success() || (script.is_none() && s.code() == Some(1)))
+        || added == 0
+    {
+        return Err(fetch_failed("copying the account home", ""));
+    }
+    let path = part.clone();
+    let whole = tokio::task::spawn_blocking(move || sha256_path(&path))
+        .await
+        .map_err(|_| {
+            xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "digesting the copied account stopped",
+            )
+        })??;
+    std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
+    Ok((bytes + added, whole, started))
+}
+
+fn spawn_stream(
+    argv: &[String],
+    script: bool,
+) -> Result<(tokio::process::Child, tokio::process::ChildStdout)> {
+    LinuxHostExecutor::validate_argv(argv)?;
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(if script {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -585,25 +908,70 @@ async fn copy_archive(
         .stdout
         .take()
         .ok_or_else(|| xpanel_err(ErrorCode::ServiceUnavailable, "ssh has no output"))?;
-    let copied = tokio::time::timeout(STEP_TIMEOUT, async {
-        let stored = store_stream(stdout, &part, bytes, &digest).await;
-        let status = child.wait().await;
-        (stored, status)
-    })
-    .await
-    .map_err(|_| {
-        xpanel_err(
-            ErrorCode::ServiceUnavailable,
-            "copying the cPanel archive did not finish in time",
-        )
-    })?;
-    let stored = copied.0?;
-    if !copied.1.is_ok_and(|s| s.success()) {
-        let _ = std::fs::remove_file(&part);
-        return Err(fetch_failed("copying the archive", ""));
+    Ok((child, stdout))
+}
+
+/// The home folder in a `getent passwd` line, when it is a plain absolute path. Its parts go
+/// into the remote command, so only letters, digits, `.`, `_` and `-` are taken.
+fn passwd_home(line: &str, user: &str) -> Option<String> {
+    let f: Vec<&str> = line.trim_end().split(':').collect();
+    let home = *f.get(5).filter(|_| f.len() == 7 && f[0] == user)?;
+    let plain = xpanel_core::validation::is_account_home(home, user)
+        && home.len() <= 255
+        && home.starts_with('/')
+        && home[1..].split('/').all(|s| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        });
+    plain.then(|| home.to_owned())
+}
+
+/// Adds `reader` to the end of `target`, refusing more than `max` bytes.
+async fn append_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    target: &Path,
+    max: u64,
+) -> Result<u64> {
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(target)
+        .map_err(io_err)?;
+    let mut total = 0u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf).await.map_err(io_err)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > max {
+            return Err(xpanel_err(
+                ErrorCode::LimitExceeded,
+                format!("the account is larger than the import limit of {MAX_TOTAL_BYTES} bytes"),
+            ));
+        }
+        file.write_all(&buf[..n]).map_err(io_err)?;
     }
-    std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
-    Ok((stored, digest))
+    file.sync_all().map_err(io_err)?;
+    Ok(total)
+}
+
+fn sha256_path(path: &Path) -> Result<String> {
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(path).map_err(io_err)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(io_err)?;
+        if n == 0 {
+            return Ok(crate::crypto_util::hex_encode(&hash.finalize()));
+        }
+        hash.update(&buf[..n]);
+    }
 }
 
 #[cfg(test)]
@@ -613,6 +981,39 @@ mod tests {
     const ED: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINi03cct7ntdqNGe/O18ZWujAesm5ZQBrCU82YgVyCWo";
     const ED_FP: &str = "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc";
+
+    #[test]
+    fn only_a_plain_home_path_reaches_the_remote_command() {
+        let ok = "bob:x:1001:1001::/home2/bob:/bin/bash\n";
+        assert_eq!(passwd_home(ok, "bob").as_deref(), Some("/home2/bob"));
+        for bad in [
+            "bob:x:1:1::/home/../etc:/bin/sh",
+            "bob:x:1:1::/home/b ob:/bin/sh",
+            "bob:x:1:1::/home/$(id):/bin/sh",
+            "bob:x:1:1::home/bob:/bin/sh",
+            "alice:x:1:1::/home/alice:/bin/sh",
+            "bob:x:1:1:/home/bob",
+            "",
+        ] {
+            assert!(passwd_home(bad, "bob").is_none(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_home_part_is_appended_within_its_limit() {
+        let dir = std::env::temp_dir().join(format!("xpanel-append-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.part");
+        std::fs::write(&path, b"head").unwrap();
+        assert_eq!(append_stream(&b"tail"[..], &path, 4).await.unwrap(), 4);
+        assert_eq!(std::fs::read(&path).unwrap(), b"headtail");
+        assert!(append_stream(&b"12345"[..], &path, 4).await.is_err());
+        assert_eq!(
+            sha256_path(&path).unwrap(),
+            crate::crypto_util::sha256_hex(b"headtail")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn keyscan_output_yields_each_key_with_its_fingerprint() {
@@ -694,6 +1095,82 @@ mod tests {
     }
 
     #[test]
+    fn tweak_settings_are_read_as_key_and_value() {
+        let text = "# comment\nmaxemailsperhour=200\nmycnf_auto_adjust_innodb_buffer_pool=1\n\
+                    empty=\nbad key=1\nno separator\n";
+        let t = parse_cpanel_config(text);
+        assert_eq!(t["maxemailsperhour"], json!("200"));
+        assert_eq!(t["mycnf_auto_adjust_innodb_buffer_pool"], json!("1"));
+        assert_eq!(t["empty"], json!(""));
+        assert_eq!(t.len(), 3, "{t:?}");
+    }
+
+    #[test]
+    fn the_basic_setup_is_read_as_key_and_value() {
+        let text = "ADDR 192.0.2.10\nCONTACTEMAIL admin@example.test\nNS ns1.example.test\n\
+                    NS3\nTTL 14400\n# HOST old\n";
+        let b = parse_wwwacct(text);
+        assert_eq!(b["CONTACTEMAIL"], json!("admin@example.test"));
+        assert_eq!(b["NS"], json!("ns1.example.test"));
+        assert_eq!(b["NS3"], json!(""), "a key without a value is empty");
+        assert_eq!(b["TTL"], json!("14400"));
+        assert!(!b.contains_key("HOST"), "a comment is not a setting");
+    }
+
+    #[test]
+    fn each_feature_list_keeps_what_it_turns_off_and_on() {
+        let text = "==> /var/cpanel/features/default <==\nfilemanager=0\nbackup=1\n\n\
+                    ==> /var/cpanel/features/Mail Only <==\nmysql=0\nftpaccts=0\nodd=yes\n\
+                    ==> /etc/passwd <==\nroot=0\n";
+        let lists = parse_feature_lists(text);
+        assert_eq!(lists.len(), 2, "{lists:?}");
+        assert_eq!(
+            lists[0],
+            json!({ "name": "default", "disabled": ["filemanager"], "enabled": ["backup"] })
+        );
+        assert_eq!(lists[1]["name"], json!("Mail Only"));
+        assert_eq!(
+            lists[1]["disabled"],
+            json!(["mysql", "ftpaccts", "root"]),
+            "a header outside the folder starts no list"
+        );
+    }
+
+    #[test]
+    fn the_system_php_version_is_taken_only_as_a_package_name() {
+        let ok = r#"{"metadata":{"result":1},"data":{"version":"ea-php81"}}"#;
+        assert_eq!(parse_php_default(ok).as_deref(), Some("ea-php81"));
+        assert_eq!(
+            parse_php_default(r#"{"data":{"version":"ea php; rm"}}"#),
+            None
+        );
+        assert_eq!(parse_php_default("not json"), None);
+    }
+
+    #[test]
+    fn a_package_listing_keeps_valid_packages_with_their_limits() {
+        let out = r#"{"metadata":{"result":1},"data":{"pkg":[
+            {"name":"basic","QUOTA":"1024","BWLIMIT":"unlimited","MAXSQL":3,"MAXPOP":"unlimited","FEATURELIST":"default"},
+            {"name":"free","QUOTA":"0","BWLIMIT":"5000","MAXSUB":"x"},
+            {"name":"../bad"}]}}"#;
+        let p = parse_packages(out).unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0]["diskQuotaMb"], json!(1024));
+        assert_eq!(p[0]["bandwidthMbMonth"], json!("unlimited"));
+        assert_eq!(
+            p[0]["caps"],
+            json!({ "databases": 3, "mailboxes": "unlimited" })
+        );
+        assert_eq!(
+            p[1]["diskQuotaMb"],
+            json!("unlimited"),
+            "0 is unlimited in cPanel"
+        );
+        assert_eq!(p[1]["caps"], json!({}), "an unreadable count is left out");
+        assert!(parse_packages(r#"{"metadata":{"result":0,"reason":"no"}}"#).is_err());
+    }
+
+    #[test]
     fn a_listing_keeps_valid_accounts_with_their_disk_in_bytes() {
         let out = r#"{"metadata":{"result":1,"reason":"OK"},"data":{"acct":[
             {"user":"alice","domain":"alice.test","plan":"gold","diskused":"1.5G","suspended":0},
@@ -705,9 +1182,11 @@ mod tests {
         assert_eq!(got[0]["diskBytes"], 1_610_612_736u64);
         assert_eq!(
             (got[1]["diskBytes"].clone(), got[1]["suspended"].clone()),
-            (json!(0), json!(true))
+            (Value::Null, json!(true))
         );
         assert_eq!(got[2]["diskBytes"], Value::Null);
+        assert_eq!(disk_bytes("0M"), None);
+        assert_eq!(disk_bytes("0.0G"), None);
         let refused = parse_accounts(r#"{"metadata":{"result":0,"reason":"Permission denied"}}"#);
         assert!(
             refused
@@ -716,6 +1195,7 @@ mod tests {
                 .contains("Permission denied")
         );
         assert!(parse_accounts("not json").is_err());
+        assert!(parse_accounts(r#"{"metadata":{"result":1}}"#).is_err());
     }
 
     #[test]
@@ -731,8 +1211,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_copy_is_kept_only_with_the_announced_size_and_digest() {
-        let dir = std::env::temp_dir().join(format!("xpanel-fetch-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-fetch");
         let data = b"cpmove archive bytes".to_vec();
         let digest = crate::crypto_util::sha256_hex(&data);
         let good = dir.join("good.part");
@@ -765,6 +1244,5 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read(&good).unwrap(), data);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,0 +1,59 @@
+{
+  "simulation": true,
+  "summary": {
+    "measuredAt": 1797681600,
+    "xpanel": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
+    "xwhm": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
+    "xmail": { "observedAt": 1797681600, "https": true, "expiresAt": 1802865600 },
+    "resourcesAt": 1797681600,
+    "diskPercent": 91,
+    "memoryPercent": 48,
+    "apiResponding": true,
+    "agentListening": true,
+    "backupAt": 1797678000
+  },
+  "overall": "attention",
+  "checks": {
+    "xpanel": "ok",
+    "xwhm": "ok",
+    "xmail": "ok",
+    "disk": "high",
+    "memory": "ok",
+    "api": "ok",
+    "agent": "ok",
+    "backup": "ok"
+  },
+  "explanation": "Low free space can interrupt writes and backups. Review the largest directories first.",
+  "actions": ["rebuild-index", "assess-performance", "review-security", "archive-logs", "local-backup", "linux-health", "hermes-review"],
+  "policies": [
+    { "module": "changes", "action": "rebuild-index", "granted": true, "mode": "approval", "revision": 0, "trigger": "request" },
+    { "module": "performance", "action": "assess-performance", "granted": true, "mode": "automatic", "revision": 1, "trigger": "scheduled" },
+    { "module": "security", "action": "review-security", "granted": true, "mode": "approval", "revision": 0, "trigger": "scheduled" },
+    { "module": "logs", "action": "archive-logs", "granted": true, "mode": "approval", "revision": 0, "trigger": "request" },
+    { "module": "backup", "action": "local-backup", "granted": true, "mode": "approval", "revision": 0, "trigger": "condition" },
+    { "module": "mail", "action": "mail-retry", "granted": true, "mode": "denied", "revision": 1, "trigger": "condition" },
+    { "module": "tls-dns", "action": "panel-certificate", "granted": false, "mode": "denied", "revision": 0, "trigger": "scheduled" },
+    { "module": "accounts", "action": "review-accounts", "granted": false, "mode": "denied", "revision": 0, "trigger": "scheduled" },
+    { "module": "predictive", "action": "hermes-review", "granted": true, "mode": "approval", "revision": 0, "trigger": "scheduled" },
+    { "module": "infrastructure", "action": "linux-health", "granted": true, "mode": "approval", "revision": 0, "trigger": "scheduled" },
+    { "module": "predictive", "action": "forecast-capacity", "granted": false, "mode": "denied", "revision": 0, "trigger": "scheduled" },
+    { "module": "infrastructure", "action": "drift-check", "granted": false, "mode": "denied", "revision": 0, "trigger": "scheduled" }
+  ],
+  "pending": [
+    { "preview": "example-request", "action": "review-security", "expiresAt": 1797681660, "impact": null, "canApprove": true },
+    { "preview": "example-session", "action": "rebuild-index", "expiresAt": 1797681650, "impact": null, "canApprove": false }
+  ],
+  "history": [
+    { "id": "example-advice", "action": "hermes-review", "status": "completed", "at": 1797681580, "metrics": {}, "mode": "approval", "revision": 0, "rollback": null,
+      "advice": { "text": "Review recent sign-in attempts to check for repeated failures.", "action": "review-security", "decision": "queued" } },
+    { "id": "example-linux", "action": "linux-health", "status": "completed", "at": 1797681560, "mode": "approval", "revision": 0, "rollback": null,
+      "metrics": { "logicalCpus": 8, "load1": 1.25, "load5": 1.7, "load15": 2, "memoryTotalMiB": 16384, "memoryAvailableMiB": 8520, "memoryUsedPercent": 48,
+        "swapTotalMiB": 2048, "swapUsedMiB": 0, "swapUsedPercent": 0, "diskTotalMiB": 102400, "diskAvailableMiB": 9216, "diskUsedPercent": 91,
+        "inodesUsedPercent": 24, "cpuPressurePercent": 4, "memoryPressurePercent": 1, "ioPressurePercent": 2, "failedServices": 0, "uptimeSeconds": 86400, "missingMetrics": 0 } },
+    { "id": "example-run", "action": "assess-performance", "status": "completed", "at": 1797681520, "metrics": { "samples": 55, "peakCpuPercent": 71, "avgCpuPercent": 29 }, "mode": "automatic", "revision": 1, "rollback": null },
+    { "id": "example-policy", "action": "assess-performance", "status": "policy", "at": 1797681490, "metrics": {}, "mode": "automatic", "revision": 1, "previousMode": "approval", "rollback": "policy" },
+    { "id": "example-archives", "action": "archive-logs", "status": "completed", "at": 1797681350, "metrics": { "archive": 1, "retentionDays": 0, "removePrevious": 0 }, "mode": "approval", "revision": 0, "rollback": "archive-logs" },
+    { "id": "example-check", "action": "panel-certificate", "status": "completed", "at": 1797681300, "metrics": { "listeners": 7, "expiresAt": 1802865600, "ports": 3, "warnings": 0 }, "mode": "approval", "revision": 0, "rollback": null },
+    { "id": "example-service", "action": "restart:nginx.service", "status": "verify", "at": 1797681250, "metrics": {}, "mode": "approval", "revision": 0, "rollback": null }
+  ]
+}

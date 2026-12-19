@@ -128,6 +128,31 @@ pub struct DriftReport {
     pub items: Vec<DriftItem>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MissingConfig {
+    pub generation: u64,
+    pub revision: u64,
+}
+
+impl MissingConfig {
+    fn matches(
+        self,
+        drift: &DriftReport,
+        revision: u64,
+        file: &RenderedConfigFile,
+        checksum: &str,
+    ) -> bool {
+        self.revision == revision
+            && drift.generation_id == Some(self.generation)
+            && !drift.manifest_missing
+            && matches!(drift.items.as_slice(), [item]
+                if item.reason == "missing" && item.path == file.path
+                && item.expected_sha256 == checksum
+                && item.expected_meta.mode == file.mode && item.expected_meta.owner == file.owner
+                && item.expected_meta.group == file.group)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileJournalRecord {
@@ -638,6 +663,48 @@ pub fn diff_manifests(
     }
     diff.affected_services = services.into_iter().collect();
     diff
+}
+
+/// Resolve reloads after computing the desired effects checksum, before the journal records
+/// the actions it may have to undo. A forced apply also repairs missing or edited live files
+/// whose desired contents have not changed since the previous generation.
+fn select_service_reloads(
+    actions: &mut Vec<HostAction>,
+    diff: &ManifestDiff,
+    backups: &[PreviousFileBackup],
+    os: &xpanel_os::types::XpanelOsProfile,
+) {
+    use xpanel_os::types::ServiceRole;
+
+    let live: BTreeMap<_, _> = backups
+        .iter()
+        .map(|file| (file.path.as_str(), file.sha256.as_deref()))
+        .collect();
+    let changed = |service: &str| {
+        diff.affected_services.iter().any(|name| name == service)
+            || diff.unchanged.iter().any(|file| {
+                file.service == service
+                    && live.get(file.path.as_str()).copied().flatten() != Some(file.sha256.as_str())
+            })
+    };
+    let apache_changed = changed("apache");
+    let dovecot_changed = changed("dovecot");
+    actions.retain_mut(|action| {
+        let HostAction::Systemd { unit, verb } = action else {
+            return true;
+        };
+        // Apache already has a separate start action. Dovecot still needs to start if stopped.
+        if unit == os.service_unit(ServiceRole::Apache) && verb == "reload" {
+            return apache_changed;
+        }
+        if unit == os.service_unit(ServiceRole::Dovecot)
+            && verb == "reload-or-restart"
+            && !dovecot_changed
+        {
+            *verb = "start".to_owned();
+        }
+        true
+    });
 }
 
 pub async fn detect_host_drift(
@@ -1574,7 +1641,12 @@ impl HostReconciler {
     /// must still render exactly that content (`expected_sha256`, from the generation manifest),
     /// so a pending change is never applied through this path. The previous file is put back
     /// when a configuration test fails afterwards.
-    pub async fn restore_managed_file(&self, path: &str, expected_sha256: &str) -> Result<()> {
+    pub(crate) async fn restore_managed_file(
+        &self,
+        path: &str,
+        expected_sha256: &str,
+        missing: Option<MissingConfig>,
+    ) -> Result<()> {
         let _guard = self.lock.lock().await;
         let snapshot = self.store.read_snapshot()?;
         let compiled = compile_desired_generation_for_root(
@@ -1595,22 +1667,42 @@ impl HostReconciler {
                     &[("reason", serde_json::json!("pending_changes")), ("stateChanged", serde_json::json!(false))],
                 )
             })?;
-        let previous = self.executor.read_file(path).await?;
-        self.executor
-            .write_file(path, &file.content, file.mode, &file.owner, &file.group)
-            .await?;
+        let (created, previous) = if let Some(guard) = missing {
+            // A reconcile could have finished while waiting for the lock. Never switch
+            // to a replacement repair if that happened, even for the same path.
+            if !guard.matches(
+                &self.check_drift().await?,
+                snapshot.revision,
+                file,
+                expected_sha256,
+            ) {
+                return Err(xpanel_err_detail(
+                    ErrorCode::Conflict,
+                    "the configuration changed since it was read; read it again",
+                    &[("stateChanged", serde_json::json!(false))],
+                ));
+            }
+            (Some(self.executor.create_missing_config(file).await?), None)
+        } else {
+            let previous = self.executor.read_file(path).await?;
+            self.executor
+                .write_file(path, &file.content, file.mode, &file.owner, &file.group)
+                .await?;
+            (None, previous)
+        };
         for test in &compiled.tests {
             let res = self.executor.run_test(test).await;
             if res.as_ref().is_ok_and(|r| r.ok) {
                 continue;
             }
-            let restored = match &previous {
-                Some(text) => self
+            let restored = match (created, &previous) {
+                (Some(guard), _) => guard.rollback().await,
+                (None, Some(text)) => self
                     .executor
                     .write_file(path, text, file.mode, &file.owner, &file.group)
                     .await
                     .is_ok(),
-                None => std::fs::remove_file(path).is_ok(),
+                (None, None) => std::fs::remove_file(path).is_ok(),
             };
             return Err(xpanel_err_detail(
                 ErrorCode::ConfigTestFailed,
@@ -1657,7 +1749,7 @@ impl HostReconciler {
             None => None,
         };
 
-        let compiled = compile_desired_generation_for_root(
+        let mut compiled = compile_desired_generation_for_root(
             &snapshot,
             &self.os,
             self.quota_filesystem.as_deref(),
@@ -1753,6 +1845,13 @@ impl HostReconciler {
             });
         }
 
+        let os_prof = xpanel_os::profile_for_supported_os(&self.os)?;
+        select_service_reloads(
+            &mut compiled.post_actions,
+            &diff,
+            &previous_files_backup,
+            &os_prof,
+        );
         let now = now_iso_utc();
         let mut journal_record = ReconcileJournalRecord {
             schema_version: 1,
@@ -1816,7 +1915,6 @@ impl HostReconciler {
         self.emit_stage(pending_gen.id, "test", "passed", &scope, None);
 
         // Stage 3: Activate (pre-actions, switch files, stop obsolete units, validate configs, post-actions)
-        let os_prof = xpanel_os::profile_for_supported_os(&self.os)?;
         let backends = [
             os_prof.service_unit(xpanel_os::types::ServiceRole::Apache),
             os_prof.service_unit(xpanel_os::types::ServiceRole::Openlitespeed),
@@ -2730,14 +2828,60 @@ impl Reconciler for HostReconciler {
 #[cfg(test)]
 mod tests {
     use super::{
-        GenerationManifest, HOST_TASK_PROGRAM, OwnedFileEntry, compile_desired_generation_for_root,
-        diff_manifests, emptied_account_dirs, is_unit_file, stops_when_obsolete,
+        GenerationManifest, HOST_TASK_PROGRAM, OwnedFileEntry, PreviousFileBackup,
+        RenderedConfigFile, build_generation_manifest, compile_desired_generation_for_root,
+        diff_manifests, emptied_account_dirs, is_unit_file, select_service_reloads,
+        stops_when_obsolete,
     };
     use crate::executor::HostAction;
     use crate::ports::{AccountRecord, CronJobRecord, ExtendedAccountFields, StateSnapshot};
     use std::fs;
     use xpanel_core::{Account, AccountStatus, OsFamily, ShellAccess};
     use xpanel_os::{SupportedOs, SupportedOsId};
+
+    #[test]
+    fn missing_config_rechecks_the_active_generation_and_metadata() {
+        let file = super::RenderedConfigFile {
+            path: "/etc/example.conf".into(),
+            content: "setting".into(),
+            mode: 0o640,
+            owner: "root".into(),
+            group: "root".into(),
+        };
+        let checksum = super::sha256_hex(file.content.as_bytes());
+        let guard = super::MissingConfig {
+            generation: 3,
+            revision: 7,
+        };
+        let mut drift = super::DriftReport {
+            has_drift: true,
+            manifest_missing: false,
+            generation_id: Some(3),
+            items: vec![super::DriftItem {
+                path: file.path.clone(),
+                reason: "missing".into(),
+                expected_sha256: checksum.clone(),
+                observed_sha256: None,
+                expected_meta: super::DriftMeta {
+                    mode: file.mode,
+                    owner: file.owner.clone(),
+                    group: file.group.clone(),
+                },
+                observed_meta: None,
+            }],
+        };
+        assert!(guard.matches(&drift, 7, &file, &checksum));
+        assert!(!guard.matches(&drift, 8, &file, &checksum));
+        assert!(!guard.matches(&drift, 7, &file, "different"));
+        drift.generation_id = Some(4);
+        assert!(!guard.matches(&drift, 7, &file, &checksum));
+        drift.generation_id = Some(3);
+        drift.items[0].expected_meta.mode = 0o600;
+        assert!(!guard.matches(&drift, 7, &file, &checksum));
+        drift.items[0].expected_meta.mode = file.mode;
+        drift.items[0].reason = "content_mismatch".into();
+        assert!(!guard.matches(&drift, 7, &file, &checksum));
+    }
 
     #[test]
     fn unit_files_are_told_apart_from_other_managed_files() {
@@ -2872,8 +3016,117 @@ mod tests {
     }
 
     #[test]
+    fn change_driven_reloads_keep_startup_and_only_reload_affected_services() {
+        use xpanel_os::types::ServiceRole;
+
+        let rocky = SupportedOs {
+            family: OsFamily::Rhel,
+            id: SupportedOsId::Rocky,
+            version_id: "9.5".into(),
+            major: 9,
+            codename: String::new(),
+        };
+        for os in [test_os(), rocky] {
+            let profile = xpanel_os::profile_for_supported_os(&os).unwrap();
+            let apache = profile.service_unit(ServiceRole::Apache);
+            let dovecot = profile.service_unit(ServiceRole::Dovecot);
+            let file = |path: &str| RenderedConfigFile {
+                path: path.into(),
+                content: "config".into(),
+                mode: 0o640,
+                owner: "root".into(),
+                group: "root".into(),
+            };
+            let mut files = vec![
+                file("/etc/xpanel/accounts/alice/apache/site-a.test.conf"),
+                file("/etc/dovecot/conf.d/90-xpanel.conf"),
+                file("/etc/nginx/xpanel.conf"),
+            ];
+            let manifest = |files: &[RenderedConfigFile]| {
+                build_generation_manifest(1, "", "", "", "test", files, &[], &[], &os)
+            };
+            let previous = manifest(&files);
+            let systemd = |verb: &str, unit: &str| HostAction::Systemd {
+                verb: verb.to_owned(),
+                unit: unit.to_owned(),
+            };
+            let actions = |apache_changed: bool, mail_changed: bool| {
+                let mut actions = vec![systemd("enable", apache), systemd("start", apache)];
+                if apache_changed {
+                    actions.push(systemd("reload", apache));
+                }
+                actions.extend([
+                    systemd("enable", dovecot),
+                    systemd(
+                        if mail_changed {
+                            "reload-or-restart"
+                        } else {
+                            "start"
+                        },
+                        dovecot,
+                    ),
+                    systemd("reload-or-restart", "postfix"),
+                    systemd("reload", "lshttpd"),
+                    systemd("stop", apache),
+                ]);
+                actions
+            };
+            let mut backups: Vec<_> = previous
+                .files
+                .iter()
+                .map(|file| PreviousFileBackup {
+                    path: file.path.clone(),
+                    sha256: Some(file.sha256.clone()),
+                    existed: true,
+                    content: None,
+                    mode: file.mode,
+                    owner: file.owner.clone(),
+                    group: file.group.clone(),
+                })
+                .collect();
+            let selected = |before: Option<&GenerationManifest>,
+                            files: &[RenderedConfigFile],
+                            backups: &[PreviousFileBackup]| {
+                let mut plan = actions(true, true);
+                select_service_reloads(
+                    &mut plan,
+                    &diff_manifests(before, &manifest(files)),
+                    backups,
+                    &profile,
+                );
+                plan
+            };
+            assert_eq!(selected(None, &files, &backups), actions(true, true));
+            let before = Some(&previous);
+            assert_eq!(selected(before, &files, &backups), actions(false, false));
+            files[2].content.push('a');
+            assert_eq!(selected(before, &files, &backups), actions(false, false));
+            files[1].content.push('b');
+            assert_eq!(selected(before, &files, &backups), actions(false, true));
+            files[1].content.pop();
+            assert_eq!(
+                selected(before, &files[1..], &backups),
+                actions(true, false)
+            );
+            let mail = backups
+                .iter_mut()
+                .find(|f| f.path == files[1].path)
+                .unwrap();
+            mail.existed = false;
+            mail.sha256 = None;
+            assert_eq!(selected(before, &files, &backups), actions(false, true));
+            backups
+                .iter_mut()
+                .find(|f| f.path == files[0].path)
+                .unwrap()
+                .sha256 = Some("edited".into());
+            assert_eq!(selected(before, &files, &backups), actions(true, true));
+        }
+    }
+
+    #[test]
     fn compile_generation_renders_cron_and_copies_rust_host_binaries() {
-        let dir = std::env::temp_dir().join(format!("xpanel-rec-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-rec-test");
         let bin_dir = dir.join("bin");
         let state_root = dir.join("state");
         fs::create_dir_all(&bin_dir).unwrap();
@@ -2944,12 +3197,10 @@ mod tests {
             HostAction::CopyFile { path, mode, .. }
             if path == crate::mail_ops::LIST_GATE_PROGRAM && *mode == 0o755
         )));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn compile_full_generation_produces_web_fpm_mail_ftp_dns_db_dav_and_hardening() {
-        use super::build_generation_manifest;
         use crate::ports::{
             CertificateRecord, DatabaseGrantEntry, DatabaseRecord, DatabaseUserRecord,
             DnsRecordEntry, DnsZoneRecord, DomainPhpConfig, DomainRecord, FeatureListRecord,
@@ -3250,8 +3501,7 @@ mod tests {
         };
 
         // Alice's IP Blocker list is refused by her sites only.
-        let state_root =
-            std::env::temp_dir().join(format!("xpanel-edge-test-{}", uuid::Uuid::new_v4()));
+        let state_root = crate::test_dir::TestDir::new("xpanel-edge-test");
         let extras = state_root.join(xpanel_state::paths::account_setting(
             "alice",
             xpanel_state::paths::AccountSetting::WebExtras,
@@ -3277,7 +3527,6 @@ mod tests {
             Some(&state_root),
             None,
         );
-        let _ = fs::remove_dir_all(&state_root);
         let compiled = compiled.expect("compile_desired_generation_for_root");
         let site = |user: &str| {
             compiled
@@ -3499,7 +3748,7 @@ mod tests {
 
         // Plus addressing saved by the mailbox joins its policy after the spam rules; settings
         // saved under another service user of the same address stay out.
-        let root = std::env::temp_dir().join(format!("xpanel-plus-test-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_dir::TestDir::new("xpanel-plus-test");
         let settings =
             crate::mail_ops::mailbox_state_dir(&root, &acc_a_id_routing, "info@alice.example.test");
         if settings.starts_with(&root) {
@@ -3548,7 +3797,6 @@ mod tests {
             assert!(plus.find("bad@x.test").unwrap() < tag);
             save("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
             assert!(!policy_with(&root).contains("subaddress"));
-            std::fs::remove_dir_all(&root).unwrap();
         }
 
         // With Sieve execute on the host, the moderated list reaches its hidden gate user, which
@@ -3810,6 +4058,25 @@ mod tests {
             content("/etc/nginx/conf.d/xpanel-accounts.conf")
                 .contains("\ninclude /etc/xpanel/accounts/*/nginx/*.conf;\n")
         );
+        let apache_status = "/etc/apache2/sites-enabled/000-xpanel-status.conf";
+        let status = content(apache_status);
+        assert!(status.contains("ExtendedStatus On\nScoreBoardFile /run/httpd-xpanel-status"));
+        assert!(!status.contains("SetHandler"));
+        assert!(compiled.post_actions.iter().any(|a| matches!(a,
+            HostAction::RestartOnChange { unit, inputs }
+            if unit == "apache2.service" && inputs.len() == 1 && inputs[0] == apache_status
+        )));
+        let edge_status = content("/etc/nginx/conf.d/000-xpanel-status.conf");
+        assert!(edge_status.contains("listen unix:/run/nginx-xpanel-status/status.sock;"));
+        assert!(edge_status.contains("stub_status;"));
+        assert!(compiled.pre_actions.iter().any(|a| matches!(a,
+            HostAction::EnsureDir { path, mode: 0o700, owner, group }
+            if path == "/run/nginx-xpanel-status" && owner == "root" && group == "root"
+        )));
+        assert!(
+            content(xpanel_os::web::NGINX_LIMITS_DROPIN)
+                .contains("RuntimeDirectory=nginx-xpanel-status\nRuntimeDirectoryMode=0700")
+        );
         let apache_include = content("/etc/apache2/sites-enabled/xpanel-accounts.conf");
         let includes: Vec<&str> = apache_include
             .lines()
@@ -4049,7 +4316,7 @@ mod tests {
 
     #[test]
     fn saved_mail_policy_and_system_forwards_reach_main_cf_maps_and_aliases() {
-        let dir = std::env::temp_dir().join(format!("xpanel-mailx-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-mailx-test");
         let mailx = dir.join(xpanel_state::paths::SERVER_DIR).join("mailx");
         fs::create_dir_all(&mailx).unwrap();
         fs::create_dir_all(dir.join("server")).unwrap();
@@ -4076,7 +4343,6 @@ mod tests {
             None,
         )
         .expect("compile with a saved mail policy");
-        let _ = fs::remove_dir_all(&dir);
         let file = |path: &str| {
             compiled
                 .files
@@ -4111,8 +4377,7 @@ mod tests {
         use xpanel_core::{DomainKind, Limit, SiteType};
 
         let acc_id = "11111111-1111-4111-8111-111111111111";
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-archive-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-archive-test");
         let mailx = dir.join(xpanel_state::paths::SERVER_DIR).join("mailx");
         fs::create_dir_all(&mailx).unwrap();
         let archive = dir.join(xpanel_state::paths::account_setting(
@@ -4206,7 +4471,6 @@ mod tests {
         let compiled =
             compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None)
                 .expect("compile with an owner archive and routing");
-        let _ = fs::remove_dir_all(&dir);
         let file = |path: &str| {
             compiled
                 .files
@@ -4261,7 +4525,7 @@ mod tests {
         use xpanel_core::{ApacheMpm, DomainKind, Engine, Limit, SiteType};
         use xpanel_state::types::{DomainMailIpOverride, MailIpConfig, MailOutboundMode};
 
-        let dir = std::env::temp_dir().join(format!("xpanel-mail-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-mail-test");
         let boxtrapper = dir.join(xpanel_state::paths::account_mailbox_boxtrapper(
             "alice",
             "alice.example.test",
@@ -4400,7 +4664,6 @@ mod tests {
         let compiled =
             compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None)
                 .expect("compile_desired_generation_for_root");
-        let _ = fs::remove_dir_all(&dir);
         let file = |path: &str| {
             compiled
                 .files
@@ -4542,17 +4805,14 @@ mod tests {
     fn compile_firewall(
         firewall: serde_json::Value,
     ) -> xpanel_core::Result<super::CompiledGeneration> {
-        let dir = std::env::temp_dir().join(format!("xpanel-fw-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let out = compile_desired_generation_for_root(
+        let dir = crate::test_dir::TestDir::new("xpanel-fw-test");
+        compile_desired_generation_for_root(
             &firewall_snapshot(firewall),
             &test_os(),
             None,
             Some(&dir),
             None,
-        );
-        let _ = fs::remove_dir_all(&dir);
-        out
+        )
     }
 
     fn rule(id: &str, extra: serde_json::Value) -> serde_json::Value {
@@ -4576,8 +4836,15 @@ mod tests {
         let os = xpanel_os::profile_for_supported_os(&test_os()).unwrap();
         // A trial: the new xWHM port 8443 beside the old 2087 kept open.
         let ports = std::collections::BTreeSet::from([2083, 2087, 2096, 8443]);
-        let (nft, _) =
-            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let (nft, _) = crate::compiler::render_nftables_file(
+            &snapshot,
+            &settings,
+            &os,
+            &[],
+            &ports,
+            &Default::default(),
+        )
+        .unwrap();
         let c = &nft.content;
         assert!(
             c.contains("tcp dport { 80, 443, 2083, 2087, 2096, 2222, 8443 } accept comment \"xpanel: management ports\""),
@@ -4588,8 +4855,15 @@ mod tests {
         );
         // After the trial only the confirmed ports remain; 2087 stays as the saved panel port.
         let ports = std::collections::BTreeSet::from([2083, 2096, 8443]);
-        let (nft, _) =
-            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let (nft, _) = crate::compiler::render_nftables_file(
+            &snapshot,
+            &settings,
+            &os,
+            &[],
+            &ports,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(
             nft.content
                 .contains("ip6 saddr @xpanel_banned6 tcp dport { 2222, 2083, 2096, 8443 } drop")
@@ -4620,8 +4894,15 @@ mod tests {
         settings.ssh_port = 4022;
         settings.ssh = Some(ssh(Some(2222)));
         let ports = std::collections::BTreeSet::from([2083, 2087, 2096]);
-        let (nft, _) =
-            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let (nft, _) = crate::compiler::render_nftables_file(
+            &snapshot,
+            &settings,
+            &os,
+            &[],
+            &ports,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(
             nft.content.contains(
                 "tcp dport { 80, 443, 2083, 2087, 2096, 2222, 4022 } accept comment \"xpanel: management ports\""
@@ -4640,8 +4921,15 @@ mod tests {
 
         // Once the new port answered, only it stays.
         settings.ssh = Some(ssh(None));
-        let (nft, _) =
-            crate::compiler::render_nftables_file(&snapshot, &settings, &os, &[], &ports).unwrap();
+        let (nft, _) = crate::compiler::render_nftables_file(
+            &snapshot,
+            &settings,
+            &os,
+            &[],
+            &ports,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(
             nft.content
                 .contains("tcp dport { 80, 443, 2083, 2087, 2096, 4022 } accept")
@@ -4740,7 +5028,7 @@ mod tests {
 
     #[test]
     fn a_firewall_swap_puts_running_auto_bans_back_right_after_nft_load() {
-        let dir = std::env::temp_dir().join(format!("xpanel-fw-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-fw-test");
         let tools = dir.join("server/security-tools");
         fs::create_dir_all(&tools).unwrap();
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -4764,7 +5052,6 @@ mod tests {
             None,
         )
         .unwrap();
-        let _ = fs::remove_dir_all(&dir);
         let execs: Vec<&Vec<String>> = compiled
             .post_actions
             .iter()
@@ -4860,7 +5147,7 @@ mod tests {
         use crate::ports::{ServerRecord, ServerSettingsRecord};
         use xpanel_core::{ApacheMpm, Engine};
 
-        let dir = std::env::temp_dir().join(format!("xpanel-net-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-net-test");
         let server = dir.join("server");
         fs::create_dir_all(&server).unwrap();
         let write = |name: &str, body: &str| fs::write(server.join(name), body).unwrap();
@@ -4939,7 +5226,6 @@ mod tests {
         assert!(
             compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None).is_err()
         );
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -4955,7 +5241,6 @@ mod recovery_tests {
     use crate::ports::AgentDbPort;
     use crate::state_store::FileDesiredStateStore;
     use std::fs;
-    use std::path::PathBuf;
     use std::sync::Arc;
     use xpanel_core::{ErrorCode, OsFamily};
     use xpanel_db::Db;
@@ -4965,23 +5250,16 @@ mod recovery_tests {
     /// A previous generation `active`, a candidate after it, and two host files under a temp
     /// root: `a.conf` existed before the candidate (`old`), `b.conf` is new with it.
     struct Fixture {
-        dir: PathBuf,
+        dir: crate::test_dir::TestDir,
         raw_db: Db,
         rec: HostReconciler,
         active: u64,
         candidate: u64,
     }
 
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
-        }
-    }
-
     impl Fixture {
         async fn new(candidate_tested: bool) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("xpanel-recovery-{}", uuid::Uuid::new_v4()));
+            let dir = crate::test_dir::TestDir::new("xpanel-recovery");
             fs::create_dir_all(dir.join("host")).unwrap();
             let raw_db = Db::open_test().unwrap();
             let db: Arc<dyn AgentDbPort> = Arc::new(SqliteAgentDb::from_db(raw_db.clone(), None));

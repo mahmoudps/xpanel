@@ -823,7 +823,12 @@ pub async fn host_monitoring_processes(state: &AgentAppState) -> Result<Value> {
     let mut total = 0usize;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
-    for row in parse_ps_rows(&res.stdout, now) {
+    let reader = std::process::id();
+    // The `ps` that made this list is not a process of the server.
+    for row in parse_ps_rows(&res.stdout, now)
+        .into_iter()
+        .filter(|r| !(r.ppid == reader && r.comm == "ps"))
+    {
         total += 1;
         let hosted_acc = account_users.contains(&row.user).then(|| row.user.clone());
         if let Some(ref acc_name) = hosted_acc {

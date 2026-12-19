@@ -578,7 +578,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
           <ErrorState
             message={error.message}
             unknownOutcome={error.unknownOutcome}
-            onRetry={() => { void loadTeam() }}
+            onRetry={loadTeam}
           />
         )
       ) : team ? (

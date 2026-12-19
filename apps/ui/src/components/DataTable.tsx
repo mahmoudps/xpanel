@@ -1,7 +1,8 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatNumber } from '../lib/formatters.ts'
 import { useI18n } from '../lib/i18n.tsx'
+import { Bdi, IsolatedText } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { EmptyState } from './EmptyState.tsx'
 import { Pagination } from './Pagination.tsx'
@@ -32,7 +33,11 @@ export interface DataTableProps<T> {
   readonly getRowId: (row: T) => string
   readonly getRowLabel?: (row: T) => string
   readonly selectable?: boolean
+  /** Opt into selecting all local matches. A new filter scope or search clears the selection. */
+  readonly matchingSelection?: { readonly scope: string; readonly label: string }
   readonly bulkActions?: readonly DataTableBulkAction<T>[]
+  /** Controls shown in the bulk bar beside the actions, such as a value to apply to the selection. */
+  readonly bulkContent?: (selectedRows: readonly T[], clearSelection: () => void) => ReactNode
   readonly searchable?: boolean
   readonly searchPlaceholder?: string
   readonly searchMatcher?: (row: T, query: string) => boolean
@@ -51,7 +56,9 @@ export function DataTable<T>({
   getRowId,
   getRowLabel,
   selectable = false,
+  matchingSelection,
   bulkActions = [],
+  bulkContent,
   searchable = true,
   searchPlaceholder,
   searchMatcher,
@@ -63,13 +70,22 @@ export function DataTable<T>({
   emptyAction,
   className = '',
 }: DataTableProps<T>) {
-  const { locale, t } = useI18n()
+  const { locale, dir, t } = useI18n()
+  const tableId = useId()
+  const tableLabel = scrollRegionLabel || columns[0]?.header || t('table.scrollRegionLabel')
   const [query, setQuery] = useState('')
   const [sortCol, setSortCol] = useState<string | null>(null)
   const [sortDir, setSortDir] = useState<SortDirection>('asc')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(() => Math.min(25, Math.max(1, initialPageSize)))
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const search = useRef<HTMLInputElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const anchor = useRef<string | null>(null)
+  const sortable = columns.filter(col => col.sortValue)
+  // Quantities share the physical right edge in both languages. Text follows the reader.
+  const alignment = (column: DataTableColumn<T>) =>
+    (column.numeric ? dir === 'ltr' : column.align === 'end') ? 'text-end' : 'text-start'
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -104,12 +120,34 @@ export function DataTable<T>({
   const visibleRowIds = useMemo(() => pagedRows.map(getRowId), [pagedRows, getRowId])
   const allVisibleSelected = visibleRowIds.length > 0 && visibleRowIds.every(id => selectedIds.has(id))
   const someVisibleSelected = !allVisibleSelected && visibleRowIds.some(id => selectedIds.has(id))
-  const rowIdSet = useMemo(() => new Set(rows.map(getRowId)), [rows, getRowId])
-  const selectedRows = useMemo(() => rows.filter(r => selectedIds.has(getRowId(r))), [rows, selectedIds, getRowId])
+  const selectionScope = matchingSelection?.scope
+  const rowIdSet = useMemo(() => new Set(selectable ? filtered.map(getRowId) : []), [filtered, getRowId, selectable])
+  const selectedRows = useMemo(() => selectable ? filtered.filter(r => selectedIds.has(getRowId(r))) : [], [filtered, selectedIds, getRowId, selectable])
+
+  const canSelectMatches = selectable && selectedRows.length < filtered.length
+  const count = formatNumber(selectedRows.length, locale)
+  const selectionLabel = t('table.selectedCount', { count })
+
+  // If a refresh removes the last page, do not jump back when new rows arrive.
+  useEffect(() => {
+    if (page !== currentPage) setPage(currentPage)
+  }, [page, currentPage])
+
+  useEffect(() => {
+    if (selectionScope === undefined) return
+    setPage(1)
+    setSelectedIds(prev => prev.size ? new Set() : prev)
+  }, [selectionScope, query, selectable])
+
+  useEffect(() => {
+    anchor.current = null
+    if (scroller.current) scroller.current.scrollTop = 0
+  }, [currentPage, pageSize, sortCol, sortDir, query, selectionScope, selectable])
 
   useEffect(() => {
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev
+      if (!selectable) return new Set()
       let changed = false
       const next = new Set<string>()
       for (const id of prev) {
@@ -118,7 +156,24 @@ export function DataTable<T>({
       }
       return changed ? next : prev
     })
-  }, [rowIdSet])
+  }, [rowIdSet, selectable])
+
+  const clearSelection = () => {
+    anchor.current = null
+    setSelectedIds(new Set())
+  }
+
+  const changeQuery = (value: string) => {
+    setQuery(value)
+    setPage(1)
+    clearSelection()
+  }
+
+  const clearSearch = () => {
+    changeQuery('')
+    if (searchable) search.current?.focus()
+    else scroller.current?.focus()
+  }
 
   const toggleSort = (colId: string) => {
     if (sortCol === colId) {
@@ -130,10 +185,10 @@ export function DataTable<T>({
     setPage(1)
   }
 
-  const toggleAllVisible = (checked: boolean) => {
+  const toggleRows = (ids: readonly string[], checked: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev)
-      for (const id of visibleRowIds) {
+      for (const id of ids) {
         if (checked) next.add(id)
         else next.delete(id)
       }
@@ -141,33 +196,58 @@ export function DataTable<T>({
     })
   }
 
-  const toggleOne = (id: string, checked: boolean) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev)
-      if (checked) next.add(id)
-      else next.delete(id)
-      return next
-    })
+  const toggleOne = (id: string, checked: boolean, range: boolean) => {
+    const start = range && anchor.current !== null ? visibleRowIds.indexOf(anchor.current) : -1
+    const end = visibleRowIds.indexOf(id)
+    anchor.current = id
+    toggleRows(start < 0 ? [id] : visibleRowIds.slice(Math.min(start, end), Math.max(start, end) + 1), checked)
   }
 
-  const hasToolbar = searchable || Boolean(toolbarExtra)
+  const pageCheckbox = (
+    <label className="ds-table-check">
+      <input
+        type="checkbox"
+        checked={allVisibleSelected}
+        disabled={!visibleRowIds.length}
+        ref={el => { if (el) el.indeterminate = someVisibleSelected }}
+        onChange={e => {
+          anchor.current = null
+          toggleRows(visibleRowIds, e.target.checked)
+        }}
+        aria-label={t('table.selectAll')}
+        aria-controls={tableId}
+        className="size-4 accent-accent cursor-pointer"
+      />
+    </label>
+  )
+
+  // Some pages hide search below a row threshold. A live refresh must leave any active filter removable.
+  const showSearch = searchable || query.length > 0
+  const hasToolbar = showSearch || Boolean(toolbarExtra)
 
   return (
     <div className={`ds-table-card ${className}`.trim()}>
       {hasToolbar && (
-        <div className="ds-table-toolbar">
-          {searchable && (
-            <div className="relative flex-1 min-w-[200px] max-w-sm">
+        <div className="ds-table-toolbar ds-table-filters">
+          {showSearch && (
+            <div className="relative flex-auto basis-48 min-w-0 max-w-sm">
               <Search
                 className="pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 size-4 text-muted"
                 aria-hidden="true"
               />
               <input
+                ref={search}
                 type="search"
+                autoComplete="off"
+                aria-controls={tableId}
                 value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value)
-                  setPage(1)
+                onChange={e => changeQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Escape' && query && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    clearSearch()
+                  }
                 }}
                 placeholder={searchPlaceholder ?? t('table.searchPlaceholder')}
                 aria-label={searchPlaceholder ?? t('table.searchPlaceholder')}
@@ -176,11 +256,8 @@ export function DataTable<T>({
               {query && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setQuery('')
-                    setPage(1)
-                  }}
-                  aria-label={t('common.clear')}
+                  onClick={clearSearch}
+                  aria-label={`${t('common.clear')} — ${searchPlaceholder ?? t('table.searchPlaceholder')}`}
                   className="absolute inset-e-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-control text-muted hover:text-text cursor-pointer"
                 >
                   <X className="size-3.5" aria-hidden="true" />
@@ -188,26 +265,75 @@ export function DataTable<T>({
               )}
             </div>
           )}
-          {toolbarExtra && <div className="flex flex-wrap items-center gap-2">{toolbarExtra}</div>}
+          {toolbarExtra && <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">{toolbarExtra}</div>}
+        </div>
+      )}
+
+      {(selectable || sortable.length > 0) && (
+        <div className="ds-table-phone">
+          {selectable && pageCheckbox}
+          {sortable.length > 0 ? (
+            <>
+              <select
+                className="ds-input min-w-0"
+                aria-label={t('table.sortColumn')}
+                aria-controls={tableId}
+                value={sortCol ?? ''}
+                onChange={e => {
+                  setSortCol(e.target.value || null)
+                  setSortDir('asc')
+                  setPage(1)
+                }}
+              >
+                <option value="">{t('table.sortColumn')}</option>
+                {sortable.map(col => <option key={col.id} value={col.id}>{col.header}</option>)}
+              </select>
+              <Button
+                iconOnly
+                disabled={!sortCol}
+                aria-controls={tableId}
+                aria-label={sortDir === 'asc' ? t('table.descending') : t('table.ascending')}
+                onClick={() => sortCol && toggleSort(sortCol)}
+              >
+                {sortDir === 'asc' ? <ArrowUp className="size-4" aria-hidden="true" /> : <ArrowDown className="size-4" aria-hidden="true" />}
+              </Button>
+            </>
+          ) : <span>{t('table.selectAll')}</span>}
         </div>
       )}
 
       {selectedRows.length > 0 && (
-        <div className="ds-bulk-bar" data-bulk-bar="true" role="region" aria-label={t('table.selectedCount', { count: formatNumber(selectedRows.length, locale) })}>
-          <div className="flex items-center gap-3">
-            <span className="text-[13px] leading-[20px] font-semibold text-accent tabular-nums">
-              {t('table.selectedCount', { count: formatNumber(selectedRows.length, locale) })}
+        <div className="ds-bulk-bar" data-bulk-bar="true" role="region" aria-label={selectionLabel}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[13px] leading-[var(--ds-lh-13)] font-semibold text-accent tabular-nums">
+              <IsolatedText text={selectionLabel} tokens={[count]} />
             </span>
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setSelectedIds(new Set())}
+              onClick={() => {
+                clearSelection()
+                scroller.current?.focus()
+              }}
             >
               {t('table.clearSelection')}
             </Button>
           </div>
-          {bulkActions.length > 0 && (
+          {matchingSelection && filtered.length > 1 && (
+            <Button
+              size="sm"
+              aria-disabled={!canSelectMatches}
+              onClick={canSelectMatches ? () => {
+                anchor.current = null
+                setSelectedIds(rowIdSet)
+              } : undefined}
+            >
+              <span>{matchingSelection.label} (<Bdi>{formatNumber(filtered.length, locale)}</Bdi>)</span>
+            </Button>
+          )}
+          {(bulkContent || bulkActions.length > 0) && (
             <div className="flex flex-wrap items-center gap-2">
+              {bulkContent?.(selectedRows, clearSelection)}
               {bulkActions.map(action => (
                 <Button
                   key={action.id}
@@ -223,35 +349,30 @@ export function DataTable<T>({
         </div>
       )}
 
+      {selectable && (
+        <span role="status" aria-atomic="true" className="sr-only">
+          {selectedRows.length ? selectionLabel : ''}
+        </span>
+      )}
       <div
+        ref={scroller}
         role="region"
         tabIndex={0}
-        aria-label={scrollRegionLabel ?? t('table.scrollRegionLabel')}
+        aria-label={scrollRegionLabel ?? `${t('table.scrollRegionLabel')} — ${tableLabel}`}
         className="ds-table-wrap"
       >
-        <table className="ds-table">
+        <table id={tableId} aria-label={tableLabel} className="ds-table ds-table-records">
           <thead>
             <tr>
               {selectable && (
                 <th scope="col" className="w-12">
-                  <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleSelected}
-                      ref={(el) => {
-                        if (el) el.indeterminate = someVisibleSelected
-                      }}
-                      onChange={(e) => toggleAllVisible(e.target.checked)}
-                      aria-label={t('table.selectAll')}
-                      className="size-4 accent-accent cursor-pointer"
-                    />
-                  </label>
+                  {pageCheckbox}
                 </th>
               )}
               {columns.map((col) => {
                 const isSorted = sortCol === col.id
                 const ariaSort = isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined
-                const alignClass = col.align === 'end' || col.numeric ? 'text-end' : 'text-start'
+                const alignClass = alignment(col)
                 return (
                   <th
                     key={col.id}
@@ -264,9 +385,9 @@ export function DataTable<T>({
                         type="button"
                         onClick={() => toggleSort(col.id)}
                         aria-label={t('table.sortBy', { column: col.header })}
-                        className="inline-flex items-center gap-1.5 font-semibold text-text-2 hover:text-text cursor-pointer"
+                        className={`inline-flex items-center min-h-6 gap-2 font-semibold cursor-pointer ${isSorted ? 'text-accent' : 'text-text-2 hover:text-text'}`}
                       >
-                        <span>{col.header}</span>
+                        <span className={alignClass === 'text-end' ? 'order-last' : undefined}>{col.header}</span>
                         {isSorted ? (
                           sortDir === 'asc' ? (
                             <ArrowUp className="size-3.5 text-accent" aria-hidden="true" />
@@ -297,10 +418,7 @@ export function DataTable<T>({
                         <Button
                           variant="secondary"
                           size="sm"
-                          onClick={() => {
-                            setQuery('')
-                            setPage(1)
-                          }}
+                          onClick={clearSearch}
                         >
                           {t('common.clearAll')}
                         </Button>
@@ -324,12 +442,12 @@ export function DataTable<T>({
                   <tr key={rowId} data-selected={isSelected ? 'true' : undefined}>
                     {selectable && (
                       <td data-cell="select">
-                        <label className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] cursor-pointer">
+                        <label className="ds-table-check">
                           <input
                             type="checkbox"
                             data-row-select="true"
                             checked={isSelected}
-                            onChange={(e) => toggleOne(rowId, e.target.checked)}
+                            onChange={e => toggleOne(rowId, e.target.checked, e.nativeEvent instanceof MouseEvent && e.nativeEvent.shiftKey)}
                             aria-label={t('table.selectRow', { item: rowLabel })}
                             className="size-4 accent-accent cursor-pointer"
                           />
@@ -337,16 +455,21 @@ export function DataTable<T>({
                       </td>
                     )}
                     {columns.map((col, idx) => {
-                      const mobileRole = col.mobileRole ?? (idx === 0 ? 'primary' : idx === 1 ? 'secondary' : col.numeric ? 'metric' : undefined)
-                      const alignClass = col.align === 'end' || col.numeric ? 'text-end' : 'text-start'
+                      const mobileRole = col.mobileRole ?? (idx === 0 ? 'primary' : col.numeric ? 'metric' : idx === 1 ? 'secondary' : 'detail')
+                      const alignClass = alignment(col)
                       const numClass = col.numeric ? 'tabular-nums' : ''
+                      const content = col.cell(row)
                       return (
                         <td
                           key={col.id}
                           data-cell={mobileRole}
                           className={`${alignClass} ${numClass} ${col.className ?? ''}`.trim()}
                         >
-                          {col.cell(row)}
+                          {mobileRole !== 'primary' && mobileRole !== 'actions' && (
+                            <span className="ds-table-field">{col.header}</span>
+                          )}
+                          {col.numeric && (typeof content === 'string' || typeof content === 'number')
+                            ? <Bdi>{content}</Bdi> : content}
                         </td>
                       )
                     })}
@@ -359,9 +482,11 @@ export function DataTable<T>({
       </div>
 
       <Pagination
+        controls={tableId}
         page={currentPage}
         pageSize={pageSize}
         total={sorted.length}
+        pageSizeOptions={[initialPageSize, 10, 25]}
         onPageChange={setPage}
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize)

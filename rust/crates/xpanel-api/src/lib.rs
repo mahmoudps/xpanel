@@ -9,13 +9,16 @@ mod account_skeleton;
 mod account_templates;
 pub mod agent_client;
 mod announcements;
+mod api_platform;
 mod api_shell;
+mod assistant;
 pub mod auth;
 pub mod cli_socket;
 pub mod config;
 mod config_as_code;
 mod config_cluster;
 pub(crate) mod cpanel_imports;
+mod cpanel_settings;
 pub mod csrf;
 mod default_index;
 mod demo_mode;
@@ -49,6 +52,7 @@ mod migration_grants;
 mod monitoring_alerts;
 mod nginx_proxy;
 mod notification_templates;
+mod ops_assistant;
 mod panel_branding;
 mod panel_languages;
 mod panel_notifications;
@@ -62,11 +66,16 @@ mod server_nodes;
 mod server_php;
 mod server_settings;
 mod server_ssh;
+mod server_tuning;
 pub mod session;
 mod site_software;
 pub(crate) mod site_staging;
+mod startup;
 pub mod terminal_ws;
+#[cfg(test)]
+pub(crate) mod test_dir;
 mod theme_packages;
+mod token_access;
 mod transfer_preflight;
 pub(crate) mod transfer_runs;
 pub(crate) mod transfer_sessions;
@@ -99,7 +108,7 @@ use xpanel_core::{
 };
 use xpanel_db::repos::{
     api_tokens::{
-        ApiTokenRecord, NewApiToken, create_api_token, find_active_api_token_by_hash,
+        ApiTokenRecord, NewApiToken, TokenSubject, create_api_token, find_active_api_token_by_hash,
         list_api_tokens_for_principal, record_api_token_use, rename_api_token, revoke_api_token,
     },
     audit::{AuditQuery, AuditWriteOptions, append_audit, list_audit, verify_audit_log_status},
@@ -136,10 +145,10 @@ use xpanel_state::{
     NewAccount, NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList,
     NewPlan, NewReseller, NewServiceUser, PanelBrandingFields, PanelGatePolicy,
     PanelSettingsFields, PhpSettings, Plan, PlanPatch, ResellerAclList, ResellerOversell,
-    ResellerPatch, SecCompilerAccessPolicy, SecFloodPolicy, SecPanelAccessPolicy, SecWafPolicy,
-    SecWafSites, ServerIpEntry, ServerSettings, ServiceUserPatch, ServiceUserServices,
-    SignInPolicy, StateStore, StateStoreConfig, StoredCertificate, StoredServiceUser, TeamMember,
-    TeamMemberStatus, now_iso_utc,
+    ResellerPatch, SecCompilerAccessPolicy, SecPanelAccessPolicy, SecWafPolicy, SecWafSites,
+    ServerIpEntry, ServerSettings, ServiceUserPatch, ServiceUserServices, SignInPolicy, StateStore,
+    StateStoreConfig, StoredCertificate, StoredServiceUser, TeamMember, TeamMemberStatus,
+    now_iso_utc,
 };
 
 pub use agent_client::AgentClient;
@@ -152,8 +161,8 @@ pub use config::{
     XWHM_BACKEND_PORT,
 };
 use config::{
-    entry_point_admits_principal, entry_point_allows_api_route, entry_point_name,
-    is_mailbox_principal_username, load_secret_from_opt_or_file,
+    entry_point_admits_principal, entry_point_name, is_mailbox_principal_username,
+    load_secret_from_opt_or_file,
 };
 use csrf::{
     extract_client_ip as extract_client_ip_raw, has_valid_ingress_secret, is_mutating_method,
@@ -165,7 +174,7 @@ use ingress_gate::{GateRuntimeCache, handle_hook_op as dispatch_hook_op};
 use routes::{ApiError, AuditScope, CallerContext, ImpersonatorInfo, MailboxContext, WsKind};
 use session::{
     AuthCheckOptions, CookieIpMode, RequestMeta, SESSION_ABSOLUTE_TIMEOUT_MS,
-    SESSION_IDLE_TIMEOUT_MS, SessionLimits, assert_team_request_allowed, build_mailbox_context,
+    SESSION_IDLE_TIMEOUT_MS, SessionLimits, build_mailbox_context,
     extract_session_token_from_headers_with_secure, force_password_change_blocks_route,
     impersonation_forbids_route, is_client_ip_allowed, is_mailbox_route_allowed,
     mfa_gate_blocks_route, parse_iso_ms, principal_from_parts, session_address_admitted,
@@ -177,12 +186,13 @@ use terminal_ws::{
     handle_terminal_ws_upgrade_from_routes,
 };
 use ws::{LiveEventHub, handle_ws_upgrade_from_routes};
+use xpanel_core::authz::entry_point_allows_api_route;
 
 tokio::task_local! {
     pub static LISTENER_ENTRY_POINT: EntryPoint;
 }
 
-const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogRegistry;
@@ -323,6 +333,7 @@ pub struct AppState {
     pub hub: Arc<LiveEventHub>,
     pub admission: Arc<LifecycleAdmissionController>,
     pub terminal_tickets: Arc<TerminalTickets>,
+    ops_lock: Arc<tokio::sync::Mutex<()>>,
     pub terminal_registry: Arc<TerminalRegistry>,
     pub auth_cache: Arc<AuthRuntimeCache>,
     pub gate_cache: Arc<GateRuntimeCache>,
@@ -359,6 +370,7 @@ impl AppState {
             hub: Arc::new(LiveEventHub::new(ws::WS_MAX_HISTORY_LEN)),
             admission: Arc::new(LifecycleAdmissionController::new()),
             terminal_tickets: Arc::new(TerminalTickets::default()),
+            ops_lock: Arc::default(),
             terminal_registry: Arc::new(TerminalRegistry::default()),
             auth_cache: Arc::new(AuthRuntimeCache::default()),
             gate_cache: Arc::new(GateRuntimeCache::default()),
@@ -380,6 +392,7 @@ impl AppState {
             hub: self.hub.clone(),
             admission: self.admission.clone(),
             terminal_tickets: self.terminal_tickets.clone(),
+            ops_lock: self.ops_lock.clone(),
             terminal_registry: self.terminal_registry.clone(),
             auth_cache: self.auth_cache.clone(),
             gate_cache: self.gate_cache.clone(),
@@ -744,19 +757,13 @@ impl AppState {
         let db = self.require_db()?;
         let client_ip = self.extract_client_ip_with_meta(headers, meta.remote_addr);
 
-        // 2. Bearer API token authentication (isolated from cookies & xMail).
+        // 2. Bearer API token authentication, isolated from session credentials.
         if let Some(auth_hdr) = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
         {
             let is_basic = auth_hdr.to_ascii_lowercase().starts_with("basic ");
             if !is_basic {
-                if entry_point == Some(EntryPoint::Xmail) {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Unauthenticated,
-                        "API tokens are unavailable on xMail",
-                    ));
-                }
                 if headers.contains_key(header::COOKIE)
                     || !path.starts_with("/api/")
                     || path.starts_with("/api/auth/")
@@ -799,17 +806,6 @@ impl AppState {
                         "API token is not allowed from this client address",
                     ));
                 }
-                // A token reaches only the routes its scopes name, as the route policy declares.
-                let scope = xpanel_core::authz::policy_for_request(path, method.as_str())
-                    .map(|policy| xpanel_core::authz::required_scope(&policy, method.as_str()))
-                    .map_err(ApiError::from_xpanel)?;
-                if !xpanel_core::authz::has_api_scope(&tok.scopes, &scope, false) {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Forbidden,
-                        format!("the API token lacks the {scope} scope"),
-                    ));
-                }
-
                 let db_c2 = db.clone();
                 let pid = tok.principal_id.clone();
                 let rec = tokio::task::spawn_blocking(move || get_principal(&db_c2, &pid))
@@ -831,15 +827,7 @@ impl AppState {
                         "principal not permitted on this entry point",
                     ));
                 }
-                let db_c3 = db.clone();
-                let tid = tok.id.clone();
-                let ip_c = client_ip.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    record_api_token_use(&db_c3, &tid, ip_c.as_deref())
-                })
-                .await;
-
-                return Ok(CallerContext {
+                let mut caller = CallerContext {
                     principal: principal_from_parts(
                         rec.kind.as_str(),
                         &rec.id,
@@ -848,8 +836,11 @@ impl AppState {
                     )?,
                     team: None,
                     session_id: None,
-                    api_token_id: Some(tok.id),
-                    scopes: tok.scopes,
+                    api_token_id: Some(tok.id.clone()),
+                    token_accounts: tok.accounts.clone(),
+                    token_domains: tok.domains.iter().map(|d| d.id.clone()).collect(),
+                    mailbox_user_id: None,
+                    scopes: tok.scopes.clone(),
                     mfa_verified: true,
                     force_password_change: rec.force_password_change,
                     totp_enabled: rec.totp_enabled,
@@ -857,7 +848,35 @@ impl AppState {
                     mailbox: None,
                     impersonator: None,
                     cli_peer: false,
-                });
+                };
+                self.authorize_token_subject(&mut caller, &tok, path, method.as_str())
+                    .await?;
+                let db_c3 = db.clone();
+                let tid = tok.id.clone();
+                let ip_c = client_ip.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    record_api_token_use(&db_c3, &tid, ip_c.as_deref())
+                })
+                .await;
+                // Record authentication separately from the outcome of the requested operation.
+                {
+                    self.emit_audit(
+                        NewAuditEntry {
+                            actor: caller.token_username().to_owned(),
+                            action: "api.token_call".to_owned(),
+                            target: format!("{method} {path}"),
+                            // Only the grant UUID belongs in the audit. Names are free text.
+                            detail: BTreeMap::from([("grantId".to_owned(), json!(tok.id))]),
+                            outcome: xpanel_core::AuditOutcome::Ok,
+                            principal_id: Some(rec.id.clone()),
+                            ip: client_ip.clone(),
+                        },
+                        None,
+                    )
+                    .await?;
+                }
+
+                return Ok(caller);
             }
         }
 
@@ -975,6 +994,7 @@ impl AppState {
                 .map_err(ApiError::from_xpanel)?;
 
             let is_mailbox = mbx_rec.is_some() || is_mailbox_principal_username(&rec.username);
+            let mailbox_user_id = mbx_rec.as_ref().map(|m| m.service_user_id.clone());
             let mailbox = mbx_rec.map(|m| m.mailbox);
 
             if opts.touch_session {
@@ -1007,6 +1027,9 @@ impl AppState {
                 team: None,
                 session_id: Some(sess.id),
                 api_token_id: None,
+                token_accounts: Vec::new(),
+                token_domains: Vec::new(),
+                mailbox_user_id,
                 scopes: if mfa_satisfied {
                     vec!["*".to_owned()]
                 } else {
@@ -1129,7 +1152,8 @@ impl AppState {
             roles: member.roles,
         };
         if path.starts_with("/api/") {
-            assert_team_request_allowed(&team, path, method.as_str())?;
+            xpanel_core::authz::assert_team_request_allowed(&team, path, method.as_str())
+                .map_err(ApiError::from_xpanel)?;
         }
         validate_csrf_if_needed(
             method,
@@ -1156,6 +1180,9 @@ impl AppState {
             team: Some(team),
             session_id: Some(team_sess.id),
             api_token_id: None,
+            token_accounts: Vec::new(),
+            token_domains: Vec::new(),
+            mailbox_user_id: None,
             scopes: vec!["*".to_owned()],
             mfa_verified: true,
             force_password_change: false,
@@ -1275,6 +1302,9 @@ impl AppState {
                     team: None,
                     session_id: None,
                     api_token_id: None,
+                    token_accounts: Vec::new(),
+                    token_domains: Vec::new(),
+                    mailbox_user_id: None,
                     scopes: vec!["*".to_owned()],
                     mfa_verified: true,
                     force_password_change: false,
@@ -1387,6 +1417,9 @@ impl AppState {
             team: None,
             session_id: None,
             api_token_id: None,
+            token_accounts: Vec::new(),
+            token_domains: Vec::new(),
+            mailbox_user_id: None,
             scopes: vec!["*".to_owned()],
             mfa_verified: true,
             force_password_change: false,
@@ -1493,6 +1526,40 @@ impl AppState {
         Ok(())
     }
 
+    /// An account-limited token reaches only `/api/accounts/{account}/...` of its accounts.
+    async fn assert_token_account_path(
+        &self,
+        accounts: &[String],
+        path: &str,
+    ) -> std::result::Result<(), ApiError> {
+        let refused = || {
+            ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "this API token is limited to named accounts",
+            )
+        };
+        let segment = path
+            .strip_prefix("/api/accounts/")
+            .and_then(|rest| rest.split('/').next())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(refused)?;
+        if accounts.iter().any(|id| id == segment) {
+            return Ok(());
+        }
+        let store = self.store.clone();
+        let name = segment.to_owned();
+        let found = tokio::task::spawn_blocking(move || store.get_account(&name))
+            .await
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "account lookup failed")
+            })?
+            .map_err(ApiError::from_xpanel)?;
+        match found {
+            Some(account) if accounts.contains(&account.id) => Ok(()),
+            _ => Err(refused()),
+        }
+    }
+
     pub async fn assert_can_access_account(
         &self,
         caller: &CallerContext,
@@ -1520,6 +1587,12 @@ impl AppState {
         .map_err(ApiError::from_xpanel)?
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "account not found"))?;
         let acct = Account::from(&stored);
+        if !caller.token_accounts.is_empty() && !caller.token_accounts.contains(&acct.id) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "this API token is limited to other accounts",
+            ));
+        }
 
         match &caller.principal {
             Principal::Root { .. } => {}
@@ -1558,6 +1631,30 @@ impl AppState {
         Ok(acct)
     }
 
+    async fn disabled_plan_features(
+        &self,
+        plan_id: &str,
+    ) -> std::result::Result<Vec<String>, ApiError> {
+        let store = self.store.clone();
+        let plan_id = plan_id.to_owned();
+        tokio::task::spawn_blocking(move || disabled_plan_features(&store, &plan_id))
+            .await
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "feature check failed")
+            })?
+            .map_err(ApiError::from_xpanel)
+    }
+
+    async fn account_policy(&self, aid: &str) -> std::result::Result<Vec<String>, ApiError> {
+        let account = self.read_account_by_id(aid).await?.ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "account feature policy is unavailable",
+            )
+        })?;
+        self.disabled_plan_features(&account.plan_id).await
+    }
+
     pub async fn assert_account_features(
         &self,
         caller: &CallerContext,
@@ -1567,28 +1664,9 @@ impl AppState {
         if tool_ids.is_empty() || caller.is_root() {
             return Ok(());
         }
-        let store = self.store.clone();
-        let plan_id = account.plan_id.clone();
-        let fl_disabled = tokio::task::spawn_blocking(move || {
-            let plan = store.get_plan(&plan_id)?;
-            let Some(p) = plan else {
-                return Ok::<_, XpanelError>(None);
-            };
-            let fl = store.get_feature_list(&p.feature_list_id)?;
-            Ok(fl.map(|f| f.disabled))
-        })
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "feature check failed"))?
-        .map_err(ApiError::from_xpanel)?
-        .ok_or_else(|| {
-            ApiError::unchanged(
-                ErrorCode::Forbidden,
-                "account feature policy is unavailable",
-            )
-        })?;
-
+        let disabled = self.disabled_plan_features(&account.plan_id).await?;
         for id in tool_ids {
-            if fl_disabled.iter().any(|d| d == id) {
+            if disabled.iter().any(|d| d == id) {
                 return Err(ApiError::unchanged(
                     ErrorCode::Forbidden,
                     "this feature is disabled by the account plan",
@@ -1616,6 +1694,14 @@ impl AppState {
             .find_service_user_by_login(mbx_login)
             .await?
             .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "mailbox not found"))?;
+        if caller.account_id() != Some(&su.account_id)
+            || caller.mailbox_user_id.as_deref() != Some(&su.id)
+        {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "mailbox binding is unavailable",
+            ));
+        }
         if !su.services.email {
             return Err(ApiError::unchanged(
                 ErrorCode::Forbidden,
@@ -1912,26 +1998,13 @@ impl AppState {
             items.retain(|t| t.get("surface").and_then(Value::as_str) == Some(want_surface));
         }
 
-        if let Some(aid) = caller.account_id().map(str::to_owned) {
-            let store = self.store.clone();
-            let disabled_set: HashSet<String> = tokio::task::spawn_blocking(move || {
-                let mut disabled = HashSet::new();
-                if let Ok(Some(acc)) = store.get_account_by_id(&aid)
-                    && let Ok(Some(plan)) = store.get_plan(&acc.plan_id)
-                    && let Ok(Some(fl)) = store.get_feature_list(&plan.feature_list_id)
-                {
-                    disabled.extend(fl.disabled);
-                }
-                disabled
-            })
-            .await
-            .unwrap_or_default();
-            if !disabled_set.is_empty() {
-                items.retain(|t| {
-                    let id = t.get("id").and_then(Value::as_str).unwrap_or("");
-                    !disabled_set.contains(id)
-                });
-            }
+        if let Some(aid) = caller.account_id() {
+            let disabled = self.account_policy(aid).await?;
+            items.retain(|tool| {
+                tool["featureKey"]
+                    .as_str()
+                    .is_none_or(|key| !disabled.iter().any(|d| d == key))
+            });
         } else if caller.is_reseller() {
             items.retain(|t| !t.get("rootOnly").and_then(Value::as_bool).unwrap_or(false));
         }
@@ -2228,9 +2301,13 @@ impl AppState {
                         format!("server/{}", server_databases::PMA_FILE),
                     )?))
                 }
-                _ if op_owned == "server.settings.put" => Some(StateUndo::Settings(Box::new(
-                    server_settings::Undo::before(&store)?,
-                ))),
+                _ if op_owned == "server.settings.put"
+                    || op_owned == "transfers.cpanel_settings.apply" =>
+                {
+                    Some(StateUndo::Settings(Box::new(
+                        server_settings::Undo::before(&store)?,
+                    )))
+                }
                 _ => None,
             };
             let res = dispatch_store_mutate(&store, &caller_c, &op_owned, &prepared)?;
@@ -2246,6 +2323,7 @@ impl AppState {
         if let Some(obj) = res.as_object_mut() {
             obj.remove("_initialPasswordHash");
             obj.remove("_forcePasswordChange");
+            obj.remove("_movedPasswordHash");
             obj.remove("_servicePasswordHash");
             obj.remove("_linkHash");
             obj.remove("_linkExpiresAt");
@@ -2582,8 +2660,8 @@ impl AppState {
                 }
             }
             "transfers.cpanel_imports.import" => {
-                // Nobody knows this password: the owner sets new ones for the account and its
-                // mailboxes, since cPanel passwords are never imported.
+                // Nobody knows this password: it stands in for the account and the mailboxes whose
+                // cPanel hash the archive does not hold, and the owner sets new ones for them.
                 let unknown = crate::auth::random_token_b64url(32);
                 let hashed = hash_password_argon2id(&unknown).await?;
                 if let Some(obj) = params.as_object_mut() {
@@ -2592,6 +2670,13 @@ impl AppState {
                         Value::String(crate::auth::hash_service_password(&unknown)),
                     );
                     obj.insert("_initialPasswordHash".to_owned(), Value::String(hashed));
+                }
+                // Each domain keeps its PHP version when this host runs PHP-FPM for it.
+                let observed = self
+                    .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
+                    .await?;
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("_observedPhp".to_owned(), observed);
                 }
             }
             "service_users.create" | "service_users.update" => {
@@ -2647,9 +2732,13 @@ impl AppState {
                     let aid = acc_id.to_owned();
                     let ph = pw_hash.to_owned();
                     let force = res.get("_forcePasswordChange").and_then(Value::as_bool);
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let moved = res
+                        .get("_movedPasswordHash")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let made = tokio::task::spawn_blocking(move || {
                         if find_principal_by_username(&db, &uname)?.is_none() {
-                            xpanel_db::repos::principals::create_principal(
+                            let p = xpanel_db::repos::principals::create_principal(
                                 &db,
                                 &CreatePrincipalInput {
                                     id: None,
@@ -2661,10 +2750,18 @@ impl AppState {
                                     disabled: false,
                                 },
                             )?;
+                            if let Some(h) = moved {
+                                xpanel_db::repos::principals::set_moved_password_hash(
+                                    &db, &p.id, &h,
+                                )?;
+                            }
                         }
                         Ok::<_, XpanelError>(())
                     })
                     .await;
+                    if let Ok(Err(e)) = made {
+                        tracing::warn!(op, error = %e.message, "the account's panel login was not saved");
+                    }
                 }
             }
             "accounts.delete" => {
@@ -3383,19 +3480,13 @@ impl AppState {
 
         if matches!(
             op,
-            "owner_api_tokens.create"
-                | "owner_api_tokens.update"
-                | "owner_api_tokens.revoke"
-                | "panel_api_tokens.create"
-                | "panel_api_tokens.revoke"
+            "owner_api_tokens.create" | "owner_api_tokens.update" | "owner_api_tokens.revoke"
         ) && let Some(c) = caller
         {
             let action = match op {
                 "owner_api_tokens.create" => "auth.account_api_token.created",
                 "owner_api_tokens.update" => "auth.account_api_token.renamed",
                 "owner_api_tokens.revoke" => "auth.account_api_token.revoked",
-                "panel_api_tokens.create" => "auth.api_token.created",
-                "panel_api_tokens.revoke" => "auth.api_token.revoked",
                 _ => op,
             };
             let target = res
@@ -3407,7 +3498,7 @@ impl AppState {
             let _ = self
                 .emit_audit(
                     NewAuditEntry {
-                        actor: c.username().to_owned(),
+                        actor: c.token_username().to_owned(),
                         action: action.to_owned(),
                         target,
                         detail: BTreeMap::new(),
@@ -3721,7 +3812,12 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
     view["logBytes"] = detail.get("logBytes").cloned().unwrap_or_else(|| json!(0));
     view["failureClass"] = detail.get("failureClass").cloned().unwrap_or(Value::Null);
     view["verification"] = detail.get("verification").cloned().unwrap_or(Value::Null);
-    view["cancelRequested"] = json!(false);
+    view["cancelRequested"] = json!(
+        detail
+            .get("cancelRequested")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    );
     if let Some(d) = view["detail"].as_object_mut() {
         d.remove("log");
     }
@@ -4010,14 +4106,6 @@ fn build_sec_waf_sites_response(store: &StateStore) -> xpanel_core::Result<Value
         "waf-sites",
         store.get_sec_waf_sites()?,
         SecWafSites::default,
-    ))
-}
-
-fn build_sec_flood_response(store: &StateStore) -> xpanel_core::Result<Value> {
-    Ok(format_sec_record_view(
-        "flood",
-        store.get_sec_flood()?,
-        SecFloodPolicy::default,
     ))
 }
 
@@ -4465,6 +4553,65 @@ fn admin_preferences_view(raw: Option<Value>, principal_id: &str) -> Value {
     }
 }
 
+fn disabled_plan_features(store: &StateStore, plan_id: &str) -> xpanel_core::Result<Vec<String>> {
+    let unavailable = || {
+        XpanelError::new(
+            ErrorCode::Forbidden,
+            "account feature policy is unavailable",
+        )
+    };
+    let plan = store.get_plan(plan_id)?.ok_or_else(unavailable)?;
+    let fl = store
+        .get_feature_list(&plan.feature_list_id)?
+        .ok_or_else(unavailable)?;
+    Ok(fl.disabled)
+}
+
+// A service login has one password for all enabled services. A disabled service must not
+// become manageable via the shared user manager or by patching a different service.
+fn service_user_allowed(services: &ServiceUserServices, disabled: &[String]) -> bool {
+    !disabled.iter().any(|id| match id.as_str() {
+        "email-accounts" => services.email,
+        "ftp-accounts" => services.ftp,
+        "web-disk" => services.webdisk,
+        _ => false,
+    })
+}
+
+fn check_service_user_features(
+    store: &StateStore,
+    caller: &CallerContext,
+    account_id: &str,
+    services: &[ServiceUserServices],
+) -> xpanel_core::Result<()> {
+    if caller.is_user() {
+        let account = store
+            .get_account_by_id(account_id)?
+            .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+        let disabled = disabled_plan_features(store, &account.plan_id)?;
+        if services.iter().any(|s| !service_user_allowed(s, &disabled)) {
+            return Err(XpanelError::new(
+                ErrorCode::Forbidden,
+                "this feature is disabled by the account plan",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn feature_list_disabled(body: &Value) -> xpanel_core::Result<Option<Vec<String>>> {
+    body.get("disabled")
+        .map(|v| {
+            serde_json::from_value(v.clone()).map_err(|_| {
+                XpanelError::new(
+                    ErrorCode::Validation,
+                    "disabled must be an array of feature keys",
+                )
+            })
+        })
+        .transpose()
+}
+
 fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_core::Result<Value> {
     let caller = caller_from_params(params);
     let reseller_id = reseller_owner_filter(caller.as_ref());
@@ -4706,11 +4853,30 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({ "domain": dom, "upstream": dom.upstream, "proxy": dom.proxy })
         }
         "accounts.list_scoped" => {
-            let filter = reseller_id.as_ref().map(|rid| xpanel_state::AccountFilter {
-                owner_id: Some(Some(rid.clone())),
-                ..Default::default()
-            });
-            let accounts = store.list_stored_accounts(filter.as_ref())?;
+            let caller = caller.as_ref().filter(|c| !c.is_mailbox).ok_or_else(|| {
+                XpanelError::new(ErrorCode::Forbidden, "hosting account access is required")
+            })?;
+            let accounts = match &caller.principal {
+                Principal::User { account_id, .. } => {
+                    let account = store
+                        .get_account_by_id(account_id)?
+                        .filter(|a| a.status == AccountStatus::Active)
+                        .ok_or_else(|| {
+                            XpanelError::new(
+                                ErrorCode::Forbidden,
+                                "active hosting account access is required",
+                            )
+                        })?;
+                    vec![account]
+                }
+                Principal::Reseller { id, .. } => {
+                    store.list_stored_accounts(Some(&xpanel_state::AccountFilter {
+                        owner_id: Some(Some(id.clone())),
+                        ..Default::default()
+                    }))?
+                }
+                Principal::Root { .. } => store.list_stored_accounts(None)?,
+            };
             json!({ "accounts": accounts, "revision": store.authority()?.revision })
         }
         "accounts.admin.get" => {
@@ -4781,7 +4947,17 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             web_stats::reseller_view(store, rid)?
         }
         "service_users.list" | "service_users.list_scoped" => {
-            json!({ "serviceUsers": store.list_service_users(aid_param)? })
+            let mut users = store.list_service_users(aid_param)?;
+            if let Some(aid) = aid_param
+                && caller.as_ref().is_some_and(CallerContext::is_user)
+            {
+                let account = store
+                    .get_account_by_id(aid)?
+                    .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+                let disabled = disabled_plan_features(store, &account.plan_id)?;
+                users.retain(|u| service_user_allowed(&u.services, &disabled));
+            }
+            json!({ "serviceUsers": users })
         }
         "dns.zones.list" => {
             let zones: Vec<Value> = store
@@ -5171,7 +5347,26 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "ui.theme_stylesheet" => {
             theme_packages::stylesheet(store, req_str_param(params, "id", "theme id is required")?)?
         }
-        "plugins.for_account" | "server.plugins.list" | "server.plan_features.plugins" => store
+        "server.plan_features.plugins" => plugin_generator::plan_features(store)?,
+        "plugins.for_account" => {
+            let aid = caller
+                .as_ref()
+                .and_then(CallerContext::account_id)
+                .ok_or_else(|| {
+                    XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "hosting account owner access is required",
+                    )
+                })?;
+            let account = store
+                .get_account_by_id(aid)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+            plugin_generator::account_items(
+                store,
+                &disabled_plan_features(store, &account.plan_id)?,
+            )?
+        }
+        "server.plugins.list" => store
             .server_settings()
             .read_or_default("plugins/installed.json", json!({ "plugins": [] }))?,
         "autossl.scheduler" => workspace_views::build_autossl_scheduler(store)?,
@@ -5248,26 +5443,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let acc = store
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-            let defaults_raw = store.server_settings().read_or_default(
-                "log-rotation.json",
-                json!({ "archive": true, "removePreviousMonthArchive": false, "retentionDays": 30 }),
-            )?;
-            let defaults = AccountLogSettings {
-                archive: defaults_raw
-                    .get("archive")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                remove_previous_month_archive: defaults_raw
-                    .get("removePreviousMonthArchive")
-                    .or_else(|| defaults_raw.get("removePrevious"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                retention_days: defaults_raw
-                    .get("retentionDays")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as u32)
-                    .or(Some(30)),
-            };
+            let defaults = log_archive_defaults(store)?;
             let to_wire = |s: &AccountLogSettings| {
                 json!({
                     "archive": s.archive,
@@ -5354,7 +5530,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         }
         "developer.account.get" => workspace_views::build_developer_surface(store, "xpanel")?,
         "developer.admin.get" => workspace_views::build_developer_surface(store, "xwhm")?,
-        "developer.functions" | "developer.openapi" => {
+        "developer.functions" => {
             let surface = params
                 .get("surface")
                 .and_then(Value::as_str)
@@ -5577,7 +5753,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             match path {
                 "waf" => build_sec_waf_response(store)?,
                 "waf/sites" => build_sec_waf_sites_response(store)?,
-                "flood" => build_sec_flood_response(store)?,
                 "compiler" | "compiler-access" => build_sec_compiler_response(store)?,
                 "panel-access" => build_sec_panel_access_response(store, client_addr)?,
                 "sign-in" | "sign-in-policy" => build_sign_in_response(store, client_addr)?,
@@ -5955,10 +6130,11 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "personal_preferences.",
         "admin_preferences.",
         "admin_notifications.",
+        "feature_lists.create",
+        "feature_lists.delete",
         "admin_favorites.",
         "announcements.",
         "server.announcements.",
-        "feature_lists.",
         "account.pg.",
         "dynamic_dns.",
         // The cluster file names members; zones move through the host agent's own passes.
@@ -5999,6 +6175,7 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "transfers.cpanel_imports.fetch",
         "transfers.cpanel_imports.put",
         "transfers.cpanel_imports.discard",
+        "transfers.cpanel_imports.sync",
     ];
     !PANEL_ONLY_PREFIXES.iter().any(|p| op.starts_with(p)) && !PANEL_ONLY_OPS.contains(&op)
 }
@@ -6260,7 +6437,10 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.fetch" => cpanel_imports::fetch_create(store, caller, body),
         "transfers.cpanel_imports.put" => cpanel_imports::put(store, params),
         "transfers.cpanel_imports.discard" => cpanel_imports::discard(store, params),
+        "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
+        "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
+        "transfers.cpanel_settings.apply" => cpanel_settings::apply(store, params, &opts),
         "transfers.accounts.import" => transfer_runs::import_account(store, params),
         "transfers.live.freeze" => live_transfer::freeze(store, params, &opts),
         "transfers.live.cutover" => live_transfer::cutover(store, params, &opts),
@@ -6704,10 +6884,7 @@ fn dispatch_store_mutate(
             let name = req_str_param(body, "name", "feature list name is required")?.to_owned();
             let owner_id =
                 opt_str_param(body, "ownerId").or_else(|| parse_reseller_id_or_none(Some(caller)));
-            let disabled = body
-                .get("disabled")
-                .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
-                .unwrap_or_default();
+            let disabled = feature_list_disabled(body)?.unwrap_or_default();
             let fl = store.create_feature_list(
                 &NewFeatureList {
                     name,
@@ -6733,9 +6910,7 @@ fn dispatch_store_mutate(
             }
             let patch = FeatureListPatch {
                 name: opt_str_param(body, "name"),
-                disabled: body
-                    .get("disabled")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                disabled: feature_list_disabled(body)?,
             };
             let fl = store.update_feature_list(id, &patch, &opts)?;
             Ok(json!({ "featureList": fl }))
@@ -7576,6 +7751,7 @@ fn dispatch_store_mutate(
                 .get("mailboxQuotaMb")
                 .and_then(|v| serde_json::from_value::<Limit>(v.clone()).ok())
                 .unwrap_or(Limit::Bounded(512));
+            check_service_user_features(store, caller, aid, &[services])?;
             let su = store.create_service_user(
                 &NewServiceUser {
                     id: None,
@@ -7653,6 +7829,15 @@ fn dispatch_store_mutate(
                     ));
                 }
             }
+            check_service_user_features(
+                store,
+                caller,
+                &existing.account_id,
+                &[
+                    existing.services,
+                    patch.services.unwrap_or(existing.services),
+                ],
+            )?;
             let su = store.update_service_user(id, &patch, &opts)?;
             Ok(json!({ "serviceUser": xpanel_state::ServiceUser::from(&su) }))
         }
@@ -7661,6 +7846,7 @@ fn dispatch_store_mutate(
             let existing = store
                 .get_service_user(id)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "service user not found"))?;
+            check_service_user_features(store, caller, &existing.account_id, &[existing.services])?;
             if let Some(ref team) = caller.team
                 && !team.roles.contains(&TeamRole::Administrator)
             {
@@ -9564,26 +9750,7 @@ fn dispatch_store_mutate(
             let mut acc = store
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-            let defaults_raw = store.server_settings().read_or_default(
-                "log-rotation.json",
-                json!({ "archive": true, "removePreviousMonthArchive": false, "retentionDays": 30 }),
-            )?;
-            let defaults = AccountLogSettings {
-                archive: defaults_raw
-                    .get("archive")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                remove_previous_month_archive: defaults_raw
-                    .get("removePreviousMonthArchive")
-                    .or_else(|| defaults_raw.get("removePrevious"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                retention_days: defaults_raw
-                    .get("retentionDays")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as u32)
-                    .or(Some(30)),
-            };
+            let defaults = log_archive_defaults(store)?;
             let next_logs = match body.get("settings") {
                 Some(Value::Null) => None,
                 Some(inner) => {
@@ -10172,36 +10339,6 @@ fn dispatch_store_mutate(
                         SecWafSites::default,
                     ))
                 }
-                "flood" | "flood/reset" => {
-                    let cur = build_sec_flood_response(store)?;
-                    if path == "flood" {
-                        check_cas_hex(
-                            params,
-                            cur.get("revision").and_then(Value::as_str).unwrap_or(""),
-                            "flood policy changed; reload before saving",
-                        )?;
-                    }
-                    let pol: SecFloodPolicy = if path == "flood/reset" {
-                        SecFloodPolicy::default()
-                    } else {
-                        serde_json::from_value(inner).map_err(|e| {
-                            XpanelError::new(
-                                ErrorCode::Validation,
-                                format!("invalid flood policy: {e}"),
-                            )
-                        })?
-                    };
-                    let saved = store.save_sec_flood(&pol)?;
-                    let mut out =
-                        format_sec_record_view("flood", Some(saved), SecFloodPolicy::default);
-                    if let Some(obj) = out.as_object_mut() {
-                        obj.insert(
-                            "reconcile".to_owned(),
-                            Value::String("requested".to_owned()),
-                        );
-                    }
-                    Ok(out)
-                }
                 "compiler" | "compiler-access" => {
                     let cur = build_sec_compiler_response(store)?;
                     check_cas_hex(
@@ -10403,6 +10540,8 @@ fn token_public_view(tok: &ApiTokenRecord, now_iso: &str) -> Value {
         "name": tok.name,
         "scopes": tok.scopes,
         "allowedIps": tok.allowed_ips,
+        "accounts": tok.accounts,
+        "domains": tok.domains.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
         "createdAt": tok.created_at,
         "expiresAt": tok.expires_at,
         "lastUsedAt": tok.last_used_at,
@@ -10412,22 +10551,26 @@ fn token_public_view(tok: &ApiTokenRecord, now_iso: &str) -> Value {
     })
 }
 
-fn valid_token_name(name: &str, panel: bool) -> bool {
-    if panel {
-        !name.is_empty()
-            && name.len() <= 64
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !name.starts_with('-')
-            && !name.ends_with('-')
-    } else {
-        !name.is_empty()
-            && name.len() <= 50
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+fn valid_token_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 50
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn issuer_tokens(db: &Db, caller: &CallerContext) -> xpanel_core::Result<Vec<ApiTokenRecord>> {
+    Ok(list_api_tokens_for_principal(db, caller.principal_id())?
+        .into_iter()
+        .filter(|t| caller.owns_token_subject(&t.subject))
+        .collect())
+}
+
+fn require_issuer_token(tokens: &[ApiTokenRecord], id: &str) -> xpanel_core::Result<()> {
+    if !tokens.iter().any(|t| t.id == id) {
+        return Err(XpanelError::new(ErrorCode::NotFound, "API token not found"));
     }
+    Ok(())
 }
 
 fn dispatch_db_op(
@@ -10441,6 +10584,14 @@ fn dispatch_db_op(
     let now_rfc3339 = OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_else(|_| now_iso_utc());
+
+    if op.starts_with("owner_api_tokens.") && !caller.is_some_and(CallerContext::manages_own_tokens)
+    {
+        return Err(XpanelError::new(
+            ErrorCode::Forbidden,
+            "a direct sign-in is required to manage API tokens",
+        ));
+    }
 
     match op {
         "events.recent" => {
@@ -10751,17 +10902,11 @@ fn dispatch_db_op(
             };
             Ok(json!({ "revoked": revoked }))
         }
-        "api_tokens.active_count" | "owner_api_tokens.list" | "panel_api_tokens.list" => {
-            let pid = params
-                .get("principalId")
-                .and_then(Value::as_str)
-                .or(caller_pid)
-                .unwrap_or("");
-            let tokens = if pid.is_empty() {
-                Vec::new()
-            } else {
-                list_api_tokens_for_principal(db, pid)?
-            };
+        "api_tokens.active_count" | "owner_api_tokens.list" => {
+            let c = caller.ok_or_else(|| {
+                XpanelError::new(ErrorCode::Unauthenticated, "authentication required")
+            })?;
+            let tokens = issuer_tokens(db, c)?;
             if op == "api_tokens.active_count" {
                 let active = tokens
                     .iter()
@@ -10773,36 +10918,39 @@ fn dispatch_db_op(
                     .iter()
                     .map(|t| token_public_view(t, &now_rfc3339))
                     .collect();
-                Ok(json!({ "tokens": views, "usageRecorded": op == "owner_api_tokens.list" }))
+                // The role a new token inherits and the scope resources it may narrow to.
+                let role = c.token_role();
+                Ok(json!({
+                    "tokens": views,
+                    "usageRecorded": true,
+                    "role": role.as_str(),
+                    "resources": xpanel_contract::issuer_resources(role, c.token_team_roles()),
+                }))
             }
         }
-        "owner_api_tokens.create" | "panel_api_tokens.create" => {
+        "owner_api_tokens.create" => {
             let Some(c) = caller else {
                 return Err(XpanelError::new(
                     ErrorCode::Unauthenticated,
                     "authentication required",
                 ));
             };
-            if c.session_id.is_none()
-                || c.api_token_id.is_some()
-                || c.team.is_some()
-                || c.impersonator.is_some()
-            {
+            let role = c.token_role();
+            let invalid =
+                |_| XpanelError::new(ErrorCode::Validation, "invalid API token restrictions");
+            let subject: TokenSubject =
+                serde_json::from_value(params["subject"].clone()).map_err(invalid)?;
+            if !c.owns_token_subject(&subject) {
                 return Err(XpanelError::new(
                     ErrorCode::Forbidden,
-                    "API token issuance requires an interactive owner session",
+                    "the API token issuer is no longer authorized",
                 ));
             }
-            let is_panel = op == "panel_api_tokens.create";
-            if is_panel && !c.is_root() {
-                return Err(XpanelError::new(
-                    ErrorCode::Forbidden,
-                    "root administrator required",
-                ));
-            }
+            let accounts = serde_json::from_value(params["accountIds"].clone()).map_err(invalid)?;
+            let domains = serde_json::from_value(params["domains"].clone()).map_err(invalid)?;
             let body = body_of(params);
             let name = req_str_param(body, "name", "token name is required")?;
-            if !valid_token_name(name, is_panel) {
+            if !valid_token_name(name) {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
                     "invalid API token name format",
@@ -10815,9 +10963,20 @@ fn dispatch_db_op(
                 .ok_or_else(|| {
                     XpanelError::new(ErrorCode::Validation, "at least one scope is required")
                 })?;
-            if !is_panel
-                && body.get("readOnly").and_then(Value::as_bool) == Some(true)
-                && scopes.iter().any(|s| s.ends_with(":write"))
+            // A token only narrows its issuer's role: it may name the role's scopes, nothing else.
+            let resources = xpanel_contract::issuer_resources(role, c.token_team_roles());
+            if let Some(scope) = scopes
+                .iter()
+                .find(|s| !xpanel_contract::scope_fits_resources(s, &resources))
+            {
+                return Err(XpanelError::new(
+                    ErrorCode::Validation,
+                    format!("the scope {scope} is not one this role can hold"),
+                ));
+            }
+            if body.get("readOnly").is_some_and(|v| !v.is_boolean())
+                || (body.get("readOnly").and_then(Value::as_bool) == Some(true)
+                    && scopes.iter().any(|s| !s.ends_with(":read")))
             {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
@@ -10836,7 +10995,14 @@ fn dispatch_db_op(
                 })?;
             let allowed_ips: Vec<String> = body
                 .get("allowedIps")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|_| {
+                    XpanelError::new(
+                        ErrorCode::Validation,
+                        "allowedIps must be a list of addresses",
+                    )
+                })?
                 .unwrap_or_default();
             if allowed_ips.len() > 16 {
                 return Err(XpanelError::new(
@@ -10844,7 +11010,7 @@ fn dispatch_db_op(
                     "at most 16 allowedIps are permitted",
                 ));
             }
-            let existing = list_api_tokens_for_principal(db, c.principal_id())?;
+            let existing = issuer_tokens(db, c)?;
             if existing.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
                 return Err(XpanelError::new(
                     ErrorCode::Conflict,
@@ -10876,6 +11042,9 @@ fn dispatch_db_op(
                     token_hash,
                     scopes,
                     allowed_ips,
+                    accounts,
+                    domains,
+                    subject,
                     expires_at,
                 },
             )?;
@@ -10894,32 +11063,43 @@ fn dispatch_db_op(
             let id = req_str_param(params, "id", "token id is required")?;
             let body = body_of(params);
             let name = req_str_param(body, "name", "token name is required")?;
-            if !valid_token_name(name, false) {
+            if !valid_token_name(name) {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
                     "invalid API token name format",
                 ));
             }
+            require_issuer_token(&issuer_tokens(db, c)?, id)?;
             let updated = rename_api_token(db, id, c.principal_id(), name)?;
             Ok(json!({ "token": token_public_view(&updated, &now_rfc3339) }))
         }
-        "owner_api_tokens.revoke" | "panel_api_tokens.revoke" => {
+        "owner_api_tokens.revoke" => {
             let Some(c) = caller else {
                 return Err(XpanelError::new(
                     ErrorCode::Unauthenticated,
                     "authentication required",
                 ));
             };
+            let tokens = issuer_tokens(db, c)?;
             let body = body_of(params);
-            if let Some(ids) = body.get("ids").and_then(Value::as_array) {
+            if let Some(ids) = body.get("ids") {
+                let invalid =
+                    || XpanelError::new(ErrorCode::Validation, "invalid API token restrictions");
+                let ids = ids
+                    .as_array()
+                    .filter(|v| !v.is_empty() && v.len() <= 50)
+                    .ok_or_else(invalid)?;
                 let mut revoked = Vec::new();
+                // Check the whole selection before changing any credential.
                 for v in ids {
-                    if let Some(id) = v.as_str() {
-                        revoke_api_token(db, id, Some(c.principal_id()))?;
-                        revoked.push(id.to_owned());
-                    }
+                    let id = v.as_str().ok_or_else(invalid)?;
+                    require_issuer_token(&tokens, id)?;
+                    revoked.push(id.to_owned());
                 }
-                let updated: Vec<Value> = list_api_tokens_for_principal(db, c.principal_id())?
+                for id in &revoked {
+                    revoke_api_token(db, id, Some(c.principal_id()))?;
+                }
+                let updated: Vec<Value> = issuer_tokens(db, c)?
                     .into_iter()
                     .filter(|t| revoked.contains(&t.id))
                     .map(|t| token_public_view(&t, &now_rfc3339))
@@ -10927,18 +11107,9 @@ fn dispatch_db_op(
                 return Ok(json!({ "tokens": updated }));
             }
             let id = req_str_param(params, "id", "token id is required")?;
-            let before = list_api_tokens_for_principal(db, c.principal_id())?
-                .into_iter()
-                .find(|t| t.id == id)
-                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "API token not found"))?;
-            if op == "panel_api_tokens.revoke" && token_state(&before, &now_rfc3339) != "active" {
-                return Err(XpanelError::new(
-                    ErrorCode::Conflict,
-                    "API token is already revoked or expired",
-                ));
-            }
+            require_issuer_token(&tokens, id)?;
             revoke_api_token(db, id, Some(c.principal_id()))?;
-            let after = list_api_tokens_for_principal(db, c.principal_id())?
+            let after = issuer_tokens(db, c)?
                 .into_iter()
                 .find(|t| t.id == id)
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "API token not found"))?;
@@ -11233,6 +11404,33 @@ where
     }
 }
 
+fn log_archive_defaults(
+    store: &StateStore,
+) -> xpanel_core::Result<xpanel_state::AccountLogSettings> {
+    let defaults_raw = store
+        .server_settings()
+        .read_or_default("log-rotation.json", json!({}))?;
+    Ok(xpanel_state::AccountLogSettings {
+        archive: defaults_raw
+            .get("archive")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        remove_previous_month_archive: defaults_raw
+            .get("removePreviousMonthArchive")
+            .or_else(|| defaults_raw.get("removePrevious"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        retention_days: match defaults_raw.get("retentionDays") {
+            Some(Value::Null) => None,
+            Some(value) => value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .or(Some(30)),
+            None => Some(30),
+        },
+    })
+}
+
 /// Where the update preferences are saved; the configuration cluster carries the file as is.
 pub(crate) const UPDATE_PREFERENCES_FILE: &str = "ops-update-prefs.json";
 
@@ -11339,7 +11537,8 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
                 .any(|l| l.trim() == "0::/system.slice/xpanel-api.service")
         })
         .unwrap_or(false);
-    let participant_handle = if admission.is_managed() && is_systemd_api_unit {
+    let managed = startup::requires_admission(&admission, is_systemd_api_unit);
+    let participant_handle = if is_systemd_api_unit {
         Some(
             admission
                 .start_participant("api", None)
@@ -11349,16 +11548,29 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         None
     };
 
-    let quarantined = if admission.is_managed() {
-        let adm = admission.clone();
-        tokio::task::spawn_blocking(move || adm.assert_writes_allowed().is_err())
-            .await
-            .unwrap_or(true)
+    // An upgrade starts both participants before publishing the journal and
+    // lifting the writer barrier. Keep serving only maintenance responses until
+    // this process can hold admission throughout the normal startup writes.
+    let mut startup_guard = if managed {
+        startup::admit(&admission).await
     } else {
-        false
+        None
     };
-
-    if quarantined {
+    // Keep the signal receiver across the switch from maintenance to the API.
+    #[cfg(unix)]
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
+    let shutdown = async {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    tokio::pin!(shutdown);
+    if managed && startup_guard.is_none() {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let mut seen_ports = HashSet::new();
         let mut handles = Vec::new();
@@ -11397,29 +11609,30 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
             }));
         }
 
-        #[cfg(unix)]
-        {
-            let mut sigterm =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = sigterm.recv() => {}
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
+        startup_guard = tokio::select! {
+            biased;
+            _ = &mut shutdown => None,
+            guard = startup::wait_for_admission(&admission) => Some(guard),
+        };
 
         let _ = shutdown_tx.send(true);
-        for h in handles {
-            let _ = h.await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        for mut handle in handles {
+            if tokio::time::timeout_at(deadline, &mut handle)
+                .await
+                .is_err()
+            {
+                handle.abort();
+                let _ = handle.await;
+            }
         }
-        if let Some(participant) = participant_handle {
-            let _ = participant.close();
+        if startup_guard.is_none() {
+            if let Some(participant) = participant_handle {
+                let _ = participant.close();
+            }
+            return Ok(());
         }
-        return Ok(());
+        tracing::info!("lifecycle admitted API startup after maintenance");
     }
 
     let server_secret = load_secret_from_opt_or_file(
@@ -11488,14 +11701,17 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         ingress_secret,
     )
     .with_admission(admission);
+    drop(startup_guard);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     agent
         .clone()
         .spawn_event_subscriber(base_state.hub.clone(), shutdown_rx.clone());
     spawn_job_watch(base_state.clone(), shutdown_rx.clone());
+    ops_assistant::spawn(base_state.clone(), shutdown_rx.clone());
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);
+    assistant::schedule(&base_state, shutdown_rx.clone());
 
     let shared_make_svc =
         build_router(base_state.clone()).into_make_service_with_connect_info::<SocketAddr>();
@@ -11601,20 +11817,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         }
     }));
 
-    #[cfg(unix)]
-    {
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = sigterm.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-
+    shutdown.await;
     let _ = shutdown_tx.send(true);
     for h in handles {
         let _ = h.await;

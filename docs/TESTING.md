@@ -25,7 +25,7 @@ cargo test --workspace -- --include-ignored     # full lane
 
 `pnpm test:rust` and `pnpm test:rust:full` run the same two commands; `pnpm test:fast` includes the fast lane.
 
-The full lane covers all 12 crates (`xpanel-core`, `xpanel-state`, `xpanel-db`, `xpanel-os`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-agent`, `xpanel-api`, `xpanel-host-programs`, `xpanel-cli`, `xpanel-lifecycle`), including domain validation, catalog manifest parity, `flock(2)` writer fencing, SQLite strict durability/migrations, loopback HTTP/WS/CLI-socket contracts, systemd unit rendering, release verification, and upgrade/rollback unit/temp-dir tests. Passing it proves the asserted crate behavior in disposable directories; it does not prove real hosting services, live systemd isolation, or target-host capacity.
+The full lane covers all 15 crates (`xpanel-core`, `xpanel-state`, `xpanel-db`, `xpanel-os`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-agent`, `xpanel-api`, `xpanel-host-programs`, `xpanel-cli`, `xpanel-contract`, `xpanel-mcp`, `xpanel-assistant`, `xpanel-lifecycle`), including domain validation, catalog manifest parity, `flock(2)` writer fencing, SQLite strict durability/migrations, loopback HTTP/WS/CLI-socket contracts, systemd unit rendering, release verification, and upgrade/rollback unit/temp-dir tests. Passing it proves the asserted crate behavior in disposable directories; it does not prove real hosting services, live systemd isolation, or target-host capacity.
 
 ## UI build, typecheck, unit tests, and bundle budget (`@xpanel/ui`)
 
@@ -75,6 +75,42 @@ node tests/ui/playwright-spa-smoke.mjs --rust
 - `node scripts/browser-acceptance-runner.mjs --validate` / `--list` / `--shard=1..3/3` / `--aggregate=...` partitions the canonical browser acceptance inventory (`application`, `spa-xpanel`, `spa-xwhm`, `spa-xmail`) across 3 shards.
 - `node scripts/design-qa-gates.mjs --browser` runs automated browser QA gates (`G1`–`G16`, including `axe-core`, CDP font & geometry checks, RTL/LTR alignment, and visual layout checks).
 
+### Mailbox service availability
+
+Run `node tests/ui/playwright-spa-smoke.mjs --rust --surface=xmail` for the local mailbox.
+The Rust fixture does not install mail daemons. For the disposable mailbox only, a 409 response
+must identify an unavailable engine on a folder, inbox, contact or contact-group read. The check
+reports these paths in `hostGated` and matches browser resource errors to those responses. When
+contacts are unavailable, the UI must show that status, suppress stale rows and disable creation
+and import. The test creates a sender identity through the local form and checks that real table
+in both languages. These checks do not qualify Dovecot or CardDAV.
+
+Run `node tests/ui/playwright-spa-smoke.mjs --surface=xmail --dist=apps/ui/dist` for the
+populated contacts fixture. The standalone and URL-based checks still require the contacts table.
+
+### Offline shared interface checks
+
+With the workspace installed and Chromium available, run these checks from the repository root.
+Rebuild the UI after editing it so the browser uses the same scripts and styles that will ship.
+
+```bash
+pnpm --filter @xpanel/ui build
+node tests/ui/tools-grid-skip-link.mjs
+node tests/ui/sign-in-interface.mjs
+node tests/ui/transfer-source-selection.mjs
+node apps/ui/scripts/test-table-navigation.mjs
+```
+
+- [Navigation](TOOLS-GRID-THEME.md#finding-a-tool) compares the rendered links in both interfaces with the
+  Rust navigation catalog for an owner, a server administrator and a mailbox. It also checks focus, search,
+  narrow layouts, password shortcuts and restricted sessions. Link coverage does not exercise each destination.
+- [Sign-in](operations/sign-in-interface.md) exercises the login, second factor and password forms against
+  synthetic responses. The real Rust acceptance suite remains necessary for session and API behavior.
+- [Transfers](planning/SERVER-MIGRATION.md) uses two isolated source responses with a shared username to check
+  selection resets, port validation and duplicate submission prevention without an SSH connection.
+- [Tables](operations/table-navigation.md) builds the shared component in memory, checks mobile column
+  positions, sorting, paging and selected IDs, then simulates a refresh while a filter is active.
+
 ## Native Linux and disposable-VM verification
 
 Native host verification (`scripts/verify-isolation-linux.sh`, live `scripts/install.sh`, `xpanel-ctl doctor`) is privileged and destructive to host state. Run it **only** on a dedicated, disposable Linux VM with booted systemd, cgroup v2 (`cpu`, `memory`, `io`, `pids`), and supported quota filesystems—never on a workstation or production host.
@@ -86,3 +122,7 @@ Native host verification (`scripts/verify-isolation-linux.sh`, live `scripts/ins
 - Bind every report to the exact commit/tree, runtime versions, observed output, and cleanup confirmation. Never place real passwords, MFA material, tokens, private keys, session cookies, or customer data in logs, screenshots, or CI artifacts.
 
 See the [acceptance matrix](planning/ACCEPTANCE-MATRIX.md) and [scenario mapping](planning/acceptance-scenario-mapping.json) for observable release acceptance gates.
+
+## Mail privacy and deliverability
+
+After building the SPA, run `node tests/ui/mail-receipts.mjs` for the [display report](operations/read-receipts.md) journey and `node apps/ui/scripts/test-email-deliverability.mjs` for [domain checks](operations/email-deliverability.md). Both use synthetic, offline inputs. They exercise English and Arabic at 320, 390 and 1280 pixels in light and dark modes. No real mail is sent and no public DNS or inbox placement is measured.

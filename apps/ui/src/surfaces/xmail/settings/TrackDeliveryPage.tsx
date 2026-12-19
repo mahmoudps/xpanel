@@ -88,7 +88,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
 
   const [windowHours, setWindowHours] = useState<'24' | '72' | '168'>('24')
   const [statusFilter, setStatusFilter] = useState<'all' | DeliveryStatus>('all')
-  const { data, loading, error, reload } = useLiveResource(
+  const { data, loading, error, stale, reload } = useLiveResource(
     (signal) => {
       const qs = windowHours === '24' ? '' : `?${windowParams(Number(windowHours))}`
       return apiGet<TrackDeliveryResponse>(`/api/webmail/track-delivery${qs}`, { signal })
@@ -180,7 +180,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={
-          data ? (
+          data && !stale && !loading && !loadError ? (
             <StatusBadge
               tone={data.state === 'unavailable' ? 'warn' : data.complete ? 'ok' : 'info'}
               label={
@@ -203,6 +203,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
         }}
       />
 
+      {stale && <ErrorState tone="warn" message={t('states.stale')} onRetry={reload} />}
       {loading ? (
         <SettingsTableLoading rows={5} columns={5} />
       ) : loadError ? (
@@ -228,6 +229,7 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
             || (row.sender ?? '').toLowerCase().includes(q)
             || (row.dsn ?? '').toLowerCase().includes(q)
             || row.status.toLowerCase().includes(q)
+            || stateLabel(locale, row.status).toLowerCase().includes(q)
             || row.recipients.some(r => (r.response ?? '').toLowerCase().includes(q))
           }
           toolbarExtra={
@@ -248,12 +250,12 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
                 onValueChange={val => setStatusFilter(val as 'all' | DeliveryStatus)}
                 options={[
                   { value: 'all', label: t('common.all') },
-                  { value: 'sent', label: 'sent' },
-                  { value: 'deferred', label: 'deferred' },
-                  { value: 'bounced', label: 'bounced' },
-                  { value: 'rejected', label: 'rejected' },
-                  { value: 'queued', label: 'queued' },
-                  { value: 'expired', label: 'expired' },
+                  { value: 'sent', label: stateLabel(locale, 'sent') },
+                  { value: 'deferred', label: stateLabel(locale, 'deferred') },
+                  { value: 'bounced', label: stateLabel(locale, 'bounced') },
+                  { value: 'rejected', label: stateLabel(locale, 'rejected') },
+                  { value: 'queued', label: stateLabel(locale, 'queued') },
+                  { value: 'expired', label: stateLabel(locale, 'expired') },
                 ]}
               />
             </div>
@@ -298,8 +300,8 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
                 </h3>
                 {selectedRow.recipients.map((rec, idx) => (
                   <div key={idx} className="rounded-control border border-line bg-subtle p-3 space-y-1 text-[13px] leading-[20px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <Bdi className="font-mono text-text">{rec.address}</Bdi>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Bdi className="min-w-0 grow basis-40 font-mono text-text wrap-anywhere">{rec.address}</Bdi>
                       <StatusBadge tone={rec.status === 'sent' ? 'ok' : 'warn'} label={stateLabel(locale, rec.status)} />
                     </div>
                     {rec.relay && (
@@ -324,8 +326,8 @@ export function TrackDeliveryPage(props: WorkspacePageProps) {
                 </h3>
                 <ul className="p-0 list-none divide-y divide-line">
                   {selectedRow.events.map((ev, idx) => (
-                    <li key={idx} className="py-2 flex items-center justify-between gap-2 text-[13px] leading-[20px]">
-                      <span className="font-medium text-text">{ev.kind}{ev.status ? ` (${ev.status})` : ''}</span>
+                    <li key={idx} className="py-2 grid grid-cols-2 items-start gap-2 wrap-anywhere text-[13px] leading-(--ds-lh-13)">
+                      <span className="font-medium text-text">{ev.kind}{ev.status ? ` (${stateLabel(locale, ev.status)})` : ''}</span>
                       <Bdi className="text-muted tabular-nums">{formatDateTime(ev.at, locale)}</Bdi>
                     </li>
                   ))}

@@ -13,7 +13,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,14 @@ use xpanel_os::validate as v;
 use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::ports::{AccountRecord, DatabaseRecord};
+
+mod cleanup;
+mod cyberpanel;
+mod directadmin;
+mod formats;
+mod hestia;
+mod inbox;
+mod plesk;
 
 /// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
 pub const IMPORT_STAGING_DIR: &str = "/var/lib/xpanel-import-staging";
@@ -79,6 +87,15 @@ const IGNORED_TOP: &[&str] = &[
     "webcalls",
     "ftp_shell",
     "cpbandwidth",
+    "bandwidth_db.json",
+    "bandwidth_db_data.json",
+    "has_sslstorage",
+    "packaged_in_version",
+    "digestshadow",
+    "autossl.json",
+    "mysql_host_notes.json",
+    // Addon domains are read from userdata; this list repeats them.
+    "addons",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -407,7 +424,10 @@ fn parse_valiases(text: &str) -> Vec<(String, Vec<Dest>)> {
             continue;
         }
         let rest = t[colon + 1..].trim();
-        let dests = if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case(":fail:") {
+        let dests = if rest
+            .get(..6)
+            .is_some_and(|s| s.eq_ignore_ascii_case(":fail:"))
+        {
             vec![Dest::Fail]
         } else {
             rest.split(',')
@@ -765,15 +785,32 @@ struct ReadState {
     userdata: BTreeMap<String, UserdataDomain>,
     zones: BTreeMap<String, String>,
     grants: Option<String>,
+    db_auth: Option<String>,
     sql: BTreeMap<String, SqlRef>,
     mail_passwd: BTreeMap<String, Vec<String>>,
     mail_quota: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Mailbox password hashes by domain and local part, from `etc/<domain>/shadow`.
+    mail_shadow: BTreeMap<String, BTreeMap<String, String>>,
+    /// The `proftpdpasswd` file: the account's FTP logins.
+    ftp: Option<String>,
+    /// DKIM selector and private key by domain, from `domainkeys/private/<domain>`.
+    dkim: BTreeMap<String, (String, String)>,
+    /// The source server's own name, from `meta/hostname`.
+    source_hostname: Option<String>,
     maildirs: BTreeSet<String>,
+    inbox_messages: u64,
+    inbox_bytes: u64,
+    cleanup: Vec<Value>,
+    cleanup_index: BTreeMap<(String, String), usize>,
+    cgi_dir: bool,
+    cgi_used: bool,
     valiases: BTreeMap<String, String>,
     vfilters: BTreeMap<String, usize>,
     certs: BTreeMap<String, String>,
     keys: BTreeMap<String, String>,
     quota: Option<String>,
+    /// The account password's crypt hash, from `shadow`.
+    account_shadow: Option<String>,
     cron: Option<String>,
     leech_rules: BTreeMap<String, (u32, String)>,
     leech_conf: BTreeMap<String, (Option<String>, bool)>,
@@ -823,6 +860,10 @@ impl ReadState {
 pub struct Sink {
     home: tar::Builder<flate2::write::GzEncoder<std::fs::File>>,
     sql_dir: PathBuf,
+    cleanup: cleanup::Selection,
+    inbox: Option<inbox::Inbox>,
+    trash: Option<String>,
+    old_trash: String,
 }
 
 impl Sink {
@@ -832,7 +873,14 @@ impl Sink {
             flate2::Compression::fast(),
         ));
         home.mode(tar::HeaderMode::Complete);
-        Self { home, sql_dir }
+        Self {
+            home,
+            sql_dir,
+            cleanup: cleanup::Selection::default(),
+            inbox: None,
+            trash: None,
+            old_trash: format!(".source-trash-{}", uuid::Uuid::new_v4().simple()),
+        }
     }
 
     pub fn finish(self) -> Result<()> {
@@ -964,17 +1012,25 @@ fn home_exclusion(rel: &str) -> Option<(&'static str, &'static str)> {
     if rel == ".cpanel" || rel.starts_with(".cpanel/") {
         return Some(("cpanel-internal", "cPanel internal data is not imported"));
     }
+    if rel == ".cagefs" || rel.starts_with(".cagefs/") {
+        return Some(("cagefs-internal", "CloudLinux CageFS data is not imported"));
+    }
+    if rel == "access-logs" {
+        return Some((
+            "access-logs-skipped",
+            "the access-logs link to the old server's web logs is not moved",
+        ));
+    }
     None
 }
 
 /// `mail/<domain>/<local>/...` is a mailbox store; `mail/cur|new|tmp` is the default inbox.
-fn note_mail_store(s: &mut ReadState, home_rel: &str, path: &str) {
+fn note_mail_store(s: &mut ReadState, home_rel: &str) {
     let mut seg = home_rel.split('/');
     let (Some("mail"), Some(domain), Some(local)) = (seg.next(), seg.next(), seg.next()) else {
         return;
     };
     if matches!(domain, "cur" | "new" | "tmp") {
-        s.warn_once("main-inbox", "main-inbox-not-imported", "the cPanel default account inbox (~/mail/cur, new, tmp) was copied but no mailbox serves it; create one and move the messages if they are needed", Some(path));
         return;
     }
     let address = format!(
@@ -1006,11 +1062,11 @@ fn on_home(
     s: &mut ReadState,
     e: HomeEntry<'_>,
     body: &mut impl Read,
-    sink: Option<&mut Sink>,
+    mut sink: Option<&mut Sink>,
 ) -> Result<()> {
     static AUTH: OnceLock<Regex> = OnceLock::new();
     let rel = e.rel;
-    if let Some(c) = re(&AUTH, r"^etc/([^/]+)/(passwd|quota)$").captures(rel)
+    if let Some(c) = re(&AUTH, r"^etc/([^/]+)/(passwd|quota|shadow)$").captures(rel)
         && e.kind == Kind::File
     {
         s.unstored.insert(rel.to_owned());
@@ -1018,6 +1074,10 @@ fn on_home(
         let Some(t) = text_of(s, body, META_CAP, e.path)? else {
             return Ok(());
         };
+        if &c[2] == "shadow" {
+            s.mail_shadow.insert(domain, crypt_hashes(&t));
+            return Ok(());
+        }
         if &c[2] == "passwd" {
             let (locals, rejected) = parse_mail_passwd(&t);
             s.mail_passwd.insert(domain.clone(), locals);
@@ -1036,10 +1096,12 @@ fn on_home(
         }
         return Ok(());
     }
-    if let Some((code, message)) = home_exclusion(rel) {
+    if let Some((code, message)) = home_exclusion(rel)
+        && !matches!(code, "cpanel-internal" | "cagefs-internal")
+    {
         s.unstored.insert(rel.to_owned());
-        if rel == ".my.cnf" || rel == ".cpanel" {
-            s.warn(code, message, Some(e.path));
+        if matches!(rel, ".my.cnf" | "access-logs") {
+            s.warn_once(code, code, message, Some(e.path));
         }
         return Ok(());
     }
@@ -1061,7 +1123,7 @@ fn on_home(
     }
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let folder = parent_dir(rel);
-    if e.kind == Kind::File && name == ".leechprotect-conf" {
+    if e.kind == Kind::File && name == ".leechprotect-conf" && !rel.starts_with("mail/") {
         // cPanel's settings for the folder move into the xPanel Leech Protection record.
         s.unstored.insert(rel.to_owned());
         if let Some(t) = text_of(s, body, LEECH_CONF_CAP, e.path)? {
@@ -1069,10 +1131,14 @@ fn on_home(
         }
         return Ok(());
     }
-    let mut replaced: Option<Vec<u8>> = None;
-    // shortcut: a larger .htaccess is copied unread, since xPanel manages none above 64 KiB either.
-    if e.kind == Kind::File && name == ".htaccess" && e.size <= HTACCESS_CAP {
-        let read = read_capped(body, HTACCESS_CAP)?.unwrap_or_default();
+    let mut replaced = if rel.starts_with("mail/") {
+        None
+    } else {
+        s.panel_home(&e, body, sink.as_deref_mut())?
+    };
+    if name == ".htaccess"
+        && let Some(read) = replaced.take()
+    {
         match parse_leech_htaccess(&read) {
             LeechHtaccess::Unreadable => {
                 s.warn("leech-protection-unreadable", format!("{folder} has a Leech Protection rule in a form this import does not read; set Leech Protection again after the import"), Some(e.path));
@@ -1090,7 +1156,22 @@ fn on_home(
             LeechHtaccess::None => replaced = Some(read),
         }
     }
-    note_mail_store(s, rel, e.path);
+    s.note_inbox(&e);
+    note_mail_store(s, rel);
+    let link = linked.or_else(|| e.link.clone());
+    store_home(s, &e, link, replaced, body, sink)
+}
+
+/// Counts a home entry and, when restoring, writes it into the staged home tar. `link` is a
+/// symlink's target or a hardlink's path in the new home; `replaced` is a rewritten file body.
+fn store_home(
+    s: &mut ReadState,
+    e: &HomeEntry<'_>,
+    link: Option<String>,
+    replaced: Option<Vec<u8>>,
+    body: &mut impl Read,
+    sink: Option<&mut Sink>,
+) -> Result<()> {
     match e.kind {
         Kind::Dir => s.directories += 1,
         Kind::Symlink => s.symlinks += 1,
@@ -1100,8 +1181,17 @@ fn on_home(
     let Some(sink) = sink else {
         return Ok(());
     };
+    let (dest, mode) = match sink.inbox_path(s, e) {
+        Some(destination) => (destination, 0o600),
+        None => (sink.destination(s, e.rel)?, e.mode & 0o777),
+    };
+    let rel = dest.as_str();
+    let link = match (e.kind, link) {
+        (Kind::Hardlink, Some(path)) => Some(sink.destination(s, &path)?),
+        (_, link) => link,
+    };
     let mut h = tar::Header::new_gnu();
-    h.set_mode(e.mode & 0o777);
+    h.set_mode(mode);
     h.set_mtime(e.mtime);
     h.set_size(0);
     let w = &mut sink.home;
@@ -1111,7 +1201,7 @@ fn on_home(
             w.append_data(&mut h, rel, std::io::empty())
         }
         Kind::Symlink | Kind::Hardlink => {
-            let target = linked.or(e.link).unwrap_or_default();
+            let target = link.unwrap_or_default();
             h.set_entry_type(if e.kind == Kind::Symlink {
                 EntryType::Symlink
             } else {
@@ -1150,6 +1240,10 @@ fn on_meta_file(
         s.grants = text_of(s, body, GRANTS_CAP, path)?;
         return Ok(());
     }
+    if rel == "mysql.sql-auth.json" {
+        s.db_auth = text_of(s, body, GRANTS_CAP, path)?;
+        return Ok(());
+    }
     if dir == "mysql" && flat {
         let Some(db) = name.strip_suffix(".sql") else {
             return Ok(());
@@ -1167,40 +1261,7 @@ fn on_meta_file(
             );
             return Ok(());
         }
-        let mut out = match &sink {
-            Some(k) => Some(
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(k.sql_dir.join(name))
-                    .map_err(io_err)?,
-            ),
-            None => None,
-        };
-        let mut hash = Sha256::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut total = 0u64;
-        loop {
-            let n = body.read(&mut buf).map_err(unreadable)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-            total += n as u64;
-            if let Some(f) = out.as_mut() {
-                std::io::Write::write_all(f, &buf[..n]).map_err(io_err)?;
-            }
-        }
-        s.sql.insert(
-            db.to_owned(),
-            SqlRef {
-                archive_path: path.to_owned(),
-                size: total,
-                sha256: hex_lower(&hash.finalize()),
-            },
-        );
-        return Ok(());
+        return stage_dump(s, db, path, body, sink);
     }
     if dir == "dnszones" && flat {
         if let Some(zone) = name.strip_suffix(".db")
@@ -1219,6 +1280,10 @@ fn on_meta_file(
         let Some(t) = text_of(s, body, META_CAP, path)? else {
             return Ok(());
         };
+        // cPanel's own cache of the files beside it.
+        if name == "cache.json" {
+            return Ok(());
+        }
         let parsed = if name == "main" {
             parse_userdata_main(&t).map(|m| s.main = Some(m))
         } else {
@@ -1285,11 +1350,7 @@ fn on_meta_file(
         return Ok(());
     }
     if rel == "shadow" {
-        s.warn(
-            "password-not-kept",
-            "the account password is not imported; a reset is required",
-            None,
-        );
+        s.account_shadow = text_of(s, body, META_CAP, path)?;
         return Ok(());
     }
     if dir == "cron" && flat && name == s.source_user {
@@ -1329,7 +1390,11 @@ fn on_meta_file(
         );
         return Ok(());
     }
-    if rel == "proftpdpasswd" || dir == "ftp" {
+    if rel == "proftpdpasswd" {
+        s.ftp = text_of(s, body, META_CAP, path)?;
+        return Ok(());
+    }
+    if dir == "ftp" {
         s.warn_once(
             "ftp",
             "ftp-accounts-not-imported",
@@ -1338,13 +1403,25 @@ fn on_meta_file(
         );
         return Ok(());
     }
+    if let Some(domain) = rel.strip_prefix("domainkeys/private/")
+        && crate::ports::is_valid_domain_name(domain).is_ok()
+    {
+        if let Some(pem) =
+            text_of(s, body, META_CAP, path)?.filter(|t| t.contains("PRIVATE KEY-----"))
+        {
+            s.dkim.insert(
+                domain.to_ascii_lowercase(),
+                (CPANEL_DKIM_SELECTOR.to_owned(), pem),
+            );
+        }
+        return Ok(());
+    }
     if dir == "domainkeys" {
-        s.warn_once(
-            "dkim",
-            "dkim-keys-not-imported",
-            "DKIM keys are regenerated; publish the new DKIM TXT records",
-            None,
-        );
+        return Ok(());
+    }
+    if rel == "meta/hostname" {
+        s.source_hostname =
+            text_of(s, body, META_CAP, path)?.map(|t| t.trim().to_ascii_lowercase());
         return Ok(());
     }
     if IGNORED_TOP.contains(&dir) {
@@ -1355,6 +1432,51 @@ fn on_meta_file(
         "unsupported-item",
         format!("{} is not imported", clip(dir, 80)),
         Some(path),
+    );
+    Ok(())
+}
+
+/// Streams one SQL dump: its size and digest go into the plan, and with a sink its bytes go to
+/// the root-only dump folder as `<db>.sql`. `db` is a checked database name.
+fn stage_dump(
+    s: &mut ReadState,
+    db: &str,
+    path: &str,
+    body: &mut impl Read,
+    sink: Option<&mut Sink>,
+) -> Result<()> {
+    let mut out = match &sink {
+        Some(k) => Some(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(k.sql_dir.join(format!("{db}.sql")))
+                .map_err(io_err)?,
+        ),
+        None => None,
+    };
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = body.read(&mut buf).map_err(unreadable)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        total += n as u64;
+        if let Some(f) = out.as_mut() {
+            std::io::Write::write_all(f, &buf[..n]).map_err(io_err)?;
+        }
+    }
+    s.sql.insert(
+        db.to_owned(),
+        SqlRef {
+            archive_path: path.to_owned(),
+            size: total,
+            sha256: hex_lower(&hash.finalize()),
+        },
     );
     Ok(())
 }
@@ -1378,6 +1500,8 @@ pub struct ReadResult {
     pub plan: Value,
     pub unmapped: Vec<Value>,
     pub certificates: Vec<CertificateChoice>,
+    /// DKIM selector and private key of each of the account's domains; never part of the plan.
+    pub dkim: BTreeMap<String, (String, String)>,
 }
 
 /// Streams a cPanel account archive once. Traversal, absolute names, writes through links and
@@ -1394,7 +1518,9 @@ pub fn read_archive(
         v::validate_username(t)?;
     }
     let mut s = ReadState::default();
-    let mut archive = tar::Archive::new(GzDecoder::new(std::io::BufReader::new(source)));
+    // A fetched account is pkgacct's archive followed by its home as a second gzip part.
+    let mut archive = tar::Archive::new(MultiGzDecoder::new(std::io::BufReader::new(source)));
+    archive.set_ignore_zeros(true);
     let (mut count, mut total) = (0u64, 0u64);
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
@@ -1491,6 +1617,13 @@ pub fn read_archive(
                 let resolved = (!target.starts_with('/') && !has_control(&target))
                     .then(|| resolve_link(&parent_dir(&path), &target))
                     .flatten();
+                let home_rel = &rel["homedir/".len().min(rel.len())..];
+                if let Some((code, message)) = home_exclusion(home_rel) {
+                    // Excluded anyway: its target does not matter.
+                    s.unstored.insert(home_rel.to_owned());
+                    s.warn_once(code, code, message, Some(&path));
+                    continue;
+                }
                 if !resolved
                     .is_some_and(|r| r == home_root || r.starts_with(&format!("{home_root}/")))
                 {
@@ -1521,7 +1654,11 @@ pub fn read_archive(
             on_home(&mut s, e, &mut entry, sink.as_deref_mut())?;
             continue;
         }
-        if rel == "psql" || rel.starts_with("psql/") {
+        if rel == "psql" || (rel.starts_with("psql/") && kind == Kind::Dir) {
+            // An empty psql folder is in every archive; only a dump in it is a database.
+            continue;
+        }
+        if rel.starts_with("psql/") {
             s.warn_once(
                 "psql",
                 "postgresql-unsupported",
@@ -1552,7 +1689,18 @@ pub fn read_archive(
 
 // --- Plan ---------------------------------------------------------------------------------------
 
-fn limit_of(raw: Option<&str>) -> Option<Value> {
+/// cPanel limit keys and the plan count each one sets here.
+pub(crate) const CAPS: &[(&str, &str)] = &[
+    ("MAXADDON", "addonDomains"),
+    ("MAXPARK", "aliasDomains"),
+    ("MAXSUB", "subdomains"),
+    ("MAXPOP", "mailboxes"),
+    ("MAXSQL", "databases"),
+    ("MAXFTP", "ftpAccounts"),
+    ("MAXLST", "mailingLists"),
+];
+
+pub(crate) fn limit_of(raw: Option<&str>) -> Option<Value> {
     let t = raw?.trim();
     if t.eq_ignore_ascii_case("unlimited") {
         return Some(json!("unlimited"));
@@ -1571,7 +1719,7 @@ fn mb_of(bytes: u64) -> Value {
     }
 }
 
-fn is_plan_name(p: &str) -> bool {
+pub(crate) fn is_plan_name(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 64
         && p.as_bytes()[0].is_ascii_alphanumeric()
@@ -1592,15 +1740,6 @@ fn primary_domain_of(s: &ReadState) -> Result<String> {
 }
 
 fn build_account(s: &mut ReadState, primary: &str) -> Value {
-    const CAPS: &[(&str, &str)] = &[
-        ("MAXADDON", "addonDomains"),
-        ("MAXPARK", "aliasDomains"),
-        ("MAXSUB", "subdomains"),
-        ("MAXPOP", "mailboxes"),
-        ("MAXSQL", "databases"),
-        ("MAXFTP", "ftpAccounts"),
-        ("MAXLST", "mailingLists"),
-    ];
     let cp = s.cp.clone().unwrap_or_default();
     let mut caps = serde_json::Map::new();
     for (key, cap) in CAPS {
@@ -1626,10 +1765,18 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
             None,
         );
     }
-    let ip = cp
-        .get("IP")
-        .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
-        .cloned();
+    let ip = source_ip(s);
+    let kept = s
+        .account_shadow
+        .as_deref()
+        .and_then(|t| sha512_crypt(t.trim()));
+    if kept.is_none() {
+        s.warn(
+            "password-not-kept",
+            "the account password is not imported; a reset is required",
+            None,
+        );
+    }
     json!({
         "username": s.target,
         "primaryDomain": primary,
@@ -1639,7 +1786,8 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
         "diskQuotaMb": quota,
         "bandwidthMbMonth": bandwidth,
         "caps": caps,
-        "passwordResetRequired": true,
+        "passwordResetRequired": kept.is_none(),
+        "authString": kept,
     })
 }
 
@@ -1849,18 +1997,23 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
             src.to_owned()
         }
     };
-    if rest.bytes().any(|b| b.is_ascii_uppercase() || b == b'-') {
+    let folded = rest.contains('-');
+    if folded {
+        rest = rest.replace('-', "_");
+    }
+    let name = format!("{}_{rest}", s.target);
+    if folded {
+        // The site's own configuration names the old one; say what to write there instead.
         s.warn(
             &format!("{what}-renamed"),
             format!(
-                "{} contains uppercase letters or hyphens; renamed",
-                clip(src, 80)
+                "{} is {} here, since names here have no -; use the new name in the site's configuration",
+                clip(src, 80),
+                clip(&name, 80)
             ),
             None,
         );
-        rest = rest.to_ascii_lowercase().replace('-', "_");
     }
-    let name = format!("{}_{rest}", s.target);
     match v::assert_db_name_owned(&s.target, &name) {
         Ok(n) if n.len() <= max => Some(n),
         Ok(_) => {
@@ -2013,7 +2166,19 @@ fn build_db_users(
         if privileges.is_empty() {
             continue;
         }
-        let host = match xpanel_os::db::assert_db_host(&g.host) {
+        // cPanel grants each user the server's own name and address beside localhost; here the
+        // database is local, so they mean localhost.
+        let own = [s.source_hostname.clone(), source_ip(s)];
+        let host_name = if own
+            .iter()
+            .flatten()
+            .any(|h| h.eq_ignore_ascii_case(&g.host))
+        {
+            "localhost"
+        } else {
+            g.host.as_str()
+        };
+        let host = match xpanel_os::db::assert_db_host(host_name) {
             Ok(h) => h,
             Err(e) => {
                 s.warn(
@@ -2062,6 +2227,7 @@ fn build_db_users(
             None,
         );
     }
+    let auth = s.db_auth.as_deref().map(db_user_hashes).unwrap_or_default();
     let out = users
         .into_iter()
         .map(|(name, source, hosts, grants)| {
@@ -2072,10 +2238,53 @@ fn build_db_users(
                     json!({ "database": database, "privileges": normalized })
                 })
                 .collect();
-            json!({ "sourceName": source, "name": name, "hosts": hosts, "grants": grants, "passwordResetRequired": true })
+            let mut user = json!({ "sourceName": source, "name": name, "hosts": hosts, "grants": grants, "passwordResetRequired": true });
+            // The site's own configuration holds this password, so the hash moves as it is.
+            if let Some(hash) = auth.get(&source) {
+                user["authPlugin"] = json!("mysql_native_password");
+                user["authString"] = json!(hash);
+                user["passwordResetRequired"] = json!(false);
+            }
+            user
         })
         .collect();
     (out, remote.into_iter().collect())
+}
+
+/// The stored password of each source database user, from `mysql.sql-auth.json`
+/// (`{ user: { host: { "pass_hash": hex, "auth_plugin": name } } }`). Only a
+/// `mysql_native_password` hash (`*` and 40 hex digits) is kept; the `localhost` entry is
+/// preferred, since a site connects from there.
+fn db_user_hashes(text: &str) -> BTreeMap<String, String> {
+    let Ok(doc) = serde_json::from_str::<Value>(text) else {
+        return BTreeMap::new();
+    };
+    let native = |entry: &Value| -> Option<String> {
+        if entry["auth_plugin"] != "mysql_native_password" {
+            return None;
+        }
+        let raw = entry["pass_hash"].as_str()?;
+        let text = if raw.starts_with('*') {
+            raw.to_owned()
+        } else {
+            String::from_utf8(hex::decode(raw).ok()?).ok()?
+        };
+        let ok = text.len() == 41
+            && text.starts_with('*')
+            && text[1..].bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then(|| text.to_ascii_uppercase())
+    };
+    let mut out = BTreeMap::new();
+    for (user, hosts) in doc.as_object().into_iter().flatten() {
+        let Some(hosts) = hosts.as_object() else {
+            continue;
+        };
+        let local = hosts.get("localhost").into_iter();
+        if let Some(hash) = local.chain(hosts.values()).find_map(native) {
+            out.insert(user.clone(), hash);
+        }
+    }
+    out
 }
 
 fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
@@ -2107,24 +2316,27 @@ fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 None,
             );
         }
-        let records: Vec<Value> = parsed
-            .records
-            .iter()
-            .filter(|r| r.record_type != xpanel_os::types::ZoneRecordType::Soa)
-            .map(|r| json!({ "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content, "priority": r.priority }))
-            .collect();
-        let ns: Vec<String> = parsed
-            .records
-            .iter()
-            .filter(|r| {
-                r.record_type == xpanel_os::types::ZoneRecordType::Ns
-                    && (r.name == "@" || r.name == format!("{zone}."))
-            })
-            .map(|r| r.content.trim_end_matches('.').to_owned())
-            .collect();
-        out.push(json!({ "zone": zone, "records": records, "sourceNameservers": ns }));
+        out.push(zone_json(&zone, &parsed.records));
     }
     out
+}
+
+/// A zone of the plan: its records without the SOA, and the name servers its apex names.
+fn zone_json(zone: &str, records: &[xpanel_os::types::ZoneRecord]) -> Value {
+    let ns: Vec<String> = records
+        .iter()
+        .filter(|r| {
+            r.record_type == xpanel_os::types::ZoneRecordType::Ns
+                && (r.name == "@" || r.name == format!("{zone}."))
+        })
+        .map(|r| r.content.trim_end_matches('.').to_owned())
+        .collect();
+    let records: Vec<Value> = records
+        .iter()
+        .filter(|r| r.record_type != xpanel_os::types::ZoneRecordType::Soa)
+        .map(|r| json!({ "name": r.name, "type": r.record_type.as_str(), "ttl": r.ttl, "content": r.content, "priority": r.priority }))
+        .collect();
+    json!({ "zone": zone, "records": records, "sourceNameservers": ns })
 }
 
 fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
@@ -2153,11 +2365,16 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 );
                 continue;
             }
-            out.push(json!({
+            let mut item = json!({
                 "address": address, "quotaMb": mb_of(quota.get(&local).copied().unwrap_or(0)),
                 "maildir": format!("mail/{domain}/{local}"), "hasMaildir": s.maildirs.contains(&address),
                 "passwordResetRequired": true,
-            }));
+            });
+            if let Some(h) = s.mail_shadow.get(&domain).and_then(|m| m.get(&local)) {
+                item["authString"] = json!(h);
+                item["passwordResetRequired"] = json!(false);
+            }
+            out.push(item);
             addresses.insert(address);
         }
     }
@@ -2176,9 +2393,122 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
     out
 }
 
+/// The selector cPanel signs with.
+const CPANEL_DKIM_SELECTOR: &str = "default";
+
+/// The source server's address from the `cp` file.
+fn source_ip(s: &ReadState) -> Option<String> {
+    s.cp.as_ref()?
+        .get("IP")
+        .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
+        .cloned()
+}
+
+/// A SHA-512-crypt hash as Dovecot and Pure-FTPd read it here, when `field` is one.
+fn sha512_crypt(field: &str) -> Option<String> {
+    static HASH: OnceLock<Regex> = OnceLock::new();
+    re(
+        &HASH,
+        r"^\$6\$(?:rounds=[0-9]{1,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$",
+    )
+    .is_match(field)
+    .then(|| format!("{{SHA512-CRYPT}}{field}"))
+}
+
+/// `name:hash:...` lines with a SHA-512-crypt hash; other schemes need a new password.
+fn crypt_hashes(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split(':');
+            let name = f.next()?.to_ascii_lowercase();
+            Some((name, sha512_crypt(f.next()?)?))
+        })
+        .collect()
+}
+
+/// The FTP logins of `proftpdpasswd` on this account's domains, each with its folder relative
+/// to the account home. The account's own login and cPanel's log login are the account itself.
+/// A login that is also a mailbox gets FTP on that mailbox when both have the same password.
+fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value]) -> Vec<Value> {
+    let Some(text) = s.ftp.clone() else {
+        return Vec::new();
+    };
+    let home = s
+        .userdata
+        .values()
+        .find_map(|d| d.homedir.clone())
+        .unwrap_or_else(|| format!("/home/{}", s.source_user));
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let f: Vec<&str> = line.split(':').collect();
+        let login = f[0].to_ascii_lowercase();
+        if !login.contains('@') {
+            continue;
+        }
+        let dir = f.get(5).copied().unwrap_or_default().trim_end_matches('/');
+        let rel = dir
+            .strip_prefix(home.as_str())
+            .filter(|r| r.is_empty() || r.starts_with('/'))
+            .map(|r| r.trim_start_matches('/').to_owned())
+            .filter(|r| {
+                r.split('/')
+                    .all(|seg| r.is_empty() || (!seg.is_empty() && seg != "." && seg != ".."))
+                    && !has_control(r)
+            });
+        let hash = f.get(1).and_then(|h| sha512_crypt(h));
+        add_ftp(s, own, mailboxes, &mut out, &login, rel, hash);
+    }
+    out
+}
+
+/// One FTP login with its folder in the new home (None: outside it) and its kept hash. A login
+/// on a mailbox with the same password becomes FTP on that mailbox.
+fn add_ftp(
+    s: &mut ReadState,
+    own: &BTreeSet<String>,
+    mailboxes: &mut [Value],
+    out: &mut Vec<Value>,
+    login: &str,
+    rel: Option<String>,
+    hash: Option<String>,
+) {
+    let skip = |s: &mut ReadState, why: &str| {
+        s.warn(
+            "ftp-account-skipped",
+            format!("FTP account {} {why}", clip(login, 100)),
+            None,
+        );
+    };
+    let domain = login.split_once('@').map_or("", |(_, d)| d);
+    if !own.contains(domain) || !is_hosted_address(login) {
+        skip(s, "is not on a domain of this account");
+        return;
+    }
+    let Some(rel) = rel else {
+        skip(s, "has a folder outside the account home");
+        return;
+    };
+    if let Some(m) = mailboxes.iter_mut().find(|m| m["address"] == login) {
+        if hash.is_some() && m["authString"].as_str() == hash.as_deref() {
+            m["ftpDir"] = json!(rel);
+        } else {
+            skip(
+                s,
+                "shares its address with a mailbox that has another password; give the mailbox FTP access after the import",
+            );
+        }
+        return;
+    }
+    let mut item =
+        json!({ "login": login, "ftpDir": rel, "passwordResetRequired": hash.is_none() });
+    if let Some(h) = hash {
+        item["authString"] = json!(h);
+    }
+    out.push(item);
+}
+
 /// `va/<domain>` into forwarders and default addresses. Pipes and file deliveries are never kept.
 fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
-    let max = xpanel_os::mail_routing::MAX_FORWARD_TARGETS;
     let mut out = Vec::new();
     for (domain, text) in s.valiases.clone() {
         if !own.contains(&domain) {
@@ -2239,31 +2569,9 @@ fn build_mail(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                     ),
                 }
             }
-            if to.len() > max {
-                s.warn(
-                    "forwarder-truncated",
-                    format!("{source} keeps its first {max} destinations"),
-                    None,
-                );
-            }
-            to.truncate(max);
-            match forwarders.iter_mut().find(|(l, _)| *l == local) {
-                Some((_, existing)) => {
-                    for t in to {
-                        if !existing.contains(&t) && existing.len() < max {
-                            existing.push(t);
-                        }
-                    }
-                }
-                None if !to.is_empty() => forwarders.push((local, to)),
-                None => {}
-            }
+            forwarders.push((local, to));
         }
-        let forwarders: Vec<Value> = forwarders
-            .into_iter()
-            .map(|(local, to)| json!({ "local": local, "to": to }))
-            .collect();
-        out.push(json!({ "domain": domain, "forwarders": forwarders, "defaultAddress": default }));
+        out.push(formats::forwarders_json(s, &domain, forwarders, default));
     }
     for (domain, n) in s.vfilters.clone() {
         if own.contains(&domain) {
@@ -2524,24 +2832,95 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let (databases, map) = build_databases(&mut s);
     let (db_users, remote) = build_db_users(&mut s, &map);
-    if !databases.is_empty() || !db_users.is_empty() {
+    if db_users.iter().any(|u| u["passwordResetRequired"] == true) {
         s.warn(
             "password-not-kept",
-            "database user passwords are not imported; set new ones",
+            "database users without a stored mysql_native_password hash need new passwords",
             None,
         );
     }
     let zones = build_zones(&mut s, &own);
-    let mailboxes = build_mailboxes(&mut s, &own);
-    if !mailboxes.is_empty() {
+    s.panel_records(&zones);
+    if s.cgi_dir && !s.cgi_used {
+        s.clean("file", "public_html/cgi-bin", "empty cPanel CGI directory");
+    }
+    let mut mailboxes = build_mailboxes(&mut s, &own);
+    let ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
+    let mail = build_mail(&mut s, &own);
+    s.add_inbox(&primary, &mut mailboxes, &ftp_accounts, &mail)?;
+    if mailboxes
+        .iter()
+        .chain(&ftp_accounts)
+        .any(|m| m["passwordResetRequired"] == true)
+    {
         s.warn(
             "password-not-kept",
-            "mailbox passwords are not imported; set new ones",
+            "mailboxes and FTP accounts without a stored SHA-512 password hash need new passwords",
             None,
         );
     }
-    let mail = build_mail(&mut s, &own);
+    let planned = Planned {
+        account,
+        domains,
+        databases,
+        db_users,
+        remote,
+        zones,
+        mailboxes,
+        ftp_accounts,
+        mail,
+    };
+    assemble(s, planned, now_iso)
+}
+
+/// What a format's reader made from its own records; `assemble` adds what every format shares.
+struct Planned {
+    account: Value,
+    domains: Vec<PlanDomain>,
+    databases: Vec<Value>,
+    db_users: Vec<Value>,
+    remote: Vec<String>,
+    zones: Vec<Value>,
+    mailboxes: Vec<Value>,
+    ftp_accounts: Vec<Value>,
+    mail: Vec<Value>,
+}
+
+/// Certificates, DKIM keys, cron jobs and Leech Protection, then the plan and its notices.
+fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
+    let Planned {
+        account,
+        domains,
+        databases,
+        db_users,
+        remote,
+        zones,
+        mailboxes,
+        ftp_accounts,
+        mut mail,
+    } = p;
+    let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let certificates = select_certificates(&mut s, &domains, now_iso);
+    // A moved key keeps signing under the source's selector, which the imported zone publishes.
+    let dkim: BTreeMap<String, (String, String)> = std::mem::take(&mut s.dkim)
+        .into_iter()
+        .filter(|(d, _)| own.contains(d))
+        .collect();
+    let new_keys: Vec<&str> = own
+        .iter()
+        .filter(|d| !dkim.contains_key(*d))
+        .map(String::as_str)
+        .collect();
+    if !new_keys.is_empty() {
+        s.warn(
+            "dkim-keys-not-imported",
+            format!(
+                "{} get a new DKIM key; publish its DKIM TXT record",
+                clip(&new_keys.join(", "), 300)
+            ),
+            None,
+        );
+    }
     let cron = build_cron(&mut s);
     let (leech, leech_refused) = build_leech(&s);
     if s.warning_count > s.warnings.len() {
@@ -2550,10 +2929,13 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
             json!({ "code": "warnings-truncated", "message": format!("{more} more warnings") }),
         );
     }
-    let forwarders: usize = mail
-        .iter()
-        .map(|d| d["forwarders"].as_array().map_or(0, Vec::len))
-        .sum();
+    // A domain already rejects unknown recipients by default. Review only active rules.
+    mail.retain(|d| {
+        d["defaultAddress"]["kind"] != "reject"
+            || d["forwarders"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+    });
     let mut unmapped: Vec<Value> = s
         .warnings
         .iter()
@@ -2561,7 +2943,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
             let tag = match w["code"].as_str().unwrap_or("") {
                 "cron-paused" => "paused",
                 "password-not-kept" => "reset",
-                "main-inbox-not-imported" | "filters-not-imported" => "partial",
+                "filters-not-imported" => "partial",
                 _ => "skipped",
             };
             let mut item = json!({ "tag": tag, "code": w["code"], "message": w["message"] });
@@ -2571,14 +2953,12 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
             item
         })
         .collect();
-    if forwarders > 0 {
-        unmapped.push(json!({ "tag": "skipped", "code": "forwarders-not-imported", "message": format!("{forwarders} forwarders are listed in the review but not written; recreate them after the import"), "path": "va/" }));
-    }
     unmapped.extend(leech_refused);
     let plan = json!({
         "format": s.format,
+        "cleanup": s.cleanup,
         "topDir": s.top,
-        "sourceUsername": source,
+        "sourceUsername": s.source_user,
         "account": account,
         "domains": domains.iter().map(PlanDomain::to_json).collect::<Vec<_>>(),
         "databases": databases,
@@ -2586,6 +2966,8 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         "remoteDbHosts": remote,
         "dnsZones": zones,
         "mailboxes": mailboxes,
+        "ftpAccounts": ftp_accounts,
+        "dkimKept": dkim.keys().collect::<Vec<_>>(),
         "mail": mail,
         "certificates": certificates.iter().map(|c| json!({ "names": c.names, "notAfter": c.not_after, "hasKey": c.key_pem.is_some() })).collect::<Vec<_>>(),
         "cronJobs": cron,
@@ -2597,6 +2979,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         plan,
         unmapped,
         certificates,
+        dkim,
     })
 }
 
@@ -2649,8 +3032,7 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
     };
     let (path, mut f) = open_archive(state_root, id)?;
     let (bytes, sha256) = sha256_of(&mut f)?;
-    let f = crate::peer_auth::open_nofollow_readonly(&path)?;
-    let read = read_archive(f, target, Limits::default(), None, &now_iso())?;
+    let read = formats::read_path(&path, target, Limits::default(), None, &now_iso())?;
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
     )
@@ -2695,16 +3077,38 @@ struct RestoreRequest {
     sha256: String,
     databases: Vec<(String, String)>,
     certificates: Vec<(usize, String)>,
+    cleanup: cleanup::Selection,
+    inbox: Option<inbox::Inbox>,
 }
 
-fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
+fn verify_restore_account(account_id: &str, other_id: Option<&str>) -> Result<()> {
+    if account_id.is_empty() || other_id != Some(account_id) {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the destination account no longer matches the imported account",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_restore(body: &Value, username: &str, account_id: &str) -> Result<RestoreRequest> {
+    verify_restore_account(account_id, body["accountId"].as_str())?;
     let obj = body
         .as_object()
         .ok_or_else(|| invalid("a JSON object is required"))?;
-    if obj
-        .keys()
-        .any(|k| !["username", "sha256", "databases", "certificates"].contains(&k.as_str()))
-    {
+    if obj.keys().any(|k| {
+        ![
+            "accountId",
+            "username",
+            "sha256",
+            "databases",
+            "certificates",
+            "cleanup",
+            "delta",
+            "mainInbox",
+        ]
+        .contains(&k.as_str())
+    }) {
         return Err(invalid("unsupported restore fields"));
     }
     let sha256 = obj
@@ -2747,32 +3151,60 @@ fn parse_restore(body: &Value, username: &str) -> Result<RestoreRequest> {
             _ => return Err(invalid("invalid certificate mapping")),
         }
     }
+    let delta = match body.get("delta") {
+        None => false,
+        Some(Value::Bool(v)) => *v,
+        _ => return Err(invalid("invalid cleanup selection")),
+    };
     Ok(RestoreRequest {
+        inbox: None,
+        cleanup: cleanup::Selection::parse(&list("cleanup")?, delta)?,
         sha256,
         databases,
         certificates,
     })
 }
 
+/// Only errors before extraction can certify that no account data was restored.
+/// A missing marker (including a lost response) never authorizes a blind retry.
+fn before_restore(mut error: xpanel_core::XpanelError) -> xpanel_core::XpanelError {
+    error
+        .detail
+        .insert("restoreStarted".to_owned(), json!(false));
+    error
+}
+
 /// Restores the reviewed archive into the account: the home as the account user, each dump by a
 /// MariaDB user confined to its database, and the chosen certificates through the SSL store.
-pub async fn restore(
+pub(crate) async fn restore(
     executor: &LinuxHostExecutor,
-    state_root: &Path,
+    store: &crate::state_store::FileDesiredStateStore,
     id: &str,
     account: &AccountRecord,
     databases: &[DatabaseRecord],
     body: &Value,
+    files: Option<&crate::staging::ConfinedStagingFiles<'_>>,
 ) -> Result<Value> {
+    use crate::staging::StagingFiles;
     let acc = &account.account;
     let user = acc.username.clone();
-    let req = parse_restore(body, &user)?;
-    let (path, mut f) = open_archive(state_root, id)?;
-    if sha256_of(&mut f)?.1 != req.sha256 {
-        return Err(xpanel_err(
+    let state_root = store.root_dir();
+    let mut req = parse_restore(body, &user, &acc.id).map_err(before_restore)?;
+    req.inbox = inbox::Inbox::resolve(store, executor, account, body)
+        .await
+        .map_err(before_restore)?;
+    let unavailable = || {
+        crate::error::host_gated("the confined account file helper is not installed on this server")
+    };
+    if !req.cleanup.empty() && files.is_none() {
+        return Err(before_restore(unavailable()));
+    }
+    let (path, mut f) = open_archive(state_root, id).map_err(before_restore)?;
+    if sha256_of(&mut f).map_err(before_restore)?.1 != req.sha256 {
+        return Err(before_restore(xpanel_err(
             ErrorCode::Conflict,
             "the cPanel archive changed since it was reviewed",
-        ));
+        )));
     }
     executor
         .run_action(&HostAction::EnsureDir {
@@ -2781,39 +3213,38 @@ pub async fn restore(
             owner: "root".to_owned(),
             group: "root".to_owned(),
         })
-        .await?;
+        .await
+        .map_err(before_restore)?;
     let stage =
         PathBuf::from(IMPORT_STAGING_DIR).join(format!("{id}-{}", uuid::Uuid::new_v4().simple()));
-    let result = restore_in(
-        executor, state_root, &path, &stage, account, databases, &req,
-    )
-    .await;
+    let result = restore_in(executor, store, &path, &stage, account, databases, &req).await;
     let _ = executor
         .run_action(&HostAction::RemovePath {
             path: stage.to_string_lossy().into_owned(),
         })
         .await;
-    result
+    let (mut value, trash) = result?;
+    if let Some(folder) = trash {
+        let trash_id = files.ok_or_else(unavailable)?.trash(&folder).await?;
+        value["cleanupTrashId"] = json!(trash_id);
+    }
+    Ok(value)
 }
 
-async fn restore_in(
+async fn stage_restore(
     executor: &LinuxHostExecutor,
-    state_root: &Path,
     archive: &Path,
     stage: &Path,
-    account: &AccountRecord,
-    databases: &[DatabaseRecord],
+    user: &str,
     req: &RestoreRequest,
-) -> Result<Value> {
-    let acc = &account.account;
-    let user = acc.username.clone();
+) -> Result<(ReadResult, Option<String>)> {
     let stage_s = stage.to_string_lossy().into_owned();
     executor
         .run_action(&HostAction::EnsureDir {
             path: stage_s.clone(),
             mode: 0o710,
             owner: "root".to_owned(),
-            group: user.clone(),
+            group: user.to_owned(),
         })
         .await?;
     let sql_dir = stage.join("sql");
@@ -2827,8 +3258,11 @@ async fn restore_in(
         .await?;
     let home_tar = stage.join("home.tar.gz");
     let home_s = home_tar.to_string_lossy().into_owned();
-    let (archive_path, target, home_path) = (archive.to_path_buf(), user.clone(), home_tar.clone());
-    let read = tokio::task::spawn_blocking(move || {
+    let (archive_path, target, home_path) =
+        (archive.to_path_buf(), user.to_owned(), home_tar.clone());
+    let selection = req.cleanup.clone();
+    let inbox = req.inbox.clone();
+    let (read, trash) = tokio::task::spawn_blocking(move || {
         let out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2837,16 +3271,20 @@ async fn restore_in(
             .open(&home_path)
             .map_err(io_err)?;
         let mut sink = Sink::new(out, sql_dir);
-        let f = crate::peer_auth::open_nofollow_readonly(&archive_path)?;
-        let read = read_archive(
-            f,
+        sink.cleanup = selection;
+        sink.inbox = inbox;
+        let read = formats::read_path(
+            &archive_path,
             Some(&target),
             Limits::default(),
             Some(&mut sink),
             &now_iso(),
         )?;
+        sink.verify_inbox(&read.plan)?;
+        sink.finish_cleanup(&read.plan)?;
+        let trash = sink.trash.take();
         sink.finish()?;
-        Ok::<_, xpanel_core::XpanelError>(read)
+        Ok::<_, xpanel_core::XpanelError>((read, trash))
     })
     .await
     .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "the archive reader stopped"))??;
@@ -2856,11 +3294,36 @@ async fn restore_in(
             "/bin/chown".into(),
             format!("root:{user}"),
             "--".into(),
-            home_s.clone(),
+            home_s,
         ],
         None,
     )
     .await?;
+    Ok((read, trash))
+}
+
+async fn restore_in(
+    executor: &LinuxHostExecutor,
+    store: &crate::state_store::FileDesiredStateStore,
+    archive: &Path,
+    stage: &Path,
+    account: &AccountRecord,
+    databases: &[DatabaseRecord],
+    req: &RestoreRequest,
+) -> Result<(Value, Option<String>)> {
+    let acc = &account.account;
+    let user = acc.username.clone();
+    let (read, trash) = stage_restore(executor, archive, stage, &user, req)
+        .await
+        .map_err(before_restore)?;
+    // Staging can take time. Recheck the username immediately before extraction
+    // so a replacement account cannot inherit the original account's archive.
+    let current = store
+        .get_account_by_username(&user)
+        .map_err(before_restore)?;
+    verify_restore_account(&acc.id, current.as_ref().map(|a| a.account.id.as_str()))
+        .map_err(before_restore)?;
+    let home_s = stage.join("home.tar.gz").to_string_lossy().into_owned();
     run(
         executor,
         vec![
@@ -2931,7 +3394,7 @@ async fn restore_in(
             ));
         };
         let store = xpanel_state::StateStore::new(xpanel_state::StateStoreConfig {
-            root: state_root.to_path_buf(),
+            root: store.root_dir().to_path_buf(),
             state_gid: None,
         });
         let body = json!({ "domain": domain, "fullchainPem": c.cert_pem, "privateKeyPem": key });
@@ -2953,17 +3416,55 @@ async fn restore_in(
         })??;
         certificates.push(json!({ "domain": domain, "certificate": ack["certificate"] }));
     }
-    Ok(json!({
-        "home": { "files": read.plan["home"]["files"], "directories": read.plan["home"]["directories"], "bytes": read.plan["home"]["bytes"], "compared": true },
-        "databases": loaded,
-        "certificates": certificates,
-    }))
+    let mut dkim = Vec::new();
+    for (domain, (selector, pem)) in &read.dkim {
+        if crate::opendkim::offer_moved_key(executor, domain, selector, pem).await? {
+            dkim.push(domain.clone());
+        }
+    }
+    Ok((
+        json!({
+            "home": { "files": read.plan["home"]["files"], "directories": read.plan["home"]["directories"], "bytes": read.plan["home"]["bytes"], "compared": true },
+            "databases": loaded,
+            "certificates": certificates,
+            "dkimKept": dkim,
+        }),
+        trash,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use flate2::write::GzEncoder;
+
+    #[test]
+    fn restore_rejects_reuse_of_an_imported_username_for_another_account() {
+        for delta in [false, true] {
+            let mut body = json!({"username":"bob", "sha256":"a".repeat(64), "delta":delta});
+            assert!(parse_restore(&body, "bob", "original").is_err());
+            body["accountId"] = json!("original");
+            assert!(parse_restore(&body, "bob", "original").is_ok());
+            let Err(error) = parse_restore(&body, "bob", "replacement") else {
+                panic!("a different account cannot receive the archive");
+            };
+            assert_eq!(error.code, ErrorCode::PreconditionFailed);
+        }
+        assert!(verify_restore_account("original", None).is_err());
+        assert!(verify_restore_account("original", Some("replacement")).is_err());
+    }
+
+    #[test]
+    fn only_a_pre_extraction_refusal_signals_a_safe_restore_retry() {
+        let refusal = before_restore(xpanel_err(ErrorCode::LimitExceeded, "quota"));
+        let problem = crate::error::AgentProblem::from_xpanel_error(&refusal, "/restore");
+        let body = serde_json::to_value(problem.body).unwrap();
+        assert_eq!(body["details"]["restoreStarted"], false);
+        let error = xpanel_err(ErrorCode::PreconditionFailed, "comparison");
+        let problem = crate::error::AgentProblem::from_xpanel_error(&error, "/restore");
+        let body = serde_json::to_value(problem.body).unwrap();
+        assert!(body["details"]["restoreStarted"].is_null());
+    }
 
     enum Item<'a> {
         File(&'a str, &'a [u8]),
@@ -3066,6 +3567,257 @@ DROP DATABASE bob_wp;\n";
     const NOW: &str = "2026-12-16T00:00:00.000Z";
 
     #[test]
+    fn an_ftp_login_on_a_mailbox_with_the_same_password_becomes_ftp_on_that_mailbox() {
+        let h = format!("$6$s${}", "b".repeat(86));
+        assert!(sha512_crypt(&h).is_some());
+        for bad in ["$1$md5$x", "*LOCKED*", "", "$6$s$short"] {
+            assert!(sha512_crypt(bad).is_none(), "{bad}");
+        }
+        let shadow = format!("info:{h}:19000::::::\n");
+        let ftp = format!(
+            "info@bob.example:{h}:1:1:bob:/home/bob/public_html:/bin/ftpsh\nnew@bob.example:$1$x$y:1:1:bob:/home/bob:/bin/ftpsh\n"
+        );
+        let read = read_archive(
+            sample(&[
+                Item::File(
+                    "cpmove-bob/homedir/etc/bob.example/shadow",
+                    shadow.as_bytes(),
+                ),
+                Item::File("cpmove-bob/proftpdpasswd", ftp.as_bytes()),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let info = plan["mailboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["address"] == "info@bob.example")
+            .unwrap();
+        assert_eq!(info["ftpDir"], json!("public_html"));
+        assert_eq!(info["passwordResetRequired"], json!(false));
+        assert_eq!(plan["ftpAccounts"][0]["login"], json!("new@bob.example"));
+        assert_eq!(plan["ftpAccounts"][0]["ftpDir"], json!(""));
+        assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], json!(true));
+        assert!(!codes(plan).iter().any(|c| c == "ftp-accounts-not-imported"));
+    }
+
+    #[test]
+    fn the_account_keeps_its_sha512_password_and_other_schemes_need_a_reset() {
+        let read_with = |shadow: &'static [u8]| {
+            read_archive(
+                sample(&[Item::File("cpmove-bob/shadow", shadow)]).as_slice(),
+                None,
+                Limits::default(),
+                None,
+                NOW,
+            )
+            .unwrap()
+            .plan
+        };
+        let kept = read_with(b"$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
+        assert_eq!(
+            kept["account"]["authString"],
+            "{SHA512-CRYPT}$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        assert_eq!(kept["account"]["passwordResetRequired"], false);
+        assert!(!kept["warnings"].to_string().contains("account password"));
+        let md5 = read_with(b"$1$salt$abcdefghijklmnopqrstuv\n");
+        assert!(md5["account"]["authString"].is_null());
+        assert_eq!(md5["account"]["passwordResetRequired"], true);
+        assert!(md5["warnings"].to_string().contains("account password"));
+    }
+
+    #[test]
+    fn a_database_name_keeps_its_capitals_and_loses_only_its_dashes() {
+        let read = read_archive(
+            sample(&[
+                Item::File(
+                    "cpmove-bob/mysql/bob_ShopDB.sql",
+                    b"CREATE TABLE t (id int);\n",
+                ),
+                Item::File(
+                    "cpmove-bob/mysql/bob_my-db.sql",
+                    b"CREATE TABLE t (id int);\n",
+                ),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let names: Vec<_> = read.plan["databases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(names.contains(&"bob_ShopDB".to_owned()), "{names:?}");
+        assert!(names.contains(&"bob_my_db".to_owned()), "{names:?}");
+        let warnings = read.plan["warnings"].to_string();
+        assert!(!warnings.contains("bob_ShopDB"), "{warnings}");
+        assert!(warnings.contains("bob_my_db"), "{warnings}");
+    }
+
+    #[test]
+    fn grants_on_the_source_servers_own_name_and_address_mean_localhost_here() {
+        let grants = b"GRANT USAGE ON *.* TO 'bob_ro'@'cp.old.example';\n\
+GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'cp.old.example';\n\
+GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/meta/hostname", b"CP.Old.Example\n"),
+                Item::File("cpmove-bob/mysql.sql", grants),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let ro = plan["dbUsers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["sourceName"] == "bob_ro")
+            .unwrap();
+        assert_eq!(ro["hosts"], json!(["localhost"]), "{ro}");
+        let warnings = plan["warnings"].to_string();
+        assert!(
+            !warnings.contains("cp.old.example") && !warnings.contains("192.0.2.5"),
+            "{warnings}"
+        );
+    }
+
+    #[test]
+    fn a_domains_dkim_key_moves_outside_the_plan_and_others_are_named_for_a_new_key() {
+        let pem: &[u8] =
+            b"-----BEGIN RSA PRIVATE KEY-----\nMIIEtest\n-----END RSA PRIVATE KEY-----\n";
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/domainkeys/private/bob.example", pem),
+                Item::File("cpmove-bob/domainkeys/private/other.example", pem),
+                Item::File(
+                    "cpmove-bob/domainkeys/public/bob.example",
+                    b"-----BEGIN PUBLIC KEY-----\n",
+                ),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(read.dkim.keys().collect::<Vec<_>>(), ["bob.example"]);
+        assert_eq!(read.plan["dkimKept"], json!(["bob.example"]));
+        assert!(!read.plan.to_string().contains("PRIVATE KEY"));
+        let warnings = read.plan["warnings"].to_string();
+        assert!(
+            !warnings.contains("bob.example get a new DKIM key"),
+            "{warnings}"
+        );
+    }
+
+    #[test]
+    fn a_fetched_archive_reads_its_home_from_the_second_gzip_part() {
+        let mut both = archive(&[
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/userdata/main", MAIN),
+            Item::File("cpmove-bob/userdata/bob.example", UD),
+            Item::Dir("cpmove-bob/homedir"),
+        ]);
+        both.extend(archive(&[
+            Item::Dir("cpmove-bob/homedir"),
+            Item::File("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
+            Item::Symlink("cpmove-bob/homedir/www", "public_html"),
+        ]));
+        let read = read_archive(both.as_slice(), None, Limits::default(), None, NOW).unwrap();
+        assert_eq!(read.plan["account"]["primaryDomain"], "bob.example");
+        assert_eq!(
+            read.plan["home"]["files"],
+            json!(1),
+            "{}",
+            read.plan["home"]
+        );
+    }
+
+    #[test]
+    fn database_user_hashes_move_and_cpanel_internals_stay_quiet() {
+        // cPanel stores each hash hex-encoded per host; localhost is read first.
+        let local = hex::encode(format!("*{}", "ab12".repeat(10)));
+        let remote = hex::encode(format!("*{}", "CD34".repeat(10)));
+        let auth = format!(
+            r#"{{"bob_wpuser":{{"192.0.2.9":{{"pass_hash":"{remote}","auth_plugin":"mysql_native_password"}},"localhost":{{"pass_hash":"{local}","auth_plugin":"mysql_native_password"}}}},"bob_any":{{"localhost":{{"pass_hash":"$A$005$x","auth_plugin":"caching_sha2_password"}}}}}}"#
+        );
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/mysql.sql-auth.json", auth.as_bytes()),
+                Item::File("cpmove-bob/userdata/cache.json", b"[1]"),
+                Item::File("cpmove-bob/bandwidth_db.json", b"{}"),
+                Item::File("cpmove-bob/has_sslstorage", b"1"),
+                Item::Dir("cpmove-bob/psql"),
+                Item::Dir("cpmove-bob/homedir/.cagefs"),
+                Item::Symlink(
+                    "cpmove-bob/homedir/.cagefs/tmp/mysql.sock",
+                    "/var/lib/mysql/mysql.sock",
+                ),
+                Item::Symlink(
+                    "cpmove-bob/homedir/access-logs",
+                    "/usr/local/apache/domlogs/bob",
+                ),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let user = |name: &str| {
+            plan["dbUsers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|u| u["sourceName"] == name)
+                .unwrap()
+                .clone()
+        };
+        let wp = user("bob_wpuser");
+        assert_eq!(wp["authString"], json!(format!("*{}", "AB12".repeat(10))));
+        assert_eq!(wp["passwordResetRequired"], json!(false));
+        // Only a mysql_native_password hash moves; another plugin's user gets a new password.
+        let hashes = db_user_hashes(&auth);
+        assert_eq!(hashes.len(), 1, "{hashes:?}");
+        assert!(db_user_hashes("not json").is_empty());
+        let codes = codes(plan);
+        for quiet in [
+            "userdata-unreadable",
+            "unsupported-item",
+            "postgresql-unsupported",
+            "symlink-escape",
+        ] {
+            assert!(!codes.iter().any(|c| c == quiet), "{quiet} in {codes:?}");
+        }
+        assert_eq!(codes.iter().filter(|c| *c == "cagefs-internal").count(), 1);
+        assert_eq!(
+            codes.iter().filter(|c| *c == "access-logs-skipped").count(),
+            1
+        );
+    }
+
+    #[test]
     fn reads_a_cpmove_archive_into_a_plan() {
         let read = read_archive(
             sample(&[]).as_slice(),
@@ -3161,12 +3913,229 @@ DROP DATABASE bob_wp;\n";
         assert!(read.unmapped.iter().any(|u| u["tag"] == "reset"));
     }
 
+    type StagedHome = (Value, BTreeMap<String, Vec<u8>>, Option<String>);
+
+    fn staged_home(data: &[u8], choices: &[Value], delta: bool) -> Result<StagedHome> {
+        staged_with_inbox(data, choices, delta, None)
+    }
+
+    fn staged_with_inbox(
+        data: &[u8],
+        choices: &[Value],
+        delta: bool,
+        inbox: Option<&str>,
+    ) -> Result<StagedHome> {
+        use nix::sys::memfd::{MFdFlags, memfd_create};
+        use std::io::Seek;
+        let mut file =
+            std::fs::File::from(memfd_create("import-test", MFdFlags::MFD_CLOEXEC).unwrap());
+        let mut sink = Sink::new(file.try_clone().unwrap(), PathBuf::new());
+        sink.cleanup = cleanup::Selection::parse(choices, delta)?;
+        sink.inbox = inbox.map(inbox::Inbox::fixture);
+        let read = read_archive(data, Some("bobby"), Limits::default(), Some(&mut sink), NOW)?;
+        sink.verify_inbox(&read.plan)?;
+        sink.finish_cleanup(&read.plan)?;
+        let trash = sink.trash.take();
+        sink.finish()?;
+        file.rewind().unwrap();
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        let mut home = BTreeMap::new();
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut bytes = vec![];
+            entry.read_to_end(&mut bytes).unwrap();
+            assert!(home.insert(name, bytes).is_none());
+        }
+        Ok((read.plan, home, trash))
+    }
+
+    #[test]
+    fn main_inbox_is_served_on_the_original_address_even_when_the_account_is_renamed() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/homedir/mail/cur/17:2,RS", b"read"),
+            Item::File("cpmove-bob/homedir/mail/new/88", b"new"),
+            Item::File("cpmove-bob/homedir/mail/.Sent/cur/90:2,S", b"sent"),
+            Item::File("cpmove-bob/homedir/mail/dovecot.index", b"metadata"),
+        ]);
+        assert!(staged_home(&data, &[], false).is_err());
+        let (plan, home, _) =
+            staged_with_inbox(&data, &[], false, Some("bob@bob.example")).unwrap();
+        assert_eq!(plan["account"]["username"], "bobby");
+        let mailbox = &plan["mailboxes"][0];
+        assert_eq!(mailbox["address"], "bob@bob.example");
+        assert_eq!(mailbox["mainInbox"], true);
+        assert_eq!(mailbox["messageCount"], 3);
+        assert_eq!(mailbox["mailboxBytes"], 11);
+        assert_eq!(mailbox["passwordResetRequired"], true);
+        assert!(mailbox.get("authString").is_none());
+        for (folder, flags, data) in [
+            ("cur", ":2,RS", "read"),
+            ("new", "", "new"),
+            (".Sent/cur", ":2,S", "sent"),
+        ] {
+            assert!(home.iter().any(|(path, bytes)| {
+                path.starts_with(&format!("mail/bob.example/bob/{folder}/"))
+                    && path.ends_with(flags)
+                    && bytes == data.as_bytes()
+            }));
+        }
+        assert!(!home.contains_key("mail/cur/17:2,RS"));
+        assert!(!home.contains_key("mail/bob.example/bob/dovecot.index"));
+    }
+
+    #[test]
+    fn a_forwarder_does_not_become_the_main_mailbox_and_unsafe_routes_are_left_out() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/homedir/mail/new/1", b"private"),
+            Item::File(
+                "cpmove-bob/va/bob.example",
+                b"bob@bob.example: team@bob.example, |command, /tmp/file\n*: :blackhole:\n",
+            ),
+            Item::File(
+                "cpmove-bob/va/foreign.example",
+                b"owner@foreign.example: team@bob.example\n",
+            ),
+        ]);
+        let (plan, _, _) =
+            staged_with_inbox(&data, &[], false, Some("bob-inbox@bob.example")).unwrap();
+        assert_eq!(
+            plan["mail"],
+            json!([{
+                "domain":"bob.example", "defaultAddress":{"kind":"discard"},
+                "forwarders":[{"local":"bob","to":["team@bob.example"]}]
+            }])
+        );
+        assert!(codes(&plan).iter().any(|code| code == "forwarder-unsafe"));
+    }
+
+    #[test]
+    fn main_inbox_does_not_replace_an_existing_mailbox_or_unclaimed_maildir() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File(
+                "cpmove-bob/homedir/etc/bob.example/passwd",
+                b"bob:x:1:1::/home/bob/mail/bob.example/bob:/home/bob\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/mail/bob.example/bob/new/7",
+                b"domain mailbox",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/mail/bob.example/bob-inbox/new/7",
+                b"unclaimed",
+            ),
+            Item::File("cpmove-bob/homedir/mail/new/7", b"main"),
+        ]);
+        assert!(staged_with_inbox(&data, &[], false, Some("bob@bob.example")).is_err());
+        let (plan, home, _) =
+            staged_with_inbox(&data, &[], false, Some("bob-inbox-2@bob.example")).unwrap();
+        assert_eq!(plan["mailboxes"][1]["address"], "bob-inbox-2@bob.example");
+        assert_eq!(home["mail/bob.example/bob/new/7"], b"domain mailbox");
+        assert_eq!(home["mail/bob.example/bob-inbox/new/7"], b"unclaimed");
+        assert!(home.iter().any(
+            |(key, value)| key.starts_with("mail/bob.example/bob-inbox-2/new/") && value == b"main"
+        ));
+    }
+
+    #[test]
+    fn reviewed_cleanup_keeps_recoverable_originals_and_does_not_remove_customer_settings() {
+        let rules = b"Options -Indexes\r\n# php -- BEGIN cPanel-generated handler, do not edit\nSetHandler x\n# php -- END cPanel-generated handler, do not edit\nRewriteEngine On\n";
+        let zone = b"$TTL 14400\n@ 86400 IN SOA ns1.bob.example. admin.bob.example. 2026010101 3600 1800 1209600 86400\n@ 86400 IN NS ns1.bob.example.\n@ 86400 IN NS ns2.example.net.\n@ 14400 IN A 192.0.2.5\nns1 14400 IN A 192.0.2.5\ncpanel 14400 IN A 192.0.2.5\nmail 14400 IN A 192.0.2.5\n_cpanel-dcv 14400 IN TXT \"test\"\n";
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/dnszones/bob.example.db", zone),
+            Item::File("cpmove-bob/homedir/.cpanel/cache", b"old"),
+            Item::File("cpmove-bob/homedir/.trash/item", b"keep"),
+            Item::File("cpmove-bob/homedir/public_html/.htaccess", rules),
+            Item::File(
+                "cpmove-bob/homedir/public_html/.user.ini",
+                b"; cPanel-generated php ini directives, do not edit\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/php.ini",
+                b"memory_limit = 512M",
+            ),
+            Item::Dir("cpmove-bob/homedir/public_html/cgi-bin"),
+        ]);
+        let (plan, kept, trash) = staged_home(&data, &[], false).unwrap();
+        assert!(trash.is_none());
+        assert_eq!(kept["public_html/.htaccess"], rules);
+        assert!(kept.keys().any(|name| name.starts_with(".source-trash-")));
+        assert!(!kept.contains_key(".trash/item"));
+        let choices = plan["cleanup"].as_array().unwrap();
+        for target in [
+            ".cpanel",
+            ".trash",
+            "public_html/.htaccess",
+            "public_html/.user.ini",
+            "public_html/cgi-bin",
+            "cpanel.bob.example A",
+            "_cpanel-dcv.bob.example TXT",
+            "ns1.bob.example A",
+            "bob.example NS ns1.bob.example",
+        ] {
+            assert!(
+                choices
+                    .iter()
+                    .any(|item| item["target"] == target && item["selected"] == true),
+                "{target} missing from {choices:?}"
+            );
+        }
+        let (_, home, trash) = staged_home(&data, choices, false).unwrap();
+        let group = trash.unwrap();
+        assert_eq!(
+            home["public_html/.htaccess"],
+            b"Options -Indexes\r\nRewriteEngine On\n"
+        );
+        assert_eq!(home[&format!("{group}/files/public_html/.htaccess")], rules);
+        assert_eq!(home[&format!("{group}/files/.trash/item")], b"keep");
+        assert_eq!(home[&format!("{group}/files/.cpanel/cache")], b"old");
+        assert!(!home.contains_key("public_html/.user.ini"));
+        assert_eq!(home["public_html/php.ini"], b"memory_limit = 512M");
+        let records: Vec<Value> =
+            serde_json::from_slice(&home[&format!("{group}/dns.json")]).unwrap();
+        assert_eq!(records.len(), 4, "{records:?}");
+        assert!(!records.iter().any(|r| r["record"]["name"] == "mail"));
+        assert!(
+            staged_home(
+                &data,
+                &[json!({"kind":"file","target":"public_html/php.ini"})],
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn incomplete_handlers_used_cgi_folders_and_edited_ini_files_stay_in_place() {
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File(
+                "cpmove-bob/homedir/public_html/.htaccess",
+                b"# php -- BEGIN cPanel-generated handler, do not edit\nkeep",
+            ),
+            Item::Dir("cpmove-bob/homedir/public_html/cgi-bin"),
+            Item::File("cpmove-bob/homedir/public_html/cgi-bin/app", b"app"),
+            Item::File("cpmove-bob/homedir/public_html/php.ini", b"custom"),
+        ]);
+        let (plan, home, trash) = staged_home(
+            &data,
+            &[json!({"kind":"file","target":"public_html/php.ini"})],
+            true,
+        )
+        .unwrap();
+        assert_eq!(plan["cleanup"], json!([]));
+        assert!(trash.is_none());
+        assert_eq!(home["public_html/php.ini"], b"custom");
+        assert_eq!(home["public_html/cgi-bin/app"], b"app");
+    }
+
     #[test]
     fn restore_staging_keeps_only_sanitized_home_and_dumps() {
-        let dir = std::env::temp_dir().join(format!(
-            "xpanel-cpanel-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir = crate::test_dir::TestDir::new("xpanel-cpanel-test");
         std::fs::create_dir_all(dir.join("sql")).unwrap();
         let home = std::fs::File::create(dir.join("home.tar.gz")).unwrap();
         let mut sink = Sink::new(home, dir.join("sql"));
@@ -3181,7 +4150,7 @@ DROP DATABASE bob_wp;\n";
         sink.finish().unwrap();
         let mut names = Vec::new();
         let mut htaccess = String::new();
-        let mut a = tar::Archive::new(GzDecoder::new(
+        let mut a = tar::Archive::new(flate2::read::GzDecoder::new(
             std::fs::File::open(dir.join("home.tar.gz")).unwrap(),
         ));
         for e in a.entries().unwrap() {
@@ -3216,7 +4185,6 @@ DROP DATABASE bob_wp;\n";
             std::fs::metadata(&sql).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

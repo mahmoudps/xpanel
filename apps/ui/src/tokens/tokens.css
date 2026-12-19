@@ -315,6 +315,45 @@ html {
   scroll-padding-block-start: calc(var(--ds-topbar-h) + var(--ds-space-16));
 }
 
+/* One scrollbar everywhere: thin, on a clear track, its thumb from the theme's line colour. A dark
+   navigation sets its own thumb, so the bar reads on whatever surface scrolls. */
+:root {
+  --scrollbar-thumb: color-mix(in oklab, var(--line-strong) 65%, transparent);
+  --scrollbar-thumb-hover: var(--line-strong);
+}
+
+.ds-sidebar {
+  --scrollbar-thumb: color-mix(in oklab, var(--nav-muted) 60%, transparent);
+  --scrollbar-thumb-hover: var(--nav-muted);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Browsers without the standard properties (Safari) draw the same bar from these. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background-color: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  background-clip: content-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
 body {
   background-color: var(--bg);
   color: var(--text);
@@ -322,6 +361,23 @@ body {
   font-size: var(--ds-text-14);
   line-height: var(--ds-lh-14);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Allow long tool names, error messages and hostnames to fit either direction. */
+:where(h1, h2, h3, legend, label, .ds-btn, .ds-badge, .ds-card, .ds-dialog, .ds-drawer) {
+  overflow-wrap: anywhere;
+}
+
+:where(h1, h2, h3, legend) {
+  text-wrap: balance;
+}
+
+:where(p, li) {
+  text-wrap: pretty;
+}
+
+:where(.ds-main, .ds-dialog, .ds-drawer, .ds-palette) :where(a, button, input, select, textarea, [tabindex]) {
+  scroll-margin-block: var(--ds-space-12);
 }
 
 ::placeholder {
@@ -480,7 +536,6 @@ body {
   line-height: var(--ds-lh-26);
   font-weight: 700;
   color: var(--text);
-  text-wrap: balance;
 }
 
 /* Navigation Link */
@@ -516,8 +571,10 @@ body {
   outline-offset: 2px;
 }
 
-@media (max-width: 500px) {
-  .ds-nav-link {
+@media (max-width: 959px) {
+  .ds-sidebar .ds-nav-link,
+  .ds-topbar .ds-btn {
+    min-inline-size: var(--ds-touch-min);
     min-block-size: var(--ds-touch-min);
   }
 }
@@ -525,6 +582,7 @@ body {
 /* Buttons */
 .ds-btn {
   display: inline-flex;
+  max-inline-size: 100%;
   align-items: center;
   justify-content: center;
   gap: var(--ds-space-8);
@@ -542,13 +600,18 @@ body {
 }
 
 .ds-btn:active:not(:disabled):not([aria-disabled="true"]) {
-  transform: scale(0.98);
+  transform: scale(0.96);
 }
 
 .ds-btn:disabled,
 .ds-btn[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.ds-btn[aria-busy="true"] {
+  cursor: progress;
+  opacity: 1;
 }
 
 .ds-btn--primary {
@@ -643,6 +706,7 @@ body {
 }
 
 .ds-field {
+  min-inline-size: 0;
   display: flex;
   flex-direction: column;
   row-gap: var(--ds-space-8);
@@ -652,6 +716,8 @@ body {
    full-width default, as Tailwind's cascade intends; unlayered, it silently overrode them. */
 @layer components {
   .ds-input {
+    min-inline-size: 0;
+    max-inline-size: 100%;
     inline-size: 100%;
     min-block-size: 40px;
     padding-block: var(--ds-space-8);
@@ -693,7 +759,7 @@ body {
 }
 
 @media (max-width: 500px) {
-  .ds-input {
+  .ds-input:not(.ds-input--auth) {
     min-block-size: var(--ds-touch-min);
     font-size: var(--ds-text-16);
     line-height: var(--ds-lh-16);
@@ -701,6 +767,25 @@ body {
 }
 
 /* DataTable */
+.ds-table-phone,
+.ds-table-field {
+  display: none;
+}
+
+.ds-table-check {
+  display: inline-flex;
+  min-inline-size: var(--ds-space-24);
+  min-block-size: var(--ds-space-24);
+  vertical-align: middle;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ds-table-records tr[data-selected] {
+  background-color: var(--accent-soft);
+}
+
 .ds-table-card {
   background-color: var(--surface);
   border: 1px solid var(--line);
@@ -721,6 +806,21 @@ body {
   background-color: var(--surface);
 }
 
+.ds-table-filters {
+  justify-content: flex-start;
+}
+
+/* The search field already has a localized, keyboard-accessible clear button. */
+.ds-table-filters .ds-input--search::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.ds-table-filters > div > :is(div, select, button),
+.ds-bulk-bar[data-bulk-bar] > div {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
 .ds-bulk-bar {
   display: flex;
   flex-wrap: wrap;
@@ -734,11 +834,17 @@ body {
 }
 
 .ds-table-wrap {
+  scroll-padding-block-start: 48px;
   overflow-x: auto;
   max-block-size: 640px;
 }
 
+.ds-table-wrap:focus-visible {
+  outline-offset: -2px;
+}
+
 .ds-table {
+  font-variant-numeric: tabular-nums;
   inline-size: 100%;
   border-collapse: separate;
   border-spacing: 0;
@@ -760,6 +866,10 @@ body {
   white-space: nowrap;
 }
 
+.ds-table-records thead th {
+  padding-block: var(--ds-space-8);
+}
+
 .ds-table tbody td {
   padding-block: var(--ds-row-py);
   padding-inline: var(--ds-space-16);
@@ -776,7 +886,15 @@ body {
   background-color: var(--subtle);
 }
 
+.ds-table-records tbody tr[data-selected]:hover td {
+  background-color: transparent;
+}
+
 @media (max-width: 40rem) {
+  .ds-table-wrap {
+    scroll-padding-block-start: 0;
+  }
+
   .ds-table thead {
     display: none;
   }
@@ -799,30 +917,93 @@ body {
 
   .ds-table tbody td[data-cell="select"] {
     grid-column: 2;
-    grid-row: 1;
     justify-self: end;
   }
 
-  .ds-table tbody td[data-cell="primary"] {
-    grid-column: 1;
-    grid-row: 1;
-  }
-
+  /* Place by column only. Multiple metrics or secondary cells need independent rows. */
+  .ds-table tbody td[data-cell="primary"],
   .ds-table tbody td[data-cell="secondary"] {
     grid-column: 1;
-    grid-row: 2;
   }
 
   .ds-table tbody td[data-cell="metric"] {
     grid-column: 2;
-    grid-row: 2;
-    justify-self: end;
     text-align: end;
   }
 
   .ds-table tbody td[data-cell="actions"] {
-    grid-column: 1 / -1;
     padding-block-start: var(--ds-space-8);
+  }
+
+  .ds-table-phone {
+    display: flex;
+    align-items: center;
+    gap: var(--ds-space-8);
+    padding-block: var(--ds-space-8);
+    padding-inline: var(--ds-space-16);
+    background-color: var(--subtle);
+    border-block-end: 1px solid var(--line);
+  }
+
+  .ds-table-phone .ds-btn,
+  .ds-table-paging .ds-btn,
+  .ds-table-check {
+    min-inline-size: var(--ds-touch-min);
+    min-block-size: var(--ds-touch-min);
+  }
+
+  .ds-table-phone .ds-input,
+  .ds-table-paging :is(input, select) {
+    min-block-size: var(--ds-touch-min);
+    font-size: var(--ds-text-16);
+  }
+
+  .ds-table-records {
+    table-layout: fixed;
+  }
+
+  .ds-table-records tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row dense;
+    align-items: center;
+    row-gap: var(--ds-space-8);
+  }
+
+  .ds-table-records tbody td[data-cell] {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ds-table-records td > :not(.ds-table-check, .ds-btn--icon) {
+    min-inline-size: 0;
+  }
+
+  .ds-table-records td > *,
+  .ds-table-records td :is(.ds-input, .ds-btn, .ds-badge) {
+    max-inline-size: 100%;
+  }
+
+  .ds-table-records td :is(.truncate, .ds-badge) {
+    white-space: normal;
+    overflow: visible;
+  }
+
+  .ds-table-records td[data-cell="detail"] {
+    order: 1;
+  }
+
+  .ds-table-records td[data-cell="actions"],
+  .ds-table-records td:only-child {
+    order: 2;
+    grid-column: 1 / -1;
+  }
+
+  .ds-table-field {
+    display: block;
+    margin-block-end: var(--ds-space-8);
+    font-size: var(--ds-text-12);
+    line-height: var(--ds-lh-12);
+    color: var(--text-2);
   }
 }
 
@@ -913,6 +1094,19 @@ body {
   box-shadow: var(--shadow);
   padding: var(--ds-space-24);
   z-index: 90;
+}
+
+.ds-dialog,
+.ds-drawer {
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--ds-space-16);
+}
+
+@media (max-width: 40rem) {
+  .ds-dialog,
+  .ds-drawer {
+    padding: var(--ds-space-16);
+  }
 }
 
 .ds-palette {

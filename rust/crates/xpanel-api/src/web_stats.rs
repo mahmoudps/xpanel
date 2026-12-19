@@ -131,8 +131,15 @@ fn sites(store: &StateStore, aid: &str) -> Result<Vec<String>> {
     Ok(sites)
 }
 
+/// AWStats and Webalizer share the reports page. Analog has its own traffic view.
+pub(crate) fn reports_available(disabled: &[String]) -> bool {
+    ws::ENGINES
+        .iter()
+        .any(|g| !disabled.iter().any(|id| id == ws::feature_of(g)))
+}
+
 /// `PUT /api/account/web-stats` `{revision, sites}`: the Metrics Editor choice per site. An engine
-/// the owner may not choose (root withholds it or the reseller locked it) keeps its state.
+/// withheld by the plan, server or reseller keeps its state.
 pub(crate) fn put_choices(store: &StateStore, aid: &str, body: &Value) -> Result<Value> {
     let acc = store
         .get_account_by_id(aid)?
@@ -150,7 +157,9 @@ pub(crate) fn put_choices(store: &StateStore, aid: &str, body: &Value) -> Result
         username: &acc.username,
         owner_id: acc.owner_id.as_deref(),
     };
-    let open = ws::choosable(&config, &who);
+    let disabled = crate::disabled_plan_features(store, &acc.plan_id)?;
+    let mut open = ws::choosable(&config, &who);
+    open.retain(|g| !disabled.iter().any(|id| id == ws::feature_of(g)));
     let mut chosen = config.choices.get(aid).cloned().unwrap_or_default();
     for (site, engines) in requested {
         if !owned.contains(site) {

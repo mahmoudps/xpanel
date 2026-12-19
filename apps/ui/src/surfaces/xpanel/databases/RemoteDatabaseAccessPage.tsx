@@ -241,7 +241,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         <ErrorState
           message={loadError.message}
           unknownOutcome={loadError.unknownOutcome}
-          onRetry={() => { void loadPolicy() }}
+          onRetry={loadPolicy}
         />
       )}
 
@@ -249,7 +249,7 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         <ErrorState
           unknownOutcome={policy.capability.reason === 'native_drift'}
           message={td('remote.capabilityBlocked', { reason: policy.capability.reason })}
-          onRetry={() => { void loadPolicy() }}
+          onRetry={loadPolicy}
         />
       )}
 

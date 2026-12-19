@@ -118,6 +118,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 - **Data:** `DataTable` (sticky header, sortable columns, attached single-row filter/search toolbar, `<= 25` rows pagination, responsive 2-column phone rows), `StatusBadge` (`ok`, `warn`, `bad`, `info`), `StatStrip`, `Sparkline`, `EmptyState` (actionable), `ErrorState` (with `Retry`), `Skeleton` (dimension-locked to prevent layout shift).
 - **Forms:** `Field` (label + control + inline error + help), `Input`, `Select`, `Combobox`, `Switch`, `CronBuilder` (human-readable EN/AR schedule summary + raw cron toggle).
 - **Overlays & Flows:** `Dialog` / `ConfirmDialog` (explicit target confirmation, Escape + focus return), `Drawer` (for `<= 5`-field edits), `Wizard` (single active step visible + summary rail, `300ms` debounced preflight, dry-run change plan, live WebSocket job progress), `CommandPalette` (`Ctrl+K` / `Cmd+K` executing authorized actions and navigation).
+- **Scrollbars:** one thin bar everywhere (`scrollbar-width: thin`, `::-webkit-scrollbar` for Safari), clear track, thumb from `--scrollbar-thumb` (`--line-strong` at 65 %, full on hover). A dark navigation sets its own thumb from `--nav-muted`; a theme does this in its own stylesheet.
 
 ### 5.2 Motion Tokens
 - `--dur-press: 120ms` (press feedback)
@@ -132,7 +133,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 
 Every UI and design-system change must pass:
 1. **`pnpm --filter @xpanel/ui typecheck`:** Strict TypeScript checking (`exit 0`).
-2. **Static Design & i18n Gates (`node scripts/design-qa-gates.mjs --static`, `node scripts/i18n-catalog.mjs check`):** Zero raw hex outside `apps/ui/src/tokens/tokens.json`, zero physical `left`/`right` CSS properties, zero `!important`, zero inline `style=` (except chart widths and the Radix-owned tab list and panel styles), zero forbidden prelaunch identifiers, EN/AR key parity with ASCII `0-9` digits, and 100% route parity between `apps/ui/src/surfaces/` and `rust/crates/xpanel-core/src/catalog_manifest.json` (`200` canonical + `18` aliases).
+2. **Static Design & i18n Gates (`node scripts/design-qa-gates.mjs --static`, `node scripts/i18n-catalog.mjs check`):** Zero raw hex outside `apps/ui/src/tokens/tokens.json`, zero physical `left`/`right` CSS properties, zero `!important`, zero inline `style=` (except chart widths and the Radix-owned tab list and panel styles), zero forbidden prelaunch identifiers, EN/AR key parity with ASCII `0-9` digits, and 100% route parity between `apps/ui/src/surfaces/` and `rust/crates/xpanel-core/src/catalog_manifest.json` (`203` canonical + `18` aliases).
 3. **Bundle Size Gate (`pnpm --filter @xpanel/ui build` && `pnpm --filter @xpanel/ui check:bundle`):** Initial JS `<= 200 KB` gzip, per-route lazy chunk `<= 60 KB` gzip (excluding the isolated `@xterm/*` terminal vendor chunk), CSS `<= 40 KB` gzip.
 4. **Automated Browser Gate (`node scripts/design-qa-gates.mjs --browser` & `node tests/ui/playwright-spa-smoke.mjs --rust`):** Across `en`/`ar` × `light`/`dark` × `desktop (1440x900)` / `mobile (390x844)`:
    - `axe-core` WCAG 2.2 AA (`0` serious/critical violations, visible focus, Escape/focus-return)

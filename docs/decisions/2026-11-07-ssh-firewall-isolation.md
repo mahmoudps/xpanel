@@ -10,3 +10,40 @@
 - **Login shells enter their view through one sudo rule.** systemd gives units a namespace; a login shell starts under sshd and holds no privilege to make one. `pam_namespace` needs `allow_polyinstantiation` on EL and an edit of `/etc/pam.d/sshd`, where a mistake locks everyone out. The sudo path fails closed for that account only, never for root. The entry script drops every privilege and sets no-new-privileges before the shell starts. With every switch off, no rule and no script exist. The rule ends in `""`, so sudo refuses any argument and root reads nothing the account chose: `SUDO_UID` picks the account, and `ssh host command` crosses on descriptor 3 (`closefrom=4`), which only the unprivileged jailshell reads after the drop. `ALL` stays as the user, because no group holds every account; the script refuses a UID outside 20000..60000.
 
 Not built: an editable skeleton of allowed binaries; removing the SELinux label of an old SSH port; reading a provider firewall in front of the server.
+
+## Reviewing flood limits in xWHM
+
+In **Security → Firewall**, open **Flood protection**. The displayed limits are the server's
+effective settings for each source address. Users behind a proxy or NAT may share one
+address. Review their combined traffic before setting limits. Adaptive mode fills empty
+limits on the server. An explicit burst of zero allows no extra requests. With protection
+off, the limits do not apply.
+
+The form starts from saved values. The status and **Current limit** use the
+server's effective policy. If a previously saved network limit is inactive and
+the server flags it for review, the network section explains why the values
+differ. Check the proposed L3/L4 limits even when editing only a web limit.
+
+1. Choose **Review changes** or **Review defaults**. Both request a dry run. Compare
+   the current limits with the server's proposed values, including the web request rate.
+2. **Apply change** resubmits the reviewed inputs and revision. Verify panel and site
+   access before choosing **Confirm connectivity** on the flood protection page.
+   Without confirmation the server rolls back at the displayed deadline.
+3. If a firewall rule change is already pending, follow the link to review those rules
+   first. If a response is missing or fails, refresh and check the pending change
+   before retrying. Neither an unverified response nor a preview confirms a change.
+
+## Confirming temporary changes
+
+Keep the xWHM session that applied the change open. Use **Firewall** to confirm
+rules and **Flood protection** to confirm traffic limits. Both pages show the UTC
+deadline to the second and refresh while a change is pending. A second session,
+even for the same operator, can review the pending change but cannot confirm it.
+If the original session is unavailable, wait for automatic rollback and check
+the current settings before retrying.
+
+The UI only offers confirmation when the latest successful read reports
+`pending.canConfirm` as `true` for the relevant change and its deadline is still
+in the future. A missing permission keeps the pending state visible and blocks
+confirmation. The client sends only the change ID. The server verifies ownership
+and expiry again before accepting the confirmation.

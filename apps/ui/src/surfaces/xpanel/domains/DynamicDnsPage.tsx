@@ -247,9 +247,7 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            void loadView()
-          }}
+          onRetry={loadView}
         />
       ) : loading && !view ? (
         <TableSkeleton rows={4} columns={5} />

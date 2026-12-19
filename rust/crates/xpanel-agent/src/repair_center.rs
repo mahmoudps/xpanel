@@ -707,6 +707,7 @@ fn ready_preview(
     let [install, remove, configure] = lists;
     json!({
         "repairId": repair_id, "source": source, "state": "ready",
+        "revision": sha256_hex(json!([repair_id, install, remove, configure]).to_string().as_bytes()),
         "counts": { "install": install.len(), "remove": remove.len(), "configure": configure.len() },
         "removalFingerprint": removal_fingerprint(&remove),
         "install": install, "remove": remove, "configure": configure, "evidence": evidence,
@@ -839,6 +840,14 @@ pub fn plan(preview: &Value, body: &Value) -> Result<JobPlan> {
             ErrorCode::PreconditionFailed,
             "this repair is not available on the host now",
             &[("reason", preview["reason"].clone())],
+        ));
+    }
+    if let Some(reviewed) = body.get("expectedPlanRevision")
+        && (reviewed.as_str().is_none() || reviewed != &preview["revision"])
+    {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "review the operation again",
         ));
     }
     let removes = preview["remove"].as_array().is_some_and(|r| !r.is_empty());
@@ -1002,6 +1011,22 @@ mod tests {
             parse_apt_simulation(&res(100, "", "E: Unable to correct problems")),
             Err("unresolvable")
         );
+    }
+
+    #[test]
+    fn reviewed_package_set_must_still_match_at_dispatch() {
+        let preview = |name: &str| {
+            ready_preview(
+                "apt-fix-broken",
+                "apt-simulation",
+                [vec![name.into()], vec![], vec![]],
+                String::new(),
+            )
+        };
+        let original = preview("a");
+        let body = json!({"expectedPlanRevision":original["revision"]});
+        assert!(plan(&original, &body).is_ok());
+        assert!(plan(&preview("b"), &body).is_err());
     }
 
     #[test]

@@ -399,7 +399,7 @@ export function WebDiskPage(props: WorkspacePageProps) {
       {loading ? (
         <FilesTableLoading rows={4} columns={4} />
       ) : loadError ? (
-        <FilesLoadError error={loadError} onRetry={() => { void loadWebDisk() }} />
+        <FilesLoadError error={loadError} onRetry={loadWebDisk} />
       ) : (
         <>
           <DataTable

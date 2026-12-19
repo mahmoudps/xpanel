@@ -289,7 +289,7 @@ fn site(state: &AgentAppState, acc: &AccountRecord, domain_id: &str) -> Result<S
 }
 
 /// Free bytes of the file system that holds `path`, measured at its nearest existing folder.
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     path.ancestors()
         .find_map(|p| nix::sys::statvfs::statvfs(p).ok())
         .map(|s| s.blocks_available() * s.fragment_size())
@@ -1110,7 +1110,7 @@ mod tests {
 
     #[test]
     fn only_finished_backups_are_listed_newest_first() {
-        let root = std::env::temp_dir().join(format!("xpanel-wb-{}", uuid::Uuid::new_v4()));
+        let root = crate::test_dir::TestDir::new("xpanel-wb");
         let dir = site_dir(&root, "alice", "d1");
         for (id, at, manifest) in [
             ("20261215T000000Z-00000001", "2026-12-15T00:00:00Z", true),
@@ -1141,7 +1141,6 @@ mod tests {
             ["20261216T000000Z-00000002", "20261215T000000Z-00000001"]
         );
         assert!(list(&root, "alice", "nope").is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

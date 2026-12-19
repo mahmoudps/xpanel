@@ -163,7 +163,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         // Host info, telemetry, health & limits
         .route("/host/drift", get(host_drift_handler))
         .route("/host/info", get(host_info_handler))
+        .route("/host/tuning/profile", get(host_tuning_profile_handler))
         .route("/host/server-health", get(host_server_health_handler))
+        .route("/host/assistant/review", get(assistant_review))
+        .route("/host/assistant/complete", post(assistant_complete))
         .route(
             "/host/monitoring-alerts/evaluate",
             post(host_alerts_evaluate_handler),
@@ -614,6 +617,13 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/backups/runs",
             get(backup_runs_view_handler).post(backup_runs_start_handler),
         )
+        .route("/host/backups/verify", post(verify_backup_handler))
+        .route(
+            "/host/backups/local",
+            get(local_backup_handler).post(local_backup_handler),
+        )
+        .route("/host/ops/health", get(ops_health_handler))
+        .route("/host/ops/{kind}", post(maintenance_handler))
         .route("/host/upgrade", get(upgrade_observe_handler))
         .route("/host/upgrade/status", get(upgrade_status_handler))
         .route("/host/upgrade/preflight", post(upgrade_preflight_handler))
@@ -1010,6 +1020,14 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             post(transfers_cpanel_accounts_handler),
         )
         .route(
+            "/transfers/cpanel-packages",
+            post(transfers_cpanel_packages_handler),
+        )
+        .route(
+            "/transfers/cpanel-settings",
+            post(transfers_cpanel_settings_handler),
+        )
+        .route(
             "/transfers/source-call",
             post(transfers_source_call_handler),
         )
@@ -1217,7 +1235,7 @@ fn check_lifecycle_fence(state: &AgentAppState) -> Option<Response> {
     }
 }
 
-async fn acquire_writer_admission(
+pub(crate) async fn acquire_writer_admission(
     state: &AgentAppState,
 ) -> std::result::Result<Option<WriterAdmissionGuard>, Response> {
     if let Some(fenced) = check_lifecycle_fence(state) {
@@ -1576,6 +1594,23 @@ async fn host_info_handler(
     .await
 }
 
+async fn host_tuning_profile_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let profile = crate::host_tuning::profile(&state)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &profile))
+    })
+    .await
+}
+
 async fn host_server_health_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -1586,6 +1621,55 @@ async fn host_server_health_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
         let report = crate::server_health::evaluate(&state).await;
+        Ok(json_no_store(StatusCode::OK, &report))
+    })
+    .await
+}
+
+async fn assistant_review(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let report = crate::assistant_review::collect(&state).await;
+        Ok(json_no_store(StatusCode::OK, &report))
+    })
+    .await
+}
+
+async fn assistant_complete(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let request = parse_json_value(&body, &uri)?;
+    with_route_timeout(250_000, uri.path().to_string(), async move {
+        let reply = crate::assistant::complete(&request)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &reply))
+    })
+    .await
+}
+
+async fn ops_health_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let report = crate::ops_health::observe(&state.executor).await;
         Ok(json_no_store(StatusCode::OK, &report))
     })
     .await
@@ -1894,6 +1978,10 @@ async fn host_services_sub_get_handler(
     let run = state.executor.as_ref();
     let settings = state.store.get_server_settings().ok().flatten();
     let out = match rest.as_str() {
+        "web-status" => {
+            crate::web_status::observe(run, settings.as_ref().map(|s| s.engine), state.os.family)
+                .await
+        }
         "certificates" => {
             crate::service_detail::certificates(settings.as_ref().map(|s| s.hostname.as_str()))
         }
@@ -5775,13 +5863,26 @@ async fn host_account_cleanup_handler(
     }
 
     // 3. Clear disk quota, remove Linux user & group, and remove home directory
+    // the quota sits on the filesystem holding the home, which need not be /
+    let mut quota_fs = None;
+    if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/setquota").exists() {
+        let base = if home.is_empty() {
+            "/home"
+        } else {
+            home.as_str()
+        };
+        match resolve_home_quota_filesystem(&state.executor, base).await {
+            Ok(fs) => quota_fs = Some(fs),
+            Err(e) => failures.push(format!("disk quota: {}", e.message)),
+        }
+    }
     let mut run_step =
         async |label: &str, argv: Vec<String>| match state.executor.run_command(&argv).await {
             Ok(res) if res.ok => {}
             Ok(res) => failures.push(format!("{label}: {}", res.stderr.trim())),
             Err(e) => failures.push(format!("{label}: {}", e.message)),
         };
-    if resolved_uid.is_some() && std::path::Path::new("/usr/sbin/setquota").exists() {
+    if let Some(fs) = quota_fs {
         run_step(
             "disk quota",
             [
@@ -5792,7 +5893,7 @@ async fn host_account_cleanup_handler(
                 "0",
                 "0",
                 "0",
-                "/",
+                &fs,
             ]
             .map(str::to_string)
             .to_vec(),
@@ -6570,6 +6671,91 @@ async fn panel_backup_restore_handler(
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &res))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaintenanceSelection {
+    expected: Option<String>,
+    restore: Option<String>,
+}
+async fn maintenance_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(kind): Path<String>,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let selection: MaintenanceSelection = parse_json_body(&body, &uri)?;
+    let result = match kind.as_str() {
+        "renew-panel-tls" if selection.restore.is_none() => {
+            crate::ops_maintenance::renew(&state, selection.expected.as_deref()).await
+        }
+        "quarantine-temp" => {
+            crate::ops_maintenance::quarantine(&state, selection.restore, selection.expected).await
+        }
+        _ => Err(xpanel_err(ErrorCode::Validation, "operation unavailable")),
+    }
+    .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &result))
+}
+
+async fn verify_backup_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let _: EmptySelection = parse_json_body(&body, &uri)?;
+    let result = crate::backup_verification::verify(&state)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptySelection {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalBackup {
+    expected_scope: String,
+}
+
+async fn local_backup_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    method: Method,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let selection = if method == Method::POST {
+        Some(parse_json_body::<LocalBackup>(&body, &uri)?.expected_scope)
+    } else {
+        None
+    };
+    let result = state
+        .backups
+        .local_copy(&caller.actor, selection.as_deref())
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &result))
 }
 
 async fn backup_runs_view_handler(
@@ -7607,6 +7793,7 @@ async fn host_panel_access_action_handler(
         uri.path().to_string(),
         async move {
             use crate::panel_binding as binding;
+            let _guard = crate::ops_maintenance::TLS_LOCK.lock().await;
             let out = match action.as_str() {
                 "apply" => {
                     let next = binding::parse_binding(
@@ -7915,10 +8102,10 @@ async fn job_cancel_handler(
     Path(id): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let job = state
         .jobs
-        .cancel(&id)
+        .cancel(&id, &caller.actor)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
@@ -10492,7 +10679,9 @@ async fn nodes_call_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The API reaches a peer for itself, never for a signed-in caller; the service check is
+    // the boundary, as for the certificate read.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::transfer_source::node_call(&parsed)
         .await
@@ -10509,7 +10698,9 @@ async fn nodes_observe_handler(
     body: Bytes,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The API reaches a peer for itself, never for a signed-in caller; the service check is
+    // the boundary, as for the certificate read.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::transfer_source::observe(&parsed)
         .await
@@ -10524,7 +10715,9 @@ async fn nodes_certificate_handler(
     headers: HeaderMap,
     uri: Uri,
 ) -> RouteResult<Response> {
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    // The fingerprint is what port 2087 shows anyone; the API reads it with no caller when it
+    // names this server to a peer, so the service check is the boundary.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
     Ok(json_response(
         StatusCode::OK,
         &crate::transfer_source::management_certificate().await,
@@ -10548,7 +10741,7 @@ async fn transfers_ssh_host_keys_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// The accounts of a cPanel source, listed over the pinned SSH connection.
+/// Read-only source discovery over the pinned SSH connection.
 async fn transfers_cpanel_accounts_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -10559,13 +10752,47 @@ async fn transfers_cpanel_accounts_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::cpanel_fetch::accounts(&parsed)
+    let out = crate::cpanel_fetch::accounts(&parsed, state.store.root_dir())
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// Runs pkgacct on a cPanel source over the pinned SSH connection and stores its archive.
+/// Lists the packages of a cPanel source over the pinned SSH connection.
+async fn transfers_cpanel_packages_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::cpanel_fetch::packages(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Reads a cPanel source's own server settings over the pinned SSH connection.
+async fn transfers_cpanel_settings_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::cpanel_fetch::server_settings(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Fetches the reviewed archive over the pinned SSH connection.
 async fn transfers_cpanel_fetch_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -10611,13 +10838,26 @@ async fn transfers_cpanel_restore_handler(
         .store
         .list_databases(&acc.account.id)
         .map_err(|e| RouteError::from_err(e, &uri))?;
+    let plan = state
+        .store
+        .get_plan(&acc.account.plan_id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let files = plan
+        .as_ref()
+        .zip(state.file_runner.as_ref())
+        .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
+            runner,
+            account: &acc,
+            disk_quota_mb: acc.effective_resources(plan).disk_mb,
+        });
     let out = crate::cpanel_import::restore(
         &state.executor,
-        state.store.root_dir(),
+        &state.store,
         &id,
         &acc,
         &databases,
         &parsed,
+        files.as_ref(),
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -10788,13 +11028,15 @@ async fn transfers_task_get_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     uuid_path(&id, &uri)?;
-    let task = crate::transfer_tasks::get(&crate::transfer_tasks::default_root(), &id)
+    let root = crate::transfer_tasks::default_root();
+    let task = crate::transfer_tasks::get(&root, &id)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "task": task }),
-    ))
+    let mut body = serde_json::json!({ "task": task });
+    if task.kind == "fetch" && task.state == "running" {
+        body["task"]["received"] = serde_json::json!(crate::transfer_tasks::received(&root, &id));
+    }
+    Ok(json_response(StatusCode::OK, &body))
 }
 
 async fn transfers_task_discard_handler(
@@ -11615,9 +11857,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn require_account_scope_and_db_dump_fail_closed() {
-        let dir = std::env::temp_dir().join(format!("xpanel-route-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+    async fn account_scope_db_dump_and_ops_health_fail_closed() {
+        let dir = crate::test_dir::TestDir::new("xpanel-route-test");
         let (state, _raw_db) = test_state(&dir);
         let uid = unsafe { libc::geteuid() };
         let mut allowed_uids = BTreeSet::new();
@@ -11662,6 +11903,20 @@ mod tests {
             "x-xpanel-principal-id",
             HeaderValue::from_static("55555555-5555-4555-8555-555555555555"),
         );
+        for (credentials, expected) in [
+            (headers, ErrorCode::Unauthenticated),
+            (dump_headers.clone(), ErrorCode::Forbidden),
+        ] {
+            let denied = super::ops_health_handler(
+                State(state.clone()),
+                Some(Extension(peer.clone())),
+                credentials,
+                "/host/ops/health".parse().unwrap(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied.err.code, expected);
+        }
         let dump_uri: Uri = "/databases/33333333-3333-4333-8333-333333333333/dump"
             .parse()
             .unwrap();
@@ -11677,13 +11932,11 @@ mod tests {
             panic!("cross-account database dump must fail closed");
         };
         assert_eq!(dump_err.err.code, ErrorCode::Forbidden);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn antivirus_scans_are_jobs_and_remediation_needs_a_reported_file() {
-        let dir = std::env::temp_dir().join(format!("xpanel-av-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-av-test");
         let (state, _raw_db) = test_state(&dir);
         let call = |method: &'static str, path: &'static str, body: serde_json::Value| {
             let state = state.clone();
@@ -11769,13 +12022,11 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn host_tools_endpoints_return_valid_json_and_guard_init_pid() {
-        let dir = std::env::temp_dir().join(format!("xpanel-tools-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-tools-test");
         let (state, _raw_db) = test_state(&dir);
 
         // 1. security-tools GET & PUT across all newly backed sections
@@ -12012,8 +12263,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(after_del["rows"].as_array().unwrap().len(), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reads this host's container engine and package manager (`docker`, `apt-get -s upgrade`):
@@ -12051,9 +12300,7 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_account_folders_and_usage_enforce_account_or_root_scope() {
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-folders-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-folders-test");
         let (state, raw_db) = test_state(&dir);
 
         let bob_home = dir.join("bob_home");
@@ -12212,8 +12459,6 @@ mod tests {
         .await
         .unwrap_or_else(|e| panic!("root allowed on global folders: {}", e.err));
         assert_eq!(root_resp.status(), StatusCode::OK);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -12235,11 +12480,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_account_cleanup_rejects_system_paths_reserved_names_and_low_uids() {
-        let dir = std::env::temp_dir().join(format!(
-            "xpanel-cleanup-guard-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-cleanup-guard-test");
         let (state, _raw_db) = test_state(&dir);
 
         let uid = unsafe { libc::geteuid() };
@@ -12359,8 +12600,6 @@ mod tests {
         assert_eq!(conflict_err.err.code, ErrorCode::Conflict);
         // A cleanup that passes the guards runs systemctl, psql, userdel and rm on the real host, so
         // it is proven by the native account deletion journey, not here.
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -12380,9 +12619,7 @@ mod tests {
 
     #[tokio::test]
     async fn watchdog_settings_are_root_only_revisioned_and_saved_to_their_file() {
-        let dir =
-            std::env::temp_dir().join(format!("xpanel-watchdog-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-watchdog-test");
         let (state, raw_db) = test_state(&dir);
         raw_db
             .with_conn(|conn| {
@@ -12471,6 +12708,5 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(stale.err.code, ErrorCode::Conflict);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7352,6 +7352,78 @@
     },
     {
       "method": "GET",
+      "path": "/api/server/tuning",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot",
+      "sample": "/api/server/tuning",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/tuning/plan",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot",
+      "sample": "/api/server/tuning/plan",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/tuning/apply",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot",
+      "sample": "/api/server/tuning/apply",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/tuning/revert",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot",
+      "sample": "/api/server/tuning/revert",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/api/server/sec/flood",
       "surface": "api",
       "resource": "server",
@@ -7367,6 +7439,20 @@
     {
       "method": "PUT",
       "path": "/api/server/sec/flood",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/sec/flood/reset",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:write",
@@ -9824,6 +9910,96 @@
         "root"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + helpers.assertRoot"
+    },
+    {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/ssh/accounts",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/ssh/accounts",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/ssh/packages",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/ssh/packages",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/ssh/packages/import",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/ssh/packages/import",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/ssh/settings",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/ssh/settings",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/ssh/settings/apply",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/ssh/settings/apply",
+      "listeners": [
+        "xwhm"
+      ]
     },
     {
       "method": "GET",
@@ -13038,6 +13214,114 @@
         "xpanel"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:handleDbWorkspaceRoute(ACCOUNT) + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/services/web-status",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/server/services/web-status",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/assistant",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot + CallerContext::in_person",
+      "sample": "/api/server/assistant",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/assistant/settings",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot + CallerContext::in_person",
+      "sample": "/api/server/assistant/settings",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/assistant/review",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin + CallerContext::in_person + rust/crates/xpanel-api/src/assistant.rs:require_owner",
+      "sample": "/api/server/assistant/review",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/assistant/run",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot + CallerContext::in_person",
+      "sample": "/api/server/assistant/run",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/assistant/decision",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot + CallerContext::in_person",
+      "sample": "/api/server/assistant/decision",
+      "listeners": [
+        "xwhm"
+      ]
     }
   ],
   "evidenceAssessment": "declarative_unaccepted",

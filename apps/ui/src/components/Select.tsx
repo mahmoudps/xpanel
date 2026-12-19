@@ -27,11 +27,12 @@ export interface SelectProps {
 const EMPTY_SELECT_VALUE = '__xpanel_select_empty__'
 
 export function toRadixSelectValue(value: string): string {
-  return value === '' ? EMPTY_SELECT_VALUE : value
+  // An option can itself be named like the internal empty-value marker.
+  return value === '' || value.startsWith(EMPTY_SELECT_VALUE) ? EMPTY_SELECT_VALUE + value : value
 }
 
 export function fromRadixSelectValue(value: string): string {
-  return value === EMPTY_SELECT_VALUE ? '' : value
+  return value.startsWith(EMPTY_SELECT_VALUE) ? value.slice(EMPTY_SELECT_VALUE.length) : value
 }
 
 export function resolveRadixSelectRootValue(
@@ -41,7 +42,7 @@ export function resolveRadixSelectRootValue(
   if (value === '') {
     return options.some(opt => opt.value === '') ? EMPTY_SELECT_VALUE : ''
   }
-  return value
+  return toRadixSelectValue(value)
 }
 
 export function Select({
@@ -71,7 +72,7 @@ export function Select({
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         aria-invalid={invalid || undefined}
-        className={`ds-input inline-flex items-center justify-between gap-2 text-start cursor-pointer ${className}`.trim()}
+        className={`ds-input inline-flex min-w-0 max-w-full items-center justify-between gap-2 text-start cursor-pointer [&>span]:truncate data-[placeholder]:text-muted ${className}`.trim()}
       >
         <RadixSelect.Value placeholder={placeholder} />
         <ChevronDown className="size-4 shrink-0 text-muted pointer-events-none" aria-hidden="true" />
@@ -80,9 +81,10 @@ export function Select({
         <RadixSelect.Content
           position="popper"
           sideOffset={4}
-          className="z-[110] min-w-[var(--radix-select-trigger-width)] max-h-64 overflow-y-auto rounded-card border border-line bg-surface p-1 shadow-[var(--shadow)]"
+          collisionPadding={8}
+          className="z-[110] min-w-[min(var(--radix-select-trigger-width),var(--radix-select-content-available-width))] max-w-(--radix-select-content-available-width) max-h-[min(20rem,var(--radix-select-content-available-height))] overflow-hidden rounded-card border border-line bg-surface p-1 shadow-[var(--shadow)]"
         >
-          <RadixSelect.Viewport>
+          <RadixSelect.Viewport className="overscroll-contain">
             {options.map((opt) => {
               const itemValue = toRadixSelectValue(opt.value)
               return (
@@ -90,7 +92,7 @@ export function Select({
                   key={itemValue}
                   value={itemValue}
                   disabled={opt.disabled}
-                  className="relative flex items-center justify-between gap-2 rounded-control px-3 py-2 text-[14px] leading-[22px] text-text cursor-pointer select-none outline-none data-[highlighted]:bg-subtle data-[state=checked]:font-semibold data-[disabled]:opacity-50 data-[disabled]:cursor-not-allowed"
+                  className="relative flex min-h-11 sm:min-h-9 items-center justify-between gap-2 rounded-control px-3 py-2 text-start wrap-anywhere text-[14px] leading-(--ds-lh-14) text-text cursor-pointer select-none data-[highlighted]:bg-accent-soft data-[highlighted]:ring-2 data-[highlighted]:ring-inset data-[highlighted]:ring-focus data-[state=checked]:font-semibold data-[disabled]:text-muted data-[disabled]:cursor-not-allowed"
                 >
                   <RadixSelect.ItemText>{opt.technical ? <Bdi>{opt.label}</Bdi> : opt.label}</RadixSelect.ItemText>
                   <RadixSelect.ItemIndicator className="text-accent shrink-0">

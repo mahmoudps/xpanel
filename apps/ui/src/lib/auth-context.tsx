@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { applyAccountFeatures, watchAccountFeatures } from './account-features.ts'
 import { ApiError, apiGet, apiPost, apiPut, onListenerMismatch, onUnauthorizedSession, setCsrfToken } from './api-client.ts'
 import { bootLocale, interfaceLocales, LOCALE_STORAGE_KEY, useI18n } from './i18n.tsx'
 import type {
@@ -9,6 +10,7 @@ import type {
   LocaleCode,
   LoginSuccessResponse,
   NavRole,
+  RoutePageDef,
   Surface,
   ThemeMode,
 } from './types.ts'
@@ -135,6 +137,7 @@ export interface AuthStateValue {
   readonly refreshContext: () => Promise<void>
   readonly logout: () => Promise<void>
   readonly clearNotices: () => void
+  readonly canAccessPage: (page: RoutePageDef) => boolean
   readonly canAccessRoles: (roles: readonly NavRole[]) => boolean
 }
 
@@ -259,9 +262,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setCsrfToken(userMe.csrfToken)
       }
       applyPreferencesFromBoot(ctx, userMe)
-      if (userMe && !userMe.passwordChangeRequired) {
-        liveWsClient.reset()
-      }
       setLoading(false)
     })
     return () => {
@@ -348,14 +348,30 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     void persistRemotePreferences(next, themeRef.current, densityRef.current)
   }, [persistRemotePreferences, setLocale])
 
+  useEffect(() => {
+    if (!me || me.passwordChangeRequired) return
+    if (surface !== 'xpanel' || !me.principal.accountId || me.mailbox || me.mfaEnrollmentRequired) {
+      liveWsClient.reset()
+      return
+    }
+    // Install the session listener in the same turn as opening the socket.
+    const controller = new AbortController()
+    const stop = watchAccountFeatures(me.principal.accountId, liveWsClient, async () => {
+      const next = await apiGet<AuthMeResponse>('/api/auth/me', { signal: controller.signal })
+      if (!controller.signal.aborted) setMe(current => current === me ? applyAccountFeatures(me, next) : current)
+    })
+    liveWsClient.reset()
+    return () => {
+      controller.abort()
+      stop()
+    }
+  }, [me, surface])
+
   const refreshSession = useCallback(async () => {
     const nextMe = await apiGet<AuthMeResponse>('/api/auth/me', { silentAuth: true })
     setMe(nextMe)
     if (nextMe.csrfToken) setCsrfToken(nextMe.csrfToken)
     setSessionExpiredNotice(false)
-    if (!nextMe.passwordChangeRequired) {
-      liveWsClient.reset()
-    }
   }, [])
 
   const refreshContext = useCallback(async () => {
@@ -389,9 +405,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         mfaEnrollmentRequired: res.mfaEnrollmentRequired,
         csrfToken: res.csrfToken,
       })
-      if (!res.passwordChangeRequired) {
-        liveWsClient.reset()
-      }
     }
   }, [context.entryPoint, context.surface, refreshSession])
 
@@ -415,6 +428,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const canAccessRoles = useCallback((roles: readonly NavRole[]): boolean => {
     if (!me) return false
     const kind = me.principal.kind
+    if (kind === 'team') return roles.includes('team')
     if (kind === 'user') return roles.includes('owner')
     if (kind === 'root') {
       return roles.some(role => role === 'root' || role === 'reseller' || role.startsWith('reseller:'))
@@ -432,6 +446,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     }
     return false
   }, [me])
+
+  const canAccessPage = useCallback((page: RoutePageDef): boolean =>
+    canAccessRoles(page.roles) && !me?.disabledPages?.includes(page.id), [canAccessRoles, me])
 
   const value = useMemo<AuthStateValue>(() => ({
     loading,
@@ -455,6 +472,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     refreshContext,
     logout,
     clearNotices,
+    canAccessPage,
     canAccessRoles,
   }), [
     loading,
@@ -475,6 +493,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     refreshContext,
     logout,
     clearNotices,
+    canAccessPage,
     canAccessRoles,
   ])
 

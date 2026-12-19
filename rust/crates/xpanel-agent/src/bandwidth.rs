@@ -1135,8 +1135,7 @@ mod tests {
 
     #[test]
     fn collection_follows_cursors_and_a_rotated_file() {
-        let dir = std::env::temp_dir().join(format!("xpanel-bw-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-bw");
         let path = dir.join("a.test.access.log");
         let sites = vec![Site {
             account_id: "acc".to_owned(),
@@ -1182,12 +1181,11 @@ mod tests {
             OffsetDateTime::now_utc().unix_timestamp(),
         );
         assert_eq!(ledger.unavailable_sites, 1);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_moved_site_log_counts_its_last_lines_once_then_is_dropped() {
-        let dir = std::env::temp_dir().join(format!("xpanel-bw-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-bw");
         std::fs::create_dir_all(dir.join("nginx")).unwrap();
         std::fs::create_dir_all(dir.join("accounts/alice/nginx")).unwrap();
         let old = dir.join("nginx/a.test.access.log");
@@ -1244,6 +1242,5 @@ mod tests {
             ledger.cursors.keys().cloned().collect::<Vec<_>>(),
             [new.to_string_lossy().into_owned()]
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

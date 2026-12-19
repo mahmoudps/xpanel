@@ -64,6 +64,11 @@ server, so the screens before sign-in wear the default theme, `tools-grid`.
   heading key or tile icon is missing, or when the theme claims a route the manifest owns.
   `themes/registry.test.ts` covers theme resolution and fails when a file outside a theme package imports it (other
   than `UiThemeShell.tsx`).
+  Run `pnpm --filter @xpanel/ui build` then `node tests/ui/tools-grid-skip-link.mjs` to check the packaged CSS offline.
+  The offline Chromium fixture covers xPanel, xWHM and xMail in English and Arabic, light and dark. It uses
+  the built assets, measures overflow and runs axe at 320, 390 and 1280 px. It checks the skip link at six
+  widths, focus in both navigation drawers, password shortcuts, search and section preferences. It exercises
+  synthetic sessions. Authorization is enforced again by the API.
 
 ## Layouts
 
@@ -77,6 +82,29 @@ All three share the header: product mark and name, Search tools (Ctrl+K palette)
 or dark, and the account menu (Password & security, density, Switch to the standard interface, Sign out). Below 960 px
 the rail or tree becomes a drawer (Escape and backdrop close it).
 
+Press Tab to reveal the skip link below the header. On desktop it sits beside the icon rail, so the first
+navigation link remains clickable. Press Enter to move keyboard focus to the main content.
+
+## Finding a tool
+
+The title count and the number beside each section reflect the available tools. On a first visit below
+960 px, directories with more than four sections open the first section and show every other section
+heading. Use **Expand all** or open an individual section. Each surface remembers narrow and wide layouts
+separately in this browser, including an explicit choice to expand everything. Following a section link
+opens it and focuses its heading.
+
+Press **/** outside an editor to focus the home search. Search by page name in either shipped language,
+the displayed group name or a route fragment. Matches open even inside a collapsed group. **Down** moves
+to the first result and **Escape** clears the field. Clearing restores the previous layout. Search stays
+local. The [command palette](operations/tool-search.md) also works inside tool pages.
+
+Both interfaces keep Tab inside the open phone menu. Escape closes it and restores focus. Opening another
+page or resizing to the desktop layout dismisses the drawer. The language switch appears when the other
+language is offered. See [sign-in and passwords](operations/sign-in-interface.md) and
+[table navigation](operations/table-navigation.md) for the controls inside pages.
+
+## Server directory
+
 **Section packing on the xWHM home.** Sections differ a lot in length, so a plain grid leaves holes under short
 cards. The home packs them instead (`packColumns` in `tools.ts`): as many columns of at least 280 px as fit, then each
 section, in menu order, goes into the column that is currently shortest (a tie goes to the inline-start column). The
@@ -87,8 +115,8 @@ follow the columns, as they read on screen.
 
 **Motion and detail.** Hover, focus and selection change colour and depth only, as interruptible transitions on the
 token durations (`--dur-menu`, `--dur-press`, `--dur-overlay`); buttons and tool icons scale to 0.96 while pressed.
-A group or menu section that opens fades its tools in from 4 px above, and one that closes fades them out before they
-leave the layout (`@starting-style` with `transition-behavior: allow-discrete`). Nothing animates on the first paint
+Opening a section moves its links in from 4 px above at full contrast. Collapsing a section
+removes its links immediately from layout and keyboard navigation. Nothing animates on the first paint
 (`useMotionAfterFirstPaint` sets `data-motion` one frame later), and the token file sets every duration to 0 under
 `prefers-reduced-motion`. The drawer slides with a fading backdrop. Every animated change also has a static cue:
 the chevron, the current-entry bar on the rail, the filled tool icon on hover.
@@ -264,13 +292,15 @@ media, web-application selectors) are not part of the base product and have no x
 | Group | Pos | Page | Route | Manifest section |
 |---|---|---|---|---|
 | Server configuration | 1 | Set up this server (`setup`) | `/whm/server/setup` | server |
-| Server configuration | 2 | Panel settings (`panel-settings`) | `/whm/panel/settings` | panel |
-| Server configuration | 3 | Scheduled tasks (`scheduled-tasks`) | `/whm/server/cron` | server |
-| Server configuration | 4 | Server nodes (`server-nodes`) | `/whm/server/nodes` | server |
-| Server configuration | 5 | Server role (`server-role`) | `/whm/server/role` | server |
-| Server configuration | 6 | Terminal (`terminal`) | `/whm/server/terminal` | server |
-| Server configuration | 7 | File sharing links (`file-sharing`) | `/whm/server/file-sharing` | server |
-| Server configuration | 8 | Panel data & recovery (`panel-data`) | `/whm/panel/data` | panel |
+| Server configuration | 2 | Server tuning (`server-tuning`) | `/whm/server/tuning` | server |
+| Server configuration | 3 | Panel settings (`panel-settings`) | `/whm/panel/settings` | panel |
+| Server configuration | 4 | Scheduled tasks (`scheduled-tasks`) | `/whm/server/cron` | server |
+| Server configuration | 5 | Server nodes (`server-nodes`) | `/whm/server/nodes` | server |
+| Server configuration | 6 | Server role (`server-role`) | `/whm/server/role` | server |
+| Server configuration | 7 | Server assistant (`server-assistant`) | `/whm/server/assistant` | server |
+| Server configuration | 8 | Terminal (`terminal`) | `/whm/server/terminal` | server |
+| Server configuration | 9 | File sharing links (`file-sharing`) | `/whm/server/file-sharing` | server |
+| Server configuration | 10 | Panel data & recovery (`panel-data`) | `/whm/panel/data` | panel |
 | Support | 1 | Support (`support`) | `/whm/support` | home |
 | Networking setup | 1 | Networking (`networking`) | `/whm/server/networking` | server |
 | Networking setup | 2 | Trusted proxies (`trusted-proxies`) | `/whm/server/trusted-proxies` | server |
@@ -307,8 +337,9 @@ media, web-application selectors) are not part of the base product and have no x
 | Backup | 4 | Restore files (`restore-files`) | `/whm/backups/files` | backups |
 | Clusters | 1 | DNS cluster (`dns-cluster`) | `/whm/dns/cluster` | domains |
 | Server status | 1 | Server dashboard (`dashboard`) | `/whm?view=overview` | home |
-| Server status | 2 | Server information (`server-information`) | `/whm/monitoring/server-info` | monitoring |
-| Server status | 3 | Jobs (`jobs`) | `/whm/jobs` | home |
+| Server status | 2 | Apache status (`web-status`) | `/whm/services/web-status` | services |
+| Server status | 3 | Server information (`server-information`) | `/whm/monitoring/server-info` | monitoring |
+| Server status | 4 | Jobs (`jobs`) | `/whm/jobs` | home |
 | Account information | 1 | Accounts (`accounts`) | `/whm/accounts` | accounts |
 | Account information | 2 | Account enhancements (`account-enhancements`) | `/whm/plans/enhancements` | accounts |
 | Account information | 3 | Account health & repair (`account-health`) | `/whm/accounts/health` | accounts |
@@ -371,7 +402,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Panel | 2 | Announcements (`announcements`) | `/whm/accounts/announcements` | accounts |
 | SSL/TLS | 1 | SSL/TLS (`ssl-certificates`) | `/whm/ssl` | domains |
 | SSL/TLS | 2 | Install a certificate (`install-ssl`) | `/whm/ssl/install` | domains |
-| Development | 1 | API tokens (`api-tokens`) | `/whm/panel/api-tokens` | panel |
+| Development | 1 | API & integrations (`api-tokens`) | `/whm/panel/api-tokens` | panel |
 | Development | 2 | Developer tools (`developer-tools`) | `/whm/panel/developer` | panel |
 | Plugins | 1 | Integrations (`integrations`) | `/whm/panel/integrations` | panel |
 | Plugins | 2 | WHMCS (`whmcs`) | `/whm/panel/whmcs` | panel |
@@ -381,7 +412,7 @@ media, web-application selectors) are not part of the base product and have no x
 
 | Reference section (in order) | xWHM pages |
 |---|---|
-| Server Configuration (basic setup, root password, tweak settings, cron, server profile, time, terminal, update preferences, link server nodes) | Server configuration: Set up this server, Panel settings, Scheduled tasks, Server nodes, Server role, Terminal, File sharing links, Panel data & recovery. Root password: Security center → Password and authenticator. Analytics, quotas setup and marketplace: not provided. |
+| Server Configuration (basic setup, root password, tweak settings, cron, server profile, time, terminal, update preferences, link server nodes) | Server configuration: Set up this server, Server tuning, Panel settings, Scheduled tasks, Server nodes, Server role, Server assistant, Terminal, File sharing links, Panel data & recovery. Root password: Security center → Password and authenticator. Analytics, quotas setup and marketplace: not provided. |
 | Support | Support |
 | Networking Setup (hostname, resolvers) | Networking, Trusted proxies |
 | Security Center (brute-force protection, host access, root SSH keys, ModSecurity, password strength, security advisor, two-factor, compiler and traceroute access) | Security advisor, Password and authenticator, SSH, Panel access, Firewall, Intrusion detection, Flood protection, Web application firewall, Account isolation, Antivirus, Audit log |
@@ -392,7 +423,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Backup (configuration, restoration, user selection, file and directory restoration) | Server backups, Backup destinations, Restore accounts, Restore files |
 | Clusters (configuration cluster, DNS cluster, remote access key) | DNS cluster; configuration cluster and remote access key: not provided |
 | System Reboot | Not provided as a page |
-| Server Status (Apache status, daily process log, server information, service status, task queue) | Server dashboard (`/whm?view=overview`), Server information, Jobs |
+| Server Status (Apache status, daily process log, server information, service status, task queue) | Server dashboard (`/whm?view=overview`), Apache status, Server information, Jobs |
 | Account Information (list accounts, parked domains, subdomains, suspended, over quota, bandwidth, account enhancements) | Accounts, Account enhancements, Account health & repair, Bandwidth |
 | Account Functions (create, modify, suspend, terminate, quota, password, shell, IP, bandwidth limit, demo mode, web template) | Create account, Templates; the other functions are actions on Accounts |
 | Multi Account Functions | Bulk actions on Accounts |
@@ -409,7 +440,7 @@ media, web-application selectors) are not part of the base product and have no x
 | SSL/TLS (CSR, install, AutoSSL, SSL hosts, storage, configuration) | SSL/TLS, Install a certificate |
 | Market | Not provided |
 | Restart Services | Services (restart actions) |
-| Development (API documentation, API tokens, hooks, plugin generator) | API tokens, Developer tools |
+| Development (API documentation, API tokens, hooks, plugin generator) | API & integrations, Developer tools |
 | Plugins | Integrations, WHMCS, Add-on services |
 
 ## Placement of every xMail page (webmail, `:2096`)

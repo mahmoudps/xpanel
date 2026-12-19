@@ -1,8 +1,9 @@
-import { Copy, Plus, RefreshCw, ShieldAlert } from 'lucide-react'
+import { Plus, RefreshCw, ShieldAlert } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/index.ts'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -34,6 +35,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { bi, biTpl } from './shared.tsx'
+import { PhpDomainAssignments, type PhpDomainRow } from './php-domain-assignments.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface FpmSettings {
@@ -80,14 +82,6 @@ interface PhpManageVersion {
   readonly lifecycle: { readonly state: string; readonly activeUntil: string | null; readonly securityUntil: string | null }
   readonly domainCount: number
   readonly accountCount: number
-}
-
-interface PhpDomainRow {
-  readonly name: string
-  readonly account: string | null
-  readonly version: string
-  readonly handler: string
-  readonly inherited: boolean
 }
 
 interface PhpExceptionRow {
@@ -218,14 +212,6 @@ export function PhpPage(props: WorkspacePageProps) {
   const setPoolMinSpare = (value: string) => poolForm.set('poolMinSpare', value)
   const setPoolMaxSpare = (value: string) => poolForm.set('poolMaxSpare', value)
   const setPoolMaxRequests = (value: string) => poolForm.set('poolMaxRequests', value)
-
-  // Account bulk assign
-  const [assignAccount, setAssignAccount] = useState('')
-  const [chosenAssignVersion, setAssignVersion] = useState('')
-  const assignVersion =
-    !manage || manage.versions.some(v => v.version === chosenAssignVersion && v.fpmInstalled)
-      ? chosenAssignVersion
-      : (manage.defaultVersion || '')
 
   // Exception grant
   const [excAccount, setExcAccount] = useState('')
@@ -506,45 +492,6 @@ export function PhpPage(props: WorkspacePageProps) {
     },
   ], [busy, locale, manage, selectedVersion, submitManageOp])
 
-  const domainColumns = useMemo<DataTableColumn<PhpDomainRow>[]>(() => [
-    {
-      id: 'name',
-      header: bi(locale, 'Domain', 'النطاق'),
-      cell: r => <Tech>{r.name}</Tech>,
-      sortValue: r => r.name,
-      mobileRole: 'primary',
-    },
-    {
-      id: 'account',
-      header: bi(locale, 'Account', 'الحساب'),
-      cell: r => (r.account ? <Tech>{r.account}</Tech> : <span className="text-muted">—</span>),
-      sortValue: r => r.account ?? '',
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'version',
-      header: bi(locale, 'PHP version', 'إصدار PHP'),
-      cell: r => <Tech>{`PHP ${r.version}`}</Tech>,
-      sortValue: r => r.version,
-      mobileRole: 'metric',
-    },
-    {
-      id: 'handler',
-      header: bi(locale, 'Handler', 'المعالج'),
-      cell: r => <Tech>{r.handler}</Tech>,
-    },
-    {
-      id: 'pool',
-      header: bi(locale, 'FPM pool', 'تجمع FPM'),
-      cell: r =>
-        r.inherited ? (
-          <StatusBadge tone="neutral" label={bi(locale, 'Global defaults', 'الافتراضي العام')} />
-        ) : (
-          <StatusBadge tone="info" label={bi(locale, 'Custom', 'مخصص')} />
-        ),
-    },
-  ], [locale])
-
   const exceptionColumns = useMemo<DataTableColumn<PhpExceptionRow>[]>(() => [
     {
       id: 'account',
@@ -783,34 +730,9 @@ export function PhpPage(props: WorkspacePageProps) {
                       </CardBody>
                     </Card>
 
-                    <Card className="lg:col-span-5">
-                      <CardHeader
-                        title={bi(locale, 'Preview', 'معاينة')}
-                        actions={
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            leadingIcon={<Copy className="size-4" />}
-                            disabled={!iniPreviewText}
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(iniPreviewText)
-                                pushToast({ title: bi(locale, 'Copied to clipboard.', 'تم النسخ إلى الحافظة.'), tone: 'info' })
-                              } catch {
-                                pushToast({ title: bi(locale, 'Clipboard unavailable.', 'الحافظة غير متاحة.'), tone: 'warn' })
-                              }
-                            }}
-                          >
-                            {bi(locale, 'Copy', 'نسخ')}
-                          </Button>
-                        }
-                      />
-                      <CardBody>
-                        <pre dir="ltr" className="rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono overflow-x-auto whitespace-pre-wrap">
-                          {iniPreviewText || '—'}
-                        </pre>
-                      </CardBody>
-                    </Card>
+                    <div className="min-w-0 lg:col-span-5">
+                      <CodeBlock title={bi(locale, 'INI preview', 'معاينة INI')} language="INI" code={iniPreviewText} />
+                    </div>
                   </div>
                 ),
               },
@@ -914,68 +836,13 @@ export function PhpPage(props: WorkspacePageProps) {
                 value: 'assignments',
                 label: bi(locale, 'Domain assignments', 'تعيينات النطاقات'),
                 content: (
-                  <div className="space-y-4">
-                    <Card>
-                      <CardHeader title={bi(locale, 'Assign PHP version to all domains of an account', 'تعيين إصدار PHP لجميع نطاقات حساب')} />
-                      <CardBody className="flex flex-wrap items-end gap-4">
-                        <Field label={bi(locale, 'Account username', 'اسم المستخدم')} className="min-w-[200px]">
-                          {({ id }) => <Input id={id} technicalLtr value={assignAccount} onChange={e => setAssignAccount(e.target.value)} disabled={busy} />}
-                        </Field>
-                        <Field label={bi(locale, 'PHP version', 'إصدار PHP')} className="w-40">
-                          {({ id }) => (
-                            <Select
-                              id={id}
-                              value={assignVersion}
-                              onValueChange={setAssignVersion}
-                              disabled={busy}
-                              options={(manage?.versions ?? []).filter(v => v.fpmInstalled).map(v => ({ value: v.version, label: `PHP ${v.version}` }))}
-                            />
-                          )}
-                        </Field>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={busy || !assignAccount.trim() || !assignVersion || !manage?.revision}
-                          onClick={async () => {
-                            if (!manage?.revision) return
-                            setBusy(true)
-                            setError(null)
-                            try {
-                              const res = await apiPost<{ changed: readonly string[] }>('/api/server/php/assign', {
-                                account: assignAccount.trim(),
-                                version: assignVersion,
-                                expectedRevision: manage.revision,
-                              })
-                              pushToast({
-                                title: biTpl(locale, 'Updated {n} domain(s) to PHP {v}.', 'تم تحديث {n} نطاقات إلى PHP {v}.', {
-                                  n: res.changed.length,
-                                  v: assignVersion,
-                                }),
-                                tone: 'ok',
-                              })
-                              await load()
-                            } catch (err) {
-                              setError(parseApiFailure(err, locale))
-                            } finally {
-                              setBusy(false)
-                            }
-                          }}
-                        >
-                          {bi(locale, 'Assign account', 'تعيين الحساب')}
-                        </Button>
-                      </CardBody>
-                    </Card>
-
-                    <DataTable
-                      rows={manage?.domains ?? []}
-                      columns={domainColumns}
-                      getRowId={r => r.name}
-                      getRowLabel={r => r.name}
-                      searchMatcher={(r, q) =>
-                        r.name.toLowerCase().includes(q) || (r.account?.toLowerCase().includes(q) ?? false)
-                      }
-                    />
-                  </div>
+                  <PhpDomainAssignments
+                    domains={manage?.domains ?? []}
+                    versions={manage?.versions ?? []}
+                    defaultVersion={manage?.defaultVersion ?? ''}
+                    revision={manage?.revision ?? null}
+                    onChanged={load}
+                  />
                 ),
               },
               {

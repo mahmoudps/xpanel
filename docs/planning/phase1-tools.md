@@ -4,7 +4,7 @@ Every in-scope catalog tool stays `researched` in the shipped checkout. Register
 
 ## How a tool becomes visible
 
-`rust/crates/xpanel-core/src/catalog_manifest.json` (loaded by `rust/crates/xpanel-core/src/catalog.rs`) carries the static catalog declarations (`536` in-scope tools and `64` out-of-scope entries, `600` total) and baseline qualification data; when detached acceptance evidence is absent for an installed artifact, `assess_delivery` keeps unverified tools `researched` and non-live.
+`rust/crates/xpanel-core/src/catalog_manifest.json` (loaded by `rust/crates/xpanel-core/src/catalog.rs`) carries the static catalog declarations (`537` in-scope tools and `64` out-of-scope entries, `601` total) and baseline qualification data; when detached acceptance evidence is absent for an installed artifact, `assess_delivery` keeps unverified tools `researched` and non-live.
 
 `is_visible` (`rust/crates/xpanel-core/src/catalog.rs`) admits a tool only when both `tool.status` and delivery status are `verified`, the surface matches, and root, reseller ACL, and feature-list rules pass. `visible_navigation` then keeps a page when every tool on that page is visible, or when the page's reviewed core tool is visible. xPanel `/home` also opens once the session names an account. Stuffing synthetic `CapabilityEvidence` into the static catalog would mark tools verified on every install, including ones this host cannot run. That is not the gate.
 
@@ -73,7 +73,7 @@ Terminate probes `GET /accounts/:user/purge`. Only `LinuxHostExecutor` answers `
 
 **xMail beyond the inbox.** Reply, attachments, search, junk, quota and folders stay unqualified. The inbox lists, reads and deletes messages from the signed-in mailbox, and compose sends plain text. No sample messages are stored.
 
-**The rest of the catalog.** All 536 in-scope tools remain `researched` in the shipped catalog. 113 have a phase-1 probe list, and 50 of those declare a narrower workspace scope. A probe list, an API route and a read-only screen do not accept a tool.
+**The rest of the catalog.** All 537 in-scope tools remain `researched` in the shipped catalog. 113 have a phase-1 probe list, and 50 of those declare a narrower workspace scope. A probe list, an API route and a read-only screen do not accept a tool.
 
 ## Lab
 

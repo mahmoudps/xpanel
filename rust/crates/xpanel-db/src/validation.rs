@@ -125,6 +125,21 @@ pub fn assert_argon2_hash(s: &str) -> Result<String> {
     Ok(s.to_string())
 }
 
+/// An account's SHA-512-crypt panel password hash, kept from the panel it moved from.
+pub fn assert_moved_password_hash(s: &str) -> Result<String> {
+    static SHA512_CRYPT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\{SHA512-CRYPT\}\$6\$(?:rounds=[0-9]{4,6}\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$")
+            .expect("valid sha512-crypt re")
+    });
+    if SHA512_CRYPT_RE.is_match(s) {
+        Ok(s.to_string())
+    } else {
+        Err(fail_validation(
+            "invalid moved password hash: must be a SHA-512-crypt hash",
+        ))
+    }
+}
+
 pub fn has_unsafe_text_chars(s: &str) -> bool {
     s.chars().any(|c| {
         let code = c as u32;

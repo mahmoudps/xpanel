@@ -8,10 +8,15 @@ fn main() -> ExitCode {
         libc::mallopt(libc::M_TRIM_THRESHOLD, 16 * 1024);
     }
     tracing_subscriber::fmt::init();
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    // Unoptimized state writes need the standard worker stack. Keep the smaller
+    // stack for optimized binaries without overriding the debug test environment.
+    if !cfg!(debug_assertions) {
+        builder.thread_stack_size(512 * 1024);
+    }
+    let runtime = match builder
         .max_blocking_threads(16)
         .thread_keep_alive(std::time::Duration::from_secs(5))
-        .thread_stack_size(512 * 1024)
         .enable_all()
         .build()
     {

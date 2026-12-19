@@ -492,163 +492,205 @@ pub fn session_token_hash_input(raw_token: &str, entry_point: Option<EntryPoint>
     }
 }
 
-const AUTH_ROUTES: &[&str] = &[
-    "login",
-    "logout",
-    "me",
-    "context",
-    "change-password",
-    "2fa/setup",
-    "2fa/enable",
-    "2fa/disable",
-    "team/password",
-];
+/// `/api/auth/ui-themes/{id}/tokens.css`: the stylesheet of the theme a principal chose, open to
+/// every principal that may read its own interface preferences.
+pub fn is_ui_theme_stylesheet(pathname: &str) -> bool {
+    pathname
+        .strip_prefix("/api/auth/ui-themes/")
+        .and_then(|rest| rest.strip_suffix("/tokens.css"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
 
-/// Listener confinement parity with `apps/api/src/entry-points.ts::entryPointAllowsApiRoute`.
-pub fn entry_point_allows_api_route(entry_point: EntryPoint, pathname: &str, method: &str) -> bool {
+fn is_hex_lower(s: &str, min_len: usize, max_len: usize) -> bool {
+    s.len() >= min_len
+        && s.len() <= max_len
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The API listener and the contract both use this confinement policy.
+pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str) -> bool {
     if method == "GET" && pathname == "/api/health" {
         return true;
     }
+    if pathname == "/api/internal/ingress-gate" {
+        return true;
+    }
     if pathname == "/api/dav/authorize" {
-        return entry_point == EntryPoint::Xpanel && method == "GET";
+        return ep == EntryPoint::Xpanel && method == "GET";
     }
     if pathname == "/api/auth/ui-preferences" || pathname == "/api/auth/personal-preferences" {
         return method == "GET" || method == "PUT";
     }
+    if is_ui_theme_stylesheet(pathname) {
+        return method == "GET";
+    }
     if pathname == "/api/auth/sessions" {
-        return entry_point == EntryPoint::Xpanel && method == "GET";
+        return ep == EntryPoint::Xpanel && method == "GET";
     }
     if pathname == "/api/auth/sessions/revoke-others" {
-        return entry_point == EntryPoint::Xpanel && method == "POST";
+        return ep == EntryPoint::Xpanel && method == "POST";
     }
-    static AUTH_SESSIONS_ID: OnceLock<Regex> = OnceLock::new();
-    let auth_sessions_id = AUTH_SESSIONS_ID.get_or_init(|| {
-        Regex::new(
-            r"(?i)^/api/auth/sessions/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        )
-        .expect("valid regex")
-    });
-    if auth_sessions_id.is_match(pathname) {
-        return entry_point == EntryPoint::Xpanel && method == "DELETE";
+    if let Some(id) = pathname.strip_prefix("/api/auth/sessions/")
+        && !id.contains('/')
+        && is_uuid(id)
+    {
+        return ep == EntryPoint::Xpanel && method == "DELETE";
     }
-    if pathname == "/api/auth/api-tokens" {
-        return entry_point == EntryPoint::Xpanel && (method == "GET" || method == "POST");
+    if pathname == "/api/access" {
+        return method == "GET";
     }
-    if pathname == "/api/auth/api-tokens/revoke" {
-        return entry_point == EntryPoint::Xpanel && method == "POST";
+    if pathname == "/api/mcp" {
+        return true;
     }
-    static AUTH_TOKENS_ID: OnceLock<Regex> = OnceLock::new();
-    let auth_tokens_id = AUTH_TOKENS_ID.get_or_init(|| {
-        Regex::new(
-            r"^/api/auth/api-tokens/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        )
-        .expect("valid regex")
-    });
-    if auth_tokens_id.is_match(pathname) {
-        return entry_point == EntryPoint::Xpanel && method == "PATCH";
+    if token_management_route(pathname, method) {
+        return true;
     }
-    static AUTH_TOKENS_REVOKE: OnceLock<Regex> = OnceLock::new();
-    let auth_tokens_revoke = AUTH_TOKENS_REVOKE.get_or_init(|| {
-        Regex::new(
-            r"^/api/auth/api-tokens/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/revoke$",
-        )
-        .expect("valid regex")
-    });
-    if auth_tokens_revoke.is_match(pathname) {
-        return entry_point == EntryPoint::Xpanel && method == "POST";
+    if pathname == "/api/auth/security-questions"
+        || pathname == "/api/auth/security-questions/addresses"
+        || pathname == "/api/auth/oidc/start"
+        || pathname == "/api/auth/oidc/callback"
+        || pathname == "/api/auth/oidc/pending"
+        || pathname == "/api/auth/external-identities"
+        || pathname == "/api/auth/external-identities/start"
+    {
+        return ep != EntryPoint::Xmail;
     }
-    static AUTH_PANEL_EXT: OnceLock<Regex> = OnceLock::new();
-    let auth_panel_ext = AUTH_PANEL_EXT.get_or_init(|| {
-        Regex::new(
-            r"^/api/auth/(?:security-questions(?:/addresses)?|oidc/(?:start|callback|pending)|external-identities(?:/start|/[0-9a-f-]{36})?)$",
-        )
-        .expect("valid regex")
-    });
-    if auth_panel_ext.is_match(pathname) {
-        return entry_point != EntryPoint::Xmail;
+    if let Some(id) = pathname.strip_prefix("/api/auth/external-identities/")
+        && !id.contains('/')
+        && is_uuid(id)
+    {
+        return ep != EntryPoint::Xmail;
     }
     if let Some(rest) = pathname.strip_prefix("/api/auth/") {
-        return AUTH_ROUTES.contains(&rest);
+        return matches!(
+            rest,
+            "login"
+                | "logout"
+                | "me"
+                | "context"
+                | "change-password"
+                | "password"
+                | "2fa/setup"
+                | "2fa/enable"
+                | "2fa/disable"
+                | "2fa/verify"
+                | "mfa/setup"
+                | "mfa/enable"
+                | "mfa/disable"
+                | "mfa/verify"
+                | "mfa/recovery"
+                | "team/password"
+        );
     }
-
     if pathname == "/api/handoff/xpanel" {
-        return entry_point == EntryPoint::Xwhm && method == "POST";
+        return ep == EntryPoint::Xwhm && method == "POST";
     }
     if pathname == "/api/handoff/xmail" {
-        return entry_point == EntryPoint::Xpanel && method == "POST";
+        return ep == EntryPoint::Xpanel && method == "POST";
     }
     if pathname == "/api/integrations/whmcs" || pathname == "/api/integrations/whmcs/provision" {
-        return entry_point == EntryPoint::Xwhm && method == "POST";
+        return ep == EntryPoint::Xwhm && method == "POST";
     }
     if pathname.starts_with("/api/cluster/dns/") {
-        return entry_point == EntryPoint::Xwhm;
+        return ep == EntryPoint::Xwhm;
     }
-
-    if entry_point == EntryPoint::Xmail {
+    if ep == EntryPoint::Xmail {
         if method == "GET" && pathname == "/api/ws" {
             return true;
         }
-        static WEBMAIL_RE: OnceLock<Regex> = OnceLock::new();
-        let re = WEBMAIL_RE.get_or_init(|| Regex::new(r"^/api/webmail(?:/|$)").expect("valid re"));
-        return re.is_match(pathname);
+        return pathname == "/api/webmail" || pathname.starts_with("/api/webmail/");
     }
-
-    if pathname == "/api/catalog" || pathname == "/api/events/recent" {
+    if matches!(
+        pathname,
+        "/api/catalog" | "/api/events/recent" | "/api/ws" | "/api/terminal/ws"
+    ) {
         return method == "GET";
     }
     if pathname == "/api/metrics" {
-        return entry_point == EntryPoint::Xwhm && method == "GET";
+        return ep == EntryPoint::Xwhm && method == "GET";
     }
     if pathname == "/api/admin/preferences" || pathname == "/api/admin/favorites" {
-        return entry_point == EntryPoint::Xwhm && (method == "GET" || method == "PUT");
+        return ep == EntryPoint::Xwhm && (method == "GET" || method == "PUT");
     }
     if pathname == "/api/admin/notifications" {
-        return entry_point == EntryPoint::Xwhm && method == "GET";
+        return ep == EntryPoint::Xwhm && method == "GET";
     }
     if pathname == "/api/admin/notifications/read" {
-        return entry_point == EntryPoint::Xwhm && method == "POST";
+        return ep == EntryPoint::Xwhm && method == "POST";
     }
     if pathname == "/api/domains/bulk-actions" {
-        return entry_point == EntryPoint::Xwhm && method == "POST";
+        return ep == EntryPoint::Xwhm && method == "POST";
     }
-    static DOMAIN_SITE_SETTINGS_RE: OnceLock<Regex> = OnceLock::new();
-    let domain_site_settings_re = DOMAIN_SITE_SETTINGS_RE
-        .get_or_init(|| Regex::new(r"^/api/domains/[^/]+/site-settings$").expect("valid re"));
-    if domain_site_settings_re.is_match(pathname) {
-        return entry_point == EntryPoint::Xpanel && (method == "GET" || method == "PUT");
+    if let Some(rest) = pathname.strip_prefix("/api/domains/")
+        && let Some(id) = rest.strip_suffix("/site-settings")
+        && !id.is_empty()
+        && !id.contains('/')
+    {
+        return ep == EntryPoint::Xpanel && (method == "GET" || method == "PUT");
     }
-
-    if entry_point == EntryPoint::Xwhm {
-        static CERT_WS_RE: OnceLock<Regex> = OnceLock::new();
-        static SEC_WS_RE: OnceLock<Regex> = OnceLock::new();
-        static ADMIN_FAMILIES_RE: OnceLock<Regex> = OnceLock::new();
-        let cert_ws = CERT_WS_RE
-            .get_or_init(|| Regex::new(r"^/api/certificate-workspace(?:/|$)").expect("valid re"));
-        let sec_ws = SEC_WS_RE.get_or_init(|| {
-            Regex::new(r"^/api/security/(?:workspace|ssh(?:/keys)?)$").expect("valid re")
-        });
-        let admin_families = ADMIN_FAMILIES_RE.get_or_init(|| {
-            Regex::new(r"^/api/(?:server|setup|jobs|feature-lists|plans|resellers|accounts|ips|domains|databases|service-users|dns|mail|backups|transfers|lifecycle|web-features|git|cache|containers|apps|analytics|firewall|generations|reconcile|audit)(?:/|$)").expect("valid re")
-        });
-        if cert_ws.is_match(pathname) || sec_ws.is_match(pathname) {
+    if pathname == "/api/server/file-sharing/links" {
+        return matches!(ep, EntryPoint::Xwhm | EntryPoint::Xpanel)
+            && (method == "GET" || method == "POST");
+    }
+    if let Some(id) = pathname.strip_prefix("/api/server/file-sharing/links/")
+        && let Some(hex_part) = id.strip_prefix("fsl_")
+        && is_hex_lower(hex_part, 16, 16)
+    {
+        return matches!(ep, EntryPoint::Xwhm | EntryPoint::Xpanel) && method == "DELETE";
+    }
+    if ep == EntryPoint::Xwhm {
+        if pathname == "/api/search" {
+            return method == "GET";
+        }
+        if pathname == "/api/certificate-workspace"
+            || pathname.starts_with("/api/certificate-workspace/")
+            || pathname == "/api/security/workspace"
+            || pathname == "/api/security/ssh"
+            || pathname == "/api/security/ssh/keys"
+        {
             return true;
         }
-        return if pathname == "/api/search" {
-            method == "GET"
-        } else {
-            admin_families.is_match(pathname)
-        };
+        return matches_first_api_segment(
+            pathname,
+            &[
+                "server",
+                "setup",
+                "jobs",
+                "feature-lists",
+                "plans",
+                "resellers",
+                "accounts",
+                "ips",
+                "domains",
+                "databases",
+                "service-users",
+                "dns",
+                "mail",
+                "backups",
+                "transfers",
+                "lifecycle",
+                "web-features",
+                "git",
+                "cache",
+                "containers",
+                "apps",
+                "analytics",
+                "firewall",
+                "generations",
+                "reconcile",
+                "audit",
+            ],
+        );
     }
 
-    // entry_point is Xpanel here.
-    static BACKUPS_BLOCKED_RE: OnceLock<Regex> = OnceLock::new();
-    let backups_blocked = BACKUPS_BLOCKED_RE.get_or_init(|| {
-        Regex::new(r"^/api/backups/(?:files|components)(?:/|$)").expect("valid re")
-    });
-    if backups_blocked.is_match(pathname) {
+    // xpanel branch
+    if pathname == "/api/backups/files"
+        || pathname.starts_with("/api/backups/files/")
+        || pathname == "/api/backups/components"
+        || pathname.starts_with("/api/backups/components/")
+    {
         return false;
     }
-
     if pathname == "/api/account/preferences" {
         return method == "GET" || method == "PATCH";
     }
@@ -658,598 +700,333 @@ pub fn entry_point_allows_api_route(entry_point: EntryPoint, pathname: &str, met
     if pathname == "/api/account/collaboration/calendars" {
         return method == "POST";
     }
-    static COLLAB_CAL_ID: OnceLock<Regex> = OnceLock::new();
-    if COLLAB_CAL_ID
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/collaboration/calendars/[0-9a-f]{32}$").expect("valid re")
-        })
-        .is_match(pathname)
+    // A calendar id is its collection name in the mailbox's DAV store.
+    if let Some(id) = pathname.strip_prefix("/api/account/collaboration/calendars/")
+        && !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
         return method == "PATCH" || method == "DELETE";
     }
-    if pathname == "/api/account/mailx/collections" {
-        return method == "GET" || method == "PUT";
-    }
-    if pathname == "/api/account/mailx/mail-tools" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/mailx/mail-tools/lists" {
-        return method == "GET" || method == "POST";
-    }
-    if pathname == "/api/account/mailx/mail-tools/learn"
-        || pathname == "/api/account/mailx/mail-tools/apply"
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/mailx/archive" {
-        return method == "GET" || method == "PUT";
-    }
-    if pathname == "/api/account/mailx/archive/retention" {
-        return method == "POST";
-    }
-    if pathname == "/api/account/mailx/greylisting" || pathname == "/api/account/mailx/routing" {
-        return method == "GET" || method == "PUT";
-    }
-    if pathname == "/api/account/mailx/deliverability" {
-        return method == "GET" || method == "POST";
-    }
-    if pathname == "/api/account/mailx/track-delivery" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/backups" {
-        return method == "GET" || method == "POST";
-    }
-    static ACCT_BACKUP_POST: OnceLock<Regex> = OnceLock::new();
-    if ACCT_BACKUP_POST
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/backups/[^/]+/(?:preview|restore)$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    static ACCT_BACKUP_GET: OnceLock<Regex> = OnceLock::new();
-    if ACCT_BACKUP_GET
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/backups/[^/]+/(?:download|preview\.csv)$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/cron" {
-        return method == "GET" || method == "POST";
-    }
-    static ACCT_CRON_ID: OnceLock<Regex> = OnceLock::new();
-    if ACCT_CRON_ID
-        .get_or_init(|| Regex::new(r"^/api/account/cron/[0-9a-f-]{36}$").expect("valid re"))
-        .is_match(pathname)
-    {
-        return method == "PATCH" || method == "DELETE";
-    }
-    static ACCT_CRON_STATUS: OnceLock<Regex> = OnceLock::new();
-    if ACCT_CRON_STATUS
-        .get_or_init(|| Regex::new(r"^/api/account/cron/[0-9a-f-]{36}/status$").expect("valid re"))
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    static ACCT_CRON_RUN: OnceLock<Regex> = OnceLock::new();
-    if ACCT_CRON_RUN
-        .get_or_init(|| Regex::new(r"^/api/account/cron/[0-9a-f-]{36}/run$").expect("valid re"))
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/ssh/keys" || pathname == "/api/account/terminal" {
-        return method == "GET" || method == "POST" || method == "DELETE";
-    }
-    static ACCT_DDNS: OnceLock<Regex> = OnceLock::new();
-    if ACCT_DDNS
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/dynamic-dns(?:/ddns_[A-Za-z0-9_-]{22}(?:/rotate)?)?$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET" || method == "POST" || method == "DELETE";
-    }
-    if pathname == "/api/account/git" {
-        return method == "GET" || method == "POST";
-    }
-    if pathname == "/api/account/git/view" {
-        return method == "GET";
-    }
-    static ACCT_GIT_WEBHOOK: OnceLock<Regex> = OnceLock::new();
-    if ACCT_GIT_WEBHOOK
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/git/webhook/[0-9a-f]{16,64}$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/email/disk-usage" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/email/disk-usage/cleanup" {
-        return method == "POST";
-    }
-    if pathname == "/api/account/packages"
-        || pathname == "/api/account/database-remote-access"
-        || pathname == "/api/account/developer"
-    {
-        return method == "GET" || method == "POST";
-    }
-    if pathname == "/api/account/developer/functions"
-        || pathname == "/api/account/developer/openapi"
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/developer/call" {
-        return method == "POST";
-    }
-    static ACCT_PGP: OnceLock<Regex> = OnceLock::new();
-    if ACCT_PGP
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/pgp(?:/(?:[A-F0-9]{40}|[A-F0-9]{64})/public)?$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET" || method == "POST" || method == "DELETE";
-    }
-    static ACCT_LOGS_RW: OnceLock<Regex> = OnceLock::new();
-    if ACCT_LOGS_RW
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/(?:access|error)$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/logs/settings" {
-        return method == "GET" || method == "PUT";
-    }
-    static ACCT_LOGS_DL: OnceLock<Regex> = OnceLock::new();
-    if ACCT_LOGS_DL
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/logs/[0-9a-f-]{36}/access/download$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    static ACCT_LOGS_ARCH: OnceLock<Regex> = OnceLock::new();
-    if ACCT_LOGS_ARCH
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/logs/archives(?:/[a-z0-9.-]{1,280}\.gz)?$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/web-stats" {
-        return method == "GET" || method == "PUT";
-    }
-    static ACCT_WEBALIZER: OnceLock<Regex> = OnceLock::new();
-    if ACCT_WEBALIZER
-        .get_or_init(|| {
-            Regex::new(
-                r"^/api/account/web-stats/webalizer/https?/[a-z0-9.-]{1,253}/[a-z_0-9.]{1,40}$",
-            )
-            .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/home"
-        || pathname == "/api/account/security/summary"
-        || pathname == "/api/account/site-health"
-        || pathname == "/api/account/resources/live"
-        || pathname == "/api/account/web-disk"
-        || pathname == "/api/account/calendars-contacts/connection"
-        || pathname == "/api/account/calendars-contacts/connection/apple.mobileconfig"
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/sec/waf" {
-        return method == "GET" || method == "PUT";
-    }
-    if pathname == "/api/account/ip-blocker"
-        || pathname == "/api/account/edge-cache"
-        || pathname == "/api/account/leech-protection"
-    {
-        return method == "GET" || method == "POST";
-    }
-    if pathname == "/api/account/sec/cloudflare" || pathname == "/api/account/sec/cloudflare/zone" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/sec/cloudflare/purge" {
-        return method == "POST";
-    }
-    static ACCT_STAGING_GET: OnceLock<Regex> = OnceLock::new();
-    if pathname == "/api/account/staging"
-        || ACCT_STAGING_GET
-            .get_or_init(|| Regex::new(r"^/api/account/staging/[0-9a-f-]{36}$").expect("valid re"))
-            .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    static ACCT_STAGING_POST: OnceLock<Regex> = OnceLock::new();
-    if ACCT_STAGING_POST
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/staging/[0-9a-f-]{36}/(?:copy|review|promote|discard)$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/announcements" {
-        return method == "GET";
-    }
-    static ACCT_PLUGINS: OnceLock<Regex> = OnceLock::new();
-    if ACCT_PLUGINS
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/plugins(?:/[a-z0-9_-]{1,64}/[a-z0-9_-]{1,64}/icon)?$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    static ACCT_ANN_DISMISS: OnceLock<Regex> = OnceLock::new();
-    if ACCT_ANN_DISMISS
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/announcements/[0-9a-f-]{36}/dismiss$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/team" {
-        return method == "GET" || method == "POST";
-    }
-    static ACCT_TEAM_ID: OnceLock<Regex> = OnceLock::new();
-    if ACCT_TEAM_ID
-        .get_or_init(|| Regex::new(r"^/api/account/team/[0-9a-f-]{36}$").expect("valid re"))
-        .is_match(pathname)
-    {
-        return method == "PUT" || method == "DELETE";
-    }
-    static ACCT_TEAM_ACTION: OnceLock<Regex> = OnceLock::new();
-    if ACCT_TEAM_ACTION
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/team/[0-9a-f-]{36}/(?:suspend|reinstate|password-link)$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/database-insights"
-        || pathname == "/api/account/ftp/sessions"
-        || pathname == "/api/account/ftp/monthly-report"
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/ftp/sessions/disconnect" {
-        return method == "POST";
-    }
-    if pathname == "/api/account/ftp/anonymous" {
-        return method == "GET" || method == "PUT";
-    }
-    if pathname == "/api/account/optimize" || pathname == "/api/account/applications" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/applications/jobs"
-        || pathname == "/api/account/applications/recover"
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/runtime" {
-        return method == "GET" || method == "POST";
-    }
-    if pathname == "/api/account/runtime/log" || pathname == "/api/account/file-restoration" {
-        return method == "GET";
-    }
-    static ACCT_FILE_REST: OnceLock<Regex> = OnceLock::new();
-    if ACCT_FILE_REST
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/file-restoration/(?:browse|preview|restore)$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/team-audit"
-        || pathname == "/api/account/server-information"
-        || pathname == "/api/account/perl-modules/log"
-        || pathname == "/api/account/perl-modules/search"
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/perl-modules"
-        || pathname == "/api/account/images"
-        || pathname == "/api/account/website-backups"
-    {
-        return method == "GET" || method == "POST";
-    }
-    static DB_ENGINES_GET: OnceLock<Regex> = OnceLock::new();
-    if DB_ENGINES_GET
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/database-engines/(?:postgresql|phpmyadmin|phppgadmin)$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    static DB_PG_POST: OnceLock<Regex> = OnceLock::new();
-    if DB_PG_POST
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/database-engines/postgresql/(?:users|databases)$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    static DB_PG_DEL: OnceLock<Regex> = OnceLock::new();
-    if DB_PG_DEL
-        .get_or_init(|| {
-            Regex::new(
-                r"^/api/account/database-engines/postgresql/(?:users|databases)/[0-9a-f-]{36}$",
-            )
-            .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "DELETE";
-    }
-    static DB_PG_ACTION: OnceLock<Regex> = OnceLock::new();
-    if DB_PG_ACTION
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/database-engines/postgresql/(?:users/[0-9a-f-]{36}/password|databases/[0-9a-f-]{36}/(?:trash|restore))$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/database-engines/phpmyadmin/sign-on"
-        || pathname == "/api/account/database-engines/phppgadmin/sign-on"
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/account/virus-scan" {
-        return method == "GET" || method == "POST";
-    }
-    static NET_TOOLS_RE: OnceLock<Regex> = OnceLock::new();
-    if NET_TOOLS_RE
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/network-tools/(?:dns|ping|traceroute|port)$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    if pathname == "/api/accounts/disk-quotas" {
-        return false;
-    }
-    static ACCTS_ADMIN_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_ADMIN_RE
-        .get_or_init(|| {
-            Regex::new(r"^/api/accounts/(?:admin|enhancements|skeleton|web-templates)(?:/|$)")
-                .expect("valid re")
-        })
-        .is_match(pathname)
+    if pathname.starts_with("/api/account/") {
+        return xpanel_account_route_allowed(pathname, method);
+    }
+    if pathname == "/api/accounts/disk-quotas"
+        || pathname.starts_with("/api/accounts/admin")
+        || pathname.starts_with("/api/accounts/enhancements")
+        || pathname.starts_with("/api/accounts/skeleton")
+        || pathname.starts_with("/api/accounts/web-templates")
     {
         return false;
     }
-    static ACCTS_BASE_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_BASE_RE
-        .get_or_init(|| Regex::new(r"^/api/accounts(?:/[^/]+)?$").expect("valid re"))
-        .is_match(pathname)
-    {
-        return method == "GET";
+    if let Some(rest) = pathname.strip_prefix("/api/accounts") {
+        if rest.is_empty() || (rest.starts_with('/') && !rest[1..].contains('/')) {
+            return method == "GET";
+        }
+        if let Some(sub) = rest.strip_prefix('/')
+            && let Some((_acct, tail)) = sub.split_once('/')
+        {
+            if tail == "files" {
+                return true;
+            }
+            if tail == "certificates" {
+                return method == "GET" || method == "POST";
+            }
+            if tail == "certificates/install" {
+                return method == "POST";
+            }
+            if let Some(cid) = tail.strip_prefix("certificates/")
+                && is_uuid(cid)
+            {
+                return method == "DELETE";
+            }
+            if tail == "ssl" {
+                return method == "GET";
+            }
+            if matches!(tail, "ssl/keys" | "ssl/csrs" | "ssl/certificates") {
+                return method == "POST";
+            }
+            if let Some(ssl_rest) = tail.strip_prefix("ssl/")
+                && let Some((kind, item)) = ssl_rest.split_once('/')
+                && matches!(kind, "keys" | "csrs" | "certificates")
+                && !item.is_empty()
+                && item.len() <= 64
+                && !item.contains('/')
+            {
+                return matches!(method, "GET" | "PATCH" | "DELETE");
+            }
+        }
     }
-    static ACCTS_FILES_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_FILES_RE
-        .get_or_init(|| Regex::new(r"^/api/accounts/[^/]+/files$").expect("valid re"))
-        .is_match(pathname)
-    {
-        return true;
-    }
-    static ACCTS_CERTS_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_CERTS_RE
-        .get_or_init(|| Regex::new(r"^/api/accounts/[^/]+/certificates$").expect("valid re"))
-        .is_match(pathname)
-    {
-        return method == "GET" || method == "POST";
-    }
-    static ACCTS_CERTS_INSTALL_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_CERTS_INSTALL_RE
-        .get_or_init(|| {
-            Regex::new(r"^/api/accounts/[^/]+/certificates/install$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    static ACCTS_CERTS_DEL_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_CERTS_DEL_RE
-        .get_or_init(|| {
-            Regex::new(r"^/api/accounts/[^/]+/certificates/[0-9a-f-]{36}$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "DELETE";
-    }
-    static ACCTS_SSL_GET_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_SSL_GET_RE
-        .get_or_init(|| Regex::new(r"^/api/accounts/[^/]+/ssl$").expect("valid re"))
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    static ACCTS_SSL_POST_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_SSL_POST_RE
-        .get_or_init(|| {
-            Regex::new(r"^/api/accounts/[^/]+/ssl/(?:keys|csrs|certificates)$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    static ACCTS_SSL_ITEM_RE: OnceLock<Regex> = OnceLock::new();
-    if ACCTS_SSL_ITEM_RE
-        .get_or_init(|| {
-            Regex::new(
-                r"^/api/accounts/[^/]+/ssl/(?:keys|csrs|certificates)/[a-z0-9][a-z0-9_-]{0,63}$",
-            )
-            .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET" || method == "PATCH" || method == "DELETE";
-    }
-    if pathname == "/api/account/traffic-monitor" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/traffic-monitor/block-ip" {
-        return method == "POST";
-    }
-    static ACCT_CONNECT_DEV_GET: OnceLock<Regex> = OnceLock::new();
-    if ACCT_CONNECT_DEV_GET
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/email/connect-devices(?:/(?:autoconfig\.xml|apple\.mobileconfig))?$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    if pathname == "/api/account/email/connect-devices/send-instructions" {
-        return method == "POST";
-    }
-    static ACCT_PROXY_RULES: OnceLock<Regex> = OnceLock::new();
-    if pathname == "/api/account/domains/proxy-rules"
-        || ACCT_PROXY_RULES
-            .get_or_init(|| {
-                Regex::new(r"^/api/account/domains/proxy-rules/(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9.-]{1,253})$")
-                    .expect("valid re")
-            })
-            .is_match(pathname)
-    {
-        return method == "GET" || method == "POST" || method == "PUT" || method == "DELETE";
-    }
-    if pathname == "/api/account/proxy-projects" {
-        return method == "GET" || method == "POST";
-    }
-    static ACCT_PROXY_PROJ_ID: OnceLock<Regex> = OnceLock::new();
-    if ACCT_PROXY_PROJ_ID
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/proxy-projects/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET" || method == "PUT" || method == "DELETE";
-    }
-    static ACCT_PROXY_PROJ_RULES: OnceLock<Regex> = OnceLock::new();
-    if ACCT_PROXY_PROJ_RULES
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/proxy-projects/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/rules$")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST" || method == "DELETE";
-    }
-    if pathname == "/api/account/php/ini" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/php/ini/preview" || pathname == "/api/account/php/ini/apply" {
-        return method == "POST";
-    }
-    if pathname == "/api/account/resources/folders" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/cron/preview" {
-        return method == "POST";
-    }
-    if pathname == "/api/account/cron/mailto" {
-        return method == "GET" || method == "PUT";
-    }
-    static ACCT_DOM_CERT: OnceLock<Regex> = OnceLock::new();
-    if ACCT_DOM_CERT
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/certificate$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "GET";
-    }
-    static ACCT_DOM_HTTPS: OnceLock<Regex> = OnceLock::new();
-    if ACCT_DOM_HTTPS
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/force-https$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "POST";
-    }
-    static ACCT_DOM_REDIR: OnceLock<Regex> = OnceLock::new();
-    if ACCT_DOM_REDIR
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/domains/[0-9a-f-]{36}/redirect$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "PUT";
-    }
-    if pathname == "/api/account/domains/rename-primary" {
-        return method == "POST";
-    }
-    if pathname == "/api/account/databases/inspect" {
-        return method == "GET";
-    }
-    if pathname == "/api/account/databases/sql-preview" {
-        return method == "POST";
-    }
-    static ACCT_DB_CHARSET: OnceLock<Regex> = OnceLock::new();
-    if ACCT_DB_CHARSET
-        .get_or_init(|| {
-            Regex::new(r"^/api/account/databases/[0-9a-f-]{36}/charset$").expect("valid re")
-        })
-        .is_match(pathname)
-    {
-        return method == "PUT";
-    }
-    static OWNER_FAMILIES: OnceLock<Regex> = OnceLock::new();
-    if OWNER_FAMILIES
-        .get_or_init(|| {
-            Regex::new(r"^/api/(?:domains|databases|service-users|dns|backups|web-features|git|cache|containers|apps|analytics)(?:/|$)")
-                .expect("valid re")
-        })
-        .is_match(pathname)
-    {
+    if matches_first_api_segment(
+        pathname,
+        &[
+            "domains",
+            "databases",
+            "service-users",
+            "dns",
+            "backups",
+            "web-features",
+            "git",
+            "cache",
+            "containers",
+            "apps",
+            "analytics",
+        ],
+    ) {
         return pathname != "/api/analytics/io";
     }
-    static MAIL_FAMILY: OnceLock<Regex> = OnceLock::new();
-    if MAIL_FAMILY
-        .get_or_init(|| Regex::new(r"^/api/mail(?:/|$)").expect("valid re"))
-        .is_match(pathname)
-    {
+    if pathname == "/api/mail" || pathname.starts_with("/api/mail/") {
         return pathname != "/api/mail/ips";
     }
     false
+}
+
+fn matches_first_api_segment(pathname: &str, families: &[&str]) -> bool {
+    let Some(rest) = pathname.strip_prefix("/api/") else {
+        return false;
+    };
+    let seg = rest.split('/').next().unwrap_or("");
+    families.contains(&seg)
+}
+
+fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
+    match pathname {
+        "/api/account/home"
+        | "/api/account/security/summary"
+        | "/api/account/site-health"
+        | "/api/account/resources/live"
+        | "/api/account/resources/folders"
+        | "/api/account/web-disk"
+        | "/api/account/calendars-contacts/connection"
+        | "/api/account/calendars-contacts/connection/apple.mobileconfig"
+        | "/api/account/sec/cloudflare"
+        | "/api/account/sec/cloudflare/zone"
+        | "/api/account/announcements"
+        | "/api/account/database-insights"
+        | "/api/account/ftp/sessions"
+        | "/api/account/ftp/monthly-report"
+        | "/api/account/optimize"
+        | "/api/account/applications"
+        | "/api/account/runtime/log"
+        | "/api/account/file-restoration"
+        | "/api/account/team-audit"
+        | "/api/account/server-information"
+        | "/api/account/perl-modules/log"
+        | "/api/account/perl-modules/search"
+        | "/api/account/traffic-monitor"
+        | "/api/account/php/ini"
+        | "/api/account/databases/inspect"
+        | "/api/account/email/disk-usage"
+        | "/api/account/developer/functions"
+        | "/api/account/developer/openapi"
+        | "/api/account/git/view"
+        | "/api/account/mailx/mail-tools"
+        | "/api/account/mailx/track-delivery"
+        | "/api/account/collaboration" => method == "GET",
+        "/api/account/sec/cloudflare/purge"
+        | "/api/account/ftp/sessions/disconnect"
+        | "/api/account/applications/jobs"
+        | "/api/account/applications/recover"
+        | "/api/account/traffic-monitor/block-ip"
+        | "/api/account/email/connect-devices/send-instructions"
+        | "/api/account/php/ini/preview"
+        | "/api/account/php/ini/apply"
+        | "/api/account/cron/preview"
+        | "/api/account/domains/rename-primary"
+        | "/api/account/databases/sql-preview"
+        | "/api/account/email/disk-usage/cleanup"
+        | "/api/account/developer/call"
+        | "/api/account/mailx/mail-tools/learn"
+        | "/api/account/mailx/mail-tools/apply"
+        | "/api/account/mailx/archive/retention"
+        | "/api/account/database-engines/phpmyadmin/sign-on"
+        | "/api/account/database-engines/phppgadmin/sign-on"
+        | "/api/account/network-tools/dns"
+        | "/api/account/network-tools/ping"
+        | "/api/account/network-tools/traceroute"
+        | "/api/account/network-tools/port" => method == "POST",
+        "/api/account/mailx/collections"
+        | "/api/account/mailx/archive"
+        | "/api/account/mailx/greylisting"
+        | "/api/account/mailx/routing"
+        | "/api/account/logs/settings"
+        | "/api/account/web-stats"
+        | "/api/account/sec/waf"
+        | "/api/account/ftp/anonymous"
+        | "/api/account/cron/mailto" => method == "GET" || method == "PUT",
+        "/api/account/mailx/mail-tools/lists"
+        | "/api/account/mailx/deliverability"
+        | "/api/account/backups"
+        | "/api/account/cron"
+        | "/api/account/git"
+        | "/api/account/packages"
+        | "/api/account/database-remote-access"
+        | "/api/account/developer"
+        | "/api/account/ip-blocker"
+        | "/api/account/edge-cache"
+        | "/api/account/leech-protection"
+        | "/api/account/team"
+        | "/api/account/runtime"
+        | "/api/account/perl-modules"
+        | "/api/account/images"
+        | "/api/account/website-backups"
+        | "/api/account/virus-scan"
+        | "/api/account/proxy-projects" => method == "GET" || method == "POST",
+        "/api/account/ssh/keys" | "/api/account/terminal" | "/api/account/pgp" => {
+            matches!(method, "GET" | "POST" | "DELETE")
+        }
+        "/api/account/domains/proxy-rules" => {
+            matches!(method, "GET" | "POST" | "PUT" | "DELETE")
+        }
+        "/api/account/staging"
+        | "/api/account/plugins"
+        | "/api/account/website-backups/download" => method == "GET",
+        "/api/account/file-restoration/browse"
+        | "/api/account/file-restoration/preview"
+        | "/api/account/file-restoration/restore" => method == "POST",
+        "/api/account/email/connect-devices"
+        | "/api/account/email/connect-devices/autoconfig.xml"
+        | "/api/account/email/connect-devices/apple.mobileconfig" => method == "GET",
+        "/api/account/database-engines/postgresql"
+        | "/api/account/database-engines/phpmyadmin"
+        | "/api/account/database-engines/phppgadmin" => method == "GET",
+        "/api/account/database-engines/postgresql/users"
+        | "/api/account/database-engines/postgresql/databases" => method == "POST",
+        _ => {
+            if let Some(rest) = pathname.strip_prefix("/api/account/git/webhook/") {
+                return is_hex_lower(rest, 16, 64) && method == "POST";
+            }
+            if pathname.starts_with("/api/account/backups/") {
+                if pathname.ends_with("/preview") || pathname.ends_with("/restore") {
+                    return method == "POST";
+                }
+                if pathname.ends_with("/download") || pathname.ends_with("/preview.csv") {
+                    return method == "GET";
+                }
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/cron/") {
+                if is_uuid(rest) {
+                    return method == "PATCH" || method == "DELETE";
+                }
+                if let Some(id) = rest.strip_suffix("/status") {
+                    return is_uuid(id) && method == "GET";
+                }
+                if let Some(id) = rest.strip_suffix("/run") {
+                    return is_uuid(id) && method == "POST";
+                }
+            }
+            if pathname.starts_with("/api/account/dynamic-dns") {
+                return matches!(method, "GET" | "POST" | "DELETE");
+            }
+            if pathname.starts_with("/api/account/logs/") {
+                return method == "GET";
+            }
+            if pathname.starts_with("/api/account/web-stats/webalizer/") {
+                return method == "GET";
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/staging/") {
+                if is_uuid(rest) {
+                    return method == "GET";
+                }
+                if let Some((id, op)) = rest.split_once('/')
+                    && is_uuid(id)
+                    && matches!(op, "copy" | "review" | "promote" | "discard")
+                {
+                    return method == "POST";
+                }
+            }
+            if pathname.starts_with("/api/account/plugins/") {
+                return method == "GET";
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/announcements/")
+                && let Some(id) = rest.strip_suffix("/dismiss")
+            {
+                return is_uuid(id) && method == "POST";
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/team/") {
+                if is_uuid(rest) {
+                    return method == "PUT" || method == "DELETE";
+                }
+                if let Some((id, op)) = rest.split_once('/')
+                    && is_uuid(id)
+                    && matches!(
+                        op,
+                        "suspend" | "reinstate" | "password-link" | "revoke-sessions"
+                    )
+                {
+                    return method == "POST";
+                }
+            }
+            if pathname.starts_with("/api/account/pgp/") {
+                return matches!(method, "GET" | "POST" | "DELETE");
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/database-engines/postgresql/") {
+                if let Some(id) = rest
+                    .strip_prefix("users/")
+                    .or_else(|| rest.strip_prefix("databases/"))
+                    && is_uuid(id)
+                {
+                    return method == "DELETE";
+                }
+                if let Some(id) = rest
+                    .strip_prefix("users/")
+                    .and_then(|s| s.strip_suffix("/password"))
+                {
+                    return is_uuid(id) && method == "POST";
+                }
+                if let Some(id) = rest.strip_prefix("databases/").and_then(|s| {
+                    s.strip_suffix("/trash")
+                        .or_else(|| s.strip_suffix("/restore"))
+                }) {
+                    return is_uuid(id) && method == "POST";
+                }
+            }
+            if pathname.starts_with("/api/account/domains/proxy-rules/") {
+                return matches!(method, "GET" | "POST" | "PUT" | "DELETE");
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/proxy-projects/") {
+                if is_uuid(rest) {
+                    return matches!(method, "GET" | "PUT" | "DELETE");
+                }
+                if let Some(id) = rest.strip_suffix("/rules") {
+                    return is_uuid(id) && (method == "POST" || method == "DELETE");
+                }
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/domains/") {
+                if let Some(id) = rest.strip_suffix("/certificate") {
+                    return is_uuid(id) && method == "GET";
+                }
+                if let Some(id) = rest.strip_suffix("/force-https") {
+                    return is_uuid(id) && method == "POST";
+                }
+                if let Some(id) = rest.strip_suffix("/redirect") {
+                    return is_uuid(id) && method == "PUT";
+                }
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/databases/")
+                && let Some(id) = rest.strip_suffix("/charset")
+            {
+                return is_uuid(id) && method == "PUT";
+            }
+            false
+        }
+    }
+}
+
+/// Routes reachable from `xuapi` / `xwhmapi` UNIX sockets (`cli-api/identity.ts`).
+pub fn cli_api_allows_route(pathname: &str, method: &str) -> bool {
+    if !pathname.starts_with("/api/") {
+        return false;
+    }
+    if pathname.starts_with("/api/auth/") {
+        // Root's shell may issue and manage tokens; the API still requires a person in front.
+        return (pathname == "/api/auth/me" && method == "GET")
+            || pathname == "/api/auth/api-tokens"
+            || pathname.starts_with("/api/auth/api-tokens/");
+    }
+    !matches_first_api_segment(pathname, &["handoff", "integrations", "dav"])
 }
 
 // ---- Team Roles & Route Policies (`team-access.ts` + `authorization.ts`) ---------------------
@@ -1316,43 +1093,93 @@ pub fn team_tool_ids(roles: &[TeamRole], catalog: &Catalog) -> Vec<String> {
 }
 
 pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
+    if is_token_self_route(pathname, method) || token_management_route(pathname, method) {
+        return true;
+    }
     if pathname == "/api/webmail" || pathname.starts_with("/api/webmail/") {
         return true;
     }
     if pathname == "/api/mail/filters" || pathname.starts_with("/api/mail/filters/") {
         return true;
     }
-    if method == "GET" && pathname == "/api/auth/me" {
+    if method == "GET" && (pathname == "/api/auth/me" || pathname == "/api/ws") {
         return true;
     }
-    if (pathname == "/api/auth/ui-preferences" || pathname == "/api/auth/personal-preferences")
-        && (method == "GET" || method == "PUT")
+    if matches!(
+        pathname,
+        "/api/auth/ui-preferences" | "/api/auth/personal-preferences"
+    ) && matches!(method, "GET" | "PUT")
     {
         return true;
     }
+    if method == "GET" && is_ui_theme_stylesheet(pathname) {
+        return true;
+    }
     if method == "POST"
-        && (pathname == "/api/auth/logout" || pathname == "/api/auth/change-password")
+        && matches!(
+            pathname,
+            "/api/auth/logout" | "/api/auth/change-password" | "/api/auth/password"
+        )
     {
         return true;
     }
     false
 }
 
-pub fn has_api_scope(scopes: &[String], scope: &str, is_mailbox: bool) -> bool {
+/// A token may never manage tokens. Only an authenticated person reaches these handlers.
+pub fn token_management_route(pathname: &str, method: &str) -> bool {
+    match pathname {
+        "/api/auth/api-tokens" => matches!(method, "GET" | "POST"),
+        "/api/auth/api-tokens/revoke" => method == "POST",
+        _ => pathname
+            .strip_prefix("/api/auth/api-tokens/")
+            .is_some_and(|rest| {
+                (method == "PATCH" && is_uuid(rest))
+                    || (method == "POST" && rest.strip_suffix("/revoke").is_some_and(is_uuid))
+            }),
+    }
+}
+
+/// A mailbox grant has no interactive session and cannot delegate credentials or download links.
+pub fn mailbox_token_route(pathname: &str) -> bool {
+    pathname.starts_with("/api/webmail/")
+        && !pathname.starts_with("/api/webmail/security")
+        && !pathname.starts_with("/api/webmail/attachment-download/")
+        && pathname != "/api/webmail/mailing-lists/admin"
+}
+
+/// Only paths whose handler takes a single domain from the path can carry a domain grant.
+/// The same shapes are used to filter contract templates and authorize actual requests.
+pub fn token_domain_target<'a>(pathname: &'a str, method: &str) -> Option<&'a str> {
+    let parts: Vec<_> = pathname.split('/').collect();
+    match (method, parts.as_slice()) {
+        ("GET", ["", "api", "domains", id, "custom-config" | "site-settings"])
+        | ("PUT", ["", "api", "domains", id, "site-settings"])
+        | ("POST", ["", "api", "account", "domains", id, "force-https"])
+        | ("PUT", ["", "api", "account", "domains", id, "redirect"])
+        | ("GET", ["", "api", "account", "logs", id, "access" | "error"])
+        | ("GET", ["", "api", "account", "logs", id, "access", "download"])
+        | ("GET", ["", "api", "analytics", "websites", id])
+        | ("GET", ["", "api", "dns", "zones", id, "dnssec" | "zone-file"])
+            if !id.is_empty() =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    }
+}
+
+/// Routes any valid API token may call whatever its scopes: reading its own access, and the MCP
+/// endpoint, whose every tool call is authorized again as a request of its own.
+pub fn is_token_self_route(pathname: &str, method: &str) -> bool {
+    (pathname == "/api/access" && method == "GET") || (pathname == "/api/mcp" && method == "POST")
+}
+
+pub fn has_api_scope(scopes: &[String], scope: &str) -> bool {
     let resource = scope.rfind(':').map(|idx| &scope[..idx]).unwrap_or(scope);
-    if scopes
+    scopes
         .iter()
         .any(|s| s == "*" || s == scope || s == &format!("{resource}:*"))
-    {
-        return true;
-    }
-    if is_mailbox {
-        let non_mailbox_empty = scopes.iter().all(|s| s.starts_with("mailbox:"));
-        if non_mailbox_empty && matches!(resource, "webmail" | "mail" | "auth") {
-            return true;
-        }
-    }
-    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3134,6 +2961,8 @@ fn webmail_policy(pathname: &str, method: &str) -> RoutePolicy {
 
 const TEAM_ROUTES_WITHOUT_TOOL: &[&str] = &[
     "GET /api/auth/me",
+    "GET /api/access",
+    "GET /api/account/developer/openapi",
     "POST /api/auth/logout",
     "GET /api/catalog",
     "GET /api/auth/ui-preferences",
@@ -3142,50 +2971,110 @@ const TEAM_ROUTES_WITHOUT_TOOL: &[&str] = &[
     "PUT /api/auth/personal-preferences",
 ];
 
+/// One team grant policy for interactive sessions, API tokens and MCP tool discovery.
+pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> bool {
+    if is_token_self_route(pathname, method)
+        || token_management_route(pathname, method)
+        || (method == "GET" && is_ui_theme_stylesheet(pathname))
+        || TEAM_ROUTES_WITHOUT_TOOL.contains(&format!("{method} {pathname}").as_str())
+    {
+        return true;
+    }
+    if !pathname.starts_with("/api/") || pathname.starts_with("/api/auth/") {
+        return false;
+    }
+    if roles.is_empty() {
+        return false;
+    }
+    if pathname.starts_with("/api/server/")
+        || pathname.starts_with("/api/setup")
+        || pathname.starts_with("/api/resellers")
+        || pathname.starts_with("/api/plans")
+        || pathname.starts_with("/api/feature-lists")
+        || pathname.starts_with("/api/jobs")
+        || pathname.starts_with("/api/firewall")
+        || pathname.starts_with("/api/generations")
+        || pathname.starts_with("/api/reconcile")
+        || pathname.starts_with("/api/lifecycle")
+        || pathname.starts_with("/api/transfers")
+        || pathname.starts_with("/api/security")
+        || pathname.starts_with("/api/account/team")
+        || pathname.starts_with("/api/ips")
+        || pathname == "/api/metrics"
+    {
+        return false;
+    }
+
+    if roles.contains(&TeamRole::Administrator) {
+        if pathname == "/api/account/team-audit"
+            || pathname.starts_with("/api/account/collaboration")
+            || pathname == "/api/account/calendars-contacts/connection"
+            || pathname.starts_with("/api/account/mailx/collections")
+            || pathname.contains("/htaccess")
+        {
+            return false;
+        }
+        return true;
+    }
+
+    if pathname == "/api/service-users" || pathname.starts_with("/api/service-users/") {
+        return roles.contains(&TeamRole::Email) || roles.contains(&TeamRole::Web);
+    }
+
+    let route_group = if pathname.starts_with("/api/databases")
+        || pathname.starts_with("/api/account/database")
+    {
+        Some(("mysql-databases", "databases"))
+    } else if pathname.starts_with("/api/mail")
+        || pathname.starts_with("/api/account/mailx")
+        || pathname.starts_with("/api/account/email")
+        || pathname.starts_with("/api/account/pgp")
+        || pathname == "/api/handoff/xmail"
+    {
+        Some(("email-accounts", "email"))
+    } else if pathname.starts_with("/api/domains")
+        || pathname.starts_with("/api/accounts/")
+        || pathname.starts_with("/api/account/domains")
+        || pathname.starts_with("/api/account/proxy-projects")
+        || pathname.starts_with("/api/account/php")
+        || pathname.starts_with("/api/account/runtime")
+        || pathname.starts_with("/api/account/applications")
+        || pathname.starts_with("/api/account/git")
+        || pathname.starts_with("/api/account/staging")
+        || pathname.starts_with("/api/account/ftp")
+        || pathname.starts_with("/api/account/web-disk")
+        || pathname.starts_with("/api/web-features")
+        || pathname.starts_with("/api/dns")
+    {
+        if pathname.contains("/htaccess") {
+            return false;
+        }
+        Some(("domains", "files"))
+    } else {
+        None
+    };
+
+    route_group.is_some_and(|(tool_id, group_id)| {
+        team_roles_allow_tool(roles, tool_id, "xpanel", group_id, false)
+    })
+}
+
 pub fn assert_team_request_allowed(
     team: &TeamPrincipal,
     pathname: &str,
     method: &str,
-    catalog: &Catalog,
 ) -> Result<()> {
-    let route_key = format!("{method} {pathname}");
-    if TEAM_ROUTES_WITHOUT_TOOL.contains(&route_key.as_str()) {
+    if team_route_allowed(&team.roles, pathname, method) {
         return Ok(());
     }
-    let refuse = || {
-        let mut detail = BTreeMap::new();
-        detail.insert("stateChanged".to_string(), serde_json::Value::Bool(false));
-        detail.insert("team".to_string(), serde_json::Value::Bool(true));
-        XpanelError::with_detail(
-            ErrorCode::Forbidden,
-            "the team member roles do not include this operation",
-            detail,
-        )
-    };
-    if !pathname.starts_with("/api/") || pathname.starts_with("/api/auth/") {
-        return Err(refuse());
-    }
-    let Ok(policy) = policy_for_request(pathname, method) else {
-        return Err(refuse());
-    };
-    if policy.root_only || policy.tool_ids.is_empty() {
-        return Err(refuse());
-    }
-    for id in &policy.tool_ids {
-        let Some(tool) = catalog.tool_by_id(id) else {
-            return Err(refuse());
-        };
-        if !team_roles_allow_tool(
-            &team.roles,
-            &tool.id,
-            tool.surface.as_str(),
-            &tool.group_id,
-            tool.root_only,
-        ) {
-            return Err(refuse());
-        }
-    }
-    Ok(())
+    Err(XpanelError::with_detail(
+        ErrorCode::Forbidden,
+        "the team member roles do not include this operation",
+        BTreeMap::from([
+            ("stateChanged".to_string(), serde_json::Value::Bool(false)),
+            ("team".to_string(), serde_json::Value::Bool(true)),
+        ]),
+    ))
 }
 
 // ---- MFA Runtime Policy ---------------------------------------------------------------------

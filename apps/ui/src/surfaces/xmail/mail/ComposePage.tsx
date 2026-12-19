@@ -1,5 +1,8 @@
 import {
+  CheckCircle2,
+  CircleAlert,
   FileText,
+  ListChecks,
   Paperclip,
   RotateCcw,
   Save,
@@ -38,6 +41,7 @@ import {
   resolveIdentityRevision,
   saveMailDraft,
   sendMailMessage,
+  type SendMessagePayload,
 } from './mail-api.ts'
 import type {
   ComposeAttachmentPayload,
@@ -47,7 +51,7 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 
-const EMAIL_RE = /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i
+const EMAIL_RE = /^(?!-)[a-z0-9._+-]{1,64}@[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i
 const MAILBOX_OPTION_VALUE = '__mailbox__'
 
 interface RecipientChip {
@@ -55,6 +59,53 @@ interface RecipientChip {
   readonly name: string
   readonly address: string
   readonly valid: boolean
+}
+
+type Address = Pick<RecipientChip, 'address' | 'valid'>
+
+interface ComposeFields {
+  readonly to: readonly Address[]
+  readonly cc: readonly Address[]
+  readonly bcc: readonly Address[]
+  readonly subject: string
+  readonly text: string
+  readonly attachments: readonly ComposeAttachmentPayload[]
+  readonly identity: { readonly id: string; readonly computedRevision: string } | null
+  readonly requestReadReceipt: boolean
+}
+
+function requestBytes(payload: SendMessagePayload): number {
+  return new TextEncoder().encode(JSON.stringify(payload)).byteLength
+}
+
+// Use the same envelope and text for the checklist, size meter, draft and submission.
+export function prepareMessage(fields: ComposeFields, limit: number) {
+  const { to, cc, bcc, identity, attachments } = fields
+  const addresses = (items: readonly Address[]) => items.map(item => item.address).join(', ')
+  const payload: SendMessagePayload = {
+    to: addresses(to),
+    cc: addresses(cc),
+    bcc: addresses(bcc),
+    subject: fields.subject.trim(),
+    text: fields.text,
+    ...(identity ? { identityId: identity.id, expectedIdentityRevision: identity.computedRevision } : {}),
+    ...(attachments.length ? { attachments } : {}),
+    ...(fields.requestReadReceipt ? { requestReadReceipt: true } : {}),
+  }
+  const bytes = requestBytes(payload)
+  const recipients = [...to, ...cc, ...bcc]
+  const checks = [
+    { label: 'checkRecipients', error: !recipients.length ? 'validationNoRecipient'
+      : recipients.some(item => !item.valid) ? 'validationInvalidRecipient'
+        : recipients.length > 100 ? 'validationTooManyRecipients' : null },
+    { label: 'checkSubject', error: payload.subject ? null : 'validationNoSubject' },
+    { label: 'checkBody', error: payload.text.trim() ? null : 'validationNoBody' },
+    { label: 'checkSize', error: bytes <= limit ? null : 'attachmentRequestTooLarge' },
+  ] as const
+  const visible = new Set([...to, ...cc].map(item => item.address))
+  const privacy = bcc.some(item => visible.has(item.address)) ? 'checkDuplicate'
+    : visible.size > 1 || (visible.size === 1 && bcc.length > 0) ? 'checkVisibility' : null
+  return { payload, bytes, checks, privacy } as const
 }
 
 function parseAddressToken(raw: string): { name: string; address: string; valid: boolean } | null {
@@ -129,16 +180,18 @@ function RecipientField({
   removeLabelFor,
   disabled = false,
 }: RecipientFieldProps) {
+  const { locale } = useI18n()
+  const invalid = chips.some(chip => !chip.valid)
   return (
     <div className="ds-field">
       <label htmlFor={id} className="text-[14px] leading-[22px] font-medium text-text">
         {label}
       </label>
-      <div className="rounded-control border border-line-strong bg-surface p-2 flex flex-wrap items-center gap-1.5 min-h-[44px] focus-within:outline-2 focus-within:outline-focus">
+      <div className={`rounded-control border ${invalid ? 'border-bad' : 'border-line-strong'} bg-surface px-3 py-1 flex flex-wrap items-center gap-2 min-h-11 focus-within:outline-2 focus-within:outline-focus`}>
         {chips.map(chip => (
           <span
             key={chip.id}
-            className={`inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-[13px] leading-[20px] ${
+            className={`inline-flex flex-wrap max-w-full wrap-anywhere items-center gap-1.5 rounded-control border px-2.5 py-0.5 text-[13px] leading-[20px] ${
               chip.valid
                 ? 'border-line bg-subtle text-text'
                 : 'border-bad-line bg-bad-soft text-bad'
@@ -148,13 +201,13 @@ function RecipientField({
             <span className="font-mono text-[12px]">
               <Bdi>{chip.name ? `<${chip.address}>` : chip.address}</Bdi>
             </span>
-            {!chip.valid && <span className="text-[11px] font-semibold">({invalidMark})</span>}
+            {!chip.valid && <span className="text-[12px] font-semibold">({invalidMark})</span>}
             <button
               type="button"
               disabled={disabled}
               onClick={() => onRemoveChip(chip.id)}
               aria-label={removeLabelFor(chip.address)}
-              className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[20px] sm:min-h-[20px] rounded-pill text-muted hover:text-text cursor-pointer"
+              className="inline-flex items-center justify-center size-11 sm:size-6 rounded-pill text-muted hover:text-text cursor-pointer"
             >
               <X className="size-3.5" aria-hidden="true" />
             </button>
@@ -165,7 +218,12 @@ function RecipientField({
           type="text"
           dir="ltr"
           inputMode="email"
-          autoComplete="email"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-invalid={invalid || undefined}
+          aria-describedby={id === 'compose-to' ? 'compose-address-help' : undefined}
           disabled={disabled}
           value={inputValue}
           placeholder={placeholder}
@@ -179,6 +237,7 @@ function RecipientField({
             }
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter') {
               e.preventDefault()
               if (inputValue.trim()) {
@@ -195,14 +254,23 @@ function RecipientField({
               onInputChange('')
             }
           }}
-          className="flex-1 min-w-[180px] min-h-[44px] sm:min-h-0 bg-transparent text-[14px] leading-[22px] text-text outline-none font-mono"
+          className="min-w-0 grow basis-44 self-stretch min-h-9 sm:min-h-8 bg-transparent text-[16px] sm:text-[14px] text-text outline-none font-mono placeholder:text-muted"
         />
       </div>
+      {id === 'compose-to' && (
+        <p id="compose-address-help" className="text-[13px] leading-(--ds-lh-13) text-text-2">{mailText(locale, 'recipientsHint')}</p>
+      )}
     </div>
   )
 }
 
-export function ComposePage({ surface, section, page }: WorkspacePageProps) {
+export function ComposePage(props: WorkspacePageProps) {
+  const location = useLocation()
+  // A new compose navigation must never inherit recipients or opt-in from another message.
+  return <MessageEditor key={location.key} {...props} />
+}
+
+function MessageEditor({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
   const { mailbox: authMailbox } = useAuth()
   const { pushToast } = useToast()
@@ -241,6 +309,9 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
 
   const [subject, setSubject] = useState('')
   const [bodyText, setBodyText] = useState('')
+  const [requestReadReceipt, setRequestReadReceipt] = useState(false)
+  const [showChecks, setShowChecks] = useState(false)
+  const [readingFiles, setReadingFiles] = useState(false)
   const [attachments, setAttachments] = useState<readonly ComposeAttachmentPayload[]>([])
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null)
 
@@ -251,8 +322,12 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   const [savedDraft, setSavedDraft] = useState<DraftIdentity | null>(null)
   const [draftNote, setDraftNote] = useState<string | null>(null)
   const [discardOpen, setDiscardOpen] = useState(false)
+  const busy = sending || savingDraft || readingFiles
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const validationRef = useRef<HTMLDivElement>(null)
+  const subjectRef = useRef<HTMLInputElement>(null)
+  const bodyRef = useRef<HTMLTextAreaElement>(null)
   const activeMailbox = contextData?.mailbox || authMailbox || ''
 
   const loadComposeContext = useCallback(async () => {
@@ -306,8 +381,10 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   }, [locale, replyFolder, replyMode, replyUid, t])
 
   useEffect(() => {
+    // MessageEditor is keyed by navigation. A language change must not reinitialize a reply.
     void loadComposeContext()
-  }, [loadComposeContext])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const selectedIdentity = useMemo(
     () => identities.find(item => item.id === selectedIdentityId) ?? null,
@@ -327,36 +404,10 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
     })
   }
 
-  const collectAddressStrings = () => {
-    const merge = (chips: readonly RecipientChip[], pending: string) => {
-      const extra = pending.trim() ? splitRecipientString(pending) : []
-      return [...chips, ...extra]
-    }
-    const allTo = merge(toChips, toInput)
-    const allCc = merge(ccChips, ccInput)
-    const allBcc = merge(bccChips, bccInput)
-    return { allTo, allCc, allBcc }
-  }
-
   const attachmentDecodedBytes = useMemo(
     () => attachments.reduce((sum, item) => sum + Math.floor((item.contentBase64.length * 3) / 4), 0),
     [attachments],
   )
-
-  const estimatedPayloadBytes = useMemo(() => {
-    const { allTo, allCc, allBcc } = collectAddressStrings()
-    return new TextEncoder().encode(
-      JSON.stringify({
-        to: allTo.map(i => i.address).join(', '),
-        cc: allCc.map(i => i.address).join(', '),
-        bcc: allBcc.map(i => i.address).join(', '),
-        subject,
-        text: bodyText,
-        attachments,
-      }),
-    ).byteLength
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attachments, bccChips, bccInput, bodyText, ccChips, ccInput, subject, toChips, toInput])
 
   const effectiveRequestLimit = useMemo(() => {
     const serverBytes = contextData?.identitySizeBytes
@@ -366,10 +417,24 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
     return MAIL_ATTACHMENT_LIMITS.maxRequestBytes
   }, [contextData?.identitySizeBytes])
 
+  const { payload, bytes: estimatedPayloadBytes, checks, privacy } = useMemo(() => prepareMessage({
+    to: [...toChips, ...splitRecipientString(toInput)],
+    cc: [...ccChips, ...splitRecipientString(ccInput)],
+    bcc: [...bccChips, ...splitRecipientString(bccInput)],
+    subject,
+    text: bodyText,
+    attachments,
+    identity: selectedIdentity,
+    requestReadReceipt,
+  }, effectiveRequestLimit), [
+    toChips, toInput, ccChips, ccInput, bccChips, bccInput, subject, bodyText,
+    attachments, selectedIdentity, requestReadReceipt, effectiveRequestLimit,
+  ])
+
   const payloadPct = Math.min(100, Math.round((estimatedPayloadBytes / effectiveRequestLimit) * 100))
 
   const handleFilesSelected = async (files: FileList | null) => {
-    if (!files || files.length === 0) return
+    if (busy || !files || files.length === 0) return
     setAttachmentNotice(null)
     const list = Array.from(files)
     if (attachments.length + list.length > MAIL_ATTACHMENT_LIMITS.maxFiles) {
@@ -384,19 +449,11 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
         return
       }
     }
+    setReadingFiles(true)
     try {
       const encoded = await Promise.all(list.map(encodeAttachmentFile))
       const nextList = [...attachments, ...encoded]
-      const totalRequest = new TextEncoder().encode(
-        JSON.stringify({
-          to: toChips.map(c => c.address).join(', '),
-          cc: ccChips.map(c => c.address).join(', '),
-          bcc: bccChips.map(c => c.address).join(', '),
-          subject,
-          text: bodyText,
-          attachments: nextList,
-        }),
-      ).byteLength
+      const totalRequest = requestBytes({ ...payload, attachments: nextList })
       if (totalRequest > MAIL_ATTACHMENT_LIMITS.maxRequestBytes) {
         setAttachmentNotice(mailText(locale, 'attachmentRequestTooLarge'))
         return
@@ -404,6 +461,8 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
       setAttachments(nextList)
     } catch {
       setAttachmentNotice(mailText(locale, 'attachmentReadError'))
+    } finally {
+      setReadingFiles(false)
     }
   }
 
@@ -415,21 +474,9 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const handleSaveDraft = async () => {
-    if (savingDraft || sending) return
-    const { allTo, allCc, allBcc } = collectAddressStrings()
-    const payload = {
-      to: allTo.map(i => i.address).join(', '),
-      cc: allCc.map(i => i.address).join(', '),
-      bcc: allBcc.map(i => i.address).join(', '),
-      subject: subject.trim(),
-      text: bodyText,
-      ...(selectedIdentity
-        ? {
-            identityId: selectedIdentity.id,
-            expectedIdentityRevision: selectedIdentity.computedRevision,
-          }
-        : {}),
-      ...(attachments.length > 0 ? { attachments } : {}),
+    if (busy || loadingInit || initError) return
+    const draft = {
+      ...payload,
       ...(savedDraft
         ? {
             expectedDraft: {
@@ -452,11 +499,15 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
       setValidationError(mailText(locale, 'validationNoBody'))
       return
     }
+    if (requestBytes(draft) > MAIL_ATTACHMENT_LIMITS.maxRequestBytes) {
+      setValidationError(mailText(locale, 'attachmentRequestTooLarge'))
+      return
+    }
 
     setValidationError(null)
     setSavingDraft(true)
     try {
-      const res = await saveMailDraft(payload)
+      const res = await saveMailDraft(draft)
       setSavedDraft(res.draft)
       const msg = res.reviewRequired
         ? mailText(locale, 'draftSavedPartial')
@@ -479,47 +530,28 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const handleSend = async () => {
-    if (sending || savingDraft || sendUncertain) return
-    const { allTo, allCc, allBcc } = collectAddressStrings()
-    const allRecips = [...allTo, ...allCc, ...allBcc]
-    if (allRecips.length === 0) {
-      setValidationError(mailText(locale, 'validationNoRecipient'))
-      return
-    }
-    if (allRecips.some(r => !r.valid)) {
-      setValidationError(mailText(locale, 'validationInvalidRecipient'))
-      return
-    }
-    if (!subject.trim()) {
-      setValidationError(mailText(locale, 'validationNoSubject'))
-      return
-    }
-    if (!bodyText.trim()) {
-      setValidationError(mailText(locale, 'validationNoBody'))
-      return
-    }
-    if (estimatedPayloadBytes > effectiveRequestLimit) {
-      setValidationError(mailText(locale, 'attachmentRequestTooLarge'))
+    if (busy || loadingInit || initError || sendUncertain) return
+    const error = checks.find(check => check.error)?.error
+    if (error) {
+      setValidationError(mailText(locale, error))
+      const target = error === 'validationNoSubject' ? subjectRef.current
+        : error === 'validationNoBody' ? bodyRef.current
+          : error === 'attachmentRequestTooLarge' ? null
+            : document.querySelector<HTMLInputElement>('.ds-form input[inputmode="email"][aria-invalid="true"]')
+              ?? document.getElementById('compose-to')
+      window.requestAnimationFrame(() => (target ?? validationRef.current)?.focus())
       return
     }
 
     setValidationError(null)
     setSending(true)
     try {
-      const res = await sendMailMessage({
-        to: allTo.map(i => i.address).join(', '),
-        cc: allCc.map(i => i.address).join(', '),
-        bcc: allBcc.map(i => i.address).join(', '),
-        subject: subject.trim(),
-        text: bodyText,
-        ...(selectedIdentity
-          ? {
-              identityId: selectedIdentity.id,
-              expectedIdentityRevision: selectedIdentity.computedRevision,
-            }
-          : {}),
-        ...(attachments.length > 0 ? { attachments } : {}),
-      })
+      const res = await sendMailMessage(payload)
+      if (!res?.messageId || typeof res.savedToSent !== 'boolean') {
+        setSendUncertain(true)
+        setValidationError(mailText(locale, 'sendUncertainWarning'))
+        return
+      }
       pushToast({
         title: mailText(locale, 'sendAcceptedTitle'),
         description: res.savedToSent
@@ -535,6 +567,8 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
       setBccInput('')
       setSubject('')
       setBodyText('')
+      setRequestReadReceipt(false)
+      setShowChecks(false)
       setAttachments([])
       setSavedDraft(null)
       setDraftNote(null)
@@ -552,12 +586,15 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const hasUnsavedChanges =
-    toChips.length > 0 ||
-    ccChips.length > 0 ||
-    bccChips.length > 0 ||
+    Boolean(payload.to || payload.cc || payload.bcc) ||
     Boolean(subject.trim()) ||
     Boolean(bodyText.trim()) ||
     attachments.length > 0
+
+  const leaveEditor = () => {
+    if (hasUnsavedChanges) setDiscardOpen(true)
+    else void navigate('/mail/inbox')
+  }
 
   const modeBadgeLabel =
     replyMode === 'reply'
@@ -585,7 +622,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
         primaryAction={{
           label: sending ? mailText(locale, 'sending') : mailText(locale, 'send'),
           icon: <Send className="size-4" />,
-          disabled: loadingInit || sending || savingDraft || sendUncertain,
+          disabled: loadingInit || Boolean(initError) || busy || sendUncertain,
           onClick: () => void handleSend(),
         }}
         secondaryActions={[
@@ -593,7 +630,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
             id: 'save-draft',
             label: mailText(locale, 'saveDraft'),
             icon: <Save className="size-4" />,
-            disabled: loadingInit || sending || savingDraft,
+            disabled: loadingInit || Boolean(initError) || busy,
             onSelect: () => void handleSaveDraft(),
           },
           {
@@ -601,23 +638,20 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
             label: mailText(locale, 'discard'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
-            onSelect: () => {
-              if (hasUnsavedChanges) setDiscardOpen(true)
-              else void navigate('/mail/inbox')
-            },
+            disabled: busy,
+            onSelect: leaveEditor,
           },
           {
             id: 'back-inbox',
             label: mailText(locale, 'backToInbox'),
             icon: <RotateCcw className="size-4" />,
-            onSelect: () => void navigate('/mail/inbox'),
+            disabled: busy,
+            onSelect: leaveEditor,
           },
         ]}
       />
 
-      {initError && <ErrorState message={initError} onRetry={() => void loadComposeContext()} />}
-
-      {loadingInit ? (
+      {initError ? <ErrorState message={initError} onRetry={loadComposeContext} /> : loadingInit ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6" aria-busy="true">
           <div className="lg:col-span-8 ds-card space-y-4">
             <Skeleton heightClass="h-10" />
@@ -646,7 +680,10 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
               subtitle={draftNote ?? undefined}
               actions={
                 !showCcBcc ? (
-                  <Button variant="ghost" size="sm" onClick={() => setShowCcBcc(true)}>
+                  <Button variant="ghost" size="sm" onClick={() => {
+                    setShowCcBcc(true)
+                    window.requestAnimationFrame(() => document.getElementById('compose-cc')?.focus())
+                  }}>
                     {mailText(locale, 'showCcBcc')}
                   </Button>
                 ) : undefined
@@ -660,11 +697,13 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                   void handleSend()
                 }}
               >
-                {validationError && (
-                  <ErrorState
-                    unknownOutcome={sendUncertain}
-                    message={validationError}
-                  />
+                {(validationError || sendUncertain) && (
+                  <div ref={validationRef} tabIndex={-1} className="scroll-mt-20 rounded-card">
+                    <ErrorState
+                      unknownOutcome={sendUncertain}
+                      message={validationError ?? mailText(locale, 'sendUncertainWarning')}
+                    />
+                  </div>
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-4 items-end">
@@ -672,6 +711,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                     {({ id, describedBy }) => (
                       <Select
                         id={id}
+                        disabled={busy}
                         ariaDescribedBy={describedBy}
                         value={selectedIdentityId}
                         onValueChange={setSelectedIdentityId}
@@ -695,6 +735,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       variant="secondary"
                       size="md"
                       leadingIcon={<FileText className="size-4" />}
+                      disabled={busy}
                       onClick={handleInsertSignature}
                     >
                       {mailText(locale, 'insertSignature')}
@@ -714,7 +755,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                   placeholder={mailText(locale, 'recipientPlaceholder')}
                   invalidMark={mailText(locale, 'invalidAddressMark')}
                   removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
-                  disabled={sending}
+                  disabled={busy}
                 />
 
                 {showCcBcc && (
@@ -731,7 +772,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       placeholder={mailText(locale, 'recipientPlaceholder')}
                       invalidMark={mailText(locale, 'invalidAddressMark')}
                       removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
-                      disabled={sending}
+                      disabled={busy}
                     />
                     <RecipientField
                       id="compose-bcc"
@@ -745,7 +786,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       placeholder={mailText(locale, 'recipientPlaceholder')}
                       invalidMark={mailText(locale, 'invalidAddressMark')}
                       removeLabelFor={(addr) => mailText(locale, 'removeRecipient', { address: addr })}
-                      disabled={sending}
+                      disabled={busy}
                     />
                   </div>
                 )}
@@ -753,14 +794,16 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                 <Field label={mailText(locale, 'subjectLabel')} required>
                   {({ id, describedBy, invalid }) => (
                     <Input
+                      ref={subjectRef}
                       id={id}
                       aria-describedby={describedBy}
                       aria-invalid={invalid || undefined}
+                      aria-required="true"
                       dir="auto"
                       value={subject}
                       onChange={(e) => setSubject(e.target.value)}
                       placeholder={mailText(locale, 'subjectPlaceholder')}
-                      disabled={sending}
+                      disabled={busy}
                       maxLength={200}
                     />
                   )}
@@ -769,23 +812,93 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                 <Field label={mailText(locale, 'bodyLabel')} required>
                   {({ id, describedBy }) => (
                     <textarea
+                      ref={bodyRef}
+                      aria-required="true"
                       id={id}
                       aria-describedby={describedBy}
-                      rows={12}
+                      rows={8}
                       dir="auto"
                       value={bodyText}
                       onChange={(e) => setBodyText(e.target.value)}
                       placeholder={mailText(locale, 'bodyPlaceholder')}
-                      disabled={sending}
-                      className="ds-input min-h-[260px] py-3"
+                      disabled={busy}
+                      className="ds-input resize-y min-h-44 sm:min-h-60 py-3"
                     />
                   )}
                 </Field>
 
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+                    <div className="min-w-0 flex-1 basis-64">
+                      <label className="inline-flex min-h-11 items-center gap-2 text-[14px] font-medium">
+                        <input
+                          id="compose-request-read-receipt"
+                          type="checkbox"
+                          checked={requestReadReceipt}
+                          onChange={event => setRequestReadReceipt(event.target.checked)}
+                          disabled={busy}
+                          aria-describedby="compose-receipt-help"
+                          className="size-4 shrink-0 accent-accent"
+                        />
+                        {mailText(locale, 'requestReadReceipt')}
+                      </label>
+                      <p id="compose-receipt-help" className="text-[13px] leading-[20px] text-text-2">
+                        {mailText(locale, 'receiptExplanation')}
+                      </p>
+                    </div>
+                    <Button
+                      id="compose-check-message"
+                      type="button"
+                      leadingIcon={<ListChecks className="size-4" aria-hidden="true" />}
+                      aria-expanded={showChecks}
+                      aria-controls={showChecks ? 'compose-checks' : undefined}
+                      disabled={busy}
+                      onClick={() => setShowChecks(previous => !previous)}
+                    >
+                      {mailText(locale, 'checkMessage')}
+                    </Button>
+                  </div>
+                  {showChecks && (
+                    <section
+                      id="compose-checks"
+                      aria-labelledby="compose-check-message"
+                      className="rounded-control border border-line p-4 space-y-3 text-[13px] leading-[20px]"
+                    >
+                      <p className="text-text-2">{mailText(locale, 'checkScope')}</p>
+                      <ul className="grid gap-3 sm:grid-cols-2 list-none p-0">
+                        {checks.map(check => (
+                          <li key={check.label} className="flex items-start gap-2">
+                            {check.error
+                              ? <CircleAlert className="mt-0.5 size-4 shrink-0 text-bad" aria-hidden="true" />
+                              : <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />}
+                            <span>{mailText(locale, check.error ?? check.label)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {privacy && (
+                        <div className="flex flex-wrap items-center gap-3 border-t border-line pt-3">
+                          <p className="min-w-0 flex-1 basis-64">{mailText(locale, privacy)}</p>
+                          <Button
+                            id="compose-review-recipients"
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setShowCcBcc(true)
+                              window.requestAnimationFrame(() => document.getElementById('compose-bcc')?.focus())
+                            }}
+                          >
+                            {mailText(locale, 'reviewBcc')}
+                          </Button>
+                        </div>
+                      )}
+                    </section>
+                  )}
+                </div>
+
                 {/* Attachments section */}
                 <div className="rounded-card border border-line bg-subtle p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-0.5">
+                    <div className="min-w-0 grow basis-72 space-y-2">
                       <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                         {mailText(locale, 'composeAttachments')}
                       </h3>
@@ -801,7 +914,8 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       variant="secondary"
                       size="sm"
                       leadingIcon={<Paperclip className="size-4" />}
-                      disabled={sending || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
+                      loading={readingFiles}
+                      disabled={busy || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
                       onClick={() => fileInputRef.current?.click()}
                     >
                       {mailText(locale, 'attachFiles')}
@@ -841,6 +955,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                             variant="ghost"
                             size="sm"
                             iconOnly
+                            disabled={busy}
                             aria-label={mailText(locale, 'removeAttachment', { filename: file.filename })}
                             onClick={() => {
                               setAttachments(prev => prev.filter((_, i) => i !== idx))
@@ -854,7 +969,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                   )}
 
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[12px] leading-[18px] text-muted tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
                       <span>{mailText(locale, 'sizeLimitLabel')}</span>
                       <Bdi>
                         {`${formatMailBytes(estimatedPayloadBytes, locale)} / ${formatMailBytes(effectiveRequestLimit, locale)}`}
@@ -875,11 +990,8 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                     variant="ghost"
                     size="md"
                     leadingIcon={<Trash2 className="size-4" />}
-                    disabled={sending || savingDraft}
-                    onClick={() => {
-                      if (hasUnsavedChanges) setDiscardOpen(true)
-                      else void navigate('/mail/inbox')
-                    }}
+                    disabled={busy}
+                    onClick={leaveEditor}
                   >
                     {mailText(locale, 'discard')}
                   </Button>
@@ -888,7 +1000,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       variant="secondary"
                       size="md"
                       loading={savingDraft}
-                      disabled={sending || savingDraft}
+                      disabled={busy}
                       leadingIcon={<Save className="size-4" />}
                       onClick={() => void handleSaveDraft()}
                     >
@@ -899,7 +1011,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                       variant="primary"
                       size="md"
                       loading={sending}
-                      disabled={sending || savingDraft || sendUncertain}
+                      disabled={busy || sendUncertain}
                       leadingIcon={<Send className="size-4" />}
                     >
                       {sending ? mailText(locale, 'sending') : mailText(locale, 'send')}
@@ -911,7 +1023,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
           </Card>
 
           {/* Right Context Rail */}
-          <aside aria-label={mailText(locale, 'composeIdentityCard')} className="lg:col-span-4 space-y-6">
+          <aside aria-label={mailText(locale, 'composeIdentityCard')} className="lg:col-span-4 min-w-0 grid sm:grid-cols-2 lg:grid-cols-1 gap-6 items-start">
             <Card>
               <CardHeader title={mailText(locale, 'composeIdentityCard')} />
               <CardBody>
@@ -919,7 +1031,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'composeFrom')}</dt>
                     <dd className="font-mono text-text break-all">
-                      <Bdi>{activeMailbox || '—'}</Bdi>
+                      <Bdi>{selectedIdentity?.email || activeMailbox || '—'}</Bdi>
                     </dd>
                   </div>
                   <div className="space-y-1">
@@ -943,7 +1055,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'sizeLimitLabel')}</dt>
                     <dd className="text-text-2 tabular-nums">
-                      <Bdi>{contextData?.identitySize ?? formatMailBytes(effectiveRequestLimit, locale)}</Bdi>
+                      <Bdi>{contextData?.identitySize ?? t('common.unavailable')}</Bdi>
                     </dd>
                   </div>
                 </dl>
@@ -993,7 +1105,7 @@ export function ComposePage({ surface, section, page }: WorkspacePageProps) {
                   </ul>
                 ) : (
                   <p className="text-[13px] leading-[20px] text-muted">
-                    {contextData?.sieveRules === null
+                    {contextData?.sieveRules == null
                       ? t('common.unavailable')
                       : t('states.emptyDefaultTitle')}
                   </p>

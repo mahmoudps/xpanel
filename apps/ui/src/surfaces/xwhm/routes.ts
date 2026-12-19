@@ -739,6 +739,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.services"
         },
         {
+          "id": "web-status",
+          "name": "Apache status",
+          "route": "/whm/services/web-status",
+          "template": "dashboard",
+          "primaryAction": null,
+          "roles": [
+            "root"
+          ],
+          "disposition": "host-gated",
+          "summaryKey": "nav.pages.xwhm.web-status"
+        },
+        {
           "id": "web-server",
           "name": "Web server",
           "route": "/whm/services/web",
@@ -1319,6 +1331,30 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.server-role"
         },
         {
+          "id": "server-assistant",
+          "name": "Server assistant",
+          "route": "/whm/server/assistant",
+          "template": "settings",
+          "primaryAction": null,
+          "roles": [
+            "root"
+          ],
+          "disposition": "host-gated",
+          "summaryKey": "nav.pages.xwhm.server-assistant"
+        },
+        {
+          "id": "server-tuning",
+          "name": "Server tuning",
+          "route": "/whm/server/tuning",
+          "template": "wizard",
+          "primaryAction": "Review & apply",
+          "roles": [
+            "root"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xwhm.server-tuning"
+        },
+        {
           "id": "upgrade",
           "name": "Upgrade",
           "route": "/whm/server/upgrade",
@@ -1423,12 +1459,13 @@ export const xwhmManifest: SurfaceRouteManifest = {
         },
         {
           "id": "api-tokens",
-          "name": "API tokens",
+          "name": "API & integrations",
           "route": "/whm/panel/api-tokens",
           "template": "list",
-          "primaryAction": "Create token",
+          "primaryAction": "Create API token",
           "roles": [
-            "root"
+            "root",
+            "reseller"
           ],
           "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.api-tokens"

@@ -1,4 +1,4 @@
-import { Code2, Download, Play, RefreshCw, Terminal } from 'lucide-react'
+import { Download, Play, RefreshCw, Terminal } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import {
   Bdi,
@@ -7,9 +7,9 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CodeBlock,
   ErrorState,
   Field,
-  Input,
   LiveReadState,
   PageHeader,
   Select,
@@ -24,6 +24,7 @@ import {
   bi,
   extractErrorInfo,
   usePageIdentity,
+  type ParsedErrorInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
 
@@ -70,8 +71,8 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
   const selectedKey = selectedChoice || (firstFunction ? `${firstFunction.module}.${firstFunction.fn}` : '')
   const [paramsJsonText, setParamsJsonText] = useState('{}')
   const [calling, setCalling] = useState(false)
-  const [callResult, setCallResult] = useState<string | null>(null)
-  const [diagResult, setDiagResult] = useState<string | null>(null)
+  const [callResult, setCallResult] = useState<string | ParsedErrorInfo | null>(null)
+  const [diagResult, setDiagResult] = useState<string | ParsedErrorInfo | null>(null)
   const [runningDiag, setRunningDiag] = useState<string | null>(null)
 
   const selectedFunction = useMemo(
@@ -106,7 +107,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
       setCallResult(JSON.stringify(res, null, 2))
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
-      setCallResult(parsed.message)
+      setCallResult(parsed)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
         title: bi(locale, 'API shell call failed', 'فشل استدعاء واجهة المطورين'),
@@ -123,8 +124,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
       const res = await apiPost<Record<string, unknown>>('/api/server/panel/developer', { operation })
       setDiagResult(JSON.stringify(res, null, 2))
     } catch (err) {
-      const parsed = extractErrorInfo(err, locale)
-      setDiagResult(parsed.message)
+      setDiagResult(extractErrorInfo(err, locale))
     } finally {
       setRunningDiag(null)
     }
@@ -247,17 +247,28 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                     </CardFooter>
                   </Card>
 
-                  <Card className="lg:col-span-6">
-                    <CardHeader
-                      title={bi(locale, 'Response inspector', 'عارض الاستجابة')}
-                      actions={<Code2 className="size-4 text-text-2" />}
-                    />
-                    <CardBody>
-                      <pre dir="ltr" className="ds-code text-[12px] min-h-[260px] max-h-[420px] overflow-auto whitespace-pre-wrap">
-                        {callResult ?? bi(locale, 'Select a function and run an API call to inspect its response.', 'اختر دالة ونفّذ الاستدعاء لمعاينة الاستجابة.')}
-                      </pre>
-                    </CardBody>
-                  </Card>
+                  <div className="min-w-0 lg:col-span-6">
+                    {typeof callResult === 'string' ? (
+                      // The API shell returns raw response bodies, including session-only data.
+                      <CodeBlock
+                        title={bi(locale, 'Response inspector', 'عارض الاستجابة')}
+                        language="JSON"
+                        code={callResult}
+                        copyable={false}
+                      />
+                    ) : callResult ? (
+                      <ErrorState message={callResult.message} unknownOutcome={callResult.unknownOutcome} />
+                    ) : (
+                      <Card>
+                        <CardHeader title={bi(locale, 'Response inspector', 'عارض الاستجابة')} />
+                        <CardBody>
+                          <p className="text-[14px] text-text-2">
+                            {bi(locale, 'Select a function and run an API call to inspect its response.', 'اختر دالة ونفّذ الاستدعاء لمعاينة الاستجابة.')}
+                          </p>
+                        </CardBody>
+                      </Card>
+                    )}
+                  </div>
                 </div>
               ),
             },
@@ -290,20 +301,10 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                       ))}
                     </div>
 
-                    <Field label={bi(locale, 'Diagnostic JSON output', 'مخرجات التشخيص')}>
-                      {({ id }) => (
-                        <Input
-                          id={id}
-                          readOnly
-                          value={diagResult ? bi(locale, 'Snapshot captured below', 'تم التقاط المخرجات أدناه') : ''}
-                        />
-                      )}
-                    </Field>
-
-                    {diagResult ? (
-                      <pre dir="ltr" className="ds-code text-[12px] max-h-[340px] overflow-auto whitespace-pre-wrap">
-                        {diagResult}
-                      </pre>
+                    {typeof diagResult === 'string' ? (
+                      <CodeBlock title={bi(locale, 'Diagnostic JSON output', 'مخرجات التشخيص')} language="JSON" code={diagResult} />
+                    ) : diagResult ? (
+                      <ErrorState message={diagResult.message} unknownOutcome={diagResult.unknownOutcome} />
                     ) : null}
                   </CardBody>
                 </Card>

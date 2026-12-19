@@ -16,11 +16,26 @@ import {
 import { apiPatch } from '../../../lib/api-client.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
+import { formatBytes, formatDuration, formatPercent } from '../../../lib/formatters.ts'
 import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
 import type { TransferRevertLoss, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
 
 // Final states of a run; a session in one of them can be removed.
 export const TRANSFER_FINAL_STATES = ['completed', 'failed', 'cancelled']
+
+/** The copied share of a package and, from the speed so far, the seconds left. */
+export function copyProgress(
+  progress: { readonly bytes?: number; readonly copied?: number; readonly phaseStartedAt?: string } | null,
+  now = Date.now(),
+): { share: number; secondsLeft: number | null } | null {
+  if (!progress?.bytes || progress.copied === undefined) return null
+  const share = Math.min(progress.copied / progress.bytes, 1)
+  const elapsed = progress.phaseStartedAt ? (now - Date.parse(progress.phaseStartedAt)) / 1000 : NaN
+  const secondsLeft = progress.copied > 0 && elapsed > 0
+    ? Math.round((elapsed * (progress.bytes - progress.copied)) / progress.copied)
+    : null
+  return { share, secondsLeft }
+}
 
 export function sessionStateTone(state: string): 'ok' | 'warn' | 'bad' | 'info' | 'neutral' {
   if (state === 'completed') return 'ok'
@@ -157,9 +172,29 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
       cell: row => {
         const phase = row.progress?.phase ?? 'pending'
         const tone = row.progress?.error || row.result?.rollbackFailed ? 'bad' : row.result?.rolledBack ? 'warn' : phase === 'done' ? 'ok' : 'info'
+        const size = row.progress?.bytes !== undefined ? formatBytes(row.progress.bytes, locale) : null
+        const since = row.progress?.phaseStartedAt && phase !== 'done' && phase !== 'failed'
+          ? formatTimestamp(row.progress.phaseStartedAt, locale)
+          : null
+        const copy = phase === 'copying' ? copyProgress(row.progress) : null
         return (
           <div className="space-y-1">
             <StatusBadge tone={tone} label={stateLabel(locale, phase)} />
+            {(size || since) && (
+              <p className="text-[12px] text-muted">
+                {size && <Bdi>{size}</Bdi>}
+                {size && since && ' · '}
+                {since && <>{bi(locale, 'Since', 'منذ')} <Bdi>{since}</Bdi></>}
+              </p>
+            )}
+            {copy && (
+              <p className="text-[12px] text-muted">
+                <Bdi>{formatPercent(copy.share * 100, locale)}</Bdi>
+                {copy.secondsLeft !== null && (
+                  <> · {bi(locale, 'About', 'حوالي')} <Bdi>{formatDuration(copy.secondsLeft, locale)}</Bdi> {bi(locale, 'left', 'متبقية')}</>
+                )}
+              </p>
+            )}
             {row.progress?.error && <p className="text-[12px] text-bad">{row.progress.error}</p>}
             {row.result?.rolledBack && (
               <p className="text-[12px] text-muted">

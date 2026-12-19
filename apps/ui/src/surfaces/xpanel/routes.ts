@@ -561,7 +561,8 @@ export const xpanelManifest: SurfaceRouteManifest = {
           "template": "settings",
           "primaryAction": "Set up two-factor",
           "roles": [
-            "owner"
+            "owner",
+            "team"
           ],
           "disposition": "verified",
           "summaryKey": "nav.pages.xpanel.account-security"

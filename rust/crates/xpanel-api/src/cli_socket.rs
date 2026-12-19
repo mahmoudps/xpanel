@@ -20,13 +20,13 @@ use tower::ServiceExt;
 use xpanel_core::{EntryPoint, ErrorCode, Result, XpanelError};
 use xpanel_peer_identity::KernelPeerCredentials;
 
-use crate::config::{cli_api_allows_route, cli_command_for};
+use crate::config::cli_command_for;
 use crate::session::RequestMeta;
+use xpanel_core::authz::cli_api_allows_route;
 
 pub const CLI_ACT_AS_HEADER: &str = "x-xpanel-act-as";
 pub const MAX_CLI_CONNECTIONS: usize = 32;
 pub const MAX_CLI_REQUESTS_PER_UID: usize = 4;
-pub const MAX_CLI_BODY_BYTES: usize = 1024 * 1024;
 pub const CLI_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// As long as the panel's nginx waits for the API (`proxy_read_timeout 300s`), so a host change
 /// that reconciles answers the CLI as it answers the browser.
@@ -319,7 +319,8 @@ where
     let (parts, incoming) = req.into_parts();
     let body_bytes = match tokio::time::timeout(
         CLI_BODY_TIMEOUT,
-        axum::body::to_bytes(axum::body::Body::new(incoming), MAX_CLI_BODY_BYTES),
+        // The same limit as the web API, so a call that works there works here too.
+        axum::body::to_bytes(axum::body::Body::new(incoming), crate::MAX_API_BODY_BYTES),
     )
     .await
     {
@@ -328,7 +329,7 @@ where
             return Ok(cli_problem(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "LIMIT_EXCEEDED",
-                "request body exceeds 1 MiB",
+                "request body exceeds 8 MiB",
             ));
         }
         Err(_) => {
@@ -451,37 +452,16 @@ mod tests {
     use axum::routing::get;
     use serde_json::json;
 
-    struct TempSocketDir(PathBuf);
-
-    impl TempSocketDir {
-        fn new() -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("xp-cli-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::create_dir_all(&dir).expect("create temp socket dir");
-            Self(dir)
-        }
-
-        fn path(&self) -> &PathBuf {
-            &self.0
-        }
-    }
-
-    impl Drop for TempSocketDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[tokio::test]
     async fn cli_unix_socket_get_health_returns_200_without_timer_panic() {
-        let temp_dir = TempSocketDir::new();
+        let temp_dir = crate::test_dir::TestDir::new("xpanel-cli");
         let router =
             Router::new().route("/api/health", get(|| async { Json(json!({ "ok": true })) }));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         spawn_cli_socket_listener(
             EntryPoint::Xpanel,
-            temp_dir.path().clone(),
+            temp_dir.to_path_buf(),
             "http://127.0.0.1:12083".to_string(),
             router,
             shutdown_rx,
@@ -489,7 +469,7 @@ mod tests {
         .await
         .expect("spawn cli socket listener");
 
-        let socket_path = temp_dir.path().join("xuapi.sock");
+        let socket_path = temp_dir.join("xuapi.sock");
         let stream = UnixStream::connect(&socket_path)
             .await
             .expect("connect to cli unix socket");

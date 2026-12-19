@@ -6,7 +6,7 @@
 //! standard input, so a bot token or signature never shows in the process list. Every address the
 //! host name resolves to must be public, and curl is pinned to the checked address.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -223,6 +223,17 @@ pub struct OutboxEntry {
     pub next_at: String,
 }
 
+impl OutboxEntry {
+    fn new(notice: Notice, channel: &str, at: &str) -> Self {
+        Self {
+            notice,
+            channel: channel.to_owned(),
+            attempts: 0,
+            next_at: at.to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
@@ -243,11 +254,14 @@ pub struct LastRun {
     pub result: String,
 }
 
-/// `told`: the firing episode (firstFiredAt) recipients were last told about, per rule.
+/// `told`: the firing episode (firstFiredAt) last planned for each rule.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliveryState {
     pub told: BTreeMap<String, String>,
+    /// Rules whose current episode in `told` deferred only the email channel.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub awaiting_critical_email: BTreeSet<String>,
     pub outbox: Vec<OutboxEntry>,
     pub log: Vec<LogEntry>,
     pub last_run: Option<LastRun>,
@@ -258,19 +272,16 @@ pub(crate) fn notice_id(parts: &[&str]) -> String {
     format!("aln_{}", &sha256_hex(text.as_bytes())[..24])
 }
 
-/// One firing notice per episode (a new firstFiredAt) and one resolved notice when a told episode
-/// clears. Inside the quiet window nothing is planned; an unverified result keeps the episode
-/// open; disabling a rule closes it silently.
-pub fn plan_notices(
-    e: &Evaluation,
-    told: &BTreeMap<String, String>,
-) -> (Vec<Notice>, BTreeMap<String, String>) {
+/// One firing per channel per episode, then one resolution. A deferred email goes directly
+/// to the retry queue so escalation cannot notify the other channels again. Quiet or
+/// unverified results leave the episode open. Disabling the rule closes it silently.
+pub fn plan_notices(e: &Evaluation, state: &mut DeliveryState) -> Vec<Notice> {
     if e.quiet {
-        return (vec![], told.clone());
+        return vec![];
     }
-    let (mut next, mut notices) = (told.clone(), Vec::new());
+    let mut notices = Vec::new();
     for r in &e.results {
-        let since = told.get(&r.id);
+        let since = state.told.get(&r.id);
         let notice = |kind: &str, first: &str| Notice {
             id: notice_id(&[kind, &r.id, first]),
             kind: kind.to_owned(),
@@ -290,18 +301,30 @@ pub fn plan_notices(
         match (r.state.as_str(), &r.first_fired_at, since) {
             ("firing", Some(first), s) if s != Some(first) => {
                 notices.push(notice("firing", first));
-                next.insert(r.id.clone(), first.clone());
+                state.awaiting_critical_email.remove(&r.id);
+                state.told.insert(r.id.clone(), first.clone());
+            }
+            ("firing", Some(first), _)
+                if r.severity.as_deref() == Some("critical")
+                    && state.awaiting_critical_email.remove(&r.id) =>
+            {
+                state.outbox.push(OutboxEntry::new(
+                    notice("firing", first),
+                    "email",
+                    &e.evaluated_at,
+                ));
             }
             ("ok" | "disabled", _, Some(s)) => {
                 if r.state == "ok" {
                     notices.push(notice("resolved", s));
                 }
-                next.remove(&r.id);
+                state.told.remove(&r.id);
+                state.awaiting_critical_email.remove(&r.id);
             }
             _ => {}
         }
     }
-    (notices, next)
+    notices
 }
 
 const TITLES: [(&str, &str); 10] = [
@@ -574,25 +597,24 @@ pub async fn dispatch<T: AlertTransport>(
     let mut added = Vec::new();
     let mut queue = std::mem::take(&mut state.outbox);
     for n in notices {
-        let suppress_email = channels.is_some_and(|c| c.critical_only_email)
+        let suppress_email = channels
+            .is_some_and(|c| c.critical_only_email && c.configured("email", false))
             && n.kind == "firing"
             && n.severity.as_deref() != Some("critical");
+        if suppress_email && let Some(id) = &n.rule_id {
+            state.awaiting_critical_email.insert(id.clone());
+        }
         let targets: Vec<&str> = channels
             .map(|c| c.active(n.kind == "login"))
             .unwrap_or_default()
             .into_iter()
             .filter(|c| !(*c == "email" && suppress_email))
             .collect();
-        if targets.is_empty() {
+        if targets.is_empty() && !suppress_email {
             added.push(log_entry(&at, &n, None, "no_channel", 0, None));
         }
         for c in targets {
-            queue.push(OutboxEntry {
-                notice: n.clone(),
-                channel: c.to_owned(),
-                attempts: 0,
-                next_at: at.clone(),
-            });
+            queue.push(OutboxEntry::new(n.clone(), c, &at));
         }
     }
     while queue.len() > OUTBOX_LIMIT {
@@ -697,7 +719,7 @@ pub async fn run_cycle<T: AlertTransport>(
     let saved = raw_rules.as_ref().map(read_saved_rules);
     let delivery_path = server_dir.join(ALERT_DELIVERY_FILE);
     let _guard = DELIVERY_LOCK.lock().await;
-    let before: DeliveryState = read_json_if_exists(&delivery_path)
+    let mut before: DeliveryState = read_json_if_exists(&delivery_path)
         .ok()
         .flatten()
         .unwrap_or_default();
@@ -724,32 +746,17 @@ pub async fn run_cycle<T: AlertTransport>(
             ("evaluated", Some(e))
         }
     };
-    let (notices, told) = evaluation.as_ref().map_or_else(
-        || (vec![], before.told.clone()),
-        |e| plan_notices(e, &before.told),
-    );
+    let notices = evaluation
+        .as_ref()
+        .map_or_else(Vec::new, |e| plan_notices(e, &mut before));
     let quiet = evaluation.as_ref().is_some_and(|e| e.quiet);
-    let mut after = dispatch(
-        DeliveryState {
-            told,
-            ..before.clone()
-        },
-        notices,
-        channels.as_ref(),
-        t,
-        server,
-        now,
-        quiet,
-    )
-    .await;
-    after.last_run = if scheduled {
-        Some(LastRun {
+    let mut after = dispatch(before, notices, channels.as_ref(), t, server, now, quiet).await;
+    if scheduled {
+        after.last_run = Some(LastRun {
             at: iso_millis(now),
             result: outcome.to_owned(),
-        })
-    } else {
-        before.last_run
-    };
+        });
+    }
     atomic_write_json(&delivery_path, &after, 0o640)?;
     Ok(format!("{outcome}; {} queued", after.outbox.len()))
 }
@@ -1269,24 +1276,25 @@ mod tests {
         let clear = evaluate_rules(&health(0.2), &rules, None, Some(&later), at, "r");
         assert_eq!(clear.results[0].state, "ok");
 
-        let (notices, told) = plan_notices(&e, &BTreeMap::new());
+        let mut state = DeliveryState::default();
+        let notices = plan_notices(&e, &mut state);
         assert_eq!(
             notices.iter().map(|n| n.kind.as_str()).collect::<Vec<_>>(),
             ["firing", "firing"]
         );
         assert_eq!(
-            plan_notices(&later, &told).0.len(),
+            plan_notices(&later, &mut state).len(),
             0,
             "one notice per episode"
         );
-        let (resolved, told) = plan_notices(&clear, &told);
+        let resolved = plan_notices(&clear, &mut state);
         assert_eq!(
             (resolved[0].kind.as_str(), resolved[0].rule_id.as_deref()),
             ("resolved", Some("load"))
         );
-        assert!(!told.contains_key("load"));
+        assert!(!state.told.contains_key("load"));
         let quiet = Evaluation { quiet: true, ..e };
-        assert!(plan_notices(&quiet, &BTreeMap::new()).0.is_empty());
+        assert!(plan_notices(&quiet, &mut DeliveryState::default()).is_empty());
     }
 
     struct Fake {
@@ -1322,6 +1330,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn critical_email_survives_quiet_hours_and_restarts_once_per_episode() {
+        let dir = crate::test_dir::TestDir::new("xpanel-alerts");
+        let at = datetime!(2026-12-16 10:00 UTC);
+        let fake = Fake {
+            sent: Mutex::new(vec![]),
+            webhook_status: 200,
+        };
+        atomic_write_json(
+            &dir.join(NOTIFICATIONS_FILE),
+            &json!({ "events": ["monitoring.alert"], "recipients": ["ops@example.test"],
+                     "emailMinimumSeverity": "critical" }),
+            0o600,
+        )
+        .unwrap();
+        atomic_write_json(
+            &dir.join(ALERT_RULES_FILE),
+            &json!({ "rules": default_rules(), "quiet": {"start": "10:05", "end": "10:10"},
+                     "updatedBy": "root", "updatedAt": iso_millis(at) }),
+            0o640,
+        )
+        .unwrap();
+        // Each cycle reloads both files. A second escalation in this episode is silent.
+        for (minute, load, sent) in [
+            (0, 1.5, 0),
+            (5, 2.5, 0),
+            (10, 2.5, 1),
+            (15, 2.5, 1),
+            (20, 1.5, 1),
+            (25, 2.5, 1),
+            (30, 0.2, 2),
+            (35, 0.2, 2),
+            (40, 1.5, 2),
+            (45, 2.5, 3),
+        ] {
+            let mut report = health(load);
+            report.checks.retain(|check| check.id == "load");
+            run_cycle(
+                &dir,
+                report,
+                &fake,
+                "host.example.test",
+                at + time::Duration::minutes(minute),
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!(fake.sent.lock().unwrap().len(), sent, "minute {minute}");
+            let saved = read_json_if_exists::<DeliveryState>(&dir.join(ALERT_DELIVERY_FILE))
+                .unwrap()
+                .unwrap();
+            assert!(saved.outbox.is_empty());
+            assert_eq!(
+                saved.awaiting_critical_email.contains("load"),
+                matches!(minute, 0 | 5 | 40)
+            );
+            assert!(saved.log.iter().all(|l| l.result == "sent"));
+            if minute == 10 {
+                assert_eq!(
+                    saved.log[0].notice_id,
+                    notice_id(&["firing", "load", &iso_millis(at)])
+                );
+            }
+        }
+        let sent = fake.sent.lock().unwrap();
+        assert!(sent[0].contains("Critical: Load"));
+        assert!(sent[1].contains("Resolved: Load"));
+        assert!(sent[2].contains("Critical: Load"));
+    }
+
+    #[tokio::test]
+    async fn escalation_only_queues_email_when_the_warning_was_suppressed() {
+        let at = datetime!(2026-12-16 10:00 UTC);
+        let rules = default_rules();
+        let warning = evaluate_rules(&health(1.5), &rules[..1], None, None, at, "r");
+        let now = at + time::Duration::minutes(5);
+        let critical = evaluate_rules(&health(2.5), &rules[..1], None, Some(&warning), now, "r");
+        for minimum in ["critical", "warning"] {
+            let fake = Fake {
+                sent: Mutex::new(vec![]),
+                webhook_status: 200,
+            };
+            let channels = channels_of(
+                &json!({ "events": ["monitoring.alert"], "recipients": ["ops@example.test"],
+                         "emailMinimumSeverity": minimum, "webhook": { "url": "https://hooks.example.test/x" } }),
+                Some(&json!({ "key": "x".repeat(32) })),
+            );
+            let mut state = DeliveryState::default();
+            let notices = plan_notices(&warning, &mut state);
+            state = dispatch(state, notices, Some(&channels), &fake, "host", at, false).await;
+            let notices = plan_notices(&critical, &mut state);
+            assert!(notices.is_empty());
+            let state = dispatch(state, notices, Some(&channels), &fake, "host", now, false).await;
+            assert!(state.outbox.is_empty());
+            let sent = fake.sent.lock().unwrap();
+            assert_eq!(sent.len(), 2);
+            assert_eq!(sent.iter().filter(|s| s.starts_with("post ")).count(), 1);
+            let severity = if minimum == "critical" {
+                "Critical"
+            } else {
+                "Warning"
+            };
+            assert!(
+                sent.iter()
+                    .any(|s| s.starts_with("mail ") && s.contains(severity))
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn delivery_sends_logs_and_retries_on_the_backoff_schedule() {
         let e = evaluate_rules(
             &health(1.5),
@@ -1331,7 +1448,7 @@ mod tests {
             datetime!(2026-12-16 10:00 UTC),
             "r",
         );
-        let (notices, _) = plan_notices(&e, &BTreeMap::new());
+        let notices = plan_notices(&e, &mut DeliveryState::default());
         let channels = channels_of(
             &json!({ "events": ["monitoring.alert"], "recipients": ["ops@example.com"],
                      "webhook": { "url": "https://hooks.example.com/x", "enabled": true } }),
@@ -1392,7 +1509,7 @@ mod tests {
     #[tokio::test]
     async fn signing_key_is_root_only_shown_once_and_tests_reach_every_channel() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("xpanel-alerts-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-alerts");
         let now = datetime!(2026-12-16 10:00 UTC);
         assert_eq!(signing_key_view(&dir), json!({ "signingKey": null }));
         assert!(create_signing_key(&dir, "bad actor", now).is_err());
@@ -1458,7 +1575,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("test", "failed"), ("test", "sent")]
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

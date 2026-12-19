@@ -6,9 +6,9 @@ export type DensityMode = 'comfortable' | 'compact'
 
 export type LocaleCode = 'en' | 'ar'
 
-export type PrincipalKind = 'root' | 'reseller' | 'user'
+export type PrincipalKind = 'root' | 'reseller' | 'user' | 'team'
 
-export type NavRole = 'owner' | 'root' | 'reseller' | `reseller:${string}`
+export type NavRole = 'owner' | 'team' | 'root' | 'reseller' | `reseller:${string}`
 
 export type PageTemplate =
   | 'custom'
@@ -95,6 +95,8 @@ export interface AdminPreferencesData {
 }
 
 export interface AuthMeResponse {
+  readonly disabledPages?: readonly string[]
+  readonly disabledFeatures?: readonly string[] | null
   readonly entryPoint?: Surface
   readonly surface?: Surface
   readonly home?: string
@@ -113,6 +115,7 @@ export interface AuthMeResponse {
   readonly personalPreferences?: PersonalPreferencesData | null
   readonly adminPreferences?: AdminPreferencesData | null
   readonly qualificationMode?: boolean
+  readonly opsAssistant?: boolean
   readonly activeGeneration?: { readonly id: string; readonly activatedAt: string | null } | string | null
 }
 

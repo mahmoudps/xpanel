@@ -145,9 +145,9 @@ resolve_ctl_bin() {
   fi
   local candidate
   for candidate in \
+    "$SCRIPT_DIR/../rust/bin/xpanel-ctl" \
     /opt/xpanel/current/rust/bin/xpanel-ctl \
-    /opt/xpanel/bin/xpanel-ctl \
-    "$SCRIPT_DIR/../rust/bin/xpanel-ctl"
+    /opt/xpanel/bin/xpanel-ctl
   do
     if [[ -x "$candidate" ]]; then
       # The trust checks refuse symbolic parents, and /opt/xpanel/current is one: use the real path.
@@ -415,6 +415,7 @@ assert_rust_runtime() {
     rust/bin/xpanel-ctl \
     rust/bin/xpanel-lifecycle \
     rust/bin/xpanel-cli \
+    rust/bin/xpanel-mcp \
     rust/bin/xpanel-account-files \
     rust/bin/xpanel-terminal-pty \
     rust/bin/xpanel-boxtrapper \
@@ -1216,7 +1217,9 @@ if ! resolve_ctl_bin; then
   [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]] || die "Either an existing xpanel-ctl or --artifact + --sha256 is required."
   assert_root_file "$ARTIFACT_PATH"
   [[ "$(sha256sum -- "$ARTIFACT_PATH" | cut -d' ' -f1)" == "$ARTIFACT_SHA256" ]] || die "Release archive SHA-256 mismatch."
-  ctl_stage="$(mktemp -d /tmp/xpanel-ctl-stage.XXXXXXXX)"
+  assert_root_owned_path /root
+  ctl_stage="$(mktemp -d /root/xpanel-ctl-stage.XXXXXXXX)"
+  trap 'rm -f -- "$ctl_stage/rust/bin/xpanel-ctl"; rmdir -- "$ctl_stage/rust/bin" "$ctl_stage/rust" "$ctl_stage" 2>/dev/null || true' EXIT
   chmod 0700 "$ctl_stage"
   tar -xzf "$ARTIFACT_PATH" -C "$ctl_stage" rust/bin/xpanel-ctl
   CTL_BIN="$ctl_stage/rust/bin/xpanel-ctl"
@@ -1276,6 +1279,8 @@ if [[ -n "$ARTIFACT_PATH" && -n "$ARTIFACT_SHA256" ]]; then
   [[ -d "$newest_rel" ]] || "$CTL_BIN" release extract --archive="$ARTIFACT_PATH" --manifest="$ARTIFACT_MANIFEST" \
     --hmac-key-file="$SIGNING_KEY_FILE" --keys-file="$RELEASE_KEYS_FILE" --sha256="$ARTIFACT_SHA256" \
     --dest="$newest_rel" > /dev/null
+  "$CTL_BIN" verify-install-source --artifact="$ARTIFACT_PATH" --sha256="$ARTIFACT_SHA256" \
+    --signing-key="$SIGNING_KEY_FILE" --key-id="$KEY_ID" --artifact-dir="$newest_rel" > /dev/null
   ln -sfnT "$newest_rel" /opt/xpanel/current
   INSTALL_SOURCE_ROOT="$newest_rel"
   PROGRAM_ROOT="/opt/xpanel/current"
@@ -1405,6 +1410,8 @@ install_rust_binary "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-account-files" "$ACCOU
 install_rust_binary "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-terminal-pty" "$TERMINAL_PTY_BIN"
 install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-ctl" /opt/xpanel/bin/xpanel-ctl
 ln -sfnT /opt/xpanel/bin/xpanel-ctl /usr/local/bin/xpanel-ctl
+install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-mcp" /opt/xpanel/bin/xpanel-mcp
+ln -sfnT /opt/xpanel/bin/xpanel-mcp /usr/local/bin/xpanel-mcp
 for cli in "${CLI_API_COMMANDS[@]}"; do
   install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-cli" "/opt/xpanel/bin/$cli"
   ln -sfnT "/opt/xpanel/bin/$cli" "/usr/local/bin/$cli"

@@ -3,6 +3,7 @@ import { Eye, FileCode2, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   Bdi,
   Button,
+  CodeBlock,
   ConfirmDialog,
   DataTable,
   Drawer,
@@ -291,9 +292,11 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
             </Field>
 
             {previewLines && previewLines.length > 0 && (
-              <pre className="rounded-control bg-code p-3 font-mono text-[12px] text-code-text overflow-x-auto">
-                {previewLines.join('\n')}
-              </pre>
+              <CodeBlock
+                title={text('Preview directives', 'معاينة التوجيهات')}
+                language={detail.configuration.engine === 'apache' ? 'Apache' : 'OpenLiteSpeed'}
+                code={previewLines.join('\n')}
+              />
             )}
           </div>
         ) : null}

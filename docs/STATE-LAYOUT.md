@@ -48,6 +48,7 @@ server/
   acl-lists/<name>.json                reseller ACL lists
   plans/<id>.json                      root's plans
   feature-lists/<id>.json              root's feature lists
+  feature-list-backups/<id>.json      originals from a feature list conversion
   zones/<zone>.json                    DNS zones no account owns (the server's host name zone)
   certificates/<id>.json               certificates no account owns
   preferences/<kind>/<principal id>.json   root sign-ins' preferences (ui, personal, admin, favorites, notifications)
@@ -313,3 +314,66 @@ later account of the same name starts with no logs. On EL, `/var/log/xpanel(/.*)
 A host upgraded from the earlier layout keeps the files of that layout in place; nothing reads, rotates or removes
 them: `/var/log/xpanel/nginx/<site>.access.log`, `<site>.access.log.1`, `<site>.error.log` and their rotated copies,
 `/var/log/xpanel/nginx/held/<username>/`, and `/var/log/xpanel/php-fpm/<username>/`.
+
+
+## Feature list keys
+
+In xWHM, open **Plans → Feature lists**, choose a list, change the checkboxes, and save.
+Accounts on plans using that list share its restrictions. Duplicate the list and assign a different
+plan if only some accounts should change. Resellers can edit only their own lists.
+
+Each element of `disabled` is a permission checked by the account API or host, or a namespaced
+`plugin:<key>`. The bilingual editor and server share
+[`account_features.json`](../rust/crates/xpanel-core/src/account_features.json). A feature's
+`pages` names the xPanel pages that require it. Optional actions can have their own permissions,
+such as browsing files in a Git repository. The `cpanel` field lists equivalent source keys.
+Import review shows source settings without a match separately. When several source keys
+supply the same feature, the source must disable all of them to disable it here.
+
+`POST /api/feature-lists` and `PATCH /api/feature-lists/{id}` accept arrays such as
+`["file-manager", "mysql-databases"]`. An unknown key, display label or malformed array fails
+validation. Omit the field from a patch to keep the current restrictions. Send an empty array
+to enable every feature. Updating a list applies the configuration to the host. A failed apply
+reports whether the state was saved.
+
+After an upgrade, the agent converts the saved server and reseller lists under the state writer
+lock before opening its store. One transaction archives changed records in the server's
+`feature-list-backups` folder, translates former labels and import ids, and removes duplicates.
+Retired choices without an enforceable permission survive only in that archive. The next
+startup leaves already converted lists and the state revision alone.
+
+`GET /api/auth/me` for xPanel returns `disabledFeatures` and `disabledPages`. The API checks
+the current plan independently on each protected operation. A missing policy returns a
+null feature list and hides all gated pages.
+
+An open xPanel session updates navigation, search and shortcuts in either theme.
+Hosting users need a readable, matching, active account at WebSocket admission, on
+each live delivery and on the 30-second heartbeat. A failed account lookup closes an
+open subscription. Mailbox sessions follow their separate authorization path.
+The heartbeat reuses the plan from that account check. Only a change
+of plan, a policy write or a previously unreadable policy requires another feature
+lookup. A change to the disabled keys emits a scoped `state.changed` hint with operation
+`account.features.changed`. It includes no policy values. The visible tab reads its own
+session again, including after reconnecting or returning to the tab. A failed refresh
+can leave the menu out of date until a later refresh. Server checks still apply.
+
+The WebSocket hub compares recent session reads with the initial subscription to
+catch changes between the two requests. It keeps up to 256 pairs of in-memory
+fingerprints for this comparison and ignores reads older than 30 seconds. A slow
+initial connection or a burst beyond that bound can miss a change in that gap.
+Returning to the tab refreshes the session.
+
+A shared service login cannot be changed through the service user manager if one of
+its enabled services is disabled.
+`GET /api/catalog` filters linked tools using the same feature keys.
+
+The account security summary skips SSH key and API token reads when those tools are disabled.
+Their counts and the token management tab are hidden. The web statistics page is shared by
+AWStats and Webalizer. Disabling both hides it and denies the reports API. Disabling one
+withholds its stored results and prevents changing its selection in the Metrics Editor.
+Disabling the editor still permits reports from an enabled engine.
+
+Shared pages omit disabled actions independently. FTP sessions, anonymous access and reports
+are separate permissions. Backup archives stay available without partial restore, website
+backups or cron scheduling. Mailboxes and FTP accounts can still be listed without access
+to domain management. The mailbox page checks device setup and disk cleanup separately.

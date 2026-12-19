@@ -368,22 +368,36 @@ fn append_chained_audit_row(
 }
 
 #[test]
-fn all_eight_migrations_apply_cleanly_and_idempotently_on_fresh_db() {
-    assert_eq!(OPERATIONAL_MIGRATION_NAMES.len(), 8);
+fn all_migrations_apply_cleanly_and_idempotently_on_fresh_db() {
+    let expected = OPERATIONAL_MIGRATION_NAMES;
     assert_eq!(OPERATIONAL_SCHEMA_VERSION, 3);
 
     let mut conn = Connection::open_in_memory().expect("open in-memory SQLite");
     let first = apply_all_canonical_migrations(&mut conn);
-    assert_eq!(first.applied.len(), 8);
+    assert_eq!(first.applied, expected);
     assert!(first.already_applied.is_empty());
     assert!(first.unknown_applied.is_empty());
-    assert_eq!(first.version, 8);
+    assert_eq!(first.version, expected.len());
 
     // Re-running migrations is an idempotent no-op
     let second = apply_all_canonical_migrations(&mut conn);
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied.len(), 8);
-    assert_eq!(second.version, 8);
+    assert_eq!(second.already_applied, expected);
+    assert_eq!(second.version, expected.len());
+
+    // A migrated token retains its principal subject and existing scope semantics.
+    let token_default = |column: &str| {
+        conn.query_row(
+            r#"SELECT trim(dflt_value, char(39)) FROM pragma_table_info('api_tokens')
+               WHERE name = ?1 AND "notnull" = 1"#,
+            [column],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("required token column with a default")
+    };
+    assert_eq!(token_default("subject"), r#"{"kind":"principal"}"#);
+    assert_eq!(token_default("accounts"), "[]");
+    assert_eq!(token_default("domains"), "[]");
 
     // Verify all operational + derived index + FTS5 tables exist
     let tables: BTreeSet<String> = conn

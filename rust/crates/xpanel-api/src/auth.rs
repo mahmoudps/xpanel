@@ -22,7 +22,6 @@ use uuid::Uuid;
 use xpanel_core::{AccountStatus, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
-    api_tokens::{NewApiToken, create_api_token, list_api_tokens_for_principal, revoke_api_token},
     identity_factors::{
         ExternalIdentityFilter, SecurityQuestionInput, VerifiedIpSource, add_verified_ip,
         find_external_identity, link_external_identity, list_external_identities,
@@ -475,6 +474,43 @@ pub fn sha512_crypt_hash(password: &str) -> String {
         .map(|b| CRYPT_B64[(b & 63) as usize] as char)
         .collect();
     sha512_crypt(password, &salt, 5000)
+}
+
+/// When the argon2id hash did not match, checks the SHA-512-crypt password an account kept from the
+/// panel it moved from; on a match it stores that password as argon2id and forgets the moved hash.
+async fn adopt_moved_password(
+    state: &AppState,
+    principal: &mut PrincipalRecord,
+    password: &str,
+) -> Result<bool, ApiError> {
+    let db = state.require_db()?;
+    let id = principal.id.clone();
+    let moved = tokio::task::spawn_blocking({
+        let db = db.clone();
+        move || xpanel_db::repos::principals::moved_password_hash(&db, &id)
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
+    .map_err(ApiError::from_xpanel)?;
+    let Some(moved) = moved else {
+        return Ok(false);
+    };
+    if !verify_service_password(password, &moved).await? {
+        return Ok(false);
+    }
+    let replacement = hash_password_argon2id(password).await?;
+    let (id, expected) = (principal.id.clone(), principal.password_hash.clone());
+    let stored = replacement.clone();
+    let adopted = tokio::task::spawn_blocking(move || {
+        xpanel_db::repos::principals::adopt_moved_password(&db, &id, &expected, &moved, &stored)
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password update failed"))?
+    .map_err(ApiError::from_xpanel)?;
+    if adopted {
+        principal.password_hash = replacement;
+    }
+    Ok(adopted)
 }
 
 /// The hash of a mail, FTP or Web Disk password. SHA-512-crypt is the one scheme every supported
@@ -1198,6 +1234,30 @@ async fn caller_to_me_json(
         "activeGeneration": active_generation,
     });
     if let Some(obj) = out.as_object_mut() {
+        if caller_surface == EntryPoint::Xpanel
+            && let Some(aid) = caller.account_id()
+        {
+            // A missing plan must not prevent a required password change. Hide all gated
+            // pages until the account policy can be read; each operation rechecks it.
+            let disabled = state.account_policy(aid).await.ok();
+            let mut pages = xpanel_core::catalog::ACCOUNT_FEATURES
+                .iter()
+                .filter(|f| disabled.as_ref().is_none_or(|keys| keys.contains(&f.key)))
+                .flat_map(|f| f.pages.iter().map(String::as_str))
+                .collect::<std::collections::BTreeSet<_>>();
+            if !disabled
+                .as_deref()
+                .is_some_and(crate::web_stats::reports_available)
+            {
+                pages.insert("web-statistics");
+            }
+            obj.insert("disabledPages".to_owned(), json!(pages));
+            state.hub.record_feature_read(aid, disabled.as_deref());
+            obj.insert("disabledFeatures".to_owned(), json!(disabled));
+        }
+        if crate::ops_assistant::enabled(state, caller) {
+            obj.insert("opsAssistant".into(), Value::Bool(true));
+        }
         if let Some(ep_val) = ep {
             obj.insert(
                 "entryPoint".to_owned(),
@@ -1400,9 +1460,6 @@ pub async fn handle_auth_op(
         "sessions-list" => handle_sessions_list(state, headers).await,
         "sessions-revoke" => handle_sessions_revoke(state, headers, query, &body).await,
         "sessions-revoke-others" => handle_sessions_revoke_others(state, headers).await,
-        "api-tokens-list" => handle_api_tokens_list(state, headers).await,
-        "api-tokens-create" => handle_api_tokens_create(state, headers, &body).await,
-        "api-tokens-revoke" => handle_api_tokens_revoke(state, headers, query, &body).await,
         "personal-preferences-get" => {
             handle_preferences_get(state, headers, Preference::Personal).await
         }
@@ -1598,8 +1655,7 @@ async fn handle_auth_login(
         }
 
         let db = state.require_db()?;
-        let su_login_hash = sha256_hex(&format!("mailbox:{mailbox}"));
-        let mailbox_username = format!("mbx{}", &su_login_hash[..28]);
+        let mailbox_username = crate::session::mailbox_principal_username(&mailbox);
         let principal =
             find_or_provision_mailbox_principal(&db, &mailbox_username, &acct.id).await?;
         let mfa_verified = verify_mailbox_second_factor(
@@ -1775,7 +1831,9 @@ async fn handle_auth_login(
         ));
     };
 
-    let pw_ok = verify_password_argon2id(password, &principal.password_hash).await?;
+    let mut principal = principal;
+    let pw_ok = verify_password_argon2id(password, &principal.password_hash).await?
+        || (!principal.disabled && adopt_moved_password(state, &mut principal, password).await?);
     if !pw_ok || principal.disabled {
         record_failed_login(
             state,
@@ -3743,151 +3801,6 @@ async fn handle_sessions_revoke_others(
             })?
             .map_err(ApiError::from_xpanel)?;
     Ok(json_response(json!({ "ok": true, "revoked": count })))
-}
-
-async fn handle_api_tokens_list(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(headers, &axum::http::Method::GET, "/api/auth/api-tokens")
-        .await?;
-    if caller.team.is_some() || caller.impersonator.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let tokens = tokio::task::spawn_blocking(move || list_api_tokens_for_principal(&db, &pid))
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "token list failed"))?
-        .map_err(ApiError::from_xpanel)?;
-    Ok(json_response(json!({ "tokens": tokens })))
-}
-
-async fn handle_api_tokens_create(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(headers, &axum::http::Method::POST, "/api/auth/api-tokens")
-        .await?;
-    if caller.team.is_some() || caller.impersonator.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let obj = require_obj(body)?;
-    let name = req_str(obj, "name")?.to_owned();
-    let scopes: Vec<String> = obj
-        .get("scopes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "scopes array is required"))?
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    if scopes.is_empty() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "at least one explicit API token scope is required",
-        ));
-    }
-    let allowed_ips: Vec<String> = obj
-        .get("allowedIps")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let expires_days = obj
-        .get("expiresInDays")
-        .and_then(Value::as_i64)
-        .unwrap_or(90)
-        .clamp(1, 365);
-    let expires_at = format_ms_iso(now_ms() + expires_days * 86_400_000);
-    let raw_secret = format!("xp_{}", random_token_b64url(32));
-    let token_hash = sha256_hex(&raw_secret);
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let rec = tokio::task::spawn_blocking(move || {
-        create_api_token(
-            &db,
-            &NewApiToken {
-                principal_id: pid,
-                name,
-                token_hash,
-                scopes,
-                allowed_ips,
-                expires_at,
-            },
-        )
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "token creation failed"))?
-    .map_err(ApiError::from_xpanel)?;
-
-    let _ = state
-        .emit_audit(
-            NewAuditEntry {
-                actor: caller.username().to_owned(),
-                action: "auth.api_token_created".to_owned(),
-                target: format!("api-token:{}", rec.id),
-                detail: BTreeMap::from([("name".to_owned(), Value::String(rec.name.clone()))]),
-                outcome: xpanel_core::AuditOutcome::Ok,
-                principal_id: Some(caller.principal_id().to_owned()),
-                ip: Some(client_ip_or_loopback(state, headers)),
-            },
-            None,
-        )
-        .await;
-
-    Ok(json_status(
-        json!({ "token": raw_secret, "record": rec }),
-        StatusCode::CREATED,
-    ))
-}
-
-async fn handle_api_tokens_revoke(
-    state: &AppState,
-    headers: &HeaderMap,
-    query: &str,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(headers, &axum::http::Method::DELETE, "/api/auth/api-tokens")
-        .await?;
-    if caller.team.is_some() || caller.impersonator.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let q = query_map(query);
-    let id = q
-        .get("id")
-        .map(String::as_str)
-        .or_else(|| {
-            body.as_ref()
-                .and_then(|v| v.get("id"))
-                .and_then(Value::as_str)
-        })
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "token id is required"))?;
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let id_c = id.to_owned();
-    tokio::task::spawn_blocking(move || revoke_api_token(&db, &id_c, Some(&pid)))
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "token revoke failed"))?
-        .map_err(ApiError::from_xpanel)?;
-    Ok(json_response(json!({ "ok": true })))
 }
 
 async fn handle_preferences_get(

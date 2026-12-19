@@ -58,11 +58,11 @@ use crate::validate::{
     validate_panel_gate_policy, validate_panel_settings_fields, validate_panel_settings_record,
     validate_panel_temporary_logins, validate_plan, validate_postgresql_database_file,
     validate_postgresql_user_file, validate_prefix_list, validate_reseller_acl_list,
-    validate_sec_compiler_access_policy, validate_sec_flood_policy,
-    validate_sec_panel_access_policy, validate_sec_record, validate_sec_waf_policy,
-    validate_sec_waf_sites, validate_server_settings, validate_service_user_file,
-    validate_sign_in_policy, validate_stored_firewall_state, validate_stored_reseller,
-    validate_stored_server, validate_uid_allocator, validate_username,
+    validate_sec_compiler_access_policy, validate_sec_panel_access_policy, validate_sec_record,
+    validate_sec_waf_policy, validate_sec_waf_sites, validate_server_settings,
+    validate_service_user_file, validate_sign_in_policy, validate_stored_firewall_state,
+    validate_stored_flood_policy, validate_stored_reseller, validate_stored_server,
+    validate_uid_allocator, validate_username,
 };
 use crate::{
     DesiredStateStore, MutationOptions, StateAuthorityMetadata, StateStoreConfig, WriterLease,
@@ -848,6 +848,51 @@ impl StateStore {
     // -----------------------------------------------------------------------
     // Feature Lists
     // -----------------------------------------------------------------------
+
+    /// Cut over the server and reseller lists atomically before either host or API reads.
+    /// Keep the originals, including retired controls with no corresponding permission.
+    pub fn migrate_feature_lists(&self) -> Result<usize> {
+        let revision = self.authority()?.revision;
+        let lists: Vec<FeatureList> =
+            self.read_collections(self.catalog_rels(paths::feature_lists_dir)?)?;
+        let mut originals = Vec::new();
+        let mut updates = Vec::new();
+        for list in lists {
+            let mut next = list.clone();
+            next.disabled = crate::feature_list_move::account_keys(&list.disabled);
+            let next = validate_feature_list(&next)?;
+            if next.disabled == list.disabled {
+                continue;
+            }
+            let rel = self.owner_rel(next.owner_id.as_deref(), |s| {
+                paths::feature_list(s, &next.id)
+            })?;
+            let saved = read_json_if_exists::<FeatureList>(&self.path_for(&rel)?)?;
+            if saved.as_ref() != Some(&list) {
+                return Err(conflict("feature list changed during migration"));
+            }
+            originals.push(list);
+            updates.push((rel, next));
+        }
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let archive = paths::feature_list_backup(&Uuid::new_v4().to_string());
+        let opts = MutationOptions {
+            expected_revision: Some(revision),
+            ..Default::default()
+        };
+        self.run_locked_mutation_value("migrate-feature-lists", &opts, |lease| {
+            let prior: Vec<&str> = updates.iter().map(|(rel, _)| rel.as_str()).collect();
+            lease.record_intent("migrate-feature-lists", vec![archive.clone()], &prior)?;
+            lease.write_state_json(&self.path_for(&archive)?, &originals, 0o600)?;
+            for (rel, next) in &updates {
+                lease.write_state_json(&self.path_for(rel)?, next, 0o600)?;
+            }
+            Ok(())
+        })?;
+        Ok(updates.len())
+    }
 
     pub fn list_feature_lists(&self, owner_id: Option<Option<&str>>) -> Result<Vec<FeatureList>> {
         let raw: Vec<FeatureList> =
@@ -4802,7 +4847,10 @@ impl StateStore {
         else {
             return Ok(None);
         };
-        Ok(Some(validate_sec_record(&rec, validate_sec_flood_policy)?))
+        Ok(Some(validate_sec_record(
+            &rec,
+            validate_stored_flood_policy,
+        )?))
     }
 
     pub fn save_sec_flood(&self, policy: &SecFloodPolicy) -> Result<SecRecord<SecFloodPolicy>> {
@@ -4812,7 +4860,7 @@ impl StateStore {
                 policy: policy.clone(),
                 updated_at: now_iso_utc(),
             },
-            validate_sec_flood_policy,
+            validate_stored_flood_policy,
         )?;
         self.server_settings.write_json("sec-flood.json", &rec)?;
         Ok(rec)

@@ -726,8 +726,8 @@ mod tests {
         }
     }
 
-    fn temp() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("xpanel-ddns-{}", uuid::Uuid::new_v4()));
+    fn temp() -> crate::test_dir::TestDir {
+        let dir = crate::test_dir::TestDir::new("xpanel-ddns");
         std::fs::create_dir_all(dir.join(xpanel_state::paths::SERVER_DIR)).unwrap();
         dir
     }
@@ -793,7 +793,6 @@ mod tests {
             settings(&ext, "GET", &json!({})).unwrap()["intervalMinutes"],
             json!(15)
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -869,7 +868,7 @@ mod tests {
         let dir = temp();
         let ext = dir.join(xpanel_state::paths::SERVER_DIR);
         let store = StateStore::new(xpanel_state::StateStoreConfig {
-            root: dir.clone(),
+            root: dir.to_path_buf(),
             state_gid: None,
         });
         let state = DdnsSettings {
@@ -933,6 +932,5 @@ mod tests {
             calls.iter().any(|c| c.contains("api.cloudflare.com")),
             "{calls:?}"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

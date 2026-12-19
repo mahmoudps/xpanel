@@ -55,13 +55,11 @@ pub const REQUIRED_RUST_BINARIES: &[&str] = &[
     "rust/bin/xpanel-lifecycle",
     "rust/bin/xpanel-ctl",
     "rust/bin/xpanel-cli",
+    "rust/bin/xpanel-mcp",
     "rust/bin/xpanel-boxtrapper",
     "rust/bin/xpanel-list-gate",
     "rust/bin/xpanel-host-task",
     "rust/bin/xpanel-bind-guard",
-];
-
-pub const OPTIONAL_RUST_BINARIES: &[&str] = &[
     "rust/bin/xpanel-account-files",
     "rust/bin/xpanel-terminal-pty",
 ];
@@ -777,11 +775,7 @@ fn collect_tree_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) -> Result
     Ok(())
 }
 
-fn load_binary_bytes(
-    source_root: &Path,
-    rel_path: &str,
-    required: bool,
-) -> Result<Option<Vec<u8>>> {
+fn load_binary_bytes(source_root: &Path, rel_path: &str) -> Result<Vec<u8>> {
     let direct = source_root.join(rel_path);
     let candidate = if direct.exists() {
         Some(direct)
@@ -797,13 +791,10 @@ fn load_binary_bytes(
     };
 
     let Some(path) = candidate else {
-        if required {
-            return Err(LifecycleError::prerequisite(
-                "DAEMON_BINARY_MISSING",
-                format!("missing required compiled Rust binary: {rel_path}"),
-            ));
-        }
-        return Ok(None);
+        return Err(LifecycleError::prerequisite(
+            "DAEMON_BINARY_MISSING",
+            format!("missing required compiled Rust binary: {rel_path}"),
+        ));
     };
 
     let meta = fs::symlink_metadata(&path)
@@ -822,7 +813,7 @@ fn load_binary_bytes(
             format!("binary {rel_path} is not a valid ELF executable"),
         ));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 /// The installer and every script it sources or runs; a release without one cannot install.
@@ -897,17 +888,11 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
 
     let mut files: BTreeMap<String, (Vec<u8>, u32)> = BTreeMap::new();
 
-    // 1. Required and optional Rust binaries (`rust/bin/xpanel-*`).
+    // 1. Required Rust binaries (`rust/bin/xpanel-*`).
     for rel in REQUIRED_RUST_BINARIES {
-        let bytes = load_binary_bytes(&source_root, rel, true)?.expect("required binary");
+        let bytes = load_binary_bytes(&source_root, rel)?;
         files.insert((*rel).to_string(), (bytes, 0o755));
     }
-    for rel in OPTIONAL_RUST_BINARIES {
-        if let Some(bytes) = load_binary_bytes(&source_root, rel, false)? {
-            files.insert((*rel).to_string(), (bytes, 0o755));
-        }
-    }
-
     // 2. Built SPA under `apps/ui/dist/`.
     let ui_dist = source_root.join("apps/ui/dist");
     if !ui_dist.is_dir() || !ui_dist.join("index.html").is_file() {
@@ -1668,71 +1653,7 @@ pub fn verify_release_archive(
     let internal: ReleaseManifest = serde_json::from_slice(&raw_manifest)
         .map_err(|e| LifecycleError::json("parse release-manifest.json", e))?;
 
-    if internal.schema_version != RELEASE_MANIFEST_SCHEMA_VERSION {
-        return Err(LifecycleError::prerequisite(
-            "MANIFEST_INVALID",
-            format!("expected schemaVersion 2, got {}", internal.schema_version),
-        ));
-    }
-    if internal.runtime.execution_mode != "rust-native" || internal.runtime.target != "linux-x64" {
-        return Err(LifecycleError::prerequisite(
-            "MANIFEST_INVALID",
-            "release runtime must be rust-native / linux-x64",
-        ));
-    }
-    if !is_valid_semver_strict(&internal.version) {
-        return Err(LifecycleError::prerequisite(
-            "MANIFEST_INVALID",
-            "invalid manifest version",
-        ));
-    }
-    if internal.signature.algorithm != "hmac-sha256"
-        || !is_valid_key_id(&internal.signature.key_id)
-        || !is_lower_hex_64(&internal.payload_sha256)
-        || !is_lower_hex_64(&internal.signature.payload_sha256)
-        || !is_lower_hex_64(&internal.signature.mac)
-    {
-        return Err(LifecycleError::prerequisite(
-            "SIGNATURE_INVALID",
-            "malformed HMAC signature metadata in release-manifest.json",
-        ));
-    }
-
-    let core = ReleaseManifestCore {
-        schema_version: internal.schema_version,
-        version: internal.version.clone(),
-        control_db_schema_version: internal.control_db_schema_version,
-        runtime: internal.runtime.clone(),
-        entrypoints: internal.entrypoints.clone(),
-        systemd_units: internal.systemd_units.clone(),
-        migrations: internal.migrations.clone(),
-        web_assets: internal.web_assets.clone(),
-        sbom_sha256: internal.sbom_sha256.clone(),
-        total_unpacked_bytes: internal.total_unpacked_bytes,
-        files: internal.files.clone(),
-    };
-    let canonical_core = serde_json::to_string(&core)
-        .map_err(|e| LifecycleError::json("serialize manifest core", e))?;
-    let actual_payload_sha = sha256_hex(canonical_core.as_bytes());
-    if !constant_time_eq(
-        actual_payload_sha.as_bytes(),
-        internal.payload_sha256.as_bytes(),
-    ) || !constant_time_eq(
-        actual_payload_sha.as_bytes(),
-        internal.signature.payload_sha256.as_bytes(),
-    ) {
-        return Err(LifecycleError::prerequisite(
-            "MANIFEST_TAMPERED",
-            "manifest payloadSha256 mismatch",
-        ));
-    }
-    let expected_mac = compute_hmac_hex(&hmac_key, canonical_core.as_bytes())?;
-    if !constant_time_eq(expected_mac.as_bytes(), internal.signature.mac.as_bytes()) {
-        return Err(LifecycleError::prerequisite(
-            "SIGNATURE_INVALID",
-            "HMAC-SHA256 verification failed for release-manifest.json",
-        ));
-    }
+    verify_manifest_signature(&internal, &hmac_key)?;
 
     // Cross-check manifest inventory against tar entries 1:1.
     let mut entry_map: BTreeMap<&str, &VerifiedArchiveEntry> = BTreeMap::new();
@@ -1811,16 +1732,6 @@ pub fn verify_release_archive(
             ));
         }
     }
-    for opt_bin in OPTIONAL_RUST_BINARIES {
-        if let Some(bin) = entry_map.get(opt_bin)
-            && (bin.mode != 0o755 || !is_elf_binary(&bin.bytes))
-        {
-            return Err(LifecycleError::prerequisite(
-                "DAEMON_BINARY_INVALID",
-                format!("binary {opt_bin} must be 0755 ELF"),
-            ));
-        }
-    }
     if !entry_map.contains_key(REQUIRED_UI_ENTRYPOINT) {
         return Err(LifecycleError::prerequisite(
             "MISSING_ENTRYPOINT",
@@ -1890,6 +1801,163 @@ pub fn verify_release_archive(
         publisher: pub_manifest,
         entries,
     })
+}
+
+fn verify_manifest_signature(internal: &ReleaseManifest, hmac_key: &[u8]) -> Result<()> {
+    if internal.schema_version != RELEASE_MANIFEST_SCHEMA_VERSION {
+        return Err(LifecycleError::prerequisite(
+            "MANIFEST_INVALID",
+            format!("expected schemaVersion 2, got {}", internal.schema_version),
+        ));
+    }
+    if internal.runtime.execution_mode != "rust-native" || internal.runtime.target != "linux-x64" {
+        return Err(LifecycleError::prerequisite(
+            "MANIFEST_INVALID",
+            "release runtime must be rust-native / linux-x64",
+        ));
+    }
+    if !is_valid_semver_strict(&internal.version) {
+        return Err(LifecycleError::prerequisite(
+            "MANIFEST_INVALID",
+            "invalid manifest version",
+        ));
+    }
+    if internal.signature.algorithm != "hmac-sha256"
+        || !is_valid_key_id(&internal.signature.key_id)
+        || !is_lower_hex_64(&internal.payload_sha256)
+        || !is_lower_hex_64(&internal.signature.payload_sha256)
+        || !is_lower_hex_64(&internal.signature.mac)
+    {
+        return Err(LifecycleError::prerequisite(
+            "SIGNATURE_INVALID",
+            "malformed HMAC signature metadata in release-manifest.json",
+        ));
+    }
+
+    let core = ReleaseManifestCore {
+        schema_version: internal.schema_version,
+        version: internal.version.clone(),
+        control_db_schema_version: internal.control_db_schema_version,
+        runtime: internal.runtime.clone(),
+        entrypoints: internal.entrypoints.clone(),
+        systemd_units: internal.systemd_units.clone(),
+        migrations: internal.migrations.clone(),
+        web_assets: internal.web_assets.clone(),
+        sbom_sha256: internal.sbom_sha256.clone(),
+        total_unpacked_bytes: internal.total_unpacked_bytes,
+        files: internal.files.clone(),
+    };
+    let canonical_core = serde_json::to_string(&core)
+        .map_err(|e| LifecycleError::json("serialize manifest core", e))?;
+    let actual_payload_sha = sha256_hex(canonical_core.as_bytes());
+    if !constant_time_eq(
+        actual_payload_sha.as_bytes(),
+        internal.payload_sha256.as_bytes(),
+    ) || !constant_time_eq(
+        actual_payload_sha.as_bytes(),
+        internal.signature.payload_sha256.as_bytes(),
+    ) {
+        return Err(LifecycleError::prerequisite(
+            "MANIFEST_TAMPERED",
+            "manifest payloadSha256 mismatch",
+        ));
+    }
+    let expected_mac = compute_hmac_hex(hmac_key, canonical_core.as_bytes())?;
+    if !constant_time_eq(expected_mac.as_bytes(), internal.signature.mac.as_bytes()) {
+        return Err(LifecycleError::prerequisite(
+            "SIGNATURE_INVALID",
+            "HMAC-SHA256 verification failed for release-manifest.json",
+        ));
+    }
+
+    Ok(())
+}
+
+fn tree_error(path: &Path) -> LifecycleError {
+    LifecycleError::prerequisite(
+        "RELEASE_TREE_INVALID",
+        format!("unsafe or mismatched release file: {}", path.display()),
+    )
+}
+
+/// Validate the complete on-disk inventory before trusting a previously extracted release.
+/// Use the signed archive's manifest for install and the local HMAC for an installed release.
+pub(crate) fn verify_release_tree(
+    root: &Path,
+    expected: Option<&ReleaseManifest>,
+    key_path: &Path,
+) -> Result<ReleaseManifest> {
+    let is_root = geteuid().as_raw() == 0;
+    if is_root {
+        verify_trusted_dir(root)?;
+    }
+    let root_meta = fs::symlink_metadata(root)?;
+    if !root_meta.is_dir() {
+        return Err(tree_error(root));
+    }
+    let manifest_path = root.join("release-manifest.json");
+    let meta = fs::symlink_metadata(&manifest_path)?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.len() > MAX_MANIFEST_BYTES
+        || meta.mode() & 0o7777 != 0o644
+        || (is_root && meta.uid() != 0)
+    {
+        return Err(tree_error(&manifest_path));
+    }
+    let manifest: ReleaseManifest = serde_json::from_slice(&fs::read(&manifest_path)?)
+        .map_err(|e| LifecycleError::json("parse installed release manifest", e))?;
+    if let Some(expected) = expected {
+        if *expected != manifest {
+            return Err(tree_error(&manifest_path));
+        }
+    } else {
+        verify_manifest_signature(&manifest, &read_signing_key_bytes(key_path)?)?;
+    }
+    let mut files = BTreeMap::new();
+    let mut dirs = BTreeSet::new();
+    for file in &manifest.files {
+        if !is_valid_archive_rel_path(&file.path) || file.bytes > MAX_FILE_BYTES {
+            return Err(tree_error(&manifest_path));
+        }
+        let path = root.join(&file.path);
+        for dir in path.ancestors().skip(1).take_while(|p| *p != root) {
+            dirs.insert(dir.to_path_buf());
+        }
+        if files.insert(path, file).is_some() {
+            return Err(tree_error(&manifest_path));
+        }
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path == manifest_path {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path)?;
+            if is_root && meta.uid() != 0 {
+                return Err(tree_error(&path));
+            }
+            if meta.is_dir() && meta.mode() & 0o7022 == 0 && dirs.remove(&path) {
+                stack.push(path);
+                continue;
+            }
+            let file = files.remove(&path).ok_or_else(|| tree_error(&path))?;
+            if !meta.is_file()
+                || meta.nlink() != 1
+                || meta.mode() & 0o7777 != file.mode
+                || meta.len() != file.bytes
+                || sha256_hex(&fs::read(&path)?) != file.sha256
+            {
+                return Err(tree_error(&path));
+            }
+        }
+    }
+    if !files.is_empty() || !dirs.is_empty() {
+        return Err(tree_error(root));
+    }
+    Ok(manifest)
 }
 
 fn ensure_safe_extract_dir(dir: &Path, root_owned: bool) -> Result<()> {

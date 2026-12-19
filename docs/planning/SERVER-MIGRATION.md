@@ -98,6 +98,25 @@ All read-only, run on the destination before cutover:
 
 A check that cannot run is `unverified` with its reason, never `passed`.
 
+### What the destination can verify today
+
+The inventory includes the source IPv4 role only when the saved address pool identifies it.
+For accounts using dedicated IPv4, pre-flight checks the mapped plan and counts available root addresses
+with the same allocator used at creation. A shortage or unreadable destination pool blocks those moves.
+Creation selects a dedicated address again from current state. An unknown source role is a warning.
+A maximum TTL above one hour on the saved primary zone's A, AAAA or MX records also warns, as does a
+missing TTL. These are stored configuration checks. They do not prove external DNS authority or a host binding.
+
+Both copies are checked before a live switch. The initial web responses from the source stay in memory while it
+is suspended. After the final sync and host apply, the destination is probed again against those responses.
+A mismatch or incomplete check blocks cutover and uses the existing recovery path. The result retains
+the first verification and reports the final one separately. Archive comparison covers restored members,
+including changed members in the final archive. The database check compares the reported loaded names with
+the saved, non-trashed destination databases. The mail check compares expected logins with email-enabled
+service users. The DNS check compares imported zones and their A, AAAA and MX records after address mapping.
+Missing reads are unverified even for empty lists. These checks do not test database sign-in or table
+contents, count messages or query public DNS.
+
 ## 7. Server settings
 
 The source exposes its portable sections read-only to a granted node (`GET /api/server/nodes/peer/config/export`).
@@ -111,10 +130,10 @@ server's address, certificate or credential is not portable and is listed as suc
 ## 8. Later batches
 
 - **Batch 2, cPanel over SSH**: enumerate accounts (`whmapi1 listaccts`) through the existing SSH fetch; one session
-  per source with many accounts; packages and feature lists; WHM settings mapped by module from `cpconftool` output,
-  each mapping documented, unmapped settings listed as not transferred.
-- **Batch 3, other panels** (DirectAdmin, Plesk, HestiaCP, CyberPanel): one source adapter each, the same session, plan,
-  pre-flight, run and verify.
+  per source with many accounts; packages and feature lists; WHM settings read from the source's own files and
+  mapped setting by setting (section 12), unmapped settings listed as not transferred.
+- **Batch 3, other panels** (DirectAdmin, Plesk, HestiaCP, CyberPanel): one archive reader each, the same import
+  record, review, build and restore (section 13).
 
 ## 9. Tests
 
@@ -141,27 +160,268 @@ Built and covered by feature tests in `rust/crates/xpanel-api/tests/phase4b_cont
   policy) compared section by section, taken only when the source is unchanged since the preview, through the
   configuration cluster validators, with an exact rollback of the last take.
 
-Not built yet (the design above stands): the two-stage pipeline and its parallelism, resume of a run after an API
-restart (an account cut off mid-move needs review before a retry), bytes and ETA per account, the per-account log,
-DNS and dedicated-IP pre-flight checks, the source-versus-destination title comparison, and the further settings
-sections listed in section 7 (plans and packages move with their accounts).
+Each account of a run shows its package size once it is exported and when its current phase began. While it copies,
+the agent's fetch task reports the bytes written so far (`received`), the run records them as `copied`, and the page
+shows the copied share and the time left at the speed so far.
+
+A transfer interrupted by an API restart still needs review before retry. The per-account log and further
+settings sections listed in section 7 remain open. The next batch added overlapping downloads and restores.
 
 ## 11. Delivered in batch 2, first part (2026-12-19)
 
-- The Transfer tool lists the accounts of a cPanel server over the pinned SSH connection (`whmapi1 listaccts` run by
-  the source's root through the transfer key) with domain, plan, disk and suspension, searchable and selectable.
-- Up to 50 selected accounts are fetched as one queue: the first is fetched now, the others wait as `queued` and each
-  starts when the one before it was read, so the source runs one `pkgacct` at a time. A queue cut off by a panel
-  restart is recorded as failed with the step it stopped at. A queued account can be removed before its turn; the
-  queue skips it.
+- During a browser upload, the Transfer tool displays the bytes acknowledged by each chunk response and the
+  corresponding percentage of the selected file. The last response starts inspection. An unexpected archive ID,
+  byte offset or phase stops the upload. Refresh the archive list before retrying an unconfirmed request.
+- SSH fetches can be queued. Inspection, import and sync show their recorded states without a percentage.
+  HTTP `202` accepts a request for background processing. Batch counts cover accepted requests. Check for
+  `imported` to confirm restoration and use the last sync time or sync error to check a later sync.
+- Root enters the source host and SSH port in the Transfer tool. Compare a scanned fingerprint with the source
+  before trusting it. The transfer key must already be authorized there. `POST /api/transfers/cpanel-imports/ssh`
+  without a fingerprint only scans keys. `POST .../ssh/accounts` with `host`, `port` and `hostKeyFingerprint` reads
+  the operating system, panel, tools, free space and account inventory over pinned SSH. A cPanel source supplies
+  domain, plan, disk and suspension through `whmapi1 listaccts`. An xPanel source uses the server transfer tab.
+  For DirectAdmin, Plesk, HestiaCP or CyberPanel use a supported account backup.
+- Changing the host or SSH port clears the trusted key, discovered accounts, packages and settings. A new scan
+  requires fresh key confirmation. Changing the fingerprint or inspecting the source again clears the previous
+  selection and review, even if the usernames match. The source controls stay locked during a request. A missing
+  port or a value outside the integer range 1 to 65535 prevents inspection. After building the UI, run
+  `node tests/ui/transfer-source-selection.mjs` to exercise two synthetic sources offline.
+- Select 1 to 50 accounts. Send the pinned endpoint and `cpanelUsers` (or `cpanelUser` with optional
+  `targetUsername`) to `POST .../ssh`. The response previews the accounts in fetch order with a method for each,
+  a worker count, warnings, blocking checks and a digest. Review it, then repeat the same request with that digest
+  as `reviewDigest`. The server rechecks the inventory. Changed selections, methods, sizes or checks require
+  another review. Only an approved plan without blockers creates queued records. Each archive still needs inspection
+  and separate approval before an account is created here.
+- The queue takes the smallest known accounts first. It uses two slots only when both servers have at least four
+  CPUs and 8 GiB RAM, sizes are known and the source has space for two exports. Separate home copies always use
+  one slot. Each server needs a 256 MiB reserve, the destination also needs the estimated total plus 10 percent.
+  Missing tools, unknown free space, insufficient storage and accounts over the import limit block approval.
+  The review shows the required free space here (`stagingRequiredBytes`), including the reserve and any
+  shared rsync scratch space. It checks free space again at approval. A queued account can be removed before
+  its turn. A panel restart records unfinished fetches as failed.
+- WHM reports rounded usage. A missing, zero or unreadable account size stays unknown (`diskBytes: null`).
+  For each unknown size the destination check counts the full archive limit (`source.importLimit`, 50 GiB)
+  before adding the margin. A batch with unknown sizes runs one account at a time if it fits. Select fewer
+  accounts or refresh the source measurements if it does not. This checks capacity without reserving blocks.
+- On a server without a panel, the plan uses the apparent size of each site and the reported data and index
+  sizes of its selected databases. A measured empty database contributes zero. If a selected database has no
+  usable size, review blocks with `databaseSize` because its uncompressed dump uses space on the source.
+  Check its statistics or leave it out and review again. Unselected databases do not affect the calculation.
+- cPanel accounts up to 1 GiB with twice their estimated size available on the source use full `pkgacct`. Others
+  use `pkgacct --skiphomedir` and a separate home stream. If both hosts support rsync and the destination has
+  enough scratch space, a sandboxed per-job service receives the home over pinned SSH and streams its contents
+  into the archive. Otherwise the source streams the home with tar. The source must have space for settings and
+  database dumps in both cases. The archive part is checked against the source's SHA-256. The whole archive goes
+  through the upload reader and the restored files are compared individually.
+- With no detected panel, the source lists owners with UID 1000 to 65533 who own both `/home/<user>` and
+  `public_html` directly. Enter a domain for each site and explicitly choose MySQL or MariaDB databases from
+  that owner's prefix. The request adds `sites` keyed by username, each entry holding `domain` and `databases`.
+  An empty list copies files alone. An unavailable database inventory is shown as a warning. The source rechecks
+  ownership, exports only the selected databases through its local socket, and reads only `public_html` as its
+  owner. Create database users here and update the application configuration after import. No shell, mail, grant
+  or other home data is included in this method.
+- Use **Sync changes** on an account fetched over SSH before cut-over. It copies home files changed since
+  the last successfully restored archive (`tar --newer-mtime`) and fresh dumps of the databases in the
+  original transfer. Files are extracted as the account and compared. Certificates stay as the import placed
+  them. A file or table deleted on the source after the first copy stays here. Uploaded archives have no
+  source to sync from.
+- Every restore and sync uses the account ID recorded by the import. The agent checks that ID against
+  the destination username before staging and again immediately before extraction. A replacement account
+  using the same username cannot receive the archive even after approval to retry a partial sync.
+- The archive size, SHA-256 and `archiveSourceStartedAt` identify the last received archive. The source clock
+  is read at the start of the export, in whole seconds. A second export in the same second is valid.
+  A missing or earlier clock stops the sync before extraction. Only a verified restore advances
+  `sourceFetchedAt`, the cutoff for the next export, in the same write as `lastSync`. A failed fetch or
+  a confirmed refusal before extraction (for example, mailbox quota) can be retried from that cutoff after
+  correcting the cause.
+- If the agent may have started extraction, the import record shows an unconfirmed sync outcome and
+  `syncReviewRequired: true`. This includes losing the reply or restarting the panel during restore.
+  Keep the source authoritative. Verify the previous job has stopped, preserve any new destination mail,
+  and compare the home, mailbox and databases with a verified pre-sync copy. Reverse any partial changes
+  before retrying. Replaying a partial copy can duplicate imported messages or overwrite newer data.
+  If recovery cannot be verified, do not retry or cut over. In **Review before retry**, type the displayed
+  target to confirm recovery. Root can also submit `PATCH /api/transfers/cpanel-imports/{id}` with
+  `action: "sync"`, the current `expectedRevision` and `reviewedPartial: true` only for that reviewed record.
+  This retries from the last successful cutoff. It does not mark the interrupted attempt successful.
+- A PHP version keeps working: each domain runs the PHP version it ran on the source when this server has PHP-FPM
+  for it. A version this server does not run is named in the review with its domains ("install PHP 8.1 under
+  Software, PHP before importing"); an import that goes ahead runs those domains on the default version and lists
+  them under `phpFallback` in the result.
 - Every archive that is ready and has no conflict can be imported with one plan in one action; each import is its own
   request, and a refusal is reported without stopping the others.
 - The plan can be "the plan the archive names": the plan of that name here, or a new plan made from the archive's
   disk, bandwidth and counts over this server's defaults (a value the archive does not state keeps the default). A plan
   made for an import that does not happen is removed again.
+- A cPanel source's packages are listed over the same pinned SSH connection (`POST /api/transfers/cpanel-imports/ssh/packages`,
+  `whmapi1 listpkgs`), each with its disk, monthly bandwidth and counts and whether a global plan here already has its
+  name. Root picks packages and makes plans from them (`POST .../ssh/packages/import` with `names`, 1 to 200): the
+  limits are read again from the source, so a plan carries the package's own values; a name a plan here has stays that
+  plan. Values the source does not state, forwarders and PHP workers keep this server's defaults.
+- A database user keeps its password: the `mysql_native_password` hash in `mysql.sql-auth.json` moves as it is
+  (the `localhost` entry first), so the site's own configuration still connects. A user with another plugin or no hash
+  gets a new password and the review says so. The hash stays in the import record for the build and is removed from
+  every answer a page reads. Database names keep their capitals, as on cPanel (PostgreSQL names stay lowercase); a name with `-` becomes `_`, and the review names the new name to write in the site's configuration.
+  cPanel grants each user the source server's own name (`meta/hostname`) and address (`IP` in the `cp` file) beside
+  `localhost`; the database is local here, so those grants become `localhost` and the review does not list them.
+- Mailboxes and FTP accounts keep their passwords too: a SHA-512-crypt hash from `etc/<domain>/shadow` or
+  `proftpdpasswd` is what Dovecot and Pure-FTPd read here, so it moves as it is; another scheme gets a new password and
+  the review says so. FTP logins on the account's domains are created with their folder relative to the home; the
+  account's own login and its log login are the account itself, and a login with a folder outside the home is left out
+  with a line in the review. An FTP login that is also a mailbox becomes FTP access on that mailbox when both have the
+  same password; with another password the mailbox stays mail only and the review says to grant FTP after the import.
+  Hashes never reach a page.
+- The account keeps its panel password: the SHA-512-crypt hash in the archive's `shadow` is kept in
+  `moved_password_hashes` beside an argon2id password nobody knows. Sign-in checks it only when argon2id does not
+  match; the first sign-in that matches stores the password as argon2id and removes the moved hash, and any password
+  set here removes it too. Another scheme means a new password, and the review says so.
+- A domain's DKIM key moves too (`domainkeys/private/<domain>`, an RSA key of at least 2048 bits), so mail keeps
+  signing under cPanel's `default` selector, which the imported zone already publishes: no DNS change before or after
+  the cut-over. The key never enters the plan or the import record; the restore leaves it in
+  `/etc/opendkim/keys/<domain>/moved.json` (root, 0600), and OpenDKIM's reconcile, the only writer of the signing
+  tables, takes it in place of a key it made meanwhile. A domain without a usable key gets a new one, and the review
+  names it.
+- cPanel internals (the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the empty `psql` folder,
+  `addons`) are skipped. The archive review lists the source panel directories that can be moved to Trash.
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
   move saved here, only when that account still has the id the run recorded, and moves the account again; an account
   of that name with another id is never touched and the retry refuses it.
+- After a move, up to ten sites of the account, the primary first, are asked for `http://<site>/`, their redirects followed, on this server and on the source
+  server itself (by its panel host, whatever the names point at now). Each is `passed` only with the same status,
+  the same final address after redirects, the same title and a size within half to twice the source's; otherwise it
+  `differs`, and an error here `fails`.
+- A run keeps two accounts in flight: the next account is packaged on the source and copied while the one before it
+  is built, restored, checked and cut over here. Building here stays one account at a time, so plans made for a run
+  are made once and the server restores one account at a time. The host keeps two queues for this: one download at
+  a time, and one write at a time (restore, package, home changes), so a large next account never holds up the
+  restore of the one before it.
 
-Not built yet: cPanel packages and feature lists are not created
-here as such (a plan is made from each account's own limits instead), WHM settings are not mapped, and other panels are not supported.
+## 12. WHM server settings from a cPanel source (2026-12-19)
+
+Root reviews a cPanel server's own settings before anything changes here ("Review the source server settings" on the
+Transfer tool, `POST /api/transfers/cpanel-imports/ssh/settings`), over the same pinned SSH connection and transfer
+key as the account fetch. The agent (`cpanel_fetch::server_settings`) only reads: `/var/cpanel/cpanel.config` (Tweak
+Settings), `/etc/wwwacct.conf` (basic setup), every file in `/var/cpanel/features` (feature lists) and
+`whmapi1 php_get_system_default_version`. The API (`cpanel_settings.rs`) maps each setting; every item carries this
+server's current value, the value from the source and one state: `change`, `same`, `blocked` (mapped, but this server
+cannot take it now, with the reason) or `not-mapped` (with the reason). Reasons are served in the reader's language.
+
+| cPanel | Here |
+|---|---|
+| `NS`, `NS2`, `NS3`, `NS4` | Server settings, nameservers |
+| `CONTACTEMAIL` | Server settings, contact email |
+| `TTL` | Server settings, default DNS TTL |
+| System PHP version (`ea-php81`) | Default PHP version (`8.1`); blocked until this server runs PHP-FPM for it |
+| `mycnf_auto_adjust_maxallowedpacket` + `mycnf_auto_adjust_openfiles_limit` | Tweak `sql.autotuneLimits` (both must agree: one switch sets both here) |
+| `mycnf_auto_adjust_innodb_buffer_pool` | Tweak `sql.innodbBufferPoolByRam` |
+| Feature list `<name>` | Global feature list of that name, made or updated |
+
+- A feature list maps by feature: each cPanel feature with an equivalent names the tools it turns on here (the table
+  `FEATURES` in `cpanel_settings.rs`, checked against the tool catalog by a unit test). A tool is off here only when
+  every feature it is mapped from is off on the source. Tools no cPanel feature maps to keep their state in a list
+  that already exists here; features with no equivalent are named on the item as `notMapped`.
+- Not mapped, with the reason shown: cPanel's `disabled` list (it turns features off for every account; here each
+  plan's feature list does that), `HOST`, `ADDR`, `ADDR6`, `ETHDEV` and `NSTTL` (they name the source server itself),
+  `api_shell` (the API explorer switch here covers root too), `maxemailsperhour` (the hourly limit here only flags
+  domains in the sent-mail report), and every other key of both files ("this server has no equivalent").
+- Root takes chosen items (`POST .../ssh/settings/apply` with `digest` and `items`): the source is read again and the
+  whole review, this server's values included, must have the digest root reviewed, or nothing changes (409). Only an
+  item in state `change` can be taken. Feature lists are written first, then Tweak Settings through their own save,
+  then the server settings in one save through the server settings validators, and the change is applied to the host;
+  when the host refuses, the server settings are put back.
+- Packages stay with the package list (section 11). A plan made from a package uses the global feature list the
+  package names when one of that name is here, so taking the feature lists first keeps each plan's features.
+- No rollback is kept: each item shows the value it replaces, and every setting stays editable on its own page.
+
+## 13. Delivered in batch 3: other panels (2026-12-19)
+
+An uploaded account backup from DirectAdmin, HestiaCP, Plesk or CyberPanel goes through the same import record,
+review, build and restore as a cPanel archive. Nobody picks the panel: the agent reads the archive's first bytes
+(plain tar, gzip or zstd; zip and `openssl`-encrypted files are refused with their reason) and the names of its
+entries, and hands the archive to one reader per panel (`xpanel-agent/src/cpanel_import/{directadmin,hestia,plesk,
+cyberpanel}.rs`). Each reader writes the plan cPanel's reader writes, with `format` naming the panel; the review
+names it ("Source panel: HestiaCP"). The upload accepts `.tar`, `.tar.gz`, `.tgz`, `.tar.zst` and `.tzst`. Archives
+inside the backup (a site, a mail folder, a dump) are read in the same pass with the same limits on size, entry count
+and paths as the outer archive: no path leaves the home, no write goes through a link, a link that points outside the
+home is not created.
+
+Passwords move only where this server reads the hash as it is: SHA-512-crypt for mailboxes and FTP, and
+`mysql_native_password` for database users. Any other scheme (bcrypt, MD5-crypt, a Plesk symmetric or plain
+password) gets a new password and the review names it. Every source address in a database grant becomes `localhost`;
+a grant to a remote host is listed. Cron jobs arrive paused, as from cPanel.
+
+| Panel | Moves | Does not move |
+|---|---|---|
+| DirectAdmin (`user.<reseller>.<user>.tar.gz` or `.tar.zst`) | account, package name, limits and contact from `backup/user.conf`; domains, subdomains and alias pointers; the home (`backup/home.tar.gz` and `domains/`); databases, their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of the account's first PHP slot (the `PATH` DirectAdmin writes into `crontab.conf`); forwarders and the catch-all; zones; certificates; cron | the second PHP slot's version, which only the source server's settings name (those domains run on the default version and the review names them); pointers that redirect (listed as redirects to add); autoresponders and vacation messages; DKIM keys, which the backup does not hold (new ones are made) |
+| HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); cron; the rest of the home (`user_dir/`) | PostgreSQL databases; bcrypt mail passwords (the usual HestiaCP scheme); suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
+| Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail and quotas; forwarders; zones; certificates | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; FTP and web users; scheduled tasks; plan limits; mailing lists; symmetric or plain passwords |
+| CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the whole site folder; databases with users and hashes; mailboxes with mail; domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs and DKIM keys, which the backup does not hold; mailbox quotas; bcrypt mail passwords |
+
+Each reader also lists the old panel's leftovers in the plan's `cleanup` (`kind` `file` or `dns-record`, `target`
+a home path or `<name> <type>`, an English `reason`, `selected: true`), for the review to offer removing after the
+restore: DirectAdmin's `domains/<d>/stats` and its `private_html` link to `public_html`, its `localhost` record and its
+`x._domainkey` record; HestiaCP's `web/<d>/document_errors`, `web/<d>/stats` and `webmail` record; Plesk's
+`error_docs`, `webmail` and `lists` records and `default._domainkey`; CyberPanel's `logs` and `default._domainkey`. A
+DKIM record is listed only where the key does not move (HestiaCP's key moves, so its record stays). Records for
+`ftp`, `mail`, `pop` and `smtp` are not listed: an address that was the source's becomes this server's, and this
+server answers those services. These panels choose PHP in their own web server configuration, not in `.htaccess`, so
+their readers list no `htaccess-block` item.
+
+
+### Import the cPanel account inbox
+
+Regular messages in the account's own `mail/{cur,new,tmp}` or Maildir++ folders such as `mail/.Sent/cur`
+get a served mailbox. The review shows the address, message count and a password reset notice. The first
+choice is the source username at the primary domain, even if the destination account has a different name.
+An existing domain mailbox, mail directory or FTP login keeps its address. In that case the reader tries
+`<user>-inbox`, then numbered alternatives. A group import requires reviewing this choice for each affected
+archive. An empty inbox uses no mailbox slot.
+
+The new login is email-only. It gets an independent random password and the hosting plan's default mailbox
+quota. Set a new password after importing. The account mailbox cap and remaining quota must cover the import.
+The agent checks the mailbox identity and ownership again before every restore or sync. Deleted or replaced
+mailboxes, linked destination directories and insufficient space stop the operation. Messages have private
+permissions and unique Maildir names that preserve the flags and timestamps. Server indexes are kept out of
+the new store. A later sync adds changed messages under new names, so a changed copy can appear alongside
+the first one.
+
+### Review and apply cleanup
+
+The archive review lists source-only data with every candidate initially checked. Clear any item to keep it.
+For group imports, review the choices on each affected archive first. On `PATCH /api/transfers/cpanel-imports/{id}`
+with action `import`, send `cleanup` as the zero-based indices of the checked rows in `plan.cleanup` for the
+supplied `expectedRevision`. An empty list keeps everything. The server requires a choice when rows exist and
+rejects stale revisions, duplicate indices and unknown rows. It takes all paths and record identities from the
+inspected archive.
+
+The cPanel reader offers old service DNS records, domain validation TXT records and name servers tied to the old
+address. Website and ordinary mail addresses still move to the destination IP. It also offers `.cpanel`, `.cphorde`,
+`.softaculous`, `.cagefs`, `.trash`, an empty `public_html/cgi-bin`, PHP configuration with the MultiPHP generated
+marker and complete cPanel PHP handler blocks in `.htaccess`. Ambiguous markers, custom PHP files and CGI folders
+with content stay in place. As with other managed files, PHP configuration and handlers above 64 KiB stay unread.
+A source `.trash` kept by the operator receives a unique `.source-trash-*` directory so it cannot change the
+destination's own Trash metadata.
+
+Selected records stay out of the new zones. The agent checks the archive digest and selected rows again, stages
+the original files and `dns.json` in a private folder, then compares the extracted home and moves the folder to
+the account's Trash using its confined file helper. Restore that folder from File Manager to recover the originals.
+A missing Trash receipt fails the import. Sync reuses the approved file choices for changed content and leaves DNS
+alone.
+
+Each panel has a synthetic archive test of its plan beside its reader; `a_hestia_backup_is_read_by_its_layout_and_
+imported_through_the_same_review` in `xpanel-api/tests/phase4b_contract_rbac.rs` imports a HestiaCP backup end to end
+through the API and the fake agent.
+
+### Mail forwarding in reviewed archives
+
+Each actionable domain in the archive's `plan.mail` lists its source addresses, destinations and default
+action for unknown recipients. Root must choose whether to enable those rules for this revision, also when
+importing a group. The import action takes `importMailRouting` as a boolean. Omitting the choice when there are
+rules is refused. No addresses are taken from the request. Skipping keeps the new domain's normal rejection
+of unknown recipients. Pipes, file deliveries and Exim filters stay out of the routing plan.
+
+The same account-scoped validators and Postfix routing planner used by the mail screens check imported
+forwarders and default addresses after mailbox creation. A domain outside the new account, a duplicate,
+a forwarding loop or exceeding the account's limit stops the build. Routing is written as one mutation.
+The result reports the counts in `forwarders` and `defaultAddresses`. A default rejection needs no stored
+record. A new main inbox also avoids the source addresses of imported aliases. Syncing files later does
+not replace mail routing.

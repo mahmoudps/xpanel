@@ -24,22 +24,23 @@ export function Switch({
   const id = providedId ?? autoId
 
   return (
-    <div className={`flex items-start justify-between gap-4 min-h-[44px] py-1 ${className}`.trim()}>
-      <div className="min-w-0 flex-1">
-        <label htmlFor={id} className="block text-[14px] leading-[22px] font-medium text-text cursor-pointer">
+    <div className={`flex items-center gap-4 min-h-11 ${className}`.trim()}>
+      <div className="min-w-0 flex-1 wrap-anywhere">
+        <label htmlFor={id} className={`block text-[14px] leading-(--ds-lh-14) font-medium text-text ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
           {label}
         </label>
-        {description && <p className="mt-0.5 text-[13px] leading-[20px] text-muted">{description}</p>}
+        {description && <p id={`${id}-description`} className="mt-1 text-[13px] leading-(--ds-lh-13) text-muted">{description}</p>}
       </div>
       <RadixSwitch.Root
         id={id}
+        aria-describedby={description ? `${id}-description` : undefined}
         checked={checked}
         onCheckedChange={onCheckedChange}
         disabled={disabled}
-        className="group relative inline-flex min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 shrink-0 cursor-pointer items-center justify-center rounded-pill disabled:opacity-50 disabled:cursor-not-allowed"
+        className="group relative inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-control disabled:opacity-60 disabled:cursor-not-allowed"
       >
         <span className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-pill border border-line-strong bg-sunken transition-colors group-data-[state=checked]:bg-accent-fill group-data-[state=checked]:border-accent-fill">
-          <RadixSwitch.Thumb className="block size-5 rounded-pill bg-surface shadow-xs transition-transform translate-x-0.5 data-[state=checked]:translate-x-[21px] rtl:-translate-x-0.5 rtl:data-[state=checked]:-translate-x-[21px]" />
+          <RadixSwitch.Thumb className="block size-5 rounded-pill bg-muted data-[state=checked]:bg-on-accent transition-transform duration-(--dur-press) translate-x-px data-[state=checked]:translate-x-[21px] rtl:-translate-x-px rtl:data-[state=checked]:-translate-x-[21px]" />
         </span>
       </RadixSwitch.Root>
     </div>

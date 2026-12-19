@@ -321,6 +321,8 @@ fn execute_upgrade_binding(paths: &LifecyclePaths, binding: &UpgradeBinding) {
             })
         });
 
+        // A failed migration can atomically replace control.db during recovery.
+        drop(db);
         let outcome = upgrade(
             paths,
             artifact.as_ref(),
@@ -329,6 +331,7 @@ fn execute_upgrade_binding(paths: &LifecyclePaths, binding: &UpgradeBinding) {
             true,
         )?;
 
+        let db = Db::open_pre_migration(&paths.control_db)?;
         let _ = db.transaction(|tx| {
             tx.execute(
                 "UPDATE jobs SET status = ?1, summary = ?2, updated_at = ?3 WHERE id = ?4",
@@ -884,20 +887,18 @@ fn main() {
 }
 
 #[cfg(test)]
+#[path = "../test_dir.rs"]
+mod test_dir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signature, Verifier};
     use pkcs8::DecodePublicKey;
-    use std::sync::atomic::AtomicUsize;
-
-    static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
 
     #[test]
     fn upgrade_ipc_hello_and_operator_status_and_idle_exit() {
-        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("xpanel-lc-{}-{seq}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = test_dir::TestDir::new("xpanel-lc");
 
         let paths = LifecyclePaths {
             opt_root: root.join("opt/xpanel"),
@@ -971,6 +972,5 @@ mod tests {
 
         // 3. Verify idle grace exits cleanly with Ok(())
         server_thread.join().unwrap().unwrap();
-        let _ = fs::remove_dir_all(&root);
     }
 }

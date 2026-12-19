@@ -97,6 +97,7 @@ fn is_rule_file(name: &str) -> bool {
 
 /// The edge settings of one generation.
 pub struct EdgeWaf {
+    pub flood: SecFloodPolicy,
     pub extras: EdgeExtras,
     /// Per-domain site policy, keyed by domain name.
     pub sites: BTreeMap<String, WafSitePolicy>,
@@ -173,6 +174,28 @@ pub fn modsecurity_for(
     )
 }
 
+/// Keep the stricter rate and burst from the two policies. A previously configured
+/// WAF limit must never be relaxed by turning on automatic traffic management.
+fn request_limit(waf: &SecWafPolicy, flood: &SecFloodPolicy) -> Option<WafRateLimit> {
+    let (requests, burst) = match (waf.requests_per_second, flood.web_requests_per_second) {
+        (None, None) => return None,
+        (Some(rate), None) => (rate, waf.burst.unwrap_or_default()),
+        (None, Some(rate)) => (rate, flood.web_request_burst.unwrap_or_default()),
+        (Some(w), Some(f)) => (
+            w.min(f),
+            waf.burst
+                .unwrap_or_default()
+                .min(flood.web_request_burst.unwrap_or_default()),
+        ),
+    };
+    Some(WafRateLimit {
+        requests,
+        per: RatePer::Second,
+        burst,
+        nodelay: Some(!flood.adaptive),
+    })
+}
+
 /// Reads the saved WAF, flood, site switch and custom rule state for `domains` (name, account).
 pub fn read_edge_waf(
     root: &Path,
@@ -186,6 +209,8 @@ pub fn read_edge_waf(
     let flood = read_state::<SecRecord<SecFloodPolicy>>(root, "server/sec-flood.json")?
         .map(|r| r.policy)
         .unwrap_or_default();
+    let flood = xpanel_state::validate::validate_stored_flood_policy(&flood)?.effective();
+    let rate_limit = request_limit(&waf, &flood);
     let switches = read_state::<SecRecord<SecWafSites>>(root, "server/sec-waf-sites.json")?
         .map(|r| r.policy.sites)
         .unwrap_or_default();
@@ -204,22 +229,15 @@ pub fn read_edge_waf(
         sites.insert(
             name.clone(),
             WafSitePolicy {
-                rate_limit: waf.requests_per_second.map(|requests| WafRateLimit {
-                    requests,
-                    per: RatePer::Second,
-                    burst: waf.burst.unwrap_or(0),
-                    nodelay: Some(true),
-                }),
-                conn_limit: flood
-                    .enabled
-                    .then_some(flood.web_connections_per_address)
-                    .flatten(),
+                rate_limit: rate_limit.clone(),
+                conn_limit: flood.web_connections_per_address,
                 modsecurity: own.map(|s| s.modsecurity),
                 ..Default::default()
             },
         );
     }
     Ok(EdgeWaf {
+        flood,
         extras: EdgeExtras {
             waf: Some(WafGlobalPolicy {
                 deny_ips: waf.deny_ips,
@@ -338,6 +356,37 @@ pub fn default_rules() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_http_limits_respect_stricter_waf_and_zero_burst() {
+        let adaptive = SecFloodPolicy {
+            network_reviewed: true,
+            enabled: true,
+            adaptive: true,
+            ..Default::default()
+        }
+        .effective();
+        let mut waf = SecWafPolicy::default();
+        let rate = request_limit(&waf, &adaptive).unwrap();
+        assert_eq!(
+            (rate.requests, rate.burst, rate.nodelay),
+            (45, 90, Some(false))
+        );
+        waf.requests_per_second = Some(15);
+        let rate = request_limit(&waf, &adaptive).unwrap();
+        assert_eq!((rate.requests, rate.burst), (15, 0));
+        waf.requests_per_second = Some(60);
+        waf.burst = Some(20);
+        let rate = request_limit(&waf, &adaptive).unwrap();
+        assert_eq!((rate.requests, rate.burst), (45, 20));
+        let off = SecFloodPolicy::default();
+        let rate = request_limit(&waf, &off).unwrap();
+        assert_eq!(
+            (rate.requests, rate.burst, rate.nodelay),
+            (60, 20, Some(true))
+        );
+        assert!(request_limit(&SecWafPolicy::default(), &off).is_none());
+    }
 
     struct Fake {
         files: Vec<&'static str>,

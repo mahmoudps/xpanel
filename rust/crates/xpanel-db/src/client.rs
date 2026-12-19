@@ -270,7 +270,7 @@ impl Db {
         })
     }
 
-    /// Opens an in-memory database, runs all 8 embedded migrations, and initializes operational metadata.
+    /// Opens an in-memory database, runs all embedded migrations, and initializes operational metadata.
     pub fn open_test() -> Result<Self> {
         let db = Self::open_in_memory()?;
         db.migrate()?;

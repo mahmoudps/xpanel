@@ -723,6 +723,19 @@ pub trait AgentDbPort: Send + Sync {
         metrics: &serde_json::Value,
     ) -> BoxFuture<'_, Result<()>>;
     fn get_durable_job(&self, id: &str) -> BoxFuture<'_, Result<Option<DurableJobRecord>>>;
+    /// Only a store with complete execution history can prove that a job never ran.
+    fn cancel_unstarted_upgrade(
+        &self,
+        _id: &str,
+        _actor: &str,
+    ) -> BoxFuture<'_, Result<DurableJobRecord>> {
+        Box::pin(async {
+            Err(xpanel_core::XpanelError::new(
+                xpanel_core::ErrorCode::PreconditionFailed,
+                "operation cannot be cancelled in this state",
+            ))
+        })
+    }
     fn list_durable_jobs(
         &self,
         kind_prefix: Option<&str>,

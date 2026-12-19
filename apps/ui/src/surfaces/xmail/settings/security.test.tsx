@@ -1,0 +1,57 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import { expect, it, vi } from 'vitest'
+import { ToastProvider } from '../../../components/Toast.tsx'
+import { I18nProvider } from '../../../lib/i18n.tsx'
+import { findRouteMatch } from '../../manifests.ts'
+import { SecurityPage } from './SecurityPage.tsx'
+
+const session = vi.hoisted(() => ({ handoff: false }))
+vi.mock('../../../lib/auth-context.tsx', () => ({
+  useAuth: () => ({ me: { impersonation: session.handoff } }),
+}))
+vi.mock('../../../lib/live-resource.ts', async original => ({
+  ...await original<typeof import('../../../lib/live-resource.ts')>(),
+  useLiveResource: () => ({
+    loading: false,
+    stale: false,
+    data: {
+      mailbox: 'inbox@example.invalid', mfaMode: 'optional', totpEnabled: false,
+      role: 'mailbox', tokens: [], resources: [],
+    },
+  }),
+}))
+
+function renderSecurity(handoff: boolean) {
+  session.handoff = handoff
+  const path = '/mail/settings/security'
+  const { section, page } = findRouteMatch('xmail', path)!
+  return renderToStaticMarkup(
+    <MemoryRouter initialEntries={[path]}>
+      <I18nProvider>
+        <ToastProvider><SecurityPage surface="xmail" section={section} page={page} /></ToastProvider>
+      </I18nProvider>
+    </MemoryRouter>,
+  )
+}
+
+it('keeps credentials first and shows the mailbox token table without a duplicated heading', () => {
+  const html = renderSecurity(false)
+  expect(html).toMatch(/<bdi dir="ltr"[^>]*>inbox@example\.invalid<\/bdi>/)
+  expect(html).toContain('Direct sign-in')
+  expect(html).toContain('Set up authenticator')
+  expect(html).toContain('Create API token')
+  expect(html.match(/<h2[^>]*>API &amp; integrations<\/h2>/g)).toHaveLength(1)
+  expect(html).toMatch(/<form[^>]*aria-label="Change password".*<\/form>.*<thead>/s)
+  for (const protocol of ['IMAP', 'SMTP', 'TOTP']) expect(html).toContain(`<bdi dir="ltr">${protocol}</bdi>`)
+})
+
+it('keeps all password inputs disabled and omits token management during a handoff', () => {
+  const html = renderSecurity(true)
+  expect(html).toContain('Handoff session')
+  const inputs = html.match(/<input[^>]*type="password"[^>]*>/g) ?? []
+  expect(inputs).toHaveLength(3)
+  for (const input of inputs) expect(input).toContain('disabled=')
+  expect(html).not.toContain('Create API token')
+  expect(html).not.toContain('<table')
+})

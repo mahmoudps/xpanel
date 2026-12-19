@@ -6,6 +6,7 @@ import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -18,6 +19,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
@@ -33,6 +35,10 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { bi, biTpl } from './shared.tsx'
+import {
+  BundlePackages, PackageControls, PackageLogs, PackageProgress, PackageResult, usePackageRefresh,
+  type PackageJob, type ReviewChange,
+} from './package-jobs.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 /** Catalog categories as the server codes them; runtimes keep their product names. */
@@ -68,7 +74,7 @@ interface SoftwareComponentRow {
   readonly phpVersion: string | null
   readonly packages: readonly string[]
   readonly state: 'installed' | 'partial' | 'absent' | 'unavailable'
-  readonly needsReview: boolean
+  readonly activeJob: PackageJob | null
   readonly installed: readonly { readonly name: string; readonly versions: readonly string[] }[]
   readonly candidates: readonly { readonly name: string; readonly version: string | null }[] | null
   readonly services: readonly string[]
@@ -87,7 +93,7 @@ interface SoftwareCenterView {
   readonly revision: string | null
   readonly phpVersions: readonly string[]
   readonly components: readonly SoftwareComponentRow[]
-  readonly actions: { readonly manage: boolean }
+  readonly actions: { readonly manage: boolean; readonly cancel: boolean }
 }
 
 interface SoftwarePreviewPayload {
@@ -98,6 +104,7 @@ interface SoftwarePreviewPayload {
     readonly action: 'install' | 'remove'
     readonly revision: string
     readonly componentIds: readonly string[]
+    readonly packageNames: readonly string[]
     readonly packages: {
       readonly install: readonly { readonly name: string; readonly from: string | null; readonly to: string | null }[]
       readonly upgrade: readonly { readonly name: string; readonly from: string | null; readonly to: string | null }[]
@@ -120,17 +127,23 @@ interface PythonProjectsView {
 }
 
 function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
-  const { pushToast } = useToast()
+  const { t } = useI18n()
+  const [pendingId, setPendingId] = useState<string | null>(null)
+  const [logId, setLogId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [preview, setPreview] = useState<SoftwarePreviewPayload['preview'] | null>(null)
   const [acceptExtras, setAcceptExtras] = useState(false)
   const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
 
-  const { data: view, loading, error: loadError, reload } = useLiveResource(
-    (signal) => apiGet<SoftwareCenterView>(`/api/server/software-center?page=${kind}`, { signal }),
+  // The catalog and OS tabs share one package revision, including live transactions.
+  const path = kind === 'catalog' ? '/api/server/software-center' : `/api/server/software-center?page=${kind}`
+  const { data: view, loading, error: loadError, stale, reload } = useLiveResource(
+    (signal) => apiGet<SoftwareCenterView>(path, { signal }),
     { topics: ['state', 'job', 'host:services'], deps: [kind, locale] },
   )
+  const active = view?.components.some(row => row.activeJob) ?? false
+  usePackageRefresh(active || stale || (Boolean(jobReceipt) && view?.state === 'unavailable'), reload)
   const error = actionError ?? (loadError ? parseApiFailure(loadError, locale) : null)
   const load = useCallback(async () => {
     setError(null)
@@ -138,55 +151,62 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
   }, [reload])
 
   const openPreview = useCallback(
-    async (action: 'install' | 'remove', componentId: string, endpointBase = '/api/server/software-center') => {
-      if (!view?.revision) return
+    async (action: 'install' | 'remove', componentId: string, packageNames?: readonly string[]) => {
+      if (!view?.revision || !view.actions.manage || stale) return
+      setPendingId(componentId)
       setBusy(true)
       setError(null)
       setAcceptExtras(false)
       try {
-        const res = await apiPost<SoftwarePreviewPayload>(`${endpointBase}/preview`, {
+        const res = await apiPost<SoftwarePreviewPayload>('/api/server/software-center/preview', {
           action,
           componentIds: [componentId],
+          packageNames,
           expectedRevision: view.revision,
         })
         setPreview(res.preview)
       } catch (err) {
         setError(parseApiFailure(err, locale))
       } finally {
+        setPendingId(null)
         setBusy(false)
       }
     },
-    [locale, view],
+    [locale, view, stale],
   )
 
   const applyPreview = useCallback(
-    async (endpointBase = '/api/server/software-center') => {
-      if (!preview) return
+    async () => {
+      if (!preview || preview.state !== 'ready' || !view?.actions.manage || stale) return
+      setPendingId(preview.componentIds[0] ?? null)
       setBusy(true)
       setError(null)
       try {
-        const res = await apiPost<{ job: { id: string } }>(`${endpointBase}/apply`, {
+        const res = await apiPost<{ job: { id: string } }>('/api/server/software-center/apply', {
           action: preview.action,
           componentIds: preview.componentIds,
+          packageNames: preview.packageNames,
           expectedRevision: preview.revision,
           ...(preview.extraRemovalsFingerprint ? { acceptExtraRemovals: preview.extraRemovalsFingerprint } : {}),
         })
-        setJobReceipt(res.job)
-        setPreview(null)
-        pushToast({ title: bi(locale, 'Package job submitted.', 'تم إرسال مهمة الحزم.'), tone: 'ok' })
-        await load()
+        setJobReceipt({ id: res.job.id })
+        await reload()
       } catch (err) {
         setError(parseApiFailure(err, locale))
+        await reload()
       } finally {
+        setPreview(null)
+        setPendingId(null)
         setBusy(false)
       }
     },
-    [load, locale, preview, pushToast],
+    [reload, locale, preview, stale, view],
   )
 
   return {
     loading,
     busy,
+    stale: stale || !view?.actions.manage,
     setBusy,
     error,
     setError,
@@ -195,10 +215,27 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
     setPreview,
     acceptExtras,
     setAcceptExtras,
-    jobReceipt,
     load,
-    openPreview,
     applyPreview,
+    table: {
+      busy,
+      pendingId,
+      canManage: view?.actions.manage === true && !stale,
+      canCancel: view?.actions.cancel === true && !stale,
+      onAction: openPreview,
+      onLog: setLogId,
+      reload,
+    },
+    feedback: (
+      <>
+        {stale && <ErrorState message={t('softwareCenter.stale')} onRetry={() => void reload()} />}
+        {view?.state === 'unavailable' && <ErrorState hostGated message={view.reason || t('common.unavailable')} />}
+        {jobReceipt && !view?.components.some(row => row.activeJob?.id === jobReceipt.id) && (
+          <PackageResult key={jobReceipt.id} id={jobReceipt.id} onLog={setLogId} />
+        )}
+        {logId && <PackageLogs key={logId} id={logId} onClose={() => setLogId(null)} />}
+      </>
+    ),
   }
 }
 
@@ -207,16 +244,25 @@ function ComponentTable({
   locale,
   busy,
   canManage,
+  canCancel,
   onAction,
+  pendingId,
+  onLog,
+  reload,
   toolbarExtra,
 }: {
   readonly rows: readonly SoftwareComponentRow[]
   readonly locale: 'en' | 'ar'
   readonly busy: boolean
   readonly canManage: boolean
-  readonly onAction: (action: 'install' | 'remove', id: string) => void
+  readonly canCancel: boolean
+  readonly pendingId: string | null
+  readonly onAction: ReviewChange
+  readonly onLog: (jobId: string) => void
+  readonly reload: () => Promise<void>
   readonly toolbarExtra?: React.ReactNode
 }) {
+  const { t } = useI18n()
   const columns = useMemo<DataTableColumn<SoftwareComponentRow>[]>(() => [
     {
       id: 'name',
@@ -224,8 +270,11 @@ function ComponentTable({
       cell: r => (
         <div className="space-y-0.5">
           <div className="font-medium text-text">{r.name}</div>
-          <div className="text-[12px] text-muted">
-            <Tech>{r.packages.join(', ')}</Tech>
+          <div className="text-[12px] text-muted wrap-anywhere">
+            <Tech>{r.packages.map(name => {
+              const installed = r.installed.find(pkg => pkg.name === name)
+              return installed ? `${name} ${installed.versions.join(', ')}` : name
+            }).join(' · ')}</Tech>
           </div>
         </div>
       ),
@@ -242,24 +291,17 @@ function ComponentTable({
     {
       id: 'state',
       header: bi(locale, 'State', 'الحالة'),
-      cell: r => <ServiceStateBadge state={r.state} locale={locale} />,
-      sortValue: r => r.state,
+      cell: r => r.activeJob ? <PackageProgress job={r.activeJob} /> :
+        pendingId === r.id ? <StatusBadge label={t('common.pending')} tone="info" /> :
+        <ServiceStateBadge state={r.state} locale={locale} />,
+      sortValue: r => r.activeJob?.phase ?? r.state,
       mobileRole: 'metric',
-    },
-    {
-      id: 'installed',
-      header: bi(locale, 'Installed version', 'الإصدار المثبت'),
-      cell: r =>
-        r.installed.length > 0 ? (
-          <Tech>{r.installed.map(i => `${i.name} ${i.versions.join(',')}`).join(' · ')}</Tech>
-        ) : (
-          <span className="text-muted">—</span>
-        ),
     },
     {
       id: 'estimate',
       header: bi(locale, 'Footprint', 'الاستهلاك المقدر'),
-      numeric: true,
+      align: 'end',
+      className: 'max-sm:col-start-2 max-sm:row-start-1',
       cell: r => (
         <Bdi className="tabular-nums text-[13px] text-text-2">
           {formatBytes(r.estimate.diskMb * 1048576, locale)}
@@ -272,8 +314,14 @@ function ComponentTable({
       align: 'end',
       mobileRole: 'actions',
       cell: r => {
-        const canInstall = r.state === 'absent' || r.state === 'partial'
-        const canRemove = r.state === 'installed' || r.state === 'partial'
+        if (r.activeJob) return (
+          <PackageControls key={r.activeJob.id} job={r.activeJob} name={r.name} disabled={!canCancel} onLog={onLog} reload={reload} />
+        )
+        if (r.state === 'partial') return (
+          <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
+        )
+        const canInstall = r.state === 'absent'
+        const canRemove = r.state === 'installed'
         return (
           <div className="flex flex-wrap justify-end gap-2">
             {canInstall && (
@@ -300,7 +348,7 @@ function ComponentTable({
         )
       },
     },
-  ], [busy, canManage, locale, onAction])
+  ], [busy, canManage, canCancel, locale, onAction, pendingId, onLog, reload, t])
 
   return (
     <DataTable
@@ -325,6 +373,7 @@ function PreviewChangeDialog({
   onAcceptExtrasChange,
   onConfirm,
   busy,
+  stale,
   locale,
 }: {
   readonly preview: SoftwarePreviewPayload['preview'] | null
@@ -333,8 +382,10 @@ function PreviewChangeDialog({
   readonly onAcceptExtrasChange: (val: boolean) => void
   readonly onConfirm: () => void
   readonly busy: boolean
+  readonly stale: boolean
   readonly locale: 'en' | 'ar'
 }) {
+  const { t } = useI18n()
   const needsExtraAck = Boolean(preview && preview.extraRemovals.length > 0)
   return (
     <Dialog
@@ -358,16 +409,17 @@ function PreviewChangeDialog({
           <Button
             variant={preview?.action === 'remove' ? 'danger' : 'primary'}
             loading={busy}
-            disabled={busy || preview?.state !== 'ready' || (needsExtraAck && !acceptExtras)}
+            disabled={busy || stale || preview?.state !== 'ready' || (needsExtraAck && !acceptExtras)}
             onClick={onConfirm}
           >
-            {bi(locale, 'Submit host job', 'إرسال مهمة الخادم')}
+            {preview?.action === 'remove' ? t('softwareCenter.remove') : t('softwareCenter.install')}
           </Button>
         </>
       }
     >
       {preview && (
-        <div className="space-y-4">
+        <div className="space-y-6">
+          {stale && <ErrorState message={t('softwareCenter.stale')} />}
           <FactGrid
             columns={2}
             items={[
@@ -383,6 +435,18 @@ function PreviewChangeDialog({
               },
             ]}
           />
+
+          <p className="wrap-anywhere">{t('softwareCenter.reviewed')} <Tech>{preview.packageNames.join(', ')}</Tech></p>
+          {preview.packages.upgrade.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-[13px] font-semibold text-text">{t('softwareCenter.upgrades')}</p>
+              <ul className="ps-5 text-[13px] text-text-2">
+                {preview.packages.upgrade.map(p => (
+                  <li key={p.name}><Tech>{`${p.name} ${p.from ?? '—'} → ${p.to ?? '—'}`}</Tech></li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {preview.packages.install.length > 0 && (
             <div className="space-y-1">
@@ -435,30 +499,14 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
 
   // Distro packages tab
   const [distroPageFilter, setDistroPageFilter] = useState('')
-  const [distroEndpointBase, setDistroEndpointBase] = useState('/api/server/software-center')
 
   // Plugin import
   const [pluginFile, setPluginFile] = useState<File | null>(null)
   const [pluginOverwrite, setPluginOverwrite] = useState(false)
 
-  const { data: distroView, reload: loadDistro } = useLiveResource(
-    async (signal) => {
-      const qs = distroPageFilter ? `?page=${encodeURIComponent(distroPageFilter)}` : ''
-      return apiGet<{
-        readonly state: 'read' | 'unavailable'
-        readonly revision: string | null
-        readonly components: readonly SoftwareComponentRow[]
-        readonly actions: { readonly manage: boolean }
-      }>(`/api/server/software/distro-packages${qs}`, { signal }).catch(() => null)
-    },
-    { deps: [distroPageFilter, locale] },
-  )
-
-  const filteredCatalog = useMemo(() => {
-    const list = sc.view?.components ?? []
-    if (!categoryFilter) return list
-    return list.filter(c => c.category === categoryFilter)
-  }, [categoryFilter, sc.view])
+  const filteredCatalog = (sc.view?.components ?? []).filter(c =>
+    c.page === 'catalog' && (!categoryFilter || c.category === categoryFilter))
+  const distroRows = (sc.view?.components ?? []).filter(c => !distroPageFilter || c.page === distroPageFilter)
 
   const importPlugin = async () => {
     if (!pluginFile) return
@@ -477,7 +525,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
   }
 
   const capState: CapabilityState =
-    sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'verified'
+    !sc.stale && sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'unavailable'
 
   return (
     <div className="space-y-4">
@@ -489,15 +537,12 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
           label: bi(locale, 'Refresh', 'تحديث'),
           icon: <RefreshCw className="size-4" />,
           disabled: sc.loading || sc.busy,
-          onClick: () => {
-            void sc.load()
-            void loadDistro()
-          },
+          onClick: () => void sc.load(),
         }}
       />
 
       <ApiErrorBanner error={sc.error} onRetry={() => void sc.load()} locale={locale} />
-      {sc.jobReceipt && <JobReceiptBanner jobId={sc.jobReceipt.id} locale={locale} />}
+      {sc.feedback}
 
       {sc.loading && !sc.view ? (
         <TableSkeleton rows={6} columns={5} />
@@ -511,12 +556,7 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
                 <ComponentTable
                   rows={filteredCatalog}
                   locale={locale}
-                  busy={sc.busy}
-                  canManage={sc.view?.actions.manage === true}
-                  onAction={(action, id) => {
-                    setDistroEndpointBase('/api/server/software-center')
-                    void sc.openPreview(action, id, '/api/server/software-center')
-                  }}
+                  {...sc.table}
                   toolbarExtra={
                     <Select
                       ariaLabel={bi(locale, 'Category', 'الفئة')}
@@ -537,14 +577,9 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
               label: bi(locale, 'OS distribution packages', 'حزم توزيعة النظام'),
               content: (
                 <ComponentTable
-                  rows={distroView?.components ?? []}
+                  rows={distroRows}
                   locale={locale}
-                  busy={sc.busy}
-                  canManage={distroView?.actions.manage === true}
-                  onAction={(action, id) => {
-                    setDistroEndpointBase('/api/server/software/distro-packages')
-                    void sc.openPreview(action, id, '/api/server/software/distro-packages')
-                  }}
+                  {...sc.table}
                   toolbarExtra={
                     <Select
                       ariaLabel={bi(locale, 'Scope', 'النطاق')}
@@ -612,8 +647,9 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
         onClose={() => sc.setPreview(null)}
         acceptExtras={sc.acceptExtras}
         onAcceptExtrasChange={sc.setAcceptExtras}
-        onConfirm={() => void sc.applyPreview(distroEndpointBase)}
+        onConfirm={() => void sc.applyPreview()}
         busy={sc.busy}
+        stale={sc.stale}
         locale={locale}
       />
     </div>
@@ -696,7 +732,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
   ], [locale, pyData?.available, sc.busy])
 
   const capState: CapabilityState =
-    sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'verified'
+    !sc.stale && sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'unavailable'
 
   return (
     <div className="space-y-4">
@@ -716,7 +752,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
       />
 
       <ApiErrorBanner error={sc.error} onRetry={() => void sc.load()} locale={locale} />
-      {sc.jobReceipt && <JobReceiptBanner jobId={sc.jobReceipt.id} locale={locale} />}
+      {sc.feedback}
 
       {sc.loading && !sc.view ? (
         <TableSkeleton rows={6} columns={5} />
@@ -730,9 +766,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
                 <ComponentTable
                   rows={filtered}
                   locale={locale}
-                  busy={sc.busy}
-                  canManage={sc.view?.actions.manage === true}
-                  onAction={(action, id) => void sc.openPreview(action, id)}
+                  {...sc.table}
                   toolbarExtra={
                     <Select
                       ariaLabel={bi(locale, 'Runtime family', 'عائلة التشغيل')}
@@ -848,6 +882,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
         onAcceptExtrasChange={sc.setAcceptExtras}
         onConfirm={() => void sc.applyPreview()}
         busy={sc.busy}
+        stale={sc.stale}
         locale={locale}
       />
 
@@ -891,7 +926,7 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
   }, [groupFilter, sc.view])
 
   const capState: CapabilityState =
-    sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'verified'
+    !sc.stale && sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'unavailable'
 
   return (
     <div className="space-y-4">
@@ -908,7 +943,7 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
       />
 
       <ApiErrorBanner error={sc.error} onRetry={() => void sc.load()} locale={locale} />
-      {sc.jobReceipt && <JobReceiptBanner jobId={sc.jobReceipt.id} locale={locale} />}
+      {sc.feedback}
 
       {sc.loading && !sc.view ? (
         <TableSkeleton rows={6} columns={5} />
@@ -916,9 +951,7 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
         <ComponentTable
           rows={filtered}
           locale={locale}
-          busy={sc.busy}
-          canManage={sc.view?.actions.manage === true}
-          onAction={(action, id) => void sc.openPreview(action, id)}
+          {...sc.table}
           toolbarExtra={
             <Select
               ariaLabel={bi(locale, 'Module group', 'مجموعة الوحدات')}
@@ -942,6 +975,7 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
         onAcceptExtrasChange={sc.setAcceptExtras}
         onConfirm={() => void sc.applyPreview()}
         busy={sc.busy}
+        stale={sc.stale}
         locale={locale}
       />
     </div>

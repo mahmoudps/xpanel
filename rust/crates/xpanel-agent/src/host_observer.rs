@@ -224,8 +224,7 @@ mod tests {
 
     #[test]
     fn mail_queue_fingerprint_follows_queue_files() {
-        let dir = std::env::temp_dir().join(format!("xpanel-observe-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-observe");
         let empty = mail_queue_fingerprint(&dir);
         assert_eq!(empty, mail_queue_fingerprint(&dir));
         let deferred = dir.join("deferred/A");
@@ -235,6 +234,5 @@ mod tests {
         assert_ne!(empty, one);
         std::fs::remove_file(deferred.join("A1B2C3D4E5")).unwrap();
         assert_eq!(empty, mail_queue_fingerprint(&dir));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

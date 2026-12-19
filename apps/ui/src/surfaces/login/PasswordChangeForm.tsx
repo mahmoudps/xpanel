@@ -1,19 +1,19 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { Button } from '../../components/Button.tsx'
-import { ErrorState } from '../../components/ErrorState.tsx'
-import { Field } from '../../components/Field.tsx'
-import { Input } from '../../components/Input.tsx'
+import { Card } from '../../components/Card.tsx'
+import { PageHeader } from '../../components/PageHeader.tsx'
 import { useToast } from '../../components/Toast.tsx'
 import { ApiError, apiPost } from '../../lib/api-client.ts'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
+import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
 import { AuthLayout } from './AuthLayout.tsx'
 
 export function PasswordChangeForm() {
   const navigate = useNavigate()
   const { t } = useI18n()
-  const { logout } = useAuth()
+  const { me, logout } = useAuth()
   const { pushToast } = useToast()
 
   const [currentPassword, setCurrentPassword] = useState('')
@@ -22,17 +22,16 @@ export function PasswordChangeForm() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
-  const handleSubmit = async (e: FormEvent) => {
+  const fields = useAuthFields({
+    currentPassword: currentPassword ? null : t('auth.passwordPlaceholder'),
+    newPassword: newPassword.length < 8 ? t('auth.passwordMinLength') : null,
+    confirmPassword: !confirmPassword ? t('auth.passwordPlaceholder') : newPassword !== confirmPassword ? t('auth.passwordMismatch') : null,
+  })
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (submitting) return
-    if (newPassword.length < 8) {
-      setError({ message: t('auth.passwordMinLength'), unknownOutcome: false })
-      return
-    }
-    if (newPassword !== confirmPassword) {
-      setError({ message: t('auth.passwordMismatch'), unknownOutcome: false })
-      return
-    }
+    if (!fields.validate(e.currentTarget)) return
     setSubmitting(true)
     setError(null)
     try {
@@ -43,7 +42,7 @@ export function PasswordChangeForm() {
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
-      pushToast({ title: t('auth.updatePasswordButton'), tone: 'ok' })
+      pushToast({ title: t('auth.passwordUpdated'), tone: 'ok' })
       await logout()
       void navigate('/login', { replace: true })
     } catch (err) {
@@ -60,77 +59,64 @@ export function PasswordChangeForm() {
     }
   }
 
+  const title = t('auth.changePasswordTitle')
+  const form = (
+    <form className="ds-form" aria-busy={submitting} onSubmit={(e) => { void handleSubmit(e) }} noValidate>
+      <AuthFailure title={t('auth.passwordUpdateFailed')} error={error} />
+
+      <AuthField
+        {...fields.field('currentPassword')}
+        label={t('auth.currentPasswordLabel')}
+        type="password"
+        autoComplete="current-password"
+        value={currentPassword}
+        onChange={event => setCurrentPassword(event.target.value)}
+        disabled={submitting}
+        autoFocus
+      />
+
+      <AuthField
+        {...fields.field('newPassword')}
+        label={t('auth.newPasswordLabel')}
+        hint={t('auth.passwordMinLength')}
+        type="password"
+        autoComplete="new-password"
+        value={newPassword}
+        onChange={event => setNewPassword(event.target.value)}
+        disabled={submitting}
+      />
+
+      <AuthField
+        {...fields.field('confirmPassword')}
+        label={t('auth.confirmPasswordLabel')}
+        type="password"
+        autoComplete="new-password"
+        value={confirmPassword}
+        onChange={event => setConfirmPassword(event.target.value)}
+        disabled={submitting}
+      />
+
+      <Button
+        type="submit"
+        variant="primary"
+        size="lg"
+        loading={submitting}
+        disabled={submitting}
+        className="w-full"
+      >
+        {submitting ? t('common.saving') : t('auth.updatePasswordButton')}
+      </Button>
+    </form>
+  )
+  if (me?.passwordChangeRequired) {
+    return <AuthLayout title={title} subtitle={t('auth.changePasswordSubtitle')}>{form}</AuthLayout>
+  }
+
   return (
-    <AuthLayout title={t('auth.changePasswordTitle')} subtitle={t('auth.changePasswordSubtitle')}>
-      <form className="ds-form" onSubmit={(e) => { void handleSubmit(e) }} noValidate>
-        {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} />}
-
-        <Field label={t('auth.currentPasswordLabel')} required>
-          {({ id, describedBy, invalid }) => (
-            <Input
-              id={id}
-              type="password"
-              autoComplete="current-password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              disabled={submitting}
-              allowPasswordToggle
-              authSize
-              required
-            />
-          )}
-        </Field>
-
-        <Field label={t('auth.newPasswordLabel')} required>
-          {({ id, describedBy, invalid }) => (
-            <Input
-              id={id}
-              type="password"
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              disabled={submitting}
-              allowPasswordToggle
-              authSize
-              required
-            />
-          )}
-        </Field>
-
-        <Field label={t('auth.confirmPasswordLabel')} required>
-          {({ id, describedBy, invalid }) => (
-            <Input
-              id={id}
-              type="password"
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              disabled={submitting}
-              allowPasswordToggle
-              authSize
-              required
-            />
-          )}
-        </Field>
-
-        <Button
-          type="submit"
-          variant="primary"
-          size="lg"
-          loading={submitting}
-          disabled={submitting}
-          className="w-full"
-        >
-          {t('auth.updatePasswordButton')}
-        </Button>
-      </form>
-    </AuthLayout>
+    <div className="w-full max-w-md mx-auto min-w-0">
+      <PageHeader title={title} subtitle={t('auth.changePasswordHint')} breadcrumbs={[]} />
+      <Card>{form}</Card>
+    </div>
   )
 }
 export default PasswordChangeForm

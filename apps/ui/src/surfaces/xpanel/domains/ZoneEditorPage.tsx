@@ -406,9 +406,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            void loadAll()
-          }}
+          onRetry={loadAll}
         />
       ) : loading && zones.length === 0 && domainNames.length === 0 ? (
         <TableSkeleton rows={6} columns={5} />

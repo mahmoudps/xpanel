@@ -136,7 +136,7 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'api-shell',
   ], loadXpanelOps),
 
-  // xWHM (113 pages)
+  // xWHM (116 pages)
   ...registerDomainBarrel('xwhm', [
     'dashboard',
     'jobs',
@@ -152,6 +152,7 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'processes',
     'disk-usage',
     'logs',
+    'web-status',
     'server-information',
     'performance-benchmark',
   ], loadWhmMonitoring),
@@ -250,6 +251,8 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'scheduled-tasks',
     'server-nodes',
     'server-role',
+    'server-tuning',
+    'server-assistant',
     'upgrade',
     'panel-settings',
     'panel-data',

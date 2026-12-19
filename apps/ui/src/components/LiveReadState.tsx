@@ -24,9 +24,9 @@ export function LiveReadState({ state, detail, className = '' }: LiveReadStatePr
         : 'states.unavailable'
 
   return (
-    <span className={`inline-flex items-center gap-2 ${className}`.trim()} data-capability-state={state}>
+    <span role="status" className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 ${className}`.trim()} data-capability-state={state}>
       <StatusBadge tone={TONE_MAP[state]} label={t(labelKey)} />
-      {detail && <span className="text-[13px] leading-[20px] text-muted">{detail}</span>}
+      {detail && <span className="min-w-0 wrap-anywhere text-pretty text-[13px] leading-(--ds-lh-13) text-text-2">{detail}</span>}
     </span>
   )
 }

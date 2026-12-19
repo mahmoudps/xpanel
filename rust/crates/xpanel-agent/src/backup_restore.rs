@@ -4,14 +4,14 @@
 //! place or under `xpanel-restored/<archive>/`.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Limit, Result};
 
 use crate::backups::{
-    ArchiveLink, MAX_BACKUP_BYTES, archive_link, assert_backup_account_target,
-    is_valid_account_backup_name, sha256_file_hex, tar_compression_flag,
+    ArchiveLink, MAX_BACKUP_BYTES, archive_link, assert_backup_account_target, bounded_writer,
+    is_valid_account_backup_name, local_unavailable, sha256_file_hex, tar_compression_flag,
 };
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
@@ -173,6 +173,24 @@ fn archived_zone_records(zone: &str, text: &str) -> Result<Vec<xpanel_state::Dns
         .collect()
 }
 
+fn stage_allowance(
+    zone_files: &[(&str, String)],
+    zones: usize,
+    databases: usize,
+    deadline: Instant,
+) -> Result<u64> {
+    if Instant::now() >= deadline || databases > 64 || zones > 512 || zone_files.len() != zones {
+        return Err(local_unavailable());
+    }
+    zone_files
+        .iter()
+        .try_fold(MAX_BACKUP_BYTES, |remaining, (_, content)| {
+            remaining
+                .checked_sub(content.len() as u64)
+                .ok_or_else(local_unavailable)
+        })
+}
+
 /// Dumps the account's live databases and writes its saved zones into a fresh root-owned
 /// folder the account can read (root:account 0750, files 0640). `None` when there is neither.
 pub async fn stage_database_dumps(
@@ -180,8 +198,17 @@ pub async fn stage_database_dumps(
     account: &AccountRecord,
     databases: &[DatabaseRecord],
     zones: &[DnsZoneRecord],
+    local_deadline: Option<Instant>,
 ) -> Result<Option<PathBuf>> {
     let acc = &account.account;
+    if local_deadline.is_some()
+        && (zones.len() > 512
+            || databases.iter().any(|d| {
+                d.account_id == acc.id && d.trashed_at.is_none() && dump_engine(&d.engine).is_none()
+            }))
+    {
+        return Err(local_unavailable());
+    }
     let zone_files: Vec<(&str, String)> = zones
         .iter()
         .filter(|z| xpanel_core::validation::validate_domain_name(&z.name).is_ok())
@@ -192,6 +219,12 @@ pub async fn stage_database_dumps(
         .filter(|d| d.account_id == acc.id && d.trashed_at.is_none())
         .filter_map(|d| dump_engine(&d.engine).map(|e| (e, d.name.as_str())))
         .collect();
+    // A local copy reserves one shared staging allowance per account, not
+    // an independent maximum for every database.
+    let mut remaining = match local_deadline {
+        Some(deadline) => stage_allowance(&zone_files, zones.len(), owned.len(), deadline)?,
+        None => MAX_BACKUP_BYTES,
+    };
     if owned.is_empty() && zone_files.is_empty() {
         return Ok(None);
     }
@@ -234,6 +267,9 @@ pub async fn stage_database_dumps(
     }
     let dumped: Result<()> = async {
         for (zone, content) in &zone_files {
+            if local_deadline.is_some_and(|end| Instant::now() >= end) {
+                return Err(local_unavailable());
+            }
             executor
                 .run_action(&HostAction::WriteFile {
                     path: data
@@ -251,17 +287,39 @@ pub async fn stage_database_dumps(
         for (engine, name) in &owned {
             let file = stage.join(dump_member(engine, name));
             let file_s = file.to_string_lossy().into_owned();
+            let writer = |argv: Vec<String>| match local_deadline {
+                Some(deadline) => bounded_writer(argv, remaining, deadline, executor.timeout),
+                None => Ok(argv),
+            };
             if *engine == "mariadb" {
                 let dump = crate::mariadb_ops::admin_args(crate::mariadb_ops::client_bin(&[
                     "/usr/bin/mariadb-dump",
                     "/usr/bin/mysqldump",
                 ])?);
-                exec(executor, mariadb_dump_argv(dump, name, &file_s), None).await?;
+                exec(
+                    executor,
+                    writer(mariadb_dump_argv(dump, name, &file_s))?,
+                    None,
+                )
+                .await?;
             } else {
-                let (reader, writer) = postgres_dump_argv(name, &file_s);
+                let (reader, sink) = postgres_dump_argv(name, &file_s);
+                let timeout = local_deadline.map_or(DUMP_TIMEOUT, |end| {
+                    end.saturating_duration_since(Instant::now())
+                        .min(executor.timeout)
+                });
                 executor
-                    .run_pipeline(&reader, None, &writer, None, DUMP_TIMEOUT)
+                    .run_pipeline(&reader, None, &writer(sink)?, None, timeout)
                     .await?;
+            }
+            if let Some(deadline) = local_deadline {
+                let meta = std::fs::symlink_metadata(&file).map_err(|_| local_unavailable())?;
+                if Instant::now() >= deadline || !meta.is_file() || meta.len() == 0 {
+                    return Err(local_unavailable());
+                }
+                remaining = remaining
+                    .checked_sub(meta.len())
+                    .ok_or_else(local_unavailable)?;
             }
             exec(
                 executor,
@@ -2037,6 +2095,22 @@ pub async fn restore_home(
 mod tests {
     use super::*;
 
+    #[test]
+    fn local_copy_shares_the_staging_limit_across_zones_and_dumps() {
+        let files = [
+            ("one.example", "[]".to_owned()),
+            ("two.example", "[{}]".to_owned()),
+        ];
+        let end = Instant::now() + Duration::from_secs(30);
+        assert_eq!(
+            stage_allowance(&files, 2, 64, end).unwrap(),
+            MAX_BACKUP_BYTES - 6
+        );
+        assert!(stage_allowance(&files, 2, 65, end).is_err());
+        assert!(stage_allowance(&files, 3, 1, end).is_err());
+        assert!(stage_allowance(&files, 2, 1, Instant::now()).is_err());
+    }
+
     const LISTING: &str = "\
 drwxr-x--- 20003/20003       0 2026-12-16 02:00 ./
 -rw-r--r-- 20003/20003     120 2026-12-16 02:00 ./public_html/index.php
@@ -2166,8 +2240,8 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
 -rw------- 20003/20003       1 2026-12-16 02:00 ./.trash/x
 ";
 
-    fn temp_home() -> (PathBuf, AccountRecord) {
-        let dir = std::env::temp_dir().join(format!("xpanel-plan-{}", uuid::Uuid::new_v4()));
+    fn temp_home() -> (crate::test_dir::TestDir, AccountRecord) {
+        let dir = crate::test_dir::TestDir::new("xpanel-plan");
         std::fs::create_dir_all(dir.join("public_html")).unwrap();
         std::fs::write(dir.join("public_html/index.php"), "<?php").unwrap();
         let mut acc = crate::staging::tests::account();
@@ -2270,7 +2344,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
 
     #[test]
     fn a_folder_selection_expands_and_mail_is_kept_in_place() {
-        let (dir, acc) = temp_home();
+        let (_dir, acc) = temp_home();
         let plan = plan_of(&acc, &["public_html"], Destination::InPlace, None).unwrap();
         let rows: Vec<_> = plan
             .rows
@@ -2315,7 +2389,6 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 "{bad}"
             );
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2337,7 +2410,6 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         // index.php still has its old size (5, not 120): the replace is not proven.
         assert_eq!(counts["failed"], json!(1));
         assert!(verify);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2478,7 +2550,6 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         );
         assert!(plan(&["info@alice.example.test"], Some(10)).unwrap().fits);
         assert_eq!(plan(&[], None).err().unwrap().code, ErrorCode::Validation);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn home(entries: &[(&str, u64, &str)]) -> Vec<HomeEntry> {
@@ -2764,7 +2835,7 @@ drwxr-x--- 0/20003           0 2026-12-16 02:00 .xpanel-backup-data/
     /// Builds real archives with the host `tar` and reads them through the agent's listing.
     #[tokio::test]
     async fn real_archive_listing_refuses_dot_dot_and_absolute_members() {
-        let dir = std::env::temp_dir().join(format!("xpanel-restore-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_dir::TestDir::new("xpanel-restore");
         std::fs::create_dir_all(dir.join("home/public_html")).unwrap();
         std::fs::write(dir.join("home/public_html/index.php"), "<?php").unwrap();
         std::fs::write(dir.join("outside.txt"), "x").unwrap();
@@ -2829,7 +2900,6 @@ drwxr-x--- 0/20003           0 2026-12-16 02:00 .xpanel-backup-data/
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Validation);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

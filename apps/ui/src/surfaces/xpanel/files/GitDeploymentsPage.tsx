@@ -30,6 +30,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
@@ -142,6 +143,8 @@ function isValidGitHttpsUrl(value: string): boolean {
 export function GitDeploymentsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { pushToast } = useToast()
+  const { me } = useAuth()
+  const canBrowseFiles = !me?.disabledFeatures?.includes('gitweb')
 
   // The repository the user inspected; a ref so a reload right after choosing reads it.
   const selectedPathRef = useRef('')
@@ -571,7 +574,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
       {loading ? (
         <FilesTableLoading rows={4} columns={3} />
       ) : loadError ? (
-        <FilesLoadError error={loadError} onRetry={() => { void loadGitList() }} />
+        <FilesLoadError error={loadError} onRetry={loadGitList} />
       ) : (
         <>
           <DataTable
@@ -1077,7 +1080,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                       </Card>
                     ),
                   },
-                ]}
+                ].filter(item => canBrowseFiles || (item.value !== 'files' && item.value !== 'search'))}
               />
             </div>
           )}

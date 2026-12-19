@@ -480,6 +480,18 @@ impl AgentDbPort for SqliteAgentDb {
         at: &str,
         sample: &serde_json::Value,
     ) -> BoxFuture<'_, Result<()>> {
+        // AccountSliceMetrics holds instantaneous cgroup counters, not rates.
+        let Some((bytes, processes)) = sample["memoryCurrentBytes"]
+            .as_u64()
+            .zip(sample["pidsCurrent"].as_i64().filter(|n| *n >= 0))
+        else {
+            return Box::pin(async {
+                Err(xpanel_err(
+                    ErrorCode::Validation,
+                    "invalid account usage sample",
+                ))
+            });
+        };
         let db = self.db.clone();
         let input = metrics::NewMetricsSample {
             at: Some(at.to_string()),
@@ -489,10 +501,7 @@ impl AgentDbPort for SqliteAgentDb {
                 .get("cpuPercent")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0),
-            memory_mb: sample
-                .get("memoryMb")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0),
+            memory_mb: bytes as f64 / 1_048_576.0,
             disk_mb: sample.get("diskMb").and_then(|v| v.as_f64()).unwrap_or(0.0),
             bandwidth_bytes: sample
                 .get("bandwidthBytes")
@@ -506,10 +515,7 @@ impl AgentDbPort for SqliteAgentDb {
                 .get("ioWriteBps")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0),
-            processes: sample
-                .get("processes")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
+            processes,
             load1: sample.get("load1").and_then(|v| v.as_f64()).unwrap_or(0.0),
         };
         self.run_write(move || {
@@ -522,6 +528,19 @@ impl AgentDbPort for SqliteAgentDb {
         let db = self.db.clone();
         let id = id.to_string();
         run_blocking(move || Ok(jobs::get_durable_job(&db, &id)?.map(map_durable_job)))
+    }
+
+    fn cancel_unstarted_upgrade(
+        &self,
+        id: &str,
+        actor: &str,
+    ) -> BoxFuture<'_, Result<DurableJobRecord>> {
+        let db = self.db.clone();
+        let id = id.to_owned();
+        let actor = actor.to_owned();
+        self.run_write(move || {
+            jobs::cancel_unstarted_upgrade(&db, &id, &actor).map(map_durable_job)
+        })
     }
 
     fn list_durable_jobs(
@@ -810,13 +829,49 @@ fn shrink_sqlite_memory(db: &Db) {
 mod tests {
     use super::SqliteAgentDb;
     use crate::error::xpanel_err;
-    use std::fs;
     use xpanel_core::ErrorCode;
+
+    #[tokio::test]
+    async fn account_usage_persists_the_slice_counters_in_history_units() {
+        use crate::{executor::AccountSliceMetrics, ports::AgentDbPort};
+        use xpanel_db::repos::metrics::{MetricsScope, list_metrics_history};
+
+        let db = xpanel_db::Db::open_test().unwrap();
+        let adapter = SqliteAgentDb::from_db(db.clone(), None);
+        let id = uuid::Uuid::new_v4().to_string();
+        let at = "2026-12-01T10:00:00.000Z";
+        let sample = serde_json::to_value(AccountSliceMetrics {
+            uid: 20000,
+            cpu_usage_usec: 12,
+            memory_current_bytes: 1_572_864,
+            io_read_bytes: 20,
+            io_write_bytes: 7,
+            pids_current: 3,
+            io_max: None,
+            memory_max: None,
+            pids_max: None,
+            cpu_max: None,
+        })
+        .unwrap();
+        adapter
+            .record_account_metrics(&id, at, &sample)
+            .await
+            .unwrap();
+        assert!(
+            adapter
+                .record_account_metrics(&id, at, &serde_json::json!({}))
+                .await
+                .is_err()
+        );
+        let rows = list_metrics_history(&db, MetricsScope::Account, Some(&id), None, Some(2), None)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].memory_mb, rows[0].processes), (1.5, 3));
+    }
 
     #[test]
     fn sqlite_memory_pragmas_bound_cache_and_disable_mmap() {
-        let dir = std::env::temp_dir().join(format!("xpanel-db-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-db-test");
         let db_path = dir.join("control.db");
         let agent_db = SqliteAgentDb::open(&db_path, &dir).unwrap();
         let (cache_size, mmap_size): (i64, i64) = agent_db
@@ -834,7 +889,6 @@ mod tests {
         assert_eq!(cache_size, -1024);
         assert_eq!(mmap_size, 0);
         drop(agent_db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -842,8 +896,7 @@ mod tests {
         use crate::ports::AgentDbPort;
         use xpanel_state::GenerationStatus;
 
-        let dir = std::env::temp_dir().join(format!("xpanel-db-rb-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-db-rb");
         let db_path = dir.join("control.db");
         let agent_db = SqliteAgentDb::open(&db_path, &dir).unwrap();
 
@@ -870,6 +923,5 @@ mod tests {
         assert_eq!(still_active.status, GenerationStatus::Active);
 
         drop(agent_db);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

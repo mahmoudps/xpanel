@@ -286,6 +286,18 @@ def durable(parent, name, data):
     os.fsync(parent)
 
 
+def syncfs(fd):
+    # syncfs(2) flushes only the filesystem holding fd: a sync of every filesystem took 12-15 s on a busy host.
+    try:
+        import ctypes
+        call = ctypes.CDLL(None, use_errno=True).syncfs
+    except (ImportError, OSError, AttributeError):
+        raise Refused('application_sync_unavailable')
+    if call(fd) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
 def plain(parent, name, data):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
     try:
@@ -417,7 +429,7 @@ def snapshot(home, request):
                 os.close(parent)
             rows.append(row)
         # One sync, not one fsync per file: 3300 fsyncs took 30 s and the account lease is held meanwhile.
-        os.sync()
+        syncfs(pre)
         durable(journal, 'journal.json', json.dumps({
             'transactionId': request['transactionId'], 'beforeRevision': request['beforeRevision'],
             'next': request['next'], 'database': request['database'], 'files': rows,
@@ -465,9 +477,13 @@ def apply(home, request):
     made = planned_directories(home, request['root'], [row['path'] for row in writes])
     durable(journal, 'applied.json', json.dumps({'writes': {row['path']: row['sha256'] for row in writes}, 'made': made}).encode())
     root = beneath(home, request['root'], True)
+    filesystems = {}
     for index, row in enumerate(writes):
         head, name = split(row['path'])
         parent = beneath(root, head, True)
+        device = os.fstat(parent).st_dev
+        if device not in filesystems:
+            filesystems[device] = os.dup(parent)
         temporary = temporary_name(transaction, index)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
         digest, left = hashlib.sha256(), row['bytes']
@@ -488,7 +504,10 @@ def apply(home, request):
             os.close(fd)
         os.close(parent)
     # Everything is on disk before the first visible change, so a full quota changes nothing the site can see.
-    os.sync()
+    # One sync per filesystem written, not one fsync per file.
+    for fd in filesystems.values():
+        syncfs(fd)
+        os.close(fd)
     for index, row in enumerate(writes):
         head, name = split(row['path'])
         parent = beneath(root, head)
@@ -2257,8 +2276,8 @@ mod tests {
         }
     }
 
-    fn sandbox_home() -> (PathBuf, AccountRecord, DomainRecord) {
-        let home = std::env::temp_dir().join(format!("xpanel-apps-{}", uuid::Uuid::new_v4()));
+    fn sandbox_home() -> (crate::test_dir::TestDir, AccountRecord, DomainRecord) {
+        let home = crate::test_dir::TestDir::new("xpanel-apps");
         std::fs::create_dir_all(home.join("public_html/.well-known")).unwrap();
         let acc = account_at(&home);
         let d = domain(&acc, &format!("{}/public_html", home.display()));
@@ -2266,7 +2285,7 @@ mod tests {
     }
 
     /// Install, update, roll back and remove as the worker really runs, in a scratch home: about
-    /// forty worker processes and host-wide syncs (`os.sync`), so it runs in the full lane.
+    /// forty worker processes, so it runs in the full lane.
     #[tokio::test]
     #[ignore = "slow"]
     async fn the_worker_installs_updates_and_removes_a_verified_release() {
@@ -2279,7 +2298,7 @@ mod tests {
         }
         let (_keys, paths) = sandbox();
         let (home, acc, d) = sandbox_home();
-        let runner = Runner::Local(home.clone());
+        let runner = Runner::Local(home.to_path_buf());
         let old = release("1.0.0", b"<?php echo 1;\n", true);
         let new = release("1.1.0", b"<?php echo 2;\n", true);
         let catalog = publish(&paths, &[("1.1.0", &new), ("1.0.0", &old)]);
@@ -2437,7 +2456,6 @@ mod tests {
         );
         assert_eq!(std::fs::read(site.join("upload.jpg")).unwrap(), b"mine");
         assert!(read_instances(&home, std::fs::metadata(&home).unwrap().uid()).is_empty());
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]
@@ -2451,7 +2469,7 @@ mod tests {
         }
         let (_keys, paths) = sandbox();
         let (home, acc, d) = sandbox_home();
-        let runner = Runner::Local(home.clone());
+        let runner = Runner::Local(home.to_path_buf());
         let art = release("1.0.0", b"<?php echo 1;\n", false);
         let catalog = publish(&paths, &[("1.0.0", &art)]);
         let t = target(&acc, &d, "").unwrap();
@@ -2498,13 +2516,9 @@ mod tests {
         let e = runner.observe(&linked, None).await.unwrap_err();
         assert_eq!(e.detail["reason"], "application_path_conflict");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// Its snapshot syncs every filesystem of the host (`os.sync`): seconds on a busy host, so it
-    /// runs in the full lane.
     #[tokio::test]
-    #[ignore = "slow"]
     async fn an_interrupted_change_is_recovered_to_its_preimage() {
         if std::process::Command::new("python3")
             .arg("-V")
@@ -2514,7 +2528,7 @@ mod tests {
             return;
         }
         let (home, acc, d) = sandbox_home();
-        let runner = Runner::Local(home.clone());
+        let runner = Runner::Local(home.to_path_buf());
         let t = target(&acc, &d, "").unwrap();
         std::fs::write(home.join("public_html/index.php"), b"original").unwrap();
         let before = runner.observe(&t, None).await.unwrap();
@@ -2559,6 +2573,53 @@ mod tests {
             before["revision"]
         );
         let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755));
-        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Without `syncfs(2)` a snapshot cannot be made durable, so it refuses and leaves no journal.
+    #[tokio::test]
+    async fn a_snapshot_without_syncfs_refuses_and_leaves_no_journal() {
+        use std::io::Write as _;
+        if std::process::Command::new("python3")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let script = WORKER_SCRIPT.replacen(".syncfs\n", ".absent_syncfs\n", 1);
+        assert_ne!(script, WORKER_SCRIPT, "the syncfs lookup was found");
+        let (home, acc, d) = sandbox_home();
+        let runner = Runner::Local(home.to_path_buf());
+        let t = target(&acc, &d, "").unwrap();
+        std::fs::write(home.join("public_html/index.php"), b"original").unwrap();
+        let before = runner.observe(&t, None).await.unwrap();
+        let snap = json!({
+            "op": "snapshot", "root": t.root, "key": t.key,
+            "transactionId": uuid::Uuid::new_v4().to_string(),
+            "beforeRevision": before["revision"], "next": sha256_hex(b"x"),
+            "database": null, "paths": ["index.php"], "fresh": [],
+        });
+        let mut child = std::process::Command::new("python3")
+            .args(["-I", "-c", &script])
+            .current_dir(&home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{snap}\n").as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            reply,
+            json!({ "ok": false, "reason": "application_sync_unavailable" })
+        );
+        let after = runner.observe(&t, None).await.unwrap();
+        assert_eq!(after["recoveryRequired"], false, "{after}");
+        assert_eq!(after["revision"], before["revision"]);
     }
 }

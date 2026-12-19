@@ -5,6 +5,7 @@ import { ErrorState } from '../../components/ErrorState.tsx'
 import { Skeleton } from '../../components/Skeleton.tsx'
 import { apiGet, ApiError } from '../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../lib/formatters.ts'
+import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { AccountHomePayload, LimitValue } from '../../surfaces/xpanel/general/shared.tsx'
 import { OVERVIEW_VIEW } from './catalog.ts'
@@ -50,6 +51,7 @@ function buildStats(data: AccountHomePayload, t: (key: string) => string, bytes:
 // The account panel's right-hand column: General Information, then Statistics.
 export function AccountInfo() {
   const { locale, t } = useI18n()
+  const { me } = useAuth()
   const [data, setData] = useState<AccountHomePayload | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -74,7 +76,7 @@ export function AccountInfo() {
     return (
       <section className="tg-panel" aria-labelledby="tg-info-general">
         <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
-        <ErrorState message={error} onRetry={() => void load()} />
+        <ErrorState message={error} onRetry={() => load()} />
       </section>
     )
   }
@@ -111,7 +113,7 @@ export function AccountInfo() {
 
       <section className="tg-panel" aria-labelledby="tg-info-general">
         <h2 id="tg-info-general" className="tg-panel__title">{t('toolsGrid.info.general')}</h2>
-        <dl className="tg-facts">
+        <dl className="tg-facts tg-facts--account">
           <div className="tg-fact">
             <dt>{t('toolsGrid.info.currentUser')}</dt>
             <dd><Bdi>{data.account.username}</Bdi></dd>
@@ -139,7 +141,9 @@ export function AccountInfo() {
         </dl>
         <ul className="tg-panel__links">
           <li><Link to={`/home?view=${OVERVIEW_VIEW}`}>{t('toolsGrid.info.accountOverview')}</Link></li>
-          <li><Link to="/server-information">{t('toolsGrid.info.serverInformation')}</Link></li>
+          {!me?.disabledPages?.includes('server-information') && (
+            <li><Link to="/server-information">{t('toolsGrid.info.serverInformation')}</Link></li>
+          )}
         </ul>
       </section>
 
@@ -156,11 +160,11 @@ export function AccountInfo() {
             return (
               <li key={row.id} className="tg-stat">
                 <span id={labelId} className="tg-stat__label">{row.label}</span>
-                <span className="tg-stat__value">
-                  <Bdi>
-                    <span className={row.used === null ? 'tg-stat__pending' : undefined}>{used}</span>
-                    {limit === null ? null : <span className="tg-stat__limit">{` / ${limit}`}</span>}
-                  </Bdi>
+                <span className="tg-stat__value" dir={row.used !== null && typeof row.limit === 'number' ? 'ltr' : undefined}>
+                  {row.used === null ? <span className="tg-stat__pending">{used}</span> : <Bdi>{used}</Bdi>}
+                  {limit !== null && (
+                    <span className="tg-stat__limit"> / {row.limit === 'unlimited' ? limit : <Bdi>{limit}</Bdi>}</span>
+                  )}
                 </span>
                 {meterMax !== null && row.used !== null ? (
                   <meter
