@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import type { LocaleCode, RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
@@ -259,35 +260,38 @@ const METER_FILL_CLASS: Record<'ok' | 'warn' | 'bad' | 'neutral', string> = {
   neutral: 'fill-muted',
 }
 
-/** SVG-backed quota bar complying with design-token and CSP gates. */
-export function QuotaMeter({ label, usedLabel, limitLabel, percent, locale, badge }: QuotaMeterProps) {
-  const tone = quotaTone(percent)
-  const fillWidth = percent === null ? 0 : Math.min(100, Math.max(0, percent))
-
+/** An unmeasured resource has no percentage. A measured zero still has a meter. */
+export function QuotaTrack({ label, percent }: Pick<QuotaMeterProps, 'label' | 'percent'>) {
+  if (percent === null || !Number.isFinite(percent)) return null
+  const fill = Math.min(100, Math.max(0, percent))
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[14px] leading-[22px] font-medium text-text">{label}</span>
-        <div className="flex items-center gap-2 shrink-0">
-          {badge}
-          <span className="text-[13px] leading-[20px] text-text-2 tabular-nums">
-            {usedLabel} / {limitLabel}
-            {percent !== null ? ` (${formatPercent(percent, locale)})` : ''}
-          </span>
-        </div>
-      </div>
-      <svg
-        viewBox="0 0 100 6"
-        preserveAspectRatio="none"
-        className="w-full h-1.5 rounded-pill overflow-hidden bg-sunken rtl:-scale-x-100"
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent ?? undefined}
-      >
-        <rect x="0" y="0" width={fillWidth} height="6" rx="3" className={METER_FILL_CLASS[tone]} />
+    <div
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={fill}
+    >
+      <svg aria-hidden="true" viewBox="0 0 100 6" preserveAspectRatio="none"
+        className="block w-full h-1.5 rounded-pill overflow-hidden bg-sunken rtl:-scale-x-100">
+        <rect x="0" y="0" width={fill} height="6" rx="3" className={METER_FILL_CLASS[quotaTone(fill)]} />
       </svg>
+    </div>
+  )
+}
+
+export function QuotaMeter({ label, usedLabel, limitLabel, percent, locale, badge }: QuotaMeterProps) {
+  return (
+    <div className="min-w-0 space-y-2 wrap-anywhere">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[14px] leading-(--ds-lh-14) font-medium text-text">{label}</span>
+        {badge}
+      </div>
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
+        <span><bdi className="font-semibold text-text">{usedLabel}</bdi> / <bdi>{limitLabel}</bdi></span>
+        {percent !== null && <Bdi className="font-medium">{formatPercent(percent, locale)}</Bdi>}
+      </div>
+      <QuotaTrack label={label} percent={percent} />
     </div>
   )
 }

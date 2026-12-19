@@ -30,15 +30,15 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useAuth } from '../lib/auth-context.tsx'
 import { passwordSettingsRoute } from '../lib/password-settings.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import type { RouteSectionDef } from '../lib/types.ts'
-import { getSurfaceManifest } from '../surfaces/manifests.ts'
+import { getDefaultHomeRoute, getSurfaceManifest } from '../surfaces/manifests.ts'
 import { ActionMenu } from './ActionMenu.tsx'
-import { Bdi } from './Bdi.tsx'
+import { Bdi, IsolatedText } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
 import { surfaceIcon, useSurfaceName } from './surface-brand.ts'
@@ -98,8 +98,11 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
   const { open: mobileOpen, setOpen: setMobileOpen, mobile, trigger } = useNavigationDrawer()
   const collapsed = railCollapsed && !mobile
   const nextLanguage = locale === 'en' ? 'ar' : 'en'
-  const canSwitchLanguage = offeredLocales.some(item => item.tag === nextLanguage)
+  const language = offeredLocales.find(item => item.tag === nextLanguage)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
+  const navigation = useRef<HTMLElement>(null)
+  const requestedGroup = useRef<string | null>(null)
 
   const manifest = useMemo(() => getSurfaceManifest(surface), [surface])
 
@@ -122,8 +125,33 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
   const productTitle = context.branding.productName || surfaceName
   const Icon = surfaceIcon[surface]
 
-  const homeRoute = surface === 'xwhm' ? '/whm' : surface === 'xmail' ? '/mail/inbox' : '/home'
+  const homeRoute = getDefaultHomeRoute(surface)
   const accountDisplay = mailbox ?? principal?.login ?? principal?.username ?? ''
+  const signOut = () => {
+    if (signingOut) return
+    setSigningOut(true)
+    void logout().then(() => navigate('/login'))
+  }
+
+  useLayoutEffect(() => {
+    const nav = navigation.current
+    if (!nav || (mobile && !mobileOpen)) return
+    if (!collapsed && requestedGroup.current) {
+      const group = document.getElementById(requestedGroup.current)
+      requestedGroup.current = null
+      const link = group?.querySelector('a[aria-current]') ?? group?.querySelector('a')
+      if (link instanceof HTMLElement) link.focus()
+      return
+    }
+    // Reveal the current destination inside a long rail without moving the document.
+    const item = nav.querySelector<HTMLElement>('[aria-current]')
+    if (!item) return
+    const bounds = nav.getBoundingClientRect()
+    const current = item.getBoundingClientRect()
+    if (current.top < bounds.top || current.bottom > bounds.bottom) {
+      nav.scrollTop += current.top - bounds.top - (bounds.height - current.height) / 2
+    }
+  }, [canonicalPath, collapsed, mobile, mobileOpen, locale])
 
   const wsLabel =
     wsStatus === 'connected'
@@ -158,7 +186,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
             to={homeRoute}
             aria-label={productTitle}
             onClick={() => setMobileOpen(false)}
-            className="flex items-center gap-2.5 min-w-0 text-[var(--nav-strong)] no-underline font-mono font-semibold text-[16px]"
+            className="flex items-center gap-2 min-w-0 min-h-11 text-[var(--nav-strong)] no-underline font-mono font-semibold text-[16px] focus-visible:outline-[var(--nav-focus)]"
           >
             {context.branding.logoUrl ? (
               <img src={context.branding.logoUrl} alt="" className="h-7 w-7 rounded-control object-contain shrink-0" />
@@ -167,7 +195,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                 <Icon className="size-4" aria-hidden="true" />
               </span>
             )}
-            {!collapsed && <span className="truncate">{productTitle}</span>}
+            {!collapsed && <bdi className="line-clamp-2 wrap-anywhere">{productTitle}</bdi>}
           </Link>
 
           {mobile && (
@@ -175,25 +203,45 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
               type="button"
               onClick={() => setMobileOpen(false)}
               aria-label={t('shell.closeMenu')}
-              className="ds-btn ds-btn--ghost ds-btn--sm ds-btn--icon text-[var(--nav-text)]"
+              className="ds-nav-link shrink-0 justify-center cursor-pointer"
             >
               <X className="size-4" aria-hidden="true" />
             </button>
           )}
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-3 space-y-5" aria-label={t('shell.primaryNav')}>
+        <nav ref={navigation} id="panel-sections" className={`min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 ${collapsed ? 'space-y-2' : 'space-y-5'}`} aria-label={t('shell.primaryNav')}>
           {authorizedSections.map((section) => {
             const sectionLabel = tSection(surface, section.id, section.name)
+            const groupId = `panel-section-${section.id}`
+            const current = section.pages.some(page => canonicalPath === page.route)
+            const icon = SECTION_ICONS[section.icon] ?? <Icon className="size-4 shrink-0" aria-hidden="true" />
             return (
               <div key={section.id} className="space-y-1">
-                {!collapsed && (
-                  <div className="px-3 py-1 flex items-center gap-2 text-[12px] leading-[18px] font-semibold ltr:uppercase ltr:tracking-wide text-[var(--nav-muted)]">
-                    {SECTION_ICONS[section.icon]}
-                    <span className="truncate">{sectionLabel}</span>
+                {collapsed ? (
+                  <button
+                    type="button"
+                    title={sectionLabel}
+                    aria-label={sectionLabel}
+                    aria-controls={groupId}
+                    aria-expanded={false}
+                    aria-current={current ? 'true' : undefined}
+                    onClick={() => {
+                      requestedGroup.current = groupId
+                      setCollapsed(false)
+                    }}
+                    className="ds-nav-link relative w-full h-11 justify-center cursor-pointer"
+                  >
+                    {icon}
+                    {current && <span className="absolute inset-s-0 h-5 w-1 rounded-pill bg-[var(--nav-accent)]" aria-hidden="true" />}
+                  </button>
+                ) : (
+                  <div className="px-3 py-1 flex items-center gap-2 text-[12px] leading-[var(--ds-lh-12)] font-semibold ltr:uppercase ltr:tracking-wide text-[var(--nav-muted)]">
+                    {icon}
+                    <span className="min-w-0 wrap-anywhere">{sectionLabel}</span>
                   </div>
                 )}
-                <ul className="p-0 list-none space-y-0.5">
+                <ul hidden={collapsed} id={groupId} aria-label={sectionLabel} className="p-0 list-none space-y-0.5">
                   {section.pages.map((page) => {
                     const pageLabel = tPage(surface, page.id, page.name)
                     // The shell decides the current page (aliases resolve to their parent);
@@ -205,11 +253,9 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                           to={page.route}
                           onClick={() => setMobileOpen(false)}
                           aria-current={isCurrent ? 'page' : undefined}
-                          title={collapsed ? pageLabel : undefined}
                           className="ds-nav-link"
                         >
-                          {collapsed ? SECTION_ICONS[section.icon] : null}
-                          <span className={collapsed ? 'sr-only' : 'truncate'}>{pageLabel}</span>
+                          <span className="min-w-0 wrap-anywhere">{pageLabel}</span>
                         </Link>
                       </li>
                     )
@@ -226,6 +272,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
             onClick={() => setCollapsed(prev => !prev)}
             aria-label={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')}
             aria-expanded={!collapsed}
+            aria-controls="panel-sections"
             className="ds-nav-link w-full justify-center"
           >
             {collapsed ? (
@@ -250,6 +297,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                 iconOnly
                 ref={trigger}
                 aria-expanded={mobileOpen}
+                aria-haspopup="dialog"
                 aria-controls="panel-navigation"
                 onClick={() => setMobileOpen(true)}
                 aria-label={t('shell.openMenu')}
@@ -261,6 +309,9 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={paletteOpen}
+              disabled={signingOut}
               aria-keyshortcuts="Control+K Meta+K"
               title={t('shell.searchShortcut')}
               className="ds-btn ds-btn--secondary ds-btn--sm min-w-[44px] sm:min-w-[220px] justify-center sm:justify-between px-0 sm:px-3 text-muted font-normal"
@@ -279,24 +330,25 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
 
           <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink-0">
             <span
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-pill border border-line bg-subtle px-2.5 py-1 text-[12px] leading-[18px] text-text-2"
+              role="status"
+              className="sr-only sm:not-sr-only sm:inline-flex items-center gap-2 rounded-pill border border-line bg-subtle sm:px-2 sm:py-1 text-[12px] leading-[var(--ds-lh-12)] text-text-2"
               title={wsLabel}
             >
               <span className={`size-2 rounded-pill ${wsDotClass}`} aria-hidden="true" />
-              <span className="hidden xl:inline">{surface.toUpperCase()}</span>
-              <span className="sr-only">{wsLabel}</span>
+              <Bdi className="hidden lg:inline">{surfaceName}</Bdi>
+              <span className="sr-only xl:not-sr-only">{wsLabel}</span>
             </span>
 
-            {canSwitchLanguage && (
+            {language && (
               <Button
                 variant="ghost"
                 size="sm"
                 data-lang-toggle="true"
                 onClick={() => setLanguage(nextLanguage)}
-                aria-label={`${locale === 'en' ? 'العربية' : 'English'} — ${t('shell.switchLanguage')}`}
+                aria-label={`${language.nativeName} — ${t('shell.switchLanguage')}`}
                 className="px-2 sm:px-3"
               >
-                {locale === 'en' ? 'العربية' : 'English'}
+                <bdi lang={language.tag} dir={language.dir}>{language.nativeName}</bdi>
               </Button>
             )}
 
@@ -314,8 +366,19 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
             <ActionMenu
               label={t('shell.accountMenu')}
               trigger={
-                <Button variant="secondary" size="sm" className="px-2 sm:px-3" trailingIcon={<ChevronDown className="size-3.5" />}>
-                  <Bdi className="inline-block max-w-[52px] sm:max-w-[120px] truncate">{accountDisplay || productTitle}</Bdi>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={signingOut}
+                  aria-label={`${accountDisplay || productTitle} — ${t('shell.accountMenu')}`}
+                  title={accountDisplay || productTitle}
+                >
+                  {!signingOut && (
+                    <>
+                      <Bdi className="min-w-0 max-w-9 min-[360px]:max-w-14 sm:max-w-28 truncate">{accountDisplay || productTitle}</Bdi>
+                      <ChevronDown className="hidden min-[360px]:inline-block size-3.5 shrink-0" aria-hidden="true" />
+                    </>
+                  )}
                 </Button>
               }
               items={[
@@ -337,34 +400,36 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
                   label: t('shell.signOut'),
                   icon: <LogOut className="size-4" />,
                   destructive: true,
-                  onSelect: () => {
-                    void logout().then(() => navigate('/login'))
-                  },
+                  onSelect: signOut,
                 },
               ]}
             />
           </div>
         </header>
 
-        <main id="main-content" className="ds-main">
+        <main id="main-content" className="ds-main" tabIndex={-1}>
+          {signingOut && <div role="status">{t('common.loading')}</div>}
           {me?.impersonation && (
             <div className="mb-4 rounded-card border border-warn-line bg-warn-soft px-4 py-3 text-[13px] leading-[20px] text-text" role="status">
-              {t('shell.impersonatingBanner', {
-                target: me.impersonation.target,
-                issuer: me.impersonation.issuer,
-              })}
+              <IsolatedText
+                text={t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
+                tokens={[me.impersonation.target, me.impersonation.issuer]}
+              />
             </div>
           )}
           {children}
         </main>
       </div>
 
-      <CommandPalette
-        open={paletteOpen}
-        onOpenChange={setPaletteOpen}
-        surface={surface}
-        sections={authorizedSections}
-      />
+      {!signingOut && (
+        <CommandPalette
+          open={paletteOpen}
+          onOpenChange={setPaletteOpen}
+          surface={surface}
+          sections={authorizedSections}
+          onSignOut={signOut}
+        />
+      )}
     </div>
   )
 }

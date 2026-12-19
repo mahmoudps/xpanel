@@ -12,10 +12,12 @@ import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
-import { apiGet } from '../../../lib/api-client.ts'
+import { ApiError, apiGet } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber, formatPercent, formatRate } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { findRouteMatch } from '../../manifests.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -79,16 +81,22 @@ interface ResourceTableRow {
 export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
 
-  const { data, loading, error: loadError, reload } = useLiveResource(async (signal) => {
+  const { canAccessPage } = useAuth()
+  const manager = findRouteMatch(surface, '/files/manager')
+  const { data, loading, stale, error: loadError, reload } = useLiveResource(async (signal) => {
     const [homeRes, liveRes] = await Promise.all([
       apiGet<AccountHomePayload>('/api/account/home', { signal }),
-      apiGet<LiveResourcesSnapshot>('/api/account/resources/live', { signal }).catch(() => null),
+      apiGet<LiveResourcesSnapshot>('/api/account/resources/live', { signal }).catch((error: unknown) => {
+        if (signal.aborted) throw error
+        return error instanceof ApiError && error.hostGated ? 'host-gated' as const : null
+      }),
     ])
     return { home: homeRes, live: liveRes }
   })
-  const home = data?.home ?? null
-  const live = data?.live ?? null
-  const error = loadError ? extractErrorMessage(loadError, locale) : null
+  const home = stale ? null : data?.home ?? null
+  const live = stale || data?.live === 'host-gated' ? null : data?.live ?? null
+  const error = stale ? { message: t('states.stale'), unknownOutcome: false }
+    : loadError ? extractErrorMessage(loadError, locale) : null
   const [refreshing, setRefreshing] = useState(false)
   const loadResources = async () => {
     setRefreshing(true)
@@ -113,13 +121,16 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
     setFoldersError(null)
     try {
       const res = await apiGet<FolderUsageResponse>('/api/account/resources/folders')
+      if (!res || !['read', 'unavailable'].includes(res.state) || (res.state === 'read' && !Array.isArray(res.folders))) {
+        throw new Error(t('states.errorDefaultBody'))
+      }
       setFolders(res)
     } catch (err) {
       setFoldersError(extractErrorMessage(err, locale).message)
     } finally {
       setFoldersLoading(false)
     }
-  }, [locale])
+  }, [locale, t])
 
   useEffect(() => {
     if (activeTab === 'folders' && folders === null && !foldersLoading && !foldersError) {
@@ -139,6 +150,8 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
   const memoryLimitBytes = typeof planResources?.memoryMb === 'number' ? planResources.memoryMb * 1024 * 1024 : undefined
   const bandwidthLimitBytes = typeof planResources?.bandwidthMbMonth === 'number' ? planResources.bandwidthMbMonth * 1024 * 1024 : undefined
 
+  const missingState = live || data?.live === 'host-gated' ? 'host-gated' : 'unavailable'
+  const missingLabel = missingState === 'host-gated' ? t('states.hostGated') : t('common.unavailable')
   const stats = useMemo<StatItem[]>(() => {
     const diskBytes = usage?.diskBytes
     const memBytes = usage?.memoryBytes
@@ -152,7 +165,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         helper: bi(locale, 'Configured slice cap', 'الحد المُهيأ للشريحة'),
         badge: {
           tone: live?.state === 'read' ? 'info' : 'neutral',
-          label: live?.state === 'read' ? t('states.verified') : t('states.hostGated'),
+          label: live?.state === 'read' ? t('states.verified') : missingLabel,
         },
       },
       {
@@ -166,7 +179,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         ),
         badge: typeof memBytes === 'number'
           ? { tone: 'ok', label: t('states.verified') }
-          : { tone: 'neutral', label: t('states.hostGated') },
+          : { tone: 'neutral', label: missingLabel },
       },
       {
         id: 'disk',
@@ -179,7 +192,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         ),
         badge: typeof diskBytes === 'number'
           ? { tone: 'ok', label: t('states.verified') }
-          : { tone: 'neutral', label: t('states.hostGated') },
+          : { tone: 'neutral', label: missingLabel },
       },
       {
         id: 'processes',
@@ -192,16 +205,16 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         ),
         badge: typeof procs === 'number'
           ? { tone: 'ok', label: t('states.verified') }
-          : { tone: 'neutral', label: t('states.hostGated') },
+          : { tone: 'neutral', label: missingLabel },
       },
     ]
-  }, [live?.state, locale, planResources, t, usage])
+  }, [live?.state, locale, missingLabel, planResources, t, usage])
 
   const limitRows = useMemo<ResourceTableRow[]>(() => {
     const sliceGroup = bi(locale, 'Cgroup & slice limits', 'حدود الشريحة والموارد')
     const capGroup = bi(locale, 'Account capacities', 'سعات الحساب')
 
-    const mState = (measured: boolean): 'verified' | 'host-gated' => (measured ? 'verified' : 'host-gated')
+    const mState = (measured: boolean) => measured ? 'verified' : missingState
     const bwUsed = usage?.bandwidthMonth?.totalBytes
 
     return [
@@ -219,7 +232,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         name: bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري'),
         planLimit: formatMibLimit(planResources?.bandwidthMbMonth, locale),
         currentReading: typeof bwUsed === 'number' ? formatBytes(bwUsed, locale) : bi(locale, 'Unmeasured', 'غير مقاس'),
-        readState: typeof bwUsed === 'number' ? 'verified' : 'host-gated',
+        readState: mState(typeof bwUsed === 'number'),
       },
       {
         id: 'memory',
@@ -242,8 +255,8 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         group: sliceGroup,
         name: bi(locale, 'CPU quota', 'حصة المعالج'),
         planLimit: formatLimitValue(planResources?.cpuPercent, locale, '%'),
-        currentReading: bi(locale, 'Configured on slice', 'مُهيأ على الشريحة'),
-        readState: 'host-gated',
+        currentReading: live?.account.configuredSlice || t('common.unavailable'),
+        readState: missingState,
       },
       {
         id: 'io-read',
@@ -257,7 +270,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
           : usage?.ioEnforced === false
             ? bi(locale, 'Mismatch', 'غير متطابق')
             : t('common.pending'),
-        readState: usage?.ioEnforced === true ? 'verified' : 'host-gated',
+        readState: mState(usage?.ioEnforced === true),
       },
       {
         id: 'io-write',
@@ -271,7 +284,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
           : usage?.ioEnforced === false
             ? bi(locale, 'Mismatch', 'غير متطابق')
             : t('common.pending'),
-        readState: usage?.ioEnforced === true ? 'verified' : 'host-gated',
+        readState: mState(usage?.ioEnforced === true),
       },
       {
         id: 'addon-domains',
@@ -298,7 +311,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         readState: 'verified',
       },
     ]
-  }, [addonCount, dbCount, locale, mailboxCount, planCaps, planResources, t, usage])
+  }, [addonCount, dbCount, live, locale, mailboxCount, missingState, planCaps, planResources, t, usage])
 
   const limitColumns = useMemo<DataTableColumn<ResourceTableRow>[]>(() => [
     {
@@ -349,7 +362,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       sortValue: row => row.path,
       mobileRole: 'primary',
       cell: row => (
-        <span className="font-mono text-[13px] leading-[20px] text-text">
+        <span className="font-mono text-[13px] leading-(--ds-lh-13) text-text wrap-anywhere">
           <Bdi>{row.path}</Bdi>
         </span>
       ),
@@ -360,7 +373,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       numeric: true,
       sortValue: row => row.itemCount,
       mobileRole: 'secondary',
-      cell: row => <span className="tabular-nums">{formatNumber(row.itemCount, locale)}</span>,
+      cell: row => <Bdi>{formatNumber(row.itemCount, locale)}</Bdi>,
     },
     {
       id: 'size',
@@ -375,21 +388,22 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
       header: bi(locale, 'Share', 'النسبة'),
       numeric: true,
       sortValue: row => row.sharePercent,
-      cell: row => <span className="tabular-nums">{formatPercent(row.sharePercent, locale, 1)}</span>,
+      cell: row => <Bdi>{formatPercent(row.sharePercent, locale, 1)}</Bdi>,
     },
   ], [locale])
 
-  const headerCapability = live?.state === 'read' ? 'verified' : live?.state === 'unavailable' ? 'host-gated' : home?.usage ? 'verified' : 'host-gated'
+  const headerCapability = error ? 'unavailable' : live?.state === 'read' && live.usage ? 'verified'
+    : data?.live === 'host-gated' || live?.state === 'unavailable' ? 'host-gated' : 'unavailable'
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={home || live ? <LiveReadState state={headerCapability} /> : undefined}
+        statusPill={!loading && <LiveReadState state={headerCapability} />}
         primaryAction={{
           label: refreshing ? bi(locale, 'Refreshing...', 'جارٍ التحديث...') : t('common.refresh'),
-          icon: <RefreshCw className="size-4" aria-hidden="true" />,
+          icon: <RefreshCw className={refreshing ? 'size-4 motion-safe:animate-spin' : 'size-4'} aria-hidden="true" />,
           disabled: refreshing || loading,
           onClick: () => { void loadResources() },
         }}
@@ -409,7 +423,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void reload() }}
+          onRetry={reload}
         />
       ) : (
         <>
@@ -429,16 +443,16 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                         <CardHeader
                           title={bi(locale, 'Quota meters', 'مؤشرات الحصص')}
                           subtitle={live?.plan?.name ?? home?.plan.name}
-                          actions={<LiveReadState state={usage ? 'verified' : 'host-gated'} />}
+                          actions={<LiveReadState state={usage ? 'verified' : missingState} />}
                         />
-                        <CardBody className="space-y-5">
+                        <CardBody className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
                           <QuotaMeter
                             label={bi(locale, 'Disk space', 'مساحة القرص')}
                             usedLabel={typeof usage?.diskBytes === 'number' ? formatBytes(usage.diskBytes, locale) : t('common.unavailable')}
                             limitLabel={formatMibLimit(planResources?.diskMb, locale)}
                             percent={computeQuotaPercent(usage?.diskBytes, diskLimitBytes)}
                             locale={locale}
-                            badge={<LiveReadState state={typeof usage?.diskBytes === 'number' ? 'verified' : 'host-gated'} />}
+                            badge={<LiveReadState state={typeof usage?.diskBytes === 'number' ? 'verified' : missingState} />}
                           />
                           <QuotaMeter
                             label={bi(locale, 'Memory', 'الذاكرة')}
@@ -446,7 +460,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                             limitLabel={formatMibLimit(planResources?.memoryMb, locale)}
                             percent={computeQuotaPercent(usage?.memoryBytes, memoryLimitBytes)}
                             locale={locale}
-                            badge={<LiveReadState state={typeof usage?.memoryBytes === 'number' ? 'verified' : 'host-gated'} />}
+                            badge={<LiveReadState state={typeof usage?.memoryBytes === 'number' ? 'verified' : missingState} />}
                           />
                           <QuotaMeter
                             label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
@@ -454,7 +468,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                             limitLabel={formatMibLimit(planResources?.bandwidthMbMonth, locale)}
                             percent={computeQuotaPercent(usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
                             locale={locale}
-                            badge={<LiveReadState state={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? 'verified' : 'host-gated'} />}
+                            badge={<LiveReadState state={typeof usage?.bandwidthMonth?.totalBytes === 'number' ? 'verified' : missingState} />}
                           />
                           <QuotaMeter
                             label={bi(locale, 'Processes', 'العمليات')}
@@ -462,7 +476,7 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                             limitLabel={formatLimitValue(planResources?.maxProcesses, locale)}
                             percent={computeQuotaPercent(usage?.processCount, planResources?.maxProcesses)}
                             locale={locale}
-                            badge={<LiveReadState state={typeof usage?.processCount === 'number' ? 'verified' : 'host-gated'} />}
+                            badge={<LiveReadState state={typeof usage?.processCount === 'number' ? 'verified' : missingState} />}
                           />
                           <QuotaMeter
                             label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
@@ -493,22 +507,22 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                       <Card>
                         <CardHeader title={bi(locale, 'Isolation & telemetry', 'العزل والقياس')} />
                         <CardBody>
-                          <dl className="grid grid-cols-1 gap-4 ">
+                          <dl className="grid min-w-0 grid-cols-2 gap-4 wrap-anywhere">
                             <div>
                               <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Configured cgroup slice', 'شريحة cgroup المهيأة')}</dt>
-                              <dd className="mt-1 text-[14px] leading-[22px] font-mono text-text">
-                                <Bdi>{live?.account.configuredSlice ?? (home ? `xpanel-${home.account.uid}.slice` : '—')}</Bdi>
+                              <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
+                                {live?.account.configuredSlice ? <Bdi className="font-mono">{live.account.configuredSlice}</Bdi> : t('common.unavailable')}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Default PHP', 'إصدار PHP الافتراضي')}</dt>
-                              <dd className="mt-1 text-[14px] leading-[22px] font-mono text-text">
-                                <Bdi>{usage?.phpVersion ?? t('common.unavailable')}</Bdi>
+                              <dd className="mt-2 text-[14px] leading-(--ds-lh-14) text-text">
+                                {usage?.phpVersion ? <Bdi className="font-mono">{usage.phpVersion}</Bdi> : t('common.unavailable')}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'IO cap enforcement', 'فرض حدود الإدخال/الإخراج')}</dt>
-                              <dd className="mt-1">
+                              <dd className="mt-2">
                                 <StatusBadge
                                   tone={usage?.ioEnforced === true ? 'ok' : usage?.ioEnforced === false ? 'warn' : 'neutral'}
                                   label={
@@ -516,14 +530,14 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                                       ? bi(locale, 'Verified', 'موثق')
                                       : usage?.ioEnforced === false
                                         ? bi(locale, 'Mismatch', 'غير متطابق')
-                                        : t('common.pending')
+                                        : t('common.unknown')
                                   }
                                 />
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[12px] leading-[18px] text-muted">{bi(locale, 'Observed at', 'وقت القراءة')}</dt>
-                              <dd className="mt-1 text-[13px] leading-[20px] text-text-2 tabular-nums">
+                              <dd className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
                                 {live?.observedAt ? <Bdi>{formatDateTime(live.observedAt, locale)}</Bdi> : '—'}
                               </dd>
                             </div>
@@ -555,23 +569,27 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                 label: bi(locale, 'Disk usage by folder', 'استخدام القرص حسب المجلد'),
                 content: (
                   <div className="space-y-4">
-                    {foldersLoading ? (
+                    {foldersLoading || (!folders && !foldersError) ? (
                       <TableSkeleton rows={5} columns={4} />
                     ) : foldersError ? (
-                      <ErrorState message={foldersError} onRetry={() => { void loadFolders() }} />
+                      <ErrorState message={foldersError} onRetry={loadFolders} />
+                    ) : folders?.state !== 'read' ? (
+                      <ErrorState hostGated message={bi(locale, 'No folder breakdown available', 'لا تتوفر بيانات المجلدات')} />
                     ) : (
                       <DataTable
                         rows={folders?.folders ?? []}
                         columns={folderColumns}
                         getRowId={row => row.path}
                         getRowLabel={row => row.path}
-                        searchable
+                        searchable={folders.folders.length > 1}
                         searchPlaceholder={bi(locale, 'Filter folders...', 'تصفية المجلدات...')}
                         searchMatcher={(row, q) => row.path.toLowerCase().includes(q)}
                         pageSize={25}
                         toolbarExtra={
                           <div className="flex flex-wrap items-center gap-2">
-                            {folders?.totalBytes !== null && folders?.totalBytes !== undefined && (
+                            {folders.truncated ? (
+                              <StatusBadge tone="warn" label={t('states.partialDataTitle')} />
+                            ) : folders.totalBytes !== null && folders.totalBytes !== undefined && (
                               <span className="text-[13px] leading-[20px] text-text-2 tabular-nums">
                                 {bi(locale, 'Total', 'الإجمالي')}: <Bdi>{formatBytes(folders.totalBytes, locale)}</Bdi>
                               </span>
@@ -585,9 +603,9 @@ export function ResourcesPage({ surface, section, page }: WorkspacePageProps) {
                             >
                               {bi(locale, 'Scan folders', 'فحص المجلدات')}
                             </Button>
-                            <Link to="/files/manager" className="ds-btn ds-btn--ghost ds-btn--sm">
+                            {manager && canAccessPage(manager.page) && <Link to="/files/manager" className="ds-btn ds-btn--ghost ds-btn--sm">
                               {bi(locale, 'File manager', 'مدير الملفات')}
-                            </Link>
+                            </Link>}
                           </div>
                         }
                         emptyTitle={bi(locale, 'No folder breakdown available', 'لا تتوفر بيانات المجلدات')}

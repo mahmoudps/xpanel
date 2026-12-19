@@ -6,6 +6,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
+import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
@@ -176,7 +177,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   const [observations, setObservations] = useState(new Map<string, Observation>())
   const [inspecting, setInspecting] = useState<string | null>(null)
   const [pending, setPending] = useState<readonly Row[]>([])
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const [progress, setProgress] = useState<{ done: number; total: number; batch: readonly Row[] } | null>(null)
   const [notice, setNotice] = useState<{ kind: 'saved' | 'error'; message: string } | null>(null)
   const [timedOut, setTimedOut] = useState(false)
   const [repairing, setRepairing] = useState(false)
@@ -228,18 +229,17 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
     if (busy || request.current || !data || stale || !targets.length) return
     const controller = new AbortController()
     request.current = controller
-    setProgress({ done: 0, total: targets.length })
     setNotice(null)
     setTimedOut(false)
     clearResults(targets)
     try {
       for (let start = 0; start < targets.length; start += data.maxCheck) {
         const batch = targets.slice(start, start + data.maxCheck)
+        setProgress({ done: start, total: targets.length, batch })
         const report = await apiPost<Report>(endpoint, { domains: batch.map(row => row.domain) }, { signal: controller.signal })
         if (controller.signal.aborted) return
         const results = inspectResults(batch, report)
         setObservations(previous => new Map([...previous, ...results]))
-        setProgress({ done: start + batch.length, total: targets.length })
         if (report?.timedOut) setTimedOut(true)
       }
     } catch (err) {
@@ -302,6 +302,8 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
     { value: 'passed', label: label.pass, match: (row: Row) => row.state === 'pass' },
   ]
   const filter = filters.find(item => item.value === params.get('result')) ?? filters[0]!
+  const multiple = rows.length > 1
+  const checking = (row: Row) => progress?.batch.some(target => target.domain === row.domain && target.revision === row.revision) ?? false
   const changeFilter = (value: string) => {
     const next = new URLSearchParams(params)
     if (value === 'all') next.delete('result')
@@ -314,6 +316,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   }
   const reviewLabel = tx('Review DNS changes', 'مراجعة تغييرات DNS')
   const checkLabel = tx('Check domain', 'فحص النطاق')
+  const checkingLabel = tx('Checking…', 'جارٍ الفحص…')
   const detailsLabel = tx('Details', 'التفاصيل')
   const bulkActions: DataTableBulkAction<Row>[] = busy ? [] : [
     { id: 'check', label: tx('Check selected', 'فحص المحدد'), onAction: selected => void checkDomains(selected) },
@@ -321,7 +324,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   ]
   const columns: DataTableColumn<Row>[] = [
     {
-      id: 'domain', header: tx('Domain', 'النطاق'), mobileRole: 'primary', sortValue: row => row.domain,
+      id: 'domain', header: tx('Domain', 'النطاق'), mobileRole: 'primary', sortValue: multiple ? row => row.domain : undefined,
       cell: row => (
         <div className="space-y-1 wrap-anywhere">
           <LtrCode className="font-medium">{row.domain}</LtrCode>
@@ -334,14 +337,16 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
       ),
     },
     {
-      id: 'result', header: tx('Result', 'النتيجة'), mobileRole: 'metric', sortValue: row => priority[row.state],
-      cell: row => <StatusBadge tone={tone[row.state]} label={label[row.state]} />,
+      id: 'result', header: tx('Result', 'النتيجة'), mobileRole: 'metric', sortValue: multiple ? row => priority[row.state] : undefined,
+      cell: row => checking(row)
+        ? <StatusBadge tone="info" label={checkingLabel} />
+        : <StatusBadge tone={tone[row.state]} label={label[row.state]} />,
     },
     {
       id: 'next', header: tx('DNS checks', 'فحوص DNS'), className: 'max-sm:col-span-full',
       cell: row => {
         const first = row.observation?.findings[0]
-        if (!first) return tx('Check this domain for recommendations.', 'افحص النطاق لعرض التوصيات.')
+        if (!first) return checking(row) ? t('common.pending') : tx('Check this domain for recommendations.', 'افحص النطاق لعرض التوصيات.')
         return (
           <div className="space-y-2">
             <div className="flex flex-wrap gap-x-3 gap-y-2">
@@ -368,8 +373,13 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
       id: 'actions', header: t('common.actions'), align: 'end', mobileRole: 'actions',
       cell: row => (
         <div className="flex flex-wrap gap-2 justify-end">
-          <Button size="sm" disabled={busy} aria-label={checkLabel + ' ' + row.domain}
-            onClick={() => void checkDomains([row])}>{checkLabel}</Button>
+          {multiple && (
+            <Button size="sm" disabled={busy} loading={checking(row)} aria-label={checkLabel + ' ' + row.domain}
+              onClick={() => void checkDomains([row])}>{checkLabel}</Button>
+          )}
+          {!multiple && row.canRepair && (
+            <Button size="sm" onClick={() => review([row])} disabled={busy}>{reviewLabel}</Button>
+          )}
           <Button size="sm" leadingIcon={<Eye className="size-4" aria-hidden="true" />} aria-label={detailsLabel + ' ' + row.domain}
             onClick={() => setInspecting(row.domain)}>{detailsLabel}</Button>
         </div>
@@ -378,6 +388,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   ]
 
   const checked = rows.filter(row => row.observation?.checkedAt).length
+  const gated = error instanceof ApiError && error.hostGated
   const message = notice && (
     <p role={notice.kind === 'error' ? 'alert' : 'status'}
       className={notice.kind === 'error' ? 'text-warn wrap-anywhere' : 'text-ok wrap-anywhere'}>{notice.message}</p>
@@ -386,27 +397,29 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   return (
     <EmailPageShell
       {...props}
-      statusPill={loading || error || stale ? false : (
-        <span className="text-[13px] text-text-2 tabular-nums" role="status">
-          {progress ? tx('Checking', 'جارٍ الفحص') : tx('Checked', 'تم الفحص')}
-          {' '}<LtrCode>{progress ? progress.done + ' / ' + progress.total : checked + ' / ' + rows.length}</LtrCode>
-          {timedOut && <span className="text-warn"> · {tx('Some lookups timed out', 'انتهت مهلة بعض الاستعلامات')}</span>}
+      statusPill={gated ? <LiveReadState state="host-gated" detail={error.message} />
+        : error || stale ? <LiveReadState state="unavailable" />
+        : loading || (!multiple && !progress && !timedOut) ? false : (
+        <span className="text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums" role="status" aria-atomic="true">
+          {progress ? checkingLabel : multiple ? tx('Checked', 'تم الفحص') : null}
+          {multiple && <> <LtrCode>{progress ? progress.done + ' / ' + progress.total : checked + ' / ' + rows.length}</LtrCode></>}
+          {timedOut && <span className="text-warn">{multiple && ' · '}{tx('Some lookups timed out', 'انتهت مهلة بعض الاستعلامات')}</span>}
         </span>
       )}
-      primaryAction={{
-        label: tx('Check all domains', 'فحص كل النطاقات'),
-        icon: <RefreshCw className="size-4" aria-hidden="true" />,
-        disabled: busy || rows.length === 0,
+      primaryAction={rows.length ? {
+        label: multiple ? tx('Check all domains', 'فحص كل النطاقات') : checkLabel,
+        icon: <RefreshCw className={progress ? 'size-4 motion-safe:animate-spin' : 'size-4'} aria-hidden="true" />,
+        disabled: busy,
         onClick: () => void checkDomains(rows),
-      }}
-      secondaryActions={rows.some(row => row.canRepair) ? [{
+      } : undefined}
+      secondaryActions={multiple && rows.some(row => row.canRepair) ? [{
         id: 'review', label: tx('Review all available DNS changes', 'مراجعة كل تغييرات DNS المتاحة'),
         icon: <Wrench className="size-4" aria-hidden="true" />,
         disabled: busy, onSelect: () => review(rows),
       }] : []}
     >
-      {loading ? <TableSkeleton rows={4} columns={4} /> : error || stale ? (
-        <ErrorState message={error?.message || retryMessage} onRetry={() => void reload()} />
+      {loading ? <TableSkeleton rows={4} columns={4} /> : gated ? null : error || stale ? (
+        <ErrorState message={error?.message || retryMessage} onRetry={reload} />
       ) : (
         <>
           {!active && message}
@@ -414,10 +427,12 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
             rows={rows.filter(filter.match)}
             columns={columns}
             getRowId={row => row.domain}
-            selectable
+            selectable={multiple}
+            searchable={multiple}
+            scrollRegionLabel={tx('DNS checks', 'فحوص DNS')}
             bulkActions={bulkActions}
             searchPlaceholder={tx('Search domains', 'ابحث عن نطاق')}
-            toolbarExtra={
+            toolbarExtra={(multiple || filter.value !== 'all') &&
               <>
                 <Select
                   ariaLabel={tx('Filter by result', 'تصفية حسب النتيجة')}
@@ -447,7 +462,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
         description={active && <LtrCode className="wrap-anywhere">{active.domain}</LtrCode>}
         footer={active && (
           <>
-            <Button disabled={busy} onClick={() => void checkDomains([active])}>{checkLabel}</Button>
+            <Button disabled={busy} loading={checking(active)} onClick={() => void checkDomains([active])}>{checkLabel}</Button>
             {active.canRepair && <Button variant="primary" disabled={busy} onClick={() => review([active])}>{reviewLabel}</Button>}
           </>
         )}
@@ -473,7 +488,7 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
                     </li>
                   ))}
                 </ol>
-              ) : <p>{progress ? tx('Checking…', 'جارٍ الفحص…') : tx('Check this domain to see public DNS results.', 'افحص هذا النطاق لعرض سجلات DNS العامة.')}</p>}
+              ) : <p role="status">{checking(active) ? checkingLabel : tx('Check this domain to see public DNS results.', 'افحص هذا النطاق لعرض سجلات DNS العامة.')}</p>}
             </section>
 
             <section className="space-y-3">

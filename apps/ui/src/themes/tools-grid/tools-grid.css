@@ -944,6 +944,10 @@
   margin: 0;
 }
 
+.tg-facts--account {
+  grid-template-columns: minmax(0, 9fr) minmax(0, 11fr);
+}
+
 .tg-fact {
   display: grid;
   gap: var(--ds-space-8);
@@ -1013,6 +1017,10 @@
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.tg-stat__value[dir="ltr"]:is([dir="rtl"] *) {
+  text-align: end;
 }
 
 .tg-stat__pending,
@@ -1100,20 +1108,10 @@ html[data-ui-theme="tools-grid"] .tg-main .ds-page-head {
   border-block-end: 1px solid var(--line);
 }
 
-html[data-ui-theme="tools-grid"] :is(.ds-page-head__title, .ds-section-title) {
-  text-wrap: balance;
-}
-
-/* Buttons: colour and depth transitions, a 0.96 press, a pressed-key edge on primary. */
-/* Core buttons press through `transform`, which the core rule already sets: transition that. */
 html[data-ui-theme="tools-grid"] .ds-btn {
   transition-property: background-color, border-color, color, box-shadow, transform;
   transition-duration: var(--dur-menu), var(--dur-menu), var(--dur-menu), var(--dur-menu), var(--dur-press);
   transition-timing-function: var(--ease-out);
-}
-
-html[data-ui-theme="tools-grid"] .ds-btn:active:not(:disabled):not([aria-disabled="true"]) {
-  transform: scale(0.96);
 }
 
 html[data-ui-theme="tools-grid"] .ds-btn--primary {
@@ -1151,9 +1149,8 @@ html[data-ui-theme="tools-grid"] .ds-input[aria-invalid="true"]:focus-visible {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--bad) 18%, transparent);
 }
 
-/* Tables: row hover eases in, figures keep one width so columns do not jitter. */
+/* Ease the row highlight without moving content. */
 html[data-ui-theme="tools-grid"] .ds-table tbody td {
-  font-variant-numeric: tabular-nums;
   transition: background-color var(--dur-menu) var(--ease-out);
 }
 

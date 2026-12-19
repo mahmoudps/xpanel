@@ -549,7 +549,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
             content: loadingAccounts ? (
               <FilesTableLoading rows={5} columns={4} />
             ) : accountsError ? (
-              <FilesLoadError error={accountsError} onRetry={() => { void loadAccounts() }} />
+              <FilesLoadError error={accountsError} onRetry={loadAccounts} />
             ) : (
               <DataTable
                 rows={users}
@@ -580,7 +580,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
             content: loadingSessions && !sessionsView ? (
               <FilesTableLoading rows={4} columns={6} />
             ) : sessionsError ? (
-              <FilesLoadError error={sessionsError} onRetry={() => { void loadSessions() }} />
+              <FilesLoadError error={sessionsError} onRetry={loadSessions} />
             ) : (
               <DataTable
                 rows={sessionsView?.sessions ?? []}

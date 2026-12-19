@@ -60,6 +60,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
   const {
     data: view,
     loading,
+    stale,
     error: loadFailure,
     reload: loadFolders,
   } = useLiveResource(() => fetchImapFolders(), {
@@ -68,7 +69,6 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
   const error = loadFailure
     ? {
         message: loadFailure.message || t('states.errorDefaultBody'),
-        uncertain: isUncertainApiError(loadFailure),
         hostGated: loadFailure instanceof ApiError && loadFailure.hostGated,
       }
     : null
@@ -89,7 +89,11 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
   const handleCreate = async (event: FormEvent) => {
     event.preventDefault()
-    if (mutating) return
+    if (mutating || uncertain) return
+    if (stale) {
+      setCreateError(t('states.stale'))
+      return
+    }
     const trimmed = createName.trim()
     if (!trimmed) {
       setCreateError(t('common.required'))
@@ -122,7 +126,11 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
   const handleRename = async (event: FormEvent) => {
     event.preventDefault()
-    if (mutating || !renameTarget) return
+    if (mutating || uncertain || !renameTarget) return
+    if (stale) {
+      setRenameError(t('states.stale'))
+      return
+    }
     const trimmed = renameValue.trim()
     if (!trimmed) {
       setRenameError(t('common.required'))
@@ -150,7 +158,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
   }
 
   const handleToggleSubscription = async (folder: MailFolderView, nextSubscribed: boolean) => {
-    if (mutating || uncertain) return
+    if (mutating || uncertain || stale) return
     setMutating(true)
     try {
       const res = await setImapFolderSubscription(folder.folder, nextSubscribed)
@@ -175,6 +183,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return
+    if (stale || uncertain) throw new Error(t('states.stale'))
     const confirmPayload =
       deleteTarget.messages !== null && deleteTarget.messages > 0
         ? { folder: deleteTarget.folder, messages: deleteTarget.messages }
@@ -191,6 +200,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
   const handleConfirmEmpty = async () => {
     if (!emptyTarget) return
+    if (stale || uncertain) throw new Error(t('states.stale'))
     const count = await emptySpecialFolder(emptyTarget)
     await loadFolders()
     pushToast({
@@ -226,9 +236,9 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
           <div className={`flex items-center gap-2 min-w-0 ${padClass}`}>
             <Folder className="size-4 text-muted shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="font-medium text-text truncate">{displayName}</div>
+              <div className="font-medium text-text wrap-anywhere">{displayName}</div>
               {row.folder !== displayName && (
-                <div className="font-mono text-[12px] leading-[18px] text-muted truncate">
+                <div className="font-mono text-[12px] leading-[18px] text-muted wrap-anywhere">
                   <Bdi>{row.folder}</Bdi>
                 </div>
               )}
@@ -288,7 +298,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         ) : (
           <Switch
             checked={row.subscribed}
-            disabled={mutating || uncertain}
+            disabled={mutating || uncertain || stale}
             label={row.subscribed ? mailText(locale, 'folderShown') : mailText(locale, 'folderHidden')}
             onCheckedChange={(checked) => void handleToggleSubscription(row, checked)}
           />
@@ -316,7 +326,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             id: 'rename',
             label: mailText(locale, 'folderRenameAction'),
             icon: <Pencil className="size-4" />,
-            disabled: mutating || uncertain,
+            disabled: mutating || uncertain || stale,
             onSelect: () => {
               setRenameTarget(row)
               setRenameValue(row.leaf)
@@ -331,7 +341,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             label: specialFolder === 'Trash' ? mailText(locale, 'emptyTrash') : mailText(locale, 'emptyJunk'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
-            disabled: mutating || uncertain || row.messages === 0,
+            disabled: mutating || uncertain || stale || row.messages === 0,
             onSelect: () => setEmptyTarget(specialFolder),
           })
         }
@@ -341,7 +351,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             label: mailText(locale, 'folderDeleteAction'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
-            disabled: mutating || uncertain,
+            disabled: mutating || uncertain || stale,
             onSelect: () => setDeleteTarget(row),
           })
         }
@@ -349,7 +359,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
       },
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [locale, mutating, navigate, t, uncertain])
+  ], [locale, mutating, navigate, stale, t, uncertain])
 
   return (
     <div className="space-y-6">
@@ -358,13 +368,13 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         breadcrumbs={[{ label: pageTitle }]}
         statusPill={
           view?.mailbox ? (
-            <StatusBadge tone={uncertain ? 'warn' : 'ok'} label={view.mailbox} />
+            <StatusBadge tone={uncertain || stale ? 'warn' : 'neutral'} label={view.mailbox} />
           ) : undefined
         }
         primaryAction={{
           label: mailText(locale, 'createFolder'),
           icon: <FolderPlus className="size-4" />,
-          disabled: loading || mutating || uncertain,
+          disabled: loading || mutating || uncertain || stale || Boolean(error),
           onClick: () => {
             setCreateError(null)
             setCreateOpen(true)
@@ -385,6 +395,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             label: mailText(locale, 'emptyTrash'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
+            disabled: loading || mutating || uncertain || stale || Boolean(error),
             onSelect: () => setEmptyTarget('Trash'),
           },
           {
@@ -392,11 +403,13 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             label: mailText(locale, 'emptyJunk'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
+            disabled: loading || mutating || uncertain || stale || Boolean(error),
             onSelect: () => setEmptyTarget('Junk'),
           },
         ]}
       />
 
+      {stale && <ErrorState tone="warn" message={t('states.stale')} onRetry={loadFolders} />}
       {uncertain && (
         <ErrorState
           tone="warn"
@@ -413,10 +426,9 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         <TableSkeleton rows={6} columns={5} />
       ) : error ? (
         <ErrorState
-          unknownOutcome={error.uncertain}
           hostGated={error.hostGated}
           message={error.message}
-          onRetry={() => void loadFolders()}
+          onRetry={loadFolders}
         />
       ) : (
         <DataTable

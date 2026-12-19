@@ -363,6 +363,23 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Allow long tool names, error messages and hostnames to fit either direction. */
+:where(h1, h2, h3, legend, label, .ds-btn, .ds-badge, .ds-card, .ds-dialog, .ds-drawer) {
+  overflow-wrap: anywhere;
+}
+
+:where(h1, h2, h3, legend) {
+  text-wrap: balance;
+}
+
+:where(p, li) {
+  text-wrap: pretty;
+}
+
+:where(.ds-main, .ds-dialog, .ds-drawer, .ds-palette) :where(a, button, input, select, textarea, [tabindex]) {
+  scroll-margin-block: var(--ds-space-12);
+}
+
 ::placeholder {
   color: var(--muted);
   opacity: 1;
@@ -519,7 +536,6 @@ body {
   line-height: var(--ds-lh-26);
   font-weight: 700;
   color: var(--text);
-  text-wrap: balance;
 }
 
 /* Navigation Link */
@@ -555,8 +571,10 @@ body {
   outline-offset: 2px;
 }
 
-@media (max-width: 500px) {
-  .ds-nav-link {
+@media (max-width: 959px) {
+  .ds-sidebar .ds-nav-link,
+  .ds-topbar .ds-btn {
+    min-inline-size: var(--ds-touch-min);
     min-block-size: var(--ds-touch-min);
   }
 }
@@ -564,6 +582,7 @@ body {
 /* Buttons */
 .ds-btn {
   display: inline-flex;
+  max-inline-size: 100%;
   align-items: center;
   justify-content: center;
   gap: var(--ds-space-8);
@@ -581,13 +600,18 @@ body {
 }
 
 .ds-btn:active:not(:disabled):not([aria-disabled="true"]) {
-  transform: scale(0.98);
+  transform: scale(0.96);
 }
 
 .ds-btn:disabled,
 .ds-btn[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.ds-btn[aria-busy="true"] {
+  cursor: progress;
+  opacity: 1;
 }
 
 .ds-btn--primary {
@@ -682,6 +706,7 @@ body {
 }
 
 .ds-field {
+  min-inline-size: 0;
   display: flex;
   flex-direction: column;
   row-gap: var(--ds-space-8);
@@ -691,6 +716,8 @@ body {
    full-width default, as Tailwind's cascade intends; unlayered, it silently overrode them. */
 @layer components {
   .ds-input {
+    min-inline-size: 0;
+    max-inline-size: 100%;
     inline-size: 100%;
     min-block-size: 40px;
     padding-block: var(--ds-space-8);
@@ -807,11 +834,17 @@ body {
 }
 
 .ds-table-wrap {
+  scroll-padding-block-start: 48px;
   overflow-x: auto;
   max-block-size: 640px;
 }
 
+.ds-table-wrap:focus-visible {
+  outline-offset: -2px;
+}
+
 .ds-table {
+  font-variant-numeric: tabular-nums;
   inline-size: 100%;
   border-collapse: separate;
   border-spacing: 0;
@@ -853,7 +886,15 @@ body {
   background-color: var(--subtle);
 }
 
+.ds-table-records tbody tr[data-selected]:hover td {
+  background-color: transparent;
+}
+
 @media (max-width: 40rem) {
+  .ds-table-wrap {
+    scroll-padding-block-start: 0;
+  }
+
   .ds-table thead {
     display: none;
   }
@@ -958,8 +999,8 @@ body {
   }
 
   .ds-table-field {
-    display: inline;
-    margin-inline-end: var(--ds-space-8);
+    display: block;
+    margin-block-end: var(--ds-space-8);
     font-size: var(--ds-text-12);
     line-height: var(--ds-lh-12);
     color: var(--text-2);
@@ -1053,6 +1094,19 @@ body {
   box-shadow: var(--shadow);
   padding: var(--ds-space-24);
   z-index: 90;
+}
+
+.ds-dialog,
+.ds-drawer {
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--ds-space-16);
+}
+
+@media (max-width: 40rem) {
+  .ds-dialog,
+  .ds-drawer {
+    padding: var(--ds-space-16);
+  }
 }
 
 .ds-palette {

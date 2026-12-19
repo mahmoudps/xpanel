@@ -445,7 +445,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
       loading={loading}
       skeletonMode="table"
       error={error}
-      onRetry={() => void load()}
+      onRetry={load}
       primaryAction={{
         label: tr(locale, 'Add cron job', 'إضافة مهمة مجدولة'),
         icon: <Plus className="size-4" />,
@@ -1091,7 +1091,7 @@ export function IndexesPage({ surface, section, page }: WorkspacePageProps) {
       page={page}
       loading={domainsLoading || loading}
       error={domainsError ? { message: domainsError } : error}
-      onRetry={() => (domainsError ? void reloadDomains() : void load())}
+      onRetry={domainsError ? reloadDomains : load}
       // Always rendered (disabled until the policy loads) so the header keeps its height on a phone.
       primaryAction={{
         label: tr(locale, 'Save policy', 'حفظ السياسة'),
@@ -1259,7 +1259,7 @@ export function ErrorPagesPage({ surface, section, page }: WorkspacePageProps) {
       loading={domainsLoading || loading}
       skeletonMode="table"
       error={domainsError ? { message: domainsError } : error}
-      onRetry={() => (domainsError ? void reloadDomains() : void load())}
+      onRetry={domainsError ? reloadDomains : load}
       primaryAction={{
         label: tr(locale, 'Set error page', 'تعيين الصفحة'),
         icon: <Plus className="size-4" />,
@@ -1429,7 +1429,7 @@ export function ApacheHandlersPage({ surface, section, page }: WorkspacePageProp
       loading={domainsLoading || loading}
       skeletonMode="table"
       error={domainsError ? { message: domainsError } : error}
-      onRetry={() => (domainsError ? void reloadDomains() : void load())}
+      onRetry={domainsError ? reloadDomains : load}
       primaryAction={{
         label: tr(locale, 'Add handler', 'إضافة معالج'),
         icon: <Plus className="size-4" />,
@@ -1618,7 +1618,7 @@ export function MimeTypesPage({ surface, section, page }: WorkspacePageProps) {
       loading={domainsLoading || loading}
       skeletonMode="table"
       error={domainsError ? { message: domainsError } : error}
-      onRetry={() => (domainsError ? void reloadDomains() : void load())}
+      onRetry={domainsError ? reloadDomains : load}
       primaryAction={{
         label: tr(locale, 'Add MIME type', 'إضافة نوع'),
         icon: <Plus className="size-4" />,
@@ -1849,7 +1849,7 @@ export function ApiShellPage({ surface, section, page }: WorkspacePageProps) {
       capability={available ? 'verified' : 'host-gated'}
       loading={loading}
       error={error}
-      onRetry={() => void load()}
+      onRetry={load}
       secondaryActions={[
         {
           id: 'open-openapi',

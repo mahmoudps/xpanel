@@ -1,5 +1,5 @@
 import { Eye, EyeOff } from 'lucide-react'
-import { forwardRef, useEffect, useState, type InputHTMLAttributes } from 'react'
+import { forwardRef, useEffect, useId, useState, type InputHTMLAttributes } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
@@ -21,17 +21,27 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   ref,
 ) {
   const { t, dir: pageDir } = useI18n()
+  const autoId = useId()
   const [revealed, setRevealed] = useState(false)
   const isPassword = type === 'password' && allowPasswordToggle
   const resolvedType = isPassword && revealed && !rest.disabled ? 'text' : type
   const resolvedDir = dir ?? (technicalLtr ? 'ltr' : undefined)
   const opposite = resolvedDir && resolvedDir !== 'auto' && resolvedDir !== pageDir
+  const technical = technicalLtr || type === 'password'
+    ? { autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false }
+    : undefined
   useEffect(() => {
     if (rest.disabled || !isPassword) setRevealed(false)
   }, [rest.disabled, isPassword])
+  useEffect(() => {
+    if (!revealed) return
+    const conceal = () => setRevealed(false)
+    window.addEventListener('blur', conceal)
+    return () => window.removeEventListener('blur', conceal)
+  }, [revealed])
 
   const baseClass = [
-    'ds-input min-w-0',
+    'ds-input min-w-0 max-w-full placeholder:text-muted',
     authSize ? 'ds-input--auth' : '',
     technicalLtr ? 'rtl:text-end font-mono' : '',
     isPassword ? (opposite ? 'ps-14' : 'pe-14') : '',
@@ -41,7 +51,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
     .join(' ')
 
   if (!isPassword) {
-    return <input ref={ref} type={resolvedType} dir={resolvedDir} className={baseClass} {...rest} />
+    return <input ref={ref} type={resolvedType} dir={resolvedDir} className={baseClass} {...technical} {...rest} />
   }
 
   return (
@@ -58,11 +68,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
         }
       }}
     >
-      <input ref={ref} type={resolvedType} dir={resolvedDir} className={baseClass} {...rest} />
+      <input ref={ref} type={resolvedType} dir={resolvedDir} className={baseClass} {...technical} {...rest} id={rest.id ?? autoId} />
       <button
         type="button"
         disabled={rest.disabled}
-        aria-controls={rest.id}
+        aria-controls={rest.id ?? autoId}
         onClick={event => {
           event.currentTarget.focus({ preventScroll: true })
           setRevealed(prev => !prev)

@@ -575,9 +575,7 @@ export function ReverseProxyPage(props: WorkspacePageProps) {
         <ErrorState
           message={loadError}
           hostGated={dataError instanceof ApiError && dataError.hostGated}
-          onRetry={() => {
-            void loadAll()
-          }}
+          onRetry={loadAll}
         />
       ) : loading && !domainWorkspace ? (
         <TableSkeleton rows={5} columns={4} />

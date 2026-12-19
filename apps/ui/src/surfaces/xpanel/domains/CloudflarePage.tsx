@@ -232,9 +232,7 @@ export function CloudflarePage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            void loadDomains()
-          }}
+          onRetry={loadDomains}
         />
       ) : loading && domains.length === 0 ? (
         <TableSkeleton rows={4} columns={4} />

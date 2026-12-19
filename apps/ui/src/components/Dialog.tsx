@@ -1,39 +1,79 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
 
 export interface DialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly title: string
-  readonly description?: string
+  readonly description?: ReactNode
+  readonly busy?: boolean
   readonly children: ReactNode
   readonly footer?: ReactNode
 }
 
-export function Dialog({ open, onOpenChange, title, description, children, footer }: DialogProps) {
+export function Dialog(props: DialogProps) {
+  return <DialogPanel {...props} drawer={false} />
+}
+
+// Most panel dialogs are controlled by an external button, including actions in row menus.
+// Radix can return focus to its own Trigger only, so remember that external origin here.
+export function DialogPanel({
+  open, onOpenChange, title, description, children, footer, busy = false, drawer,
+}: DialogProps & { readonly drawer: boolean }) {
   const { t } = useI18n()
+  const origin = useRef<HTMLElement | null>(null)
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="ds-overlay" />
-        <DialogPrimitive.Content className="ds-dialog">
-          <div className="flex items-start justify-between gap-4 pb-4 border-b border-line">
-            <div className="min-w-0 flex-1">
-              <DialogPrimitive.Title className="text-[20px] leading-[26px] font-semibold text-text">
+        <DialogPrimitive.Content
+          className={drawer ? 'ds-drawer flex flex-col overscroll-contain' : 'ds-dialog overscroll-contain'}
+          aria-modal="true"
+          aria-busy={busy || undefined}
+          {...(!description && { 'aria-describedby': undefined })}
+          onOpenAutoFocus={event => {
+            const active = document.activeElement
+            const menuTrigger = active?.closest('[role="menu"]')?.getAttribute('aria-labelledby')
+            origin.current = menuTrigger ? document.getElementById(menuTrigger)
+              : active instanceof HTMLElement && active !== document.body ? active : null
+            const initial = event.target instanceof HTMLElement
+              ? event.target.querySelector<HTMLElement>('[data-dialog-initial]:enabled')
+              : null
+            if (initial) {
+              event.preventDefault()
+              initial.focus()
+            }
+          }}
+          onCloseAutoFocus={event => {
+            event.preventDefault()
+            // Never steal focus from a new route or another dialog.
+            if (document.activeElement !== document.body) return
+            const target = origin.current
+            if (target?.isConnected && target.getClientRects().length && !target.matches(':disabled')) {
+              target.focus({ preventScroll: true })
+            } else {
+              document.getElementById('main-content')?.focus({ preventScroll: true })
+            }
+          }}
+        >
+          <div className="flex shrink-0 items-start gap-4 pb-4 border-b border-line">
+            <div className="min-w-0 flex-1 wrap-anywhere">
+              <DialogPrimitive.Title className="text-[20px] leading-(--ds-lh-20) font-semibold text-text text-balance">
                 {title}
               </DialogPrimitive.Title>
               {description && (
-                <DialogPrimitive.Description className="mt-1 text-[13px] leading-[20px] text-muted">
-                  {description}
+                <DialogPrimitive.Description asChild>
+                  <div className="mt-2 text-[13px] leading-(--ds-lh-13) text-text-2 text-pretty">{description}</div>
                 </DialogPrimitive.Description>
               )}
             </div>
             <DialogPrimitive.Close asChild>
               <button
                 type="button"
+                disabled={busy}
                 aria-label={t('common.close')}
                 className="ds-btn ds-btn--ghost ds-btn--sm ds-btn--icon shrink-0"
               >
@@ -41,9 +81,9 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
               </button>
             </DialogPrimitive.Close>
           </div>
-          <div className="pt-4">{children}</div>
+          <div className={`min-w-0 wrap-anywhere pt-4 ${drawer ? 'flex-1' : ''}`.trim()}>{children}</div>
           {footer && (
-            <div className="mt-6 pt-4 border-t border-line flex flex-wrap items-center justify-end gap-3">
+            <div className="mt-6 pt-4 border-t border-line flex shrink-0 flex-wrap items-center justify-end gap-3 wrap-anywhere">
               {footer}
             </div>
           )}

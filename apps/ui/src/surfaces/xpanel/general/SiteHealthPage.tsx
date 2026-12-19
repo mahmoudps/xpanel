@@ -359,7 +359,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void reload() }}
+          onRetry={reload}
         />
       ) : health ? (
         <>

@@ -180,12 +180,14 @@ function RecipientField({
   removeLabelFor,
   disabled = false,
 }: RecipientFieldProps) {
+  const { locale } = useI18n()
+  const invalid = chips.some(chip => !chip.valid)
   return (
     <div className="ds-field">
       <label htmlFor={id} className="text-[14px] leading-[22px] font-medium text-text">
         {label}
       </label>
-      <div className="rounded-control border border-line-strong bg-surface p-2 flex flex-wrap items-center gap-1.5 min-h-[44px] focus-within:outline-2 focus-within:outline-focus">
+      <div className={`rounded-control border ${invalid ? 'border-bad' : 'border-line-strong'} bg-surface px-3 py-1 flex flex-wrap items-center gap-2 min-h-11 focus-within:outline-2 focus-within:outline-focus`}>
         {chips.map(chip => (
           <span
             key={chip.id}
@@ -199,7 +201,7 @@ function RecipientField({
             <span className="font-mono text-[12px]">
               <Bdi>{chip.name ? `<${chip.address}>` : chip.address}</Bdi>
             </span>
-            {!chip.valid && <span className="text-[11px] font-semibold">({invalidMark})</span>}
+            {!chip.valid && <span className="text-[12px] font-semibold">({invalidMark})</span>}
             <button
               type="button"
               disabled={disabled}
@@ -216,7 +218,12 @@ function RecipientField({
           type="text"
           dir="ltr"
           inputMode="email"
-          autoComplete="email"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-invalid={invalid || undefined}
+          aria-describedby={id === 'compose-to' ? 'compose-address-help' : undefined}
           disabled={disabled}
           value={inputValue}
           placeholder={placeholder}
@@ -230,6 +237,7 @@ function RecipientField({
             }
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter') {
               e.preventDefault()
               if (inputValue.trim()) {
@@ -246,9 +254,12 @@ function RecipientField({
               onInputChange('')
             }
           }}
-          className="flex-1 min-w-[180px] min-h-[44px] sm:min-h-0 bg-transparent text-[14px] leading-[22px] text-text outline-none font-mono"
+          className="min-w-0 grow basis-44 self-stretch min-h-9 sm:min-h-8 bg-transparent text-[16px] sm:text-[14px] text-text outline-none font-mono placeholder:text-muted"
         />
       </div>
+      {id === 'compose-to' && (
+        <p id="compose-address-help" className="text-[13px] leading-(--ds-lh-13) text-text-2">{mailText(locale, 'recipientsHint')}</p>
+      )}
     </div>
   )
 }
@@ -314,6 +325,9 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
   const busy = sending || savingDraft || readingFiles
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const validationRef = useRef<HTMLDivElement>(null)
+  const subjectRef = useRef<HTMLInputElement>(null)
+  const bodyRef = useRef<HTMLTextAreaElement>(null)
   const activeMailbox = contextData?.mailbox || authMailbox || ''
 
   const loadComposeContext = useCallback(async () => {
@@ -367,8 +381,10 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
   }, [locale, replyFolder, replyMode, replyUid, t])
 
   useEffect(() => {
+    // MessageEditor is keyed by navigation. A language change must not reinitialize a reply.
     void loadComposeContext()
-  }, [loadComposeContext])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const selectedIdentity = useMemo(
     () => identities.find(item => item.id === selectedIdentityId) ?? null,
@@ -458,7 +474,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
   }
 
   const handleSaveDraft = async () => {
-    if (busy) return
+    if (busy || loadingInit || initError) return
     const draft = {
       ...payload,
       ...(savedDraft
@@ -514,10 +530,16 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
   }
 
   const handleSend = async () => {
-    if (busy || sendUncertain) return
+    if (busy || loadingInit || initError || sendUncertain) return
     const error = checks.find(check => check.error)?.error
     if (error) {
       setValidationError(mailText(locale, error))
+      const target = error === 'validationNoSubject' ? subjectRef.current
+        : error === 'validationNoBody' ? bodyRef.current
+          : error === 'attachmentRequestTooLarge' ? null
+            : document.querySelector<HTMLInputElement>('.ds-form input[inputmode="email"][aria-invalid="true"]')
+              ?? document.getElementById('compose-to')
+      window.requestAnimationFrame(() => (target ?? validationRef.current)?.focus())
       return
     }
 
@@ -569,6 +591,11 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
     Boolean(bodyText.trim()) ||
     attachments.length > 0
 
+  const leaveEditor = () => {
+    if (hasUnsavedChanges) setDiscardOpen(true)
+    else void navigate('/mail/inbox')
+  }
+
   const modeBadgeLabel =
     replyMode === 'reply'
       ? mailText(locale, 'composeTitleReply')
@@ -595,7 +622,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
         primaryAction={{
           label: sending ? mailText(locale, 'sending') : mailText(locale, 'send'),
           icon: <Send className="size-4" />,
-          disabled: loadingInit || busy || sendUncertain,
+          disabled: loadingInit || Boolean(initError) || busy || sendUncertain,
           onClick: () => void handleSend(),
         }}
         secondaryActions={[
@@ -603,7 +630,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
             id: 'save-draft',
             label: mailText(locale, 'saveDraft'),
             icon: <Save className="size-4" />,
-            disabled: loadingInit || busy,
+            disabled: loadingInit || Boolean(initError) || busy,
             onSelect: () => void handleSaveDraft(),
           },
           {
@@ -611,23 +638,20 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
             label: mailText(locale, 'discard'),
             icon: <Trash2 className="size-4" />,
             destructive: true,
-            onSelect: () => {
-              if (hasUnsavedChanges) setDiscardOpen(true)
-              else void navigate('/mail/inbox')
-            },
+            disabled: busy,
+            onSelect: leaveEditor,
           },
           {
             id: 'back-inbox',
             label: mailText(locale, 'backToInbox'),
             icon: <RotateCcw className="size-4" />,
-            onSelect: () => void navigate('/mail/inbox'),
+            disabled: busy,
+            onSelect: leaveEditor,
           },
         ]}
       />
 
-      {initError && <ErrorState message={initError} onRetry={() => void loadComposeContext()} />}
-
-      {loadingInit ? (
+      {initError ? <ErrorState message={initError} onRetry={loadComposeContext} /> : loadingInit ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6" aria-busy="true">
           <div className="lg:col-span-8 ds-card space-y-4">
             <Skeleton heightClass="h-10" />
@@ -656,7 +680,10 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
               subtitle={draftNote ?? undefined}
               actions={
                 !showCcBcc ? (
-                  <Button variant="ghost" size="sm" onClick={() => setShowCcBcc(true)}>
+                  <Button variant="ghost" size="sm" onClick={() => {
+                    setShowCcBcc(true)
+                    window.requestAnimationFrame(() => document.getElementById('compose-cc')?.focus())
+                  }}>
                     {mailText(locale, 'showCcBcc')}
                   </Button>
                 ) : undefined
@@ -670,11 +697,13 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   void handleSend()
                 }}
               >
-                {validationError && (
-                  <ErrorState
-                    unknownOutcome={sendUncertain}
-                    message={validationError}
-                  />
+                {(validationError || sendUncertain) && (
+                  <div ref={validationRef} tabIndex={-1} className="scroll-mt-20 rounded-card">
+                    <ErrorState
+                      unknownOutcome={sendUncertain}
+                      message={validationError ?? mailText(locale, 'sendUncertainWarning')}
+                    />
+                  </div>
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-4 items-end">
@@ -765,9 +794,11 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                 <Field label={mailText(locale, 'subjectLabel')} required>
                   {({ id, describedBy, invalid }) => (
                     <Input
+                      ref={subjectRef}
                       id={id}
                       aria-describedby={describedBy}
                       aria-invalid={invalid || undefined}
+                      aria-required="true"
                       dir="auto"
                       value={subject}
                       onChange={(e) => setSubject(e.target.value)}
@@ -781,15 +812,17 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                 <Field label={mailText(locale, 'bodyLabel')} required>
                   {({ id, describedBy }) => (
                     <textarea
+                      ref={bodyRef}
+                      aria-required="true"
                       id={id}
                       aria-describedby={describedBy}
-                      rows={12}
+                      rows={8}
                       dir="auto"
                       value={bodyText}
                       onChange={(e) => setBodyText(e.target.value)}
                       placeholder={mailText(locale, 'bodyPlaceholder')}
                       disabled={busy}
-                      className="ds-input min-h-[260px] py-3"
+                      className="ds-input resize-y min-h-44 sm:min-h-60 py-3"
                     />
                   )}
                 </Field>
@@ -865,7 +898,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                 {/* Attachments section */}
                 <div className="rounded-card border border-line bg-subtle p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-0.5">
+                    <div className="min-w-0 grow basis-72 space-y-2">
                       <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                         {mailText(locale, 'composeAttachments')}
                       </h3>
@@ -881,6 +914,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                       variant="secondary"
                       size="sm"
                       leadingIcon={<Paperclip className="size-4" />}
+                      loading={readingFiles}
                       disabled={busy || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
                       onClick={() => fileInputRef.current?.click()}
                     >
@@ -935,7 +969,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   )}
 
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[12px] leading-[18px] text-muted tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
                       <span>{mailText(locale, 'sizeLimitLabel')}</span>
                       <Bdi>
                         {`${formatMailBytes(estimatedPayloadBytes, locale)} / ${formatMailBytes(effectiveRequestLimit, locale)}`}
@@ -957,10 +991,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                     size="md"
                     leadingIcon={<Trash2 className="size-4" />}
                     disabled={busy}
-                    onClick={() => {
-                      if (hasUnsavedChanges) setDiscardOpen(true)
-                      else void navigate('/mail/inbox')
-                    }}
+                    onClick={leaveEditor}
                   >
                     {mailText(locale, 'discard')}
                   </Button>
@@ -992,7 +1023,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
           </Card>
 
           {/* Right Context Rail */}
-          <aside aria-label={mailText(locale, 'composeIdentityCard')} className="lg:col-span-4 space-y-6">
+          <aside aria-label={mailText(locale, 'composeIdentityCard')} className="lg:col-span-4 min-w-0 grid sm:grid-cols-2 lg:grid-cols-1 gap-6 items-start">
             <Card>
               <CardHeader title={mailText(locale, 'composeIdentityCard')} />
               <CardBody>
@@ -1000,7 +1031,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'composeFrom')}</dt>
                     <dd className="font-mono text-text break-all">
-                      <Bdi>{activeMailbox || '—'}</Bdi>
+                      <Bdi>{selectedIdentity?.email || activeMailbox || '—'}</Bdi>
                     </dd>
                   </div>
                   <div className="space-y-1">
@@ -1024,7 +1055,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   <div className="space-y-1">
                     <dt className="text-muted">{mailText(locale, 'sizeLimitLabel')}</dt>
                     <dd className="text-text-2 tabular-nums">
-                      <Bdi>{contextData?.identitySize ?? formatMailBytes(effectiveRequestLimit, locale)}</Bdi>
+                      <Bdi>{contextData?.identitySize ?? t('common.unavailable')}</Bdi>
                     </dd>
                   </div>
                 </dl>
@@ -1074,7 +1105,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   </ul>
                 ) : (
                   <p className="text-[13px] leading-[20px] text-muted">
-                    {contextData?.sieveRules === null
+                    {contextData?.sieveRules == null
                       ? t('common.unavailable')
                       : t('states.emptyDefaultTitle')}
                   </p>

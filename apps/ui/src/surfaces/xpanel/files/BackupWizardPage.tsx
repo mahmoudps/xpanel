@@ -464,7 +464,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
           {loadingRestoreList ? (
             <FilesTableLoading rows={4} columns={4} />
           ) : restoreListError ? (
-            <FilesLoadError error={restoreListError} onRetry={() => { void loadRestoreArchives() }} />
+            <FilesLoadError error={restoreListError} onRetry={loadRestoreArchives} />
           ) : (
             <DataTable
               rows={restoreArchives}
@@ -927,7 +927,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
             content: loadingArchives ? (
               <FilesTableLoading rows={4} columns={3} />
             ) : archivesError ? (
-              <FilesLoadError error={archivesError} onRetry={() => { void loadAccountArchives() }} />
+              <FilesLoadError error={archivesError} onRetry={loadAccountArchives} />
             ) : (
               <DataTable
                 rows={accountArchives}

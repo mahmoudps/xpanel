@@ -8,7 +8,7 @@ import {
   RotateCw,
   Search,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   Bdi,
@@ -69,7 +69,6 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
-  const timeZone = me?.personalPreferences?.timeZone ?? null
 
   const [activeTab, setActiveTab] = useState<string>('search')
   const {
@@ -90,6 +89,8 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     { topics: ['state', 'job', 'mail.received', 'mail.flags', 'mail.changed'], deps: [locale] },
   )
   const contextData = meta?.contextData ?? null
+  const dateFormat = contextData?.preferences?.dateFormat
+  const timeZone = dateFormat === 'utc' ? 'UTC' : dateFormat ?? me?.personalPreferences?.timeZone
   const searchIndex = meta?.searchIndex ?? null
   const usageView = meta?.usageView ?? null
   const metaError = metaFailure ? metaFailure.message || t('states.errorDefaultBody') : null
@@ -110,6 +111,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     nextCursor: string | null
   } | null>(null)
 
+  const readGeneration = useRef(0)
   const [selectedUid, setSelectedUid] = useState<number | null>(null)
   const [readingMessage, setReadingMessage] = useState<boolean>(false)
   const [messageDetail, setMessageDetail] = useState<MailMessageDetail | null>(null)
@@ -128,7 +130,19 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     }))
   }, [contextData?.folderCounts, locale, usageView?.folders])
 
+  const clearResults = () => {
+    readGeneration.current++
+    setSearchContext(null)
+    setSearchResults([])
+    setSelectedUid(null)
+    setReadingMessage(false)
+    setMessageDetail(null)
+    setAttachments(null)
+    setSearchError(null)
+  }
+
   const runSearch = async (cursor?: string | null) => {
+    if (searching || loadingMore) return
     const q = searchQuery.trim()
     if (!q) {
       setSearchError(t('common.required'))
@@ -137,9 +151,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
     if (cursor) setLoadingMore(true)
     else {
       setSearching(true)
-      setSelectedUid(null)
-      setMessageDetail(null)
-      setAttachments(null)
+      clearResults()
     }
     setSearchError(null)
 
@@ -168,6 +180,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
 
   const openResultMessage = async (uid: number) => {
     if (!searchContext) return
+    const token = ++readGeneration.current
     setSelectedUid(uid)
     setReadingMessage(true)
     setMessageDetail(null)
@@ -179,6 +192,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
         folder: searchContext.folder,
         uidValidity: searchContext.uidValidity,
       })
+      if (token !== readGeneration.current) return
       setMessageDetail(res.message)
       setBodyTruncated(res.bodyTruncated)
       if (res.message.attachments && res.message.attachments.length > 0) {
@@ -187,12 +201,12 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
           searchContext.folder,
           searchContext.uidValidity,
         ).catch(() => null)
-        if (manifest) setAttachments(manifest.attachments)
+        if (token === readGeneration.current && manifest) setAttachments(manifest.attachments)
       }
     } catch (err) {
-      setSearchError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
+      if (token === readGeneration.current) setSearchError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
     } finally {
-      setReadingMessage(false)
+      if (token === readGeneration.current) setReadingMessage(false)
     }
   }
 
@@ -335,7 +349,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
-        statusPill={activeMailbox ? <StatusBadge tone="ok" label={activeMailbox} /> : undefined}
+        statusPill={activeMailbox ? <StatusBadge tone="neutral" label={activeMailbox} /> : undefined}
         primaryAction={{
           label: mailText(locale, 'refresh'),
           icon: <RotateCw className="size-4" />,
@@ -367,7 +381,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                         e.preventDefault()
                         void runSearch()
                       }}
-                      className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_200px_auto] gap-4 items-end"
+                      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,13rem)_auto] gap-4 items-end"
                     >
                       <Field label={mailText(locale, 'searchQueryLabel')} required>
                         {({ id, describedBy }) => (
@@ -377,7 +391,11 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                             type="search"
                             dir="auto"
                             value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
+                            disabled={searching || loadingMore}
+                            onChange={event => {
+                              clearResults()
+                              setSearchQuery(event.target.value)
+                            }}
                             placeholder={mailText(locale, 'searchPlaceholder')}
                             maxLength={256}
                           />
@@ -389,17 +407,21 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                             id={id}
                             ariaDescribedBy={describedBy}
                             value={searchFolder}
-                            onValueChange={setSearchFolder}
+                            disabled={searching || loadingMore}
+                            onValueChange={folder => {
+                              clearResults()
+                              setSearchFolder(folder)
+                            }}
                             options={folderOptions}
                           />
                         )}
                       </Field>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-1">
                         <Button
                           type="submit"
                           variant="primary"
                           loading={searching}
-                          disabled={searching || !searchQuery.trim()}
+                          disabled={searching || loadingMore || !searchQuery.trim()}
                           leadingIcon={<Search className="size-4" />}
                         >
                           {mailText(locale, 'searchRun')}
@@ -407,13 +429,10 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                         {searchContext && (
                           <Button
                             variant="secondary"
+                            disabled={loadingMore}
                             onClick={() => {
                               setSearchQuery('')
-                              setSearchResults([])
-                              setSearchContext(null)
-                              setSelectedUid(null)
-                              setMessageDetail(null)
-                              setAttachments(null)
+                              clearResults()
                             }}
                           >
                             {mailText(locale, 'clearSearch')}
@@ -428,7 +447,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
 
                 {searchContext && (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <Card className="lg:col-span-5" flush>
+                    <Card className={searchResults.length ? 'lg:col-span-5' : 'lg:col-span-12'} flush>
                       <div className="p-4 border-b border-line flex items-center justify-between gap-2">
                         <h2 className="text-[16px] leading-[24px] font-semibold text-text">
                           {mailText(locale, 'searchMatchCount', {
@@ -443,7 +462,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                           description={mailText(locale, 'searchNoMatches')}
                         />
                       ) : (
-                        <ul className="p-0 list-none divide-y divide-line max-h-[480px] overflow-y-auto">
+                        <ul className="p-0 list-none divide-y divide-line max-h-[48dvh] lg:max-h-[65dvh] overflow-y-auto">
                           {searchResults.map(item => (
                             <li key={item.uid}>
                               <button
@@ -454,11 +473,11 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                                   selectedUid === item.uid ? 'bg-accent-soft' : 'hover:bg-subtle'
                                 }`}
                               >
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-semibold text-[14px] text-text truncate">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                  <span className="min-w-0 grow basis-24 font-semibold text-[14px] text-text truncate">
                                     <Bdi>{item.fromName || item.from}</Bdi>
                                   </span>
-                                  <span className="text-[12px] text-muted tabular-nums shrink-0">
+                                  <span className="min-w-0 text-[12px] text-muted tabular-nums">
                                     <span data-ds-ts="true">
                                       <Bdi>{formatMailTimestamp(item.receivedAt, locale, timeZone)}</Bdi>
                                     </span>
@@ -491,7 +510,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                       )}
                     </Card>
 
-                    <Card className="lg:col-span-7">
+                    {searchResults.length > 0 && <Card className="lg:col-span-7">
                       {readingMessage ? (
                         <div className="space-y-3" aria-busy="true">
                           <Skeleton heightClass="h-6" widthClass="w-2/3" />
@@ -536,7 +555,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                             </div>
                           </div>
 
-                          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[13px] leading-[20px]">
+                          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] leading-(--ds-lh-13) [&>div]:space-y-2">
                             <div>
                               <dt className="text-muted">{mailText(locale, 'from')}</dt>
                               <dd className="font-mono text-text-2 break-all">
@@ -590,7 +609,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                           )}
                         </div>
                       )}
-                    </Card>
+                    </Card>}
                   </div>
                 )}
               </div>

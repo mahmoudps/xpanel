@@ -8,7 +8,7 @@ import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
-import { apiGet } from '../../../lib/api-client.ts'
+import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -58,9 +58,9 @@ function FactItem({ label, value, mono = false }: {
   readonly mono?: boolean
 }) {
   return (
-    <div className="space-y-1">
-      <dt className="text-[12px] leading-[18px] text-muted">{label}</dt>
-      <dd className={`text-[14px] leading-[22px] text-text break-all ${mono ? 'font-mono' : ''}`}>
+    <div className="min-w-0 space-y-2 wrap-anywhere">
+      <dt className="text-[12px] leading-(--ds-lh-12) text-text-2">{label}</dt>
+      <dd className={`text-[14px] leading-(--ds-lh-14) text-text ${mono ? 'font-mono' : ''}`}>
         {value ? <Bdi>{value}</Bdi> : '—'}
       </dd>
     </div>
@@ -70,7 +70,7 @@ function FactItem({ label, value, mono = false }: {
 export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
 
-  const { data, loading, error: loadError, reload } = useLiveResource(async (signal) => {
+  const { data, loading, stale, error: loadError, reload } = useLiveResource(async (signal) => {
     const homeRes = await apiGet<AccountHomePayload>('/api/account/home', { signal })
     try {
       const infoRes = await apiGet<ServerInformationPayload>('/api/account/server-information', { signal })
@@ -80,10 +80,12 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
       return { home: homeRes, serverInfo: null, hostFailure: infoErr }
     }
   })
-  const home = data?.home ?? null
-  const serverInfo = data?.serverInfo ?? null
+  const home = stale ? null : data?.home ?? null
+  const serverInfo = stale ? null : data?.serverInfo ?? null
   const hostError = data?.hostFailure ? extractErrorMessage(data.hostFailure, locale).message : null
-  const error = loadError ? extractErrorMessage(loadError, locale) : null
+  const gated = data?.hostFailure instanceof ApiError && data.hostFailure.hostGated
+  const error = stale ? { message: t('states.stale'), unknownOutcome: false }
+    : loadError ? extractErrorMessage(loadError, locale) : null
   const [refreshing, setRefreshing] = useState(false)
   const loadInfo = async () => {
     setRefreshing(true)
@@ -138,7 +140,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={
           home
-            ? <LiveReadState state={serverInfo ? 'verified' : 'host-gated'} />
+            ? <LiveReadState state={serverInfo ? 'verified' : gated ? 'host-gated' : 'unavailable'} detail={gated ? hostError ?? undefined : undefined} />
             : error
               ? <LiveReadState state="unavailable" />
               : undefined
@@ -168,28 +170,25 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void reload() }}
+          onRetry={reload}
         />
       ) : home ? (
         <>
           <StatStrip items={stats} />
 
-          {hostError && (
+          {hostError && !gated && (
             <ErrorState
               title={bi(locale, 'Host environment details unavailable', 'تفاصيل بيئة الخادم غير متاحة حالياً')}
               message={hostError}
-              onRetry={() => { void loadInfo() }}
+              onRetry={loadInfo}
             />
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <Card>
-              <CardHeader
-                title={bi(locale, 'Host & network identity', 'هوية الخادم والشبكة')}
-                actions={<LiveReadState state={serverInfo ? 'verified' : 'host-gated'} />}
-              />
+              <CardHeader title={bi(locale, 'Host & network identity', 'هوية الخادم والشبكة')} />
               <CardBody>
-                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 ">
+                <dl className="grid grid-cols-2 gap-4">
                   <FactItem label={bi(locale, 'Hostname', 'اسم الخادم')} value={serverInfo?.hostname} mono />
                   <FactItem label={bi(locale, 'Operating system', 'نظام التشغيل')} value={osString} mono />
                   <FactItem label={bi(locale, 'Architecture', 'المعمارية')} value={serverInfo?.os.arch} mono />
@@ -208,13 +207,10 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
               </CardBody>
             </Card>
 
-            <Card>
-              <CardHeader
-                title={bi(locale, 'Software versions & binary paths', 'إصدارات البرامج والمسارات')}
-                actions={<LiveReadState state={serverInfo ? 'verified' : 'host-gated'} />}
-              />
+            {serverInfo && <Card>
+              <CardHeader title={bi(locale, 'Software versions & binary paths', 'إصدارات البرامج والمسارات')} />
               <CardBody className="space-y-6">
-                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 ">
+                <dl className="grid grid-cols-2 gap-4">
                   <FactItem label="Nginx" value={serverInfo?.versions.nginx ?? t('common.unavailable')} mono />
                   <FactItem label="Apache" value={serverInfo?.versions.apache ?? t('common.unavailable')} mono />
                   <FactItem label="MariaDB" value={serverInfo?.versions.mariadb ?? t('common.unavailable')} mono />
@@ -230,12 +226,12 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                     <h3 className="text-[14px] leading-[22px] font-semibold text-text">
                       {bi(locale, 'Host services', 'خدمات الخادم')}
                     </h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-2 gap-4">
                       {serverInfo.services.map(svc => {
                         const healthy = svc.state === 'active' || svc.state === 'running'
                         return (
-                          <div key={svc.id} className="flex items-center justify-between gap-2 rounded-control border border-line bg-subtle px-3 py-2">
-                            <span className="text-[13px] leading-[20px] font-medium text-text">{svc.label}</span>
+                          <div key={svc.id} className="flex min-w-0 flex-col items-start gap-2 rounded-control border border-line bg-subtle px-3 py-2">
+                            <span className="max-w-full wrap-anywhere text-[13px] leading-(--ds-lh-13) font-medium text-text">{svc.label}</span>
                             <StatusBadge tone={healthy ? 'ok' : 'warn'} label={stateLabel(locale, svc.state)} />
                           </div>
                         )
@@ -244,13 +240,13 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                   </div>
                 )}
               </CardBody>
-            </Card>
+            </Card>}
           </div>
 
           <Card>
             <CardHeader title={bi(locale, 'Account provisioning metadata', 'بيانات تهيئة الحساب')} />
             <CardBody>
-              <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 ">
+              <dl className="grid grid-cols-2 sm:grid-cols-3 gap-4">
                 <FactItem label={bi(locale, 'Created at', 'تاريخ الإنشاء')} value={formatDateTime(home.account.createdAt, locale)} />
                 <FactItem
                   label={bi(locale, 'Active config generation', 'رقم جيل التهيئة النشط')}

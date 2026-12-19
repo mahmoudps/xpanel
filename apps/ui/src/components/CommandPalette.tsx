@@ -3,10 +3,12 @@ import { ArrowRight, Compass, Globe, KeyRound, List, LogOut, Moon, Search, Sun, 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { useAuth } from '../lib/auth-context.tsx'
+import { formatNumber } from '../lib/formatters.ts'
 import { ACCOUNT_PASSWORD_ROUTE, passwordSettingsRoute } from '../lib/password-settings.ts'
 import { pageLabel, useI18n } from '../lib/i18n.tsx'
 import { matchesToolSearch, normalizeToolSearch } from '../lib/tool-search.ts'
 import type { RoutePageDef, Surface } from '../lib/types.ts'
+import { IsolatedText } from './Bdi.tsx'
 
 interface PaletteItem {
   readonly id: string
@@ -20,6 +22,7 @@ interface PaletteItem {
 export interface CommandPaletteProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
+  readonly onSignOut?: () => void
   readonly surface: Surface
   readonly routeForPage?: (surface: Surface, route: string) => string
   readonly sections: readonly {
@@ -94,13 +97,14 @@ export function CommandPalette(props: CommandPaletteProps) {
 }
 
 // Query and selection live inside the portal so every opening starts a fresh search.
-function PaletteSearch({ surface, sections, routeForPage, onOpenChange }: CommandPaletteProps) {
+function PaletteSearch({ surface, sections, routeForPage, onOpenChange, onSignOut }: CommandPaletteProps) {
   const navigate = useNavigate()
   const { locale, offeredLocales, t, tPage, tSection } = useI18n()
   const { me, theme, setTheme, density, setDensity, setLanguage, logout } = useAuth()
   const passwordRoute = passwordSettingsRoute(surface, me)
   const [query, setQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const search = useRef<HTMLInputElement>(null)
   const selectedRef = useRef<HTMLLIElement>(null)
   const listId = useId()
 
@@ -164,15 +168,16 @@ function PaletteSearch({ surface, sections, routeForPage, onOpenChange }: Comman
       label: t('shell.signOut'),
       meta: t('shell.quickActions'),
       keywords: 'logout sign out',
-      icon: <LogOut className="size-4" aria-hidden="true" />,
-      onExecute: () => void logout().then(() => navigate('/login')),
+      icon: <LogOut className="size-4 rtl:-scale-x-100" aria-hidden="true" />,
+      onExecute: onSignOut ?? (() => void logout().then(() => navigate('/login'))),
     })
     return [...routes, ...actions]
-  }, [sections, surface, passwordRoute, routeForPage, tSection, tPage, navigate, theme, setTheme, density, setDensity, locale, offeredLocales, setLanguage, logout, t])
+  }, [sections, surface, passwordRoute, routeForPage, tSection, tPage, navigate, theme, setTheme, density, setDensity, locale, offeredLocales, setLanguage, logout, onSignOut, t])
 
   const filtered = useMemo(() => filterPaletteItems(items, query), [items, query])
   const activeIndex = Math.max(0, filtered.findIndex(item => item.id === selectedId))
   const active = filtered[activeIndex]
+  const count = formatNumber(filtered.length, locale)
   useLayoutEffect(() => {
     selectedRef.current?.scrollIntoView({ block: 'nearest' })
   }, [active?.id, activeIndex, query])
@@ -187,6 +192,7 @@ function PaletteSearch({ surface, sections, routeForPage, onOpenChange }: Comman
       <div className="flex items-center shrink-0 gap-2 ps-4 pe-2 py-2 border-b border-line">
         <Search className="size-4 text-muted shrink-0" aria-hidden="true" />
         <input
+          ref={search}
           type="text"
           role="combobox"
           autoComplete="off"
@@ -203,6 +209,12 @@ function PaletteSearch({ surface, sections, routeForPage, onOpenChange }: Comman
               event.preventDefault()
               const step = event.key === 'ArrowDown' ? 1 : -1
               setSelectedId(filtered[(activeIndex + step + filtered.length) % filtered.length]!.id)
+            } else if (event.key === 'PageDown' || event.key === 'PageUp') {
+              event.preventDefault()
+              const row = selectedRef.current
+              const size = row?.offsetHeight ? Math.max(1, Math.floor((row.parentElement?.clientHeight ?? 0) / row.offsetHeight)) : 1
+              const index = activeIndex + (event.key === 'PageDown' ? size : -size)
+              setSelectedId(filtered[Math.max(0, Math.min(index, filtered.length - 1))]!.id)
             } else if (event.key === 'Enter') {
               event.preventDefault()
               if (!event.repeat) execute(active)
@@ -216,6 +228,19 @@ function PaletteSearch({ surface, sections, routeForPage, onOpenChange }: Comman
           aria-activedescendant={active ? `${listId}-${activeIndex}` : undefined}
           className="min-w-0 flex-1 min-h-11 rounded-control bg-transparent text-text text-[16px] leading-6"
         />
+        {query && (
+          <button
+            type="button"
+            className="min-h-11 min-w-11 shrink-0 px-2 rounded-control text-[13px] font-medium text-accent hover:bg-accent-soft"
+            onClick={() => {
+              setQuery('')
+              setSelectedId(null)
+              search.current?.focus({ preventScroll: true })
+            }}
+          >
+            {t('common.clear')}
+          </button>
+        )}
         <DialogPrimitive.Close className="grid size-11 shrink-0 place-items-center rounded-control text-text-2 hover:bg-subtle" aria-label={t('common.close')}>
           <X className="size-4" aria-hidden="true" />
         </DialogPrimitive.Close>
@@ -225,7 +250,7 @@ function PaletteSearch({ surface, sections, routeForPage, onOpenChange }: Comman
         role="listbox"
         aria-label={t('shell.searchShortcut')}
         hidden={!active}
-        className="min-h-0 overflow-y-auto overscroll-contain p-2 list-none space-y-1"
+        className="min-h-0 overflow-y-auto overscroll-contain p-2 list-none space-y-1 scroll-py-2"
       >
         {filtered.map((item, index) => {
           const selected = index === activeIndex
@@ -247,25 +272,26 @@ function PaletteSearch({ surface, sections, routeForPage, onOpenChange }: Comman
             >
               <span className="shrink-0">{item.icon}</span>
               <span className="min-w-0 flex-1 wrap-anywhere">
-                <span className="block text-[14px] leading-[22px] font-medium"><bdi>{item.label}</bdi></span>
-                <span className="block text-[12px] leading-[18px] text-text-2"><bdi>{item.meta}</bdi></span>
+                <span className="block text-[14px] leading-[var(--ds-lh-14)] font-medium"><bdi>{item.label}</bdi></span>
+                <span className="block text-[12px] leading-[var(--ds-lh-12)] text-text-2"><bdi>{item.meta}</bdi></span>
               </span>
               <span className="size-4 shrink-0">{selected && <ArrowRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />}</span>
             </li>
           )
         })}
       </ul>
-      <div
-        role="status"
-        className={active
-          ? 'px-4 py-2 border-t border-line text-[12px] leading-[18px] text-text-2'
-          : 'px-4 py-8 text-center text-[14px] leading-[22px] text-text-2'}
-      >
-        {active ? t('shell.searchResultCount', { count: filtered.length }) : t('shell.noSearchMatches')}
+      <div className={`shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-4 ${active ? 'py-2 border-t border-line bg-subtle' : 'py-6 justify-center'}`}>
+        <div role="status" aria-atomic="true" className={active
+          ? 'text-[13px] leading-[var(--ds-lh-13)] text-text-2 tabular-nums'
+          : 'text-center text-[14px] leading-[var(--ds-lh-14)] text-text-2'}>
+          {active
+            ? <IsolatedText text={t('shell.searchResultCount', { count })} tokens={[count]} />
+            : t('shell.noSearchMatches')}
+        </div>
+        <DialogPrimitive.Description className={`sr-only text-[12px] leading-[var(--ds-lh-12)] text-text-2 ${active ? 'sm:not-sr-only sm:ms-auto' : ''}`}>
+          <IsolatedText text={t('shell.searchHint')} tokens={['Enter', 'Escape']} />
+        </DialogPrimitive.Description>
       </div>
-      <DialogPrimitive.Description className="sr-only sm:not-sr-only sm:px-4 sm:py-2 bg-subtle text-[12px] leading-[18px] text-muted">
-        {t('shell.searchHint')}
-      </DialogPrimitive.Description>
     </>
   )
 }

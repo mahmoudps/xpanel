@@ -17,29 +17,28 @@ export interface StatStripProps {
 }
 
 export function StatStrip({ items, className = '' }: StatStripProps) {
+  if (!items.length) return null
   return (
-    <section data-ds-kpi-strip="true" className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 ${className}`.trim()}>
+    <dl data-ds-kpi-strip="true" className={`grid min-w-0 gap-4 grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] sm:grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] ${className}`.trim()}>
       {items.map(item => (
-        <div key={item.id} className="ds-card flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[13px] leading-[20px] font-medium text-text-2">{item.label}</span>
+        <div key={item.id} className="ds-card @container min-w-0 space-y-2">
+          <dt className="flex flex-wrap items-center gap-2 text-[13px] leading-(--ds-lh-13) font-medium text-text-2">
+            <span>{item.label}</span>
             {item.badge && <StatusBadge tone={item.badge.tone} label={item.badge.label} />}
-          </div>
-          <div className="flex items-end justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[26px] leading-[34px] font-bold text-text tabular-nums" data-ds-metric="true">
+          </dt>
+          <dd className="space-y-2">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <div className="min-w-0 text-[20px] leading-(--ds-lh-20) @min-[9rem]:text-[26px] @min-[9rem]:leading-(--ds-lh-26) @min-[13rem]:text-[32px] @min-[13rem]:leading-(--ds-lh-32) font-bold text-text tabular-nums" data-ds-metric="true">
                 {item.value}
               </div>
-              {item.helper && (
-                <div className="mt-1 text-[12px] leading-[18px] text-muted">{item.helper}</div>
+              {item.sparkline && item.sparkline.length > 0 && (
+                <Sparkline values={item.sparkline} label={item.label} className="grow" />
               )}
             </div>
-            {item.sparkline && item.sparkline.length > 0 && (
-              <Sparkline values={item.sparkline} label={item.label} />
-            )}
-          </div>
+            {item.helper != null && <div className="text-[13px] leading-(--ds-lh-13) text-muted">{item.helper}</div>}
+          </dd>
         </div>
       ))}
-    </section>
+    </dl>
   )
 }

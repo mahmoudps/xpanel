@@ -444,9 +444,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => {
-            void loadLists()
-          }}
+          onRetry={loadLists}
         />
       ) : (
         <DataTable
@@ -596,7 +594,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
         {modLoading ? (
           <TableSkeleton rows={4} columns={2} />
         ) : modError ? (
-          <ErrorState message={modError} onRetry={() => { if (modList) void openModeration(modList) }} />
+          <ErrorState message={modError} onRetry={() => { if (modList) return openModeration(modList) }} />
         ) : modData ? (
           <div className="space-y-6">
             <div className="space-y-2">

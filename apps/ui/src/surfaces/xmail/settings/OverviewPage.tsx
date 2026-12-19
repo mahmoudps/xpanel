@@ -80,9 +80,9 @@ export function OverviewPage(props: WorkspacePageProps) {
 
   const stats = useMemo<StatItem[]>(() => {
     if (!context) return []
-    const usedText = context.quotaUsedBytes !== null
+    const usedText = context.quotaUsedBytes != null
       ? formatBytes(context.quotaUsedBytes, locale)
-      : context.quotaUsedMb !== null
+      : context.quotaUsedMb != null
         ? formatMegabytesLabel(context.quotaUsedMb, locale)
         : '—'
     const limitText = formatMegabytesLabel(context.quotaLimitMb, locale)
@@ -91,7 +91,7 @@ export function OverviewPage(props: WorkspacePageProps) {
         ? Math.min(100, (context.quotaUsedMb / context.quotaLimitMb) * 100)
         : null
 
-    const totalUnread = context.folderCounts
+    const totalUnread = context.folderCounts && !context.mailListFailed
       ? context.folderCounts.reduce((sum, item) => sum + item.unread, 0)
       : null
 
@@ -115,7 +115,7 @@ export function OverviewPage(props: WorkspacePageProps) {
         id: 'unread',
         label: bi(locale, 'Unread messages', 'الرسائل غير المقروءة'),
         value: totalUnread !== null ? formatNumber(totalUnread, locale) : '—',
-        helper: context.folderCounts
+        helper: context.folderCounts && !context.mailListFailed
           ? bi(
               locale,
               `Across ${formatNumber(context.folderCounts.length, locale)} folders`,
@@ -153,7 +153,7 @@ export function OverviewPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={
           context?.mailbox ? (
-            <StatusBadge tone="ok" label={context.mailbox} />
+            <StatusBadge tone="neutral" label={context.mailbox} />
           ) : undefined
         }
         primaryAction={{
@@ -213,12 +213,12 @@ export function OverviewPage(props: WorkspacePageProps) {
               <CardBody>
                 <div className="space-y-4">
                   {context.folderCounts && context.folderCounts.length > 0 ? (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-3">
                       {context.folderCounts.slice(0, 6).map(folder => (
                         <div key={folder.folder} className="rounded-control border border-line bg-subtle p-3">
                           <div className="flex items-center gap-1.5 text-[12px] leading-[18px] text-muted">
                             <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
-                            <Bdi className="truncate font-medium text-text">{folder.folder}</Bdi>
+                            <Bdi className="wrap-anywhere font-medium text-text">{folder.folder}</Bdi>
                           </div>
                           <div className="mt-1 text-[14px] leading-[22px] font-semibold text-text tabular-nums">
                             {formatNumber(folder.total, locale)}
@@ -252,19 +252,19 @@ export function OverviewPage(props: WorkspacePageProps) {
                     ) : (
                       <ul className="p-0 list-none divide-y divide-line">
                         {recentMessages.map(msg => (
-                          <li key={msg.uid} className="py-2 flex items-start justify-between gap-3">
+                          <li key={msg.uid} className="py-3 grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-start gap-3 wrap-anywhere">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2">
                                 <Mail className="size-3.5 text-muted shrink-0" aria-hidden="true" />
-                                <span className={`text-[13px] leading-[20px] truncate ${msg.unread ? 'font-semibold text-text' : 'text-text-2'}`}>
+                                <span className={`text-[13px] leading-[20px] wrap-anywhere ${msg.unread ? 'font-semibold text-text' : 'text-text-2'}`}>
                                   {msg.subject || bi(locale, '(No subject)', '(بدون موضوع)')}
                                 </span>
                               </div>
-                              <div className="text-[12px] leading-[18px] text-muted truncate">
+                              <div className="text-[12px] leading-[18px] text-muted wrap-anywhere">
                                 <Bdi>{msg.fromName ? `${msg.fromName} <${msg.from}>` : msg.from}</Bdi>
                               </div>
                             </div>
-                            <Bdi className="shrink-0 text-[12px] leading-[18px] text-muted tabular-nums">
+                            <Bdi className="text-[12px] leading-[18px] text-muted tabular-nums">
                               {formatDateTime(msg.receivedAt, locale)}
                             </Bdi>
                           </li>

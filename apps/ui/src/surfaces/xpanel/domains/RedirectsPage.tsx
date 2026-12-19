@@ -338,9 +338,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
             <ErrorState
               message={rulesError}
               hostGated={rulesLoadError instanceof ApiError && rulesLoadError.hostGated}
-              onRetry={() => {
-                void loadPathRedirects()
-              }}
+              onRetry={loadPathRedirects}
             />
           ) : rulesLoading && !directiveView ? (
             <TableSkeleton rows={4} columns={4} />
@@ -450,9 +448,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
         <ErrorState
           message={loadError}
           hostGated={workspaceError instanceof ApiError && workspaceError.hostGated}
-          onRetry={() => {
-            void loadDomains()
-          }}
+          onRetry={loadDomains}
         />
       ) : loading && !workspace ? (
         <TableSkeleton rows={5} columns={4} />

@@ -54,7 +54,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
 
-  const { data, loading, error, reload: loadDirectory } = useLiveResource(async () => {
+  const { data, loading, error, stale, reload: loadDirectory } = useLiveResource(async () => {
     const [contactsRes, groupsRes] = await Promise.all([
       fetchContacts(),
       fetchContactGroups().catch(() => null),
@@ -345,7 +345,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
     },
   ], [pt, t, locale, pushToast, isOwnedContact])
 
-  const directoryUnavailable = loading || Boolean(loadError)
+  const directoryUnavailable = loading || stale || Boolean(loadError)
   const secondaryActions = useMemo(() => [
     {
       id: 'refresh',
@@ -392,7 +392,7 @@ export function ContactsPage({ surface, section, page }: WorkspaceViewProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={[{ label: sectionTitle }, { label: pageTitle }]}
-        statusPill={<LiveReadState state={capabilityState} />}
+        statusPill={!loading && <LiveReadState state={stale ? 'unavailable' : capabilityState} detail={stale ? t('states.stale') : undefined} />}
         primaryAction={{
           label: pt('contacts.addContact'),
           icon: <Plus className="size-4" />,

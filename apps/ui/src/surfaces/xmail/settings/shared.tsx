@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -85,8 +85,10 @@ export function RoutingBadge({ state, locale }: { readonly state: MailRoutingSta
 }
 
 export function SettingsLoadingCard({ rows = 4 }: { readonly rows?: number }) {
+  const { t } = useI18n()
   return (
     <Card>
+      <span className="sr-only" role="status">{t('common.loading')}</span>
       <div className="space-y-4" aria-busy="true">
         <Skeleton heightClass="h-6" widthClass="w-48" />
         <div className="space-y-3">
@@ -145,25 +147,32 @@ export function CopyButton({
   readonly onCopied: () => void
 }) {
   const { locale } = useI18n()
+  const [failed, setFailed] = useState(false)
   const handleCopy = async () => {
+    setFailed(false)
     try {
       await navigator.clipboard.writeText(value)
       onCopied()
     } catch {
-      // Clipboard may be restricted in non-secure test contexts.
+      setFailed(true)
     }
   }
   return (
-    <button
-      type="button"
-      onClick={() => {
-        void handleCopy()
-      }}
-      className="ds-btn ds-btn--secondary ds-btn--sm"
-      aria-label={`${label}: ${value}`}
-    >
-      {bi(locale, 'Copy', 'نسخ')}
-    </button>
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={() => void handleCopy()}
+        className="ds-btn ds-btn--secondary ds-btn--sm"
+        aria-label={label}
+      >
+        {bi(locale, 'Copy', 'نسخ')}
+      </button>
+      {failed && (
+        <p role="status" className="text-[13px] leading-(--ds-lh-13) text-bad">
+          {bi(locale, 'Select the value and copy it manually.', 'حدّد القيمة وانسخها يدويًا.')}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -177,12 +186,12 @@ export function KeyValueRow({
   readonly actions?: ReactNode
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 py-3 border-b border-line last:border-b-0">
-      <div className="min-w-0 flex-1 space-y-1">
+    <div className="flex flex-wrap items-center gap-3 py-3 border-b border-line last:border-b-0">
+      <div className="min-w-0 grow basis-40 space-y-2">
         <div className="text-[13px] leading-[20px] font-medium text-text-2">{label}</div>
         <div className="text-[14px] leading-[22px] text-text break-all">{value}</div>
       </div>
-      {actions && <div className="shrink-0">{actions}</div>}
+      {actions && <div className="min-w-0 max-w-full">{actions}</div>}
     </div>
   )
 }

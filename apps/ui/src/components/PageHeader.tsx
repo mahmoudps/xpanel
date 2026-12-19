@@ -35,23 +35,25 @@ export function PageHeader({
   className = '',
 }: PageHeaderProps) {
   const { t } = useI18n()
+  const soleCrumb = breadcrumbs.length === 1 ? breadcrumbs[0] : undefined
+  const repeatsTitle = soleCrumb?.label === title && !soleCrumb?.to
 
   return (
-    <div className={`ds-page-head ${className}`.trim()}>
+    <div className={`ds-page-head min-w-0 wrap-anywhere ${className}`.trim()}>
       {/* A 20rem basis wraps the actions onto their own row on narrow screens. */}
       <div className="min-w-0 grow basis-80">
-        {breadcrumbs.length > 0 && (
+        {breadcrumbs.length > 0 && !repeatsTitle && (
           <nav aria-label={t('shell.breadcrumb')}>
             <ol className="ds-page-head__breadcrumbs">
               {breadcrumbs.map((crumb, idx) => {
                 const isLast = idx === breadcrumbs.length - 1
                 return (
-                  <li key={`${crumb.label}-${idx}`} className="inline-flex items-center gap-1">
-                    {idx > 0 && <ChevronRight className="size-3.5 text-muted rtl:-scale-x-100" aria-hidden="true" />}
-                    {isLast || !crumb.to ? (
-                      <span aria-current={isLast ? 'page' : undefined}>{crumb.label}</span>
+                  <li key={`${crumb.label}-${idx}`} className="inline-flex min-w-0 max-w-full items-center gap-1">
+                    {idx > 0 && <ChevronRight className="size-3.5 shrink-0 text-muted rtl:-scale-x-100" aria-hidden="true" />}
+                    {!crumb.to || (isLast && !soleCrumb) ? (
+                      <span className="min-w-0" aria-current={isLast ? 'page' : undefined}>{crumb.label}</span>
                     ) : (
-                      <Link to={crumb.to} className="text-muted hover:text-text no-underline">
+                      <Link to={crumb.to} className="inline-flex min-w-0 items-center rounded-control text-text-2 underline-offset-4 hover:text-accent hover:underline focus-visible:underline max-sm:min-h-11 max-sm:min-w-11">
                         {crumb.label}
                       </Link>
                     )}
@@ -62,11 +64,11 @@ export function PageHeader({
           </nav>
         )}
 
-        <div className="flex flex-col items-start gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-          <h1 className="ds-page-head__title">{title}</h1>
+        <div className="flex flex-wrap items-center gap-2 sm:gap-x-3">
+          <h1 className="ds-page-head__title min-w-0">{title}</h1>
           {statusPill}
         </div>
-        {subtitle && <p className="mt-1 text-[13px] leading-[20px] text-muted">{subtitle}</p>}
+        {subtitle && <div className="mt-1 text-pretty text-[13px] leading-(--ds-lh-13) text-text-2">{subtitle}</div>}
       </div>
 
       {(primaryAction || secondaryActions.length > 0) && (

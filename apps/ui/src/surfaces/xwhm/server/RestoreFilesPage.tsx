@@ -18,7 +18,12 @@ import {
   type DataTableColumn,
   type WizardStep,
 } from '../../../components/index.ts'
-import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useWizardReview } from '../../../components/Wizard.tsx'
+import {
+  filesReady, inspected, restoreVerified, useArchiveInspection,
+  type FilePreview, type InspectedArchive, type PreviewRow, type RestoreDestination, type RestoreResult,
+} from './restore-review.ts'
+import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
@@ -34,6 +39,11 @@ interface AccountRef {
   readonly primaryDomain: string
 }
 
+interface FileListing {
+  readonly archive: InspectedArchive
+  readonly entries: readonly ArchiveEntry[]
+}
+
 interface ArchiveRef {
   readonly file: string
   readonly bytes: number
@@ -43,16 +53,6 @@ interface ArchiveRef {
 interface ArchiveEntry {
   readonly path: string
   readonly bytes: number
-}
-
-type RestoreDestination = 'new-folder' | 'in-place' | 'replace'
-
-interface PreviewRow {
-  readonly path: string
-  readonly destination: string
-  readonly bytes: number
-  readonly action: 'restore' | 'refuse'
-  readonly exists: 'yes' | 'no' | 'unchecked'
 }
 
 export default function RestoreFilesPage(props: WorkspacePageProps) {
@@ -84,23 +84,29 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     [archivesResource.data, selectedUser],
   )
   const [archiveChoice, setSelectedArchive] = useState('')
-  const selectedArchive = archiveChoice || archives[0]?.file || ''
-  const [entries, setEntries] = useState<readonly ArchiveEntry[]>([])
+  const selectedArchive = archiveChoice ? archives.find(a => a.file === archiveChoice)?.file ?? '' : archives[0]?.file ?? ''
+  const listing = useArchiveInspection<FileListing>(selectedUser, selectedArchive)
+  const entries = listing.data?.entries ?? []
   const [selectedPaths, setSelectedPaths] = useState<readonly string[]>([])
   const [destinationMode, setDestinationMode] = useState<RestoreDestination>('new-folder')
-  const [previewRevision, setPreviewRevision] = useState<string | null>(null)
-  const [previewRows, setPreviewRows] = useState<readonly PreviewRow[]>([])
-  const [submitting, setSubmitting] = useState(false)
-  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
+  const { review: preview, publish, preflightKey, refresh } = useWizardReview<FilePreview>(
+    selectedUser, selectedArchive, listing.data?.archive.sha256, destinationMode, selectedPaths,
+  )
+  const [restoring, setRestoring] = useState(false)
+  const submitting = restoring || listing.pending
+  const [jobProgress, setJobProgress] = useState<{ status: 'running' | 'succeeded' | 'failed' | 'warning'; message: string } | null>(null)
+  const canRestore = Boolean(listing.data && preview && filesReady(preview, listing.data.archive, selectedPaths, destinationMode))
+  const previewRows = preview?.rows ?? []
 
   const setSelectedUser = (username: string) => {
     setUserChoice(username)
     setSelectedArchive('')
-    setEntries([])
-    setSelectedPaths([])
-    setPreviewRevision(null)
-    setPreviewRows([])
   }
+
+  useEffect(() => {
+    setSelectedPaths([])
+    setJobProgress(null)
+  }, [selectedUser, selectedArchive])
 
   const archivesError = archivesResource.error
   useEffect(() => {
@@ -111,70 +117,69 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
   }, [archivesError])
 
   const browseArchive = async () => {
-    if (!selectedUser || !selectedArchive) return
-    setSubmitting(true)
-    try {
-      const res = await apiPost<{ entries: readonly ArchiveEntry[] }>(
+    if (!selectedUser || !selectedArchive || submitting) return
+    setSelectedPaths([])
+    setJobProgress(null)
+    await listing.inspect(async signal => {
+      const res = await apiPost<FileListing>(
         `/api/backups/files/${encodeURIComponent(selectedUser)}/browse`,
-        { file: selectedArchive },
+        { file: selectedArchive }, { signal },
       )
-      setEntries(res.entries)
-      setSelectedPaths([])
-      setPreviewRevision(null)
-      setPreviewRows([])
-    } catch (err) {
+      if (!inspected(res.archive, selectedArchive) || res.archive.integrity !== 'verified' || !Array.isArray(res.entries)) {
+        throw new Error(bi(locale, 'The archive could not be verified.', 'تعذّر التحقق من الأرشيف.'))
+      }
+      return res
+    }, err => {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: bi(locale, 'Browse failed', 'تعذر استعراض الأرشيف'), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
+    })
   }
 
-  const runPreflight = useCallback(async () => {
-    if (!selectedUser || !selectedArchive || selectedPaths.length === 0) {
-      return { ok: false, message: bi(locale, 'Select at least one file path', 'اختر مسار ملف واحداً على الأقل') }
-    }
-    const res = await apiPost<{ revision: string; rows: readonly PreviewRow[] }>(
+  const runPreflight = useCallback(async (signal: AbortSignal) => {
+    if (!listing.data || !selectedPaths.length) return { ok: false, message: t('wizard.preflightWarning') }
+    const res = await apiPost<FilePreview>(
       `/api/backups/files/${encodeURIComponent(selectedUser)}/preview`,
-      { file: selectedArchive, paths: selectedPaths, destination: destinationMode },
+      { file: selectedArchive, paths: selectedPaths, destination: destinationMode }, { signal },
     )
-    setPreviewRevision(res.revision)
-    setPreviewRows(res.rows)
-    const refused = res.rows.filter(r => r.action === 'refuse').length
+    const ready = filesReady(res, listing.data.archive, selectedPaths, destinationMode)
+    const refused = res.rows.filter(row => row.action === 'refuse').length
+    publish(signal, res)
     return {
-      ok: refused === 0,
-      message: refused > 0
-        ? bi(locale, `${formatCount(refused, locale)} paths refused`, `تم رفض ${formatCount(refused, locale)} مسارات`)
-        : bi(locale, `${formatCount(res.rows.length, locale)} files ready`, `${formatCount(res.rows.length, locale)} ملفاً جاهزاً`),
+      ok: ready,
+      message: ready
+        ? bi(locale, `${formatCount(res.rows.length, locale)} files reviewed`, `تمت مراجعة ${formatCount(res.rows.length, locale)} من الملفات`)
+        : res.quota?.fits === false
+          ? bi(locale, 'Not enough disk quota.', 'المساحة المخصصة للحساب لا تكفي.')
+          : refused > 0
+            ? bi(locale, `${formatCount(refused, locale)} paths refused`, `عدد المسارات المرفوضة ${formatCount(refused, locale)}`)
+            : t('wizard.preflightWarning'),
     }
-  }, [selectedUser, selectedArchive, selectedPaths, destinationMode, locale])
+  }, [listing.data, selectedUser, selectedArchive, selectedPaths, destinationMode, locale, publish, t])
 
   const handleRestore = async () => {
-    if (!selectedUser || !selectedArchive || !previewRevision) return
-    setSubmitting(true)
-    setJobProgress({ status: 'running', message: bi(locale, 'Restoring files...', 'جارٍ استعادة الملفات...'), percent: 45 })
+    if (submitting || !canRestore || !preview) return
+    setRestoring(true)
+    setJobProgress({ status: 'running', message: bi(locale, 'Restoring files…', 'جارٍ استعادة الملفات…') })
     try {
-      const res = await apiPost<{ counts: Record<string, number> }>(
+      const res = await apiPost<RestoreResult>(
         `/api/backups/files/${encodeURIComponent(selectedUser)}/restore`,
-        {
-          file: selectedArchive,
-          paths: selectedPaths,
-          destination: destinationMode,
-          expectedRevision: previewRevision,
-        },
+        { file: selectedArchive, paths: selectedPaths, destination: destinationMode, expectedRevision: preview.revision },
       )
-      setJobProgress({
-        status: 'succeeded',
-        message: bi(locale, `${formatCount(res.counts.restored ?? 0, locale)} restored`, `تمت استعادة ${formatCount(res.counts.restored ?? 0, locale)}`),
-        percent: 100,
-      })
-      pushToast({ title: bi(locale, 'Files restored', 'تمت استعادة الملفات'), tone: 'ok' })
+      if (!restoreVerified(res, preview)) throw new ApiError(200, t('states.unknownOutcomeBody'), { verificationRequired: true })
+      const restored = formatCount(res.counts.restored, locale)
+      const kept = formatCount(res.counts['skipped-exists'], locale)
+      const message = bi(locale, `Restored ${restored}, kept ${kept} existing files.`, `عدد الملفات المستعادة ${restored}، والملفات التي أبقيناها ${kept}.`)
+      setJobProgress({ status: 'succeeded', message })
+      pushToast({ title: message, tone: 'ok' })
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      setJobProgress({ status: 'failed', message: info.message })
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+      const review = info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
+      setJobProgress({ status: review ? 'warning' : 'failed', message: review ? t('states.unknownOutcomeBody') : info.message })
+      pushToast({ title: review ? t('states.unknownOutcomeTitle') : t('states.errorDefaultTitle'), description: info.message, tone: review ? 'warn' : 'bad' })
     } finally {
-      setSubmitting(false)
+      // The restore can change both quota and the destinations that existed during review.
+      setSelectedPaths([])
+      setRestoring(false)
     }
   }
 
@@ -219,16 +224,25 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     {
       id: 'action',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={row.action === 'restore' ? 'ok' : 'bad'} label={row.action} />,
+      cell: row => {
+        const refused = row.action !== 'restore'
+        const keeping = !refused && row.exists === 'yes' && destinationMode !== 'replace'
+        return <StatusBadge tone={refused ? 'bad' : keeping ? 'neutral' : 'info'} label={
+          refused ? bi(locale, 'Refused', 'مرفوض')
+            : keeping ? bi(locale, 'Keep existing', 'إبقاء الملف الحالي')
+              : row.exists === 'yes' ? bi(locale, 'Replace', 'استبدال') : bi(locale, 'Restore', 'استعادة')
+        } />
+      },
       mobileRole: 'metric',
     },
-  ], [locale, t])
+  ], [locale, t, destinationMode])
 
   const steps = useMemo<WizardStep[]>(() => [
     {
       id: 'archive',
       title: bi(locale, 'Choose account & archive', 'اختيار الحساب والأرشيف'),
-      validate: () => Boolean(selectedUser && selectedArchive),
+      blockedReason: entries.length || submitting ? undefined
+        : bi(locale, 'Browse the archive to load its files first.', 'استعرض الأرشيف لتحميل ملفاته أولًا.'),
       content: (
         <div className="ds-form">
           <Field label={t('auth.usernameLabel')} required>
@@ -237,6 +251,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
                 id={id}
                 value={selectedUser}
                 onChange={setSelectedUser}
+                disabled={submitting}
                 options={accounts.map(a => ({ value: a.username, label: a.username, description: a.primaryDomain }))}
               />
             )}
@@ -247,7 +262,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
                 id={id}
                 value={selectedArchive}
                 onValueChange={setSelectedArchive}
-                disabled={archives.length === 0}
+                disabled={submitting || archives.length === 0}
                 options={archives.map(a => ({ value: a.file, label: `${a.file} (${formatBytes(a.bytes, locale)})` }))}
               />
             )}
@@ -257,6 +272,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
               <Select
                 id={id}
                 value={destinationMode}
+                disabled={submitting}
                 onValueChange={(val) => setDestinationMode(val as RestoreDestination)}
                 options={[
                   { value: 'new-folder', label: bi(locale, 'New xpanel-restored folder (safe)', 'مجلد xpanel-restored جديد (آمن)') },
@@ -270,6 +286,11 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
             <Button variant="secondary" loading={submitting} disabled={!selectedArchive} onClick={() => void browseArchive()}>
               {bi(locale, 'Browse archive files', 'استعراض ملفات الأرشيف')}
             </Button>
+            {listing.data && (
+              <p role="status" className="mt-2 text-[13px] text-text-2">
+                {bi(locale, `Files listed: ${formatCount(entries.length, locale)}`, `عدد الملفات المعروضة: ${formatCount(entries.length, locale)}`)}
+              </p>
+            )}
           </div>
         </div>
       ),
@@ -277,7 +298,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     {
       id: 'browse',
       title: bi(locale, 'Select files', 'اختيار الملفات'),
-      validate: () => selectedPaths.length > 0,
+      blockedReason: selectedPaths.length ? undefined : bi(locale, 'Select at least one file.', 'حدّد ملفًا واحدًا على الأقل.'),
       content: (
         <DataTable
           rows={entries}
@@ -293,20 +314,24 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     {
       id: 'preview',
       title: bi(locale, 'Dry-run preview & restore', 'المعاينة والاستعادة'),
-      validate: () => Boolean(previewRevision),
       content: (
-        <DataTable
-          rows={previewRows}
-          columns={previewColumns}
-          getRowId={r => r.path}
-          getRowLabel={r => r.path}
-          searchable={false}
-          emptyTitle={bi(locale, 'Preview pending', 'المعاينة قيد التحضير')}
-          emptyDescription={bi(locale, 'Waiting for file restore preview.', 'بانتظار معاينة استعادة الملفات.')}
-        />
+        <div className="space-y-4">
+          {!canRestore && selectedPaths.length > 0 && (
+            <Button onClick={refresh} disabled={submitting}>{bi(locale, 'Refresh preview', 'تحديث المعاينة')}</Button>
+          )}
+          {selectedPaths.length > 0 && <DataTable
+            rows={previewRows}
+            columns={previewColumns}
+            getRowId={r => r.path}
+            getRowLabel={r => r.path}
+            searchable={false}
+            emptyTitle={bi(locale, 'No current preview', 'لا توجد معاينة حالية')}
+            emptyDescription={bi(locale, 'Review the selected files before restoring.', 'راجع الملفات المحددة قبل الاستعادة.')}
+          />}
+        </div>
       ),
     },
-  ], [locale, t, accounts, selectedUser, archives, selectedArchive, destinationMode, submitting, entries, entryColumns, selectedPaths, previewRevision, previewRows, previewColumns])
+  ], [locale, t, accounts, selectedUser, archives, selectedArchive, destinationMode, submitting, entries, entryColumns, selectedPaths, canRestore, previewRows, previewColumns, listing.data, refresh])
 
   return (
     <div className="space-y-6">
@@ -333,9 +358,9 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
       ) : (
         <Wizard
           steps={steps}
-          preflightKey={`${selectedUser}:${selectedArchive}:${destinationMode}:${selectedPaths.join(',')}`}
-          onPreflight={selectedPaths.length > 0 ? runPreflight : undefined}
-          dryRunPlan={previewRows.slice(0, 8).map(r => `${r.action}: ${r.path} -> ${r.destination}`)}
+          preflightKey={preflightKey}
+          onPreflight={listing.data && selectedPaths.length > 0 ? runPreflight : undefined}
+          submitDisabled={!canRestore}
           summaryItems={[
             { label: t('auth.usernameLabel'), value: selectedUser ? <Bdi>{selectedUser}</Bdi> : '—' },
             { label: bi(locale, 'Selected files', 'الملفات المختارة'), value: formatCount(selectedPaths.length, locale) },

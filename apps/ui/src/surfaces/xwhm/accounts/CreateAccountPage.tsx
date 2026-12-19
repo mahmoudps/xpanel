@@ -1,5 +1,5 @@
 import { CheckCircle2, KeyRound } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   Bdi,
@@ -18,12 +18,11 @@ import {
   type WizardStep,
   type WizardSummaryEntry,
 } from '../../../components/index.ts'
-import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useWizardReview } from '../../../components/Wizard.tsx'
+import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
-import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { liveWsClient } from '../../../lib/ws-client.ts'
 import {
   bi,
   buildBreadcrumbs,
@@ -70,9 +69,25 @@ interface IpAllocationResponse {
 
 interface AccountCreateReply {
   readonly account?: { readonly id: string; readonly username: string; readonly primaryDomain: string }
-  readonly operation?: { readonly id?: string; readonly status: string; readonly reference: string }
+  readonly operation?: { readonly id?: string; readonly status: string; readonly progress?: number }
   readonly result?: { readonly account?: { readonly id: string; readonly username: string; readonly primaryDomain: string } }
   readonly problem?: { readonly detail?: string }
+  readonly status?: string
+}
+
+export function provisioningState(reply: AccountCreateReply, username: string, domain: string, expectedId?: string) {
+  const operation = reply?.operation
+  if (expectedId && operation?.id !== expectedId) return 'unknown'
+  if (reply?.problem || ['failed', 'interrupted', 'cancelled'].includes(operation?.status ?? reply?.status ?? '')) return 'failed'
+  if (operation && (operation.status === 'running' || operation.status === 'queued')) {
+    return operation.id ? operation.status : 'unknown'
+  }
+  if ((operation && operation.status !== 'succeeded') || reply?.status === 'accepted') return 'unknown'
+  const account = reply?.result?.account ?? reply?.account
+  if (account) {
+    return account.id && account.username === username && account.primaryDomain === domain ? 'succeeded' : 'unknown'
+  }
+  return expectedId && operation?.status === 'succeeded' ? 'succeeded' : 'unknown'
 }
 
 export default function CreateAccountPage({ surface, section, page }: WorkspacePageProps) {
@@ -113,12 +128,16 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
   const [enableDkim, setEnableDkim] = useState(true)
   const [enableDmarc, setEnableDmarc] = useState(true)
 
-  const [preflight, setPreflight] = useState<PreflightResult | null>(null)
+  const { preflightKey, publish, review: preflight, refresh } = useWizardReview<PreflightResult>(
+    username, primaryDomain, planId, ownerId, isRoot,
+  )
+  const polling = useRef<AbortController | null>(null)
+  useEffect(() => () => polling.current?.abort(), [])
   const [stepError, setStepError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [createdUsername, setCreatedUsername] = useState<string | null>(null)
   const [jobProgress, setJobProgress] = useState<{
-    readonly status: 'running' | 'succeeded' | 'failed'
+    readonly status: 'running' | 'succeeded' | 'failed' | 'warning'
     readonly message: string
     readonly percent?: number
   } | null>(null)
@@ -133,15 +152,18 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [choices])
 
-  const { data: ipAllocation } = useLiveResource(
+  const { data: allocation } = useLiveResource(
     async (signal) => {
       if (!planId) return null
       const params = new URLSearchParams({ view: 'allocation', planId })
       if (isRoot && ownerId) params.set('ownerId', ownerId)
-      return apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`, { signal }).catch(() => null)
+      const result = await apiGet<IpAllocationResponse>(`/api/ips?${params.toString()}`, { signal }).catch(() => null)
+      return { result, planId, ownerId, isRoot }
     },
     { deps: [planId, ownerId, isRoot] },
   )
+  const ipAllocation = allocation?.planId === planId && allocation.ownerId === ownerId && allocation.isRoot === isRoot
+    ? allocation.result : null
 
   useEffect(() => {
     if (ipAllocation && !ipAllocation.dedicated.entitled && ipMode !== 'shared') setIpMode('shared')
@@ -149,14 +171,19 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
 
   const selectedPlan = useMemo(() => plans.find(p => p.id === planId) ?? null, [plans, planId])
 
-  const runPreflight = useCallback(async () => {
+  const ready = Boolean(preflight?.username.status === 'available' && preflight.primaryDomain.status === 'available'
+    && preflight.capacity.status !== 'exceeds' && selectedPlan && jobProgress?.status !== 'warning')
+  const runPreflight = useCallback(async (signal: AbortSignal) => {
     const params = new URLSearchParams()
     if (username.trim()) params.set('username', username.trim().toLowerCase())
     if (primaryDomain.trim()) params.set('primaryDomain', primaryDomain.trim().toLowerCase())
     if (planId) params.set('planId', planId)
     if (isRoot && ownerId) params.set('ownerId', ownerId)
-    const result = await apiGet<PreflightResult>(`/api/accounts/preflight?${params.toString()}`)
-    setPreflight(result)
+    const result = await apiGet<PreflightResult>(`/api/accounts/preflight?${params.toString()}`, { signal })
+    if (result.username.value !== username.trim().toLowerCase() || result.primaryDomain.value !== primaryDomain.trim().toLowerCase()) {
+      return { ok: false, message: t('wizard.preflightWarning') }
+    }
+    publish(signal, result)
     const issues: string[] = []
     if (result.username.status === 'invalid' || result.username.status === 'taken') {
       issues.push(result.username.reason ?? bi(locale, 'Username unavailable', 'اسم المستخدم غير متاح'))
@@ -167,10 +194,13 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     if (result.capacity.status === 'exceeds') {
       issues.push(result.capacity.reason ?? bi(locale, 'Owner capacity exceeded', 'تم تجاوز سعة المالك'))
     }
+    if (result.username.status === 'empty' || result.primaryDomain.status === 'empty') {
+      return { ok: false, message: bi(locale, 'Enter a username and domain.', 'أدخل اسم المستخدم والنطاق.') }
+    }
     return issues.length > 0
       ? { ok: false, message: issues[0]! }
       : { ok: true, message: t('wizard.preflightPassed') }
-  }, [username, primaryDomain, planId, isRoot, ownerId, locale, t])
+  }, [username, primaryDomain, planId, isRoot, ownerId, locale, t, publish])
 
   const dryRunPlan = useMemo<string[]>(() => {
     const lines: string[] = []
@@ -213,40 +243,27 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       label: bi(locale, 'Capacity check', 'فحص السعة'),
       value: preflight ? (
         <StatusBadge
-          tone={preflight.capacity.status === 'fits' ? 'ok' : preflight.capacity.status === 'exceeds' ? 'bad' : 'neutral'}
-          label={preflight.capacity.status === 'fits' ? bi(locale, 'Fits', 'متاح') : preflight.capacity.status === 'exceeds' ? bi(locale, 'Exceeds', 'متجاوز') : t('common.pending')}
+          tone={preflight.capacity.status === 'exceeds' ? 'bad' : 'neutral'}
+          label={preflight.capacity.status === 'exceeds' ? bi(locale, 'Exceeds', 'متجاوز')
+            : preflight.capacity.accountsAfter === null ? bi(locale, 'Not measured', 'لم تُقَس')
+              : preflight.capacity.status === 'fits' ? bi(locale, 'Fits', 'متاح') : t('common.unavailable')}
         />
       ) : '—',
     },
   ], [locale, username, primaryDomain, isRoot, ownerId, resellers, principal, selectedPlan, shell, preflight, t])
 
   const handleSubmit = async () => {
-    if (submitting) return
+    if (submitting || !ready) return
+    polling.current = new AbortController()
+    const { signal } = polling.current
     setStepError(null)
     setSubmitting(true)
     setJobProgress({
       status: 'running',
       message: bi(locale, 'Preparing account provisioning...', 'جارٍ تحضير إنشاء الحساب...'),
-      percent: 15,
     })
 
-    const unsub = liveWsClient.subscribe((ev) => {
-      if (ev.type === 'reconcile.stage') {
-        setJobProgress({
-          status: 'running',
-          message: bi(locale, `Host stage: ${String(ev.payload?.stage ?? 'apply')}`, `مرحلة المضيف: ${String(ev.payload?.stage ?? 'apply')}`),
-          percent: 65,
-        })
-      } else if (ev.type === 'job.changed' && ev.payload?.kind === 'account.provision') {
-        const pct = typeof ev.payload.progress === 'number' ? ev.payload.progress : 50
-        setJobProgress({
-          status: ev.payload.status === 'failed' ? 'failed' : ev.payload.status === 'succeeded' ? 'succeeded' : 'running',
-          message: bi(locale, `Provisioning (${formatNumber(pct, locale)}%)`, `التجهيز (${formatNumber(pct, locale)}%)`),
-          percent: pct,
-        })
-      }
-    })
-
+    let awaitingOutcome = false
     try {
       const idempotencyKey = `ui-${crypto.randomUUID()}`
       const payload: Record<string, unknown> = {
@@ -269,45 +286,49 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
         headers: { 'Idempotency-Key': idempotencyKey },
       })
 
-      if (reply.operation?.id && reply.operation.status === 'running') {
+      const expectedUser = username.trim().toLowerCase()
+      const expectedDomain = primaryDomain.trim().toLowerCase()
+      let current = reply
+      let status = provisioningState(current, expectedUser, expectedDomain)
+      const id = reply?.operation?.id
+      for (let attempt = 0; id && (status === 'queued' || status === 'running') && attempt < 45; attempt++) {
+        signal.throwIfAborted()
+        awaitingOutcome = true
         setJobProgress({
           status: 'running',
-          message: bi(locale, 'Provisioning on host...', 'جارٍ التجهيز على الخادم...'),
-          percent: 50,
+          message: status === 'queued'
+            ? bi(locale, 'Account creation queued.', 'طلب إنشاء الحساب في قائمة الانتظار.')
+            : bi(locale, 'Provisioning on host…', 'جارٍ التجهيز على الخادم…'),
+          percent: current.operation?.progress,
         })
-        for (let attempt = 0; attempt < 45; attempt++) {
-          await new Promise(resolve => setTimeout(resolve, 1000))
-          const poll = await apiGet<AccountCreateReply>(`/api/accounts/operations/${reply.operation.id}`)
-          const status = poll.operation?.status
-          if (status === 'succeeded' || poll.result) {
-            const uname = poll.result?.account?.username ?? poll.account?.username ?? username.trim().toLowerCase()
-            setJobProgress({ status: 'succeeded', message: bi(locale, 'Account provisioned', 'تم إنشاء الحساب بنجاح'), percent: 100 })
-            setCreatedUsername(uname)
-            pushToast({ title: bi(locale, 'Account created', 'تم إنشاء الحساب'), description: uname, tone: 'ok' })
-            return
-          }
-          if (status === 'failed' || status === 'interrupted' || poll.problem) {
-            throw new Error(poll.problem?.detail ?? bi(locale, 'Account provisioning did not complete.', 'لم يكتمل إنشاء الحساب.'))
-          }
-        }
-        throw new Error(bi(locale, 'Provisioning is still running in Jobs.', 'لا تزال عملية الإنشاء جارية في قائمة المهام.'))
+        await new Promise(resolve => setTimeout(resolve, 1000))
+        signal.throwIfAborted()
+        current = await apiGet<AccountCreateReply>(`/api/accounts/operations/${encodeURIComponent(id)}`, { signal })
+        status = provisioningState(current, expectedUser, expectedDomain, id)
       }
-
-      const finalName = reply.account?.username ?? username.trim().toLowerCase()
-      setJobProgress({ status: 'succeeded', message: bi(locale, 'Account provisioned', 'تم إنشاء الحساب بنجاح'), percent: 100 })
-      setCreatedUsername(finalName)
-      pushToast({ title: bi(locale, 'Account created', 'تم إنشاء الحساب'), description: finalName, tone: 'ok' })
+      signal.throwIfAborted()
+      if (status === 'failed') {
+        awaitingOutcome = false
+        throw new Error(current.problem?.detail ?? bi(locale, 'Account provisioning did not complete.', 'لم يكتمل إنشاء الحساب.'))
+      }
+      if (status !== 'succeeded') {
+        const message = status === 'unknown' ? t('states.unknownOutcomeBody')
+          : bi(locale, 'Check the pending operation in Jobs before retrying.', 'تحقق من العملية المعلّقة في المهام قبل إعادة المحاولة.')
+        throw new ApiError(200, message, { verificationRequired: true })
+      }
+      setCreatedUsername(expectedUser)
+      pushToast({ title: bi(locale, 'Account created', 'تم إنشاء الحساب'), description: expectedUser, tone: 'ok' })
     } catch (err) {
+      if (signal.aborted) return
       const info = extractErrorMessage(err, locale)
-      setJobProgress({ status: 'failed', message: info.message })
-      setStepError(info.message)
+      const uncertain = awaitingOutcome || info.unknownOutcome || (err instanceof ApiError && err.stateChanged)
+      setJobProgress({ status: uncertain ? 'warning' : 'failed', message: info.message })
       pushToast({
-        title: info.unknownOutcome ? t('states.unknownOutcomeTitle') : bi(locale, 'Account creation failed', 'تعذر إنشاء الحساب'),
+        title: uncertain ? t('states.unknownOutcomeTitle') : bi(locale, 'Account creation failed', 'تعذر إنشاء الحساب'),
         description: info.message,
-        tone: info.unknownOutcome ? 'warn' : 'bad',
+        tone: uncertain ? 'warn' : 'bad',
       })
     } finally {
-      unsub()
       setSubmitting(false)
     }
   }
@@ -581,6 +602,11 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
       content: (
         <div className="space-y-4">
           {stepError && <ErrorState message={stepError} />}
+          {jobProgress?.status === 'warning' ? (
+            <Button onClick={() => navigate('/whm/accounts')}>{bi(locale, 'View accounts', 'عرض الحسابات')}</Button>
+          ) : !ready && (
+            <Button onClick={refresh}>{bi(locale, 'Refresh review', 'تحديث المراجعة')}</Button>
+          )}
           {preflight?.capacity.status === 'exceeds' && (
             <ErrorState message={preflight.capacity.reason ?? bi(locale, 'Reseller capacity exceeded.', 'تم تجاوز سعة الموزع.')} />
           )}
@@ -611,6 +637,7 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     locale,
     t,
     stepError,
+    jobProgress, ready, refresh, navigate,
     username,
     primaryDomain,
     contactEmail,
@@ -681,7 +708,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
         <Wizard
           steps={steps}
           summaryItems={summaryItems}
-          preflightKey={`${username}|${primaryDomain}|${planId}|${ownerId}`}
+          preflightKey={preflightKey}
+          submitDisabled={!ready}
           onPreflight={runPreflight}
           dryRunPlan={dryRunPlan}
           jobProgress={jobProgress}

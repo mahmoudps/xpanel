@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { useLocation } from 'react-router'
 import { useI18n } from '../lib/i18n.tsx'
 
@@ -20,6 +20,13 @@ export function useNavigationDrawer() {
   const [opened, setOpen] = useState(false)
   const mobile = useNarrowLayout()
   const { pathname, search, hash } = useLocation()
+  useLayoutEffect(() => {
+    const button = trigger.current
+    const panelId = button?.getAttribute('aria-controls')
+    if (mobile && panelId && document.getElementById(panelId)?.contains(document.activeElement)) {
+      button?.focus({ preventScroll: true })
+    }
+  }, [mobile])
   useEffect(() => setOpen(false), [mobile, pathname, search, hash])
   return { open: opened && mobile, setOpen, mobile, trigger }
 }
@@ -50,8 +57,19 @@ export function NavigationDrawer({ children, open, onOpenChange, trigger, backdr
         aria-describedby={undefined}
         onCloseAutoFocus={event => {
           event.preventDefault()
-          // A rail link can already have moved focus to the selected group.
-          if (document.activeElement === document.body) trigger.current?.focus({ preventScroll: true })
+          // A rail link can already have moved focus to the selected group. On a
+          // switch to desktop the opener disappears, so use visible navigation.
+          if (document.activeElement !== document.body) return
+          const button = trigger.current
+          if (button?.getClientRects().length) {
+            button.focus({ preventScroll: true })
+            return
+          }
+          const rail = document.getElementById(id)
+          const target = rail?.querySelector<HTMLElement>('nav a[aria-current], nav button[aria-current]')
+            ?? rail?.querySelector<HTMLElement>('nav a, nav button')
+          if (target?.getClientRects().length) target.focus()
+          else document.querySelector<HTMLElement>('[aria-keyshortcuts~="Control+K"]')?.focus({ preventScroll: true })
         }}
       >
         {panel}

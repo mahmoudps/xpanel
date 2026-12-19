@@ -1,5 +1,5 @@
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react'
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
 
@@ -26,109 +26,123 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null)
 
-export function ToastProvider({ children }: { readonly children: ReactNode }) {
-  const { t } = useI18n()
-  const [items, setItems] = useState<readonly ToastEntry[]>([])
-  const timers = useRef<Map<string, number>>(new Map())
+const tones = {
+  ok: { icon: CheckCircle2, color: 'text-ok', border: 'border-ok-line' },
+  warn: { icon: AlertTriangle, color: 'text-warn', border: 'border-warn-line' },
+  bad: { icon: AlertCircle, color: 'text-bad', border: 'border-bad-line' },
+  info: { icon: Info, color: 'text-info', border: 'border-info-line' },
+}
 
-  const dismissToast = useCallback((id: string) => {
-    const timer = timers.current.get(id)
-    if (timer !== undefined) {
-      window.clearTimeout(timer)
-      timers.current.delete(id)
+function Toast({ item, dismiss }: { item: ToastEntry; dismiss: (id: string) => void }) {
+  const { t } = useI18n()
+  const titleId = useId()
+  const [hovering, setHovering] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [undo, setUndo] = useState<'idle' | 'pending' | 'unconfirmed'>('idle')
+  const origin = useRef<HTMLElement | null>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const failed = undo === 'unconfirmed'
+  const pending = undo === 'pending'
+  const tone = failed ? 'bad' : item.tone
+  const { icon: Icon, border, color } = tones[tone]
+
+  useEffect(() => {
+    if (hovering || focused || undo !== 'idle') return
+    const duration = item.durationMs ?? (item.onUndo ? 7000 : item.tone === 'bad' ? 0 : 4500)
+    if (duration <= 0) return
+    const timer = window.setTimeout(() => dismiss(item.id), duration)
+    return () => window.clearTimeout(timer)
+  }, [item, dismiss, hovering, focused, undo])
+
+  const close = () => {
+    const current = document.activeElement
+    if ((current === document.body || closeButton.current?.parentElement?.contains(current)) && origin.current?.isConnected) {
+      origin.current.focus({ preventScroll: true })
     }
+    dismiss(item.id)
+  }
+
+  const restore = async () => {
+    if (!item.onUndo || undo !== 'idle') return
+    setUndo('pending')
+    try {
+      await item.onUndo()
+      close()
+    } catch {
+      // An interrupted undo may already have changed server state. Never replay it.
+      setUndo('unconfirmed')
+      if (document.activeElement === document.body) closeButton.current?.focus()
+    }
+  }
+
+  return (
+    <div
+      className={`pointer-events-auto shrink-0 rounded-card border p-4 shadow-[var(--shadow)] bg-surface flex items-start gap-3 wrap-anywhere ${border}`}
+      onMouseEnter={() => setHovering(true)}
+      onMouseLeave={() => setHovering(false)}
+      onFocus={event => {
+        if (event.relatedTarget instanceof HTMLElement && !event.currentTarget.contains(event.relatedTarget)) {
+          origin.current = event.relatedTarget
+        }
+        setFocused(true)
+      }}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !pending) {
+          event.stopPropagation()
+          close()
+        }
+      }}
+    >
+      <Icon className={`size-5 shrink-0 ${color}`} aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <div className="space-y-1" role={tone === 'bad' ? 'alert' : 'status'}>
+          <p id={titleId} className="text-[14px] leading-(--ds-lh-14) font-semibold text-text">
+            {failed ? t('states.undoUnconfirmed') : item.title}
+          </p>
+          {(failed || item.description) && (
+            <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
+              {failed ? t('states.unknownOutcomeBody') : item.description}
+            </p>
+          )}
+        </div>
+        {item.onUndo && !failed && (
+          <Button className="mt-2" size="sm" loading={pending} aria-describedby={titleId} onClick={() => void restore()}>
+            {item.undoLabel ?? t('common.undo')}
+          </Button>
+        )}
+      </div>
+      <Button ref={closeButton} variant="ghost" size="sm" iconOnly className="shrink-0"
+        disabled={pending} onClick={close} aria-label={t('common.close')} aria-describedby={titleId}>
+        <X className="size-4" aria-hidden="true" />
+      </Button>
+    </div>
+  )
+}
+
+export function ToastProvider({ children }: { readonly children: ReactNode }) {
+  const [items, setItems] = useState<readonly ToastEntry[]>([])
+  const sequence = useRef(0)
+  const dismissToast = useCallback((id: string) => {
     setItems(prev => prev.filter(item => item.id !== id))
   }, [])
-
   const pushToast = useCallback((toast: ToastInput): string => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    const entry: ToastEntry = {
-      ...toast,
-      id,
-      tone: toast.tone ?? 'info',
-    }
-    setItems(prev => [...prev.slice(-4), entry])
-    const duration = toast.durationMs ?? (toast.onUndo ? 7000 : 4500)
-    if (duration > 0) {
-      const timer = window.setTimeout(() => dismissToast(id), duration)
-      timers.current.set(id, timer)
-    }
-    return id
-  }, [dismissToast])
+    const entry: ToastEntry = { ...toast, id: `toast-${++sequence.current}`, tone: toast.tone ?? 'info' }
+    setItems(prev => [entry, ...prev.slice(0, 4)])
+    return entry.id
+  }, [])
 
   const value = useMemo<ToastContextValue>(() => ({ pushToast, dismissToast }), [pushToast, dismissToast])
-
   return (
     <ToastContext.Provider value={value}>
       {children}
       <div
         aria-live="polite"
-        className="fixed inset-be-4 inset-e-4 z-[100] flex flex-col gap-2 max-w-sm w-[calc(100vw-32px)] pointer-events-none"
+        className="fixed inset-be-3 inset-e-3 z-[100] flex flex-col gap-2 max-h-[50dvh] overflow-y-auto p-1 max-w-sm w-[calc(100vw-24px)] pointer-events-none"
       >
-        {items.map(item => (
-          <div
-            key={item.id}
-            role={item.tone === 'bad' ? 'alert' : 'status'}
-            className={`pointer-events-auto rounded-card border p-4 shadow-[var(--shadow)] bg-surface flex items-start gap-3 ${
-              item.tone === 'ok'
-                ? 'border-ok-line'
-                : item.tone === 'warn'
-                  ? 'border-warn-line'
-                  : item.tone === 'bad'
-                    ? 'border-bad-line'
-                    : 'border-line'
-            }`}
-          >
-            <span
-              className={`mt-0.5 shrink-0 ${
-                item.tone === 'ok'
-                  ? 'text-ok'
-                  : item.tone === 'warn'
-                    ? 'text-warn'
-                    : item.tone === 'bad'
-                      ? 'text-bad'
-                      : 'text-info'
-              }`}
-              aria-hidden="true"
-            >
-              {item.tone === 'ok' ? (
-                <CheckCircle2 className="size-4" />
-              ) : item.tone === 'bad' || item.tone === 'warn' ? (
-                <AlertCircle className="size-4" />
-              ) : (
-                <Info className="size-4" />
-              )}
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-[14px] leading-[22px] font-semibold text-text">{item.title}</p>
-              {item.description && (
-                <p className="mt-0.5 text-[13px] leading-[20px] text-text-2">{item.description}</p>
-              )}
-              {item.onUndo && (
-                <div className="mt-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      void item.onUndo?.()
-                      dismissToast(item.id)
-                    }}
-                  >
-                    {item.undoLabel ?? t('common.undo')}
-                  </Button>
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => dismissToast(item.id)}
-              aria-label={t('common.close')}
-              className="ds-btn ds-btn--ghost ds-btn--sm ds-btn--icon shrink-0"
-            >
-              <X className="size-4" aria-hidden="true" />
-            </button>
-          </div>
-        ))}
+        {items.map(item => <Toast key={item.id} item={item} dismiss={dismissToast} />)}
       </div>
     </ToastContext.Provider>
   )

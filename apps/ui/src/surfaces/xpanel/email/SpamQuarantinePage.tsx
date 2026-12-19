@@ -320,9 +320,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => {
-            void loadQuarantine(selectedMailbox, beforeUid)
-          }}
+          onRetry={() => loadQuarantine(selectedMailbox, beforeUid)}
         />
       ) : quarantineState === 'unavailable' ? (
         <EmptyState

@@ -332,9 +332,7 @@ export function StagingPage(props: WorkspacePageProps) {
       {loadError ? (
         <ErrorState
           message={loadError}
-          onRetry={() => {
-            void loadWorkspace()
-          }}
+          onRetry={loadWorkspace}
         />
       ) : loading && !workspace ? (
         <TableSkeleton rows={5} columns={5} />

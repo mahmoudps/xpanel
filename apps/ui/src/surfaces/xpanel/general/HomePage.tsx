@@ -69,15 +69,21 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
   const { pushToast } = useToast()
   const navigate = useNavigate()
   const { me, canAccessPage } = useAuth()
-  const domainsVisible = !me?.disabledPages?.includes('domains')
-  const mailVisible = !me?.disabledPages?.includes('email-accounts')
-  const resourcesVisible = !me?.disabledPages?.includes('resources')
-  const canCreateDomain = domainsVisible && !me?.disabledFeatures?.includes('create-domain')
-
-  const { data, loading, error: loadError, reload: loadHome } = useLiveResource((signal) =>
+  const allowed = (route: string) => {
+    const target = findRouteMatch(surface, route)
+    return !!target && canAccessPage(target.page)
+  }
+  const domainsVisible = allowed('/domains')
+  const settingsVisible = allowed('/domains/site-settings')
+  const mailVisible = allowed('/email/accounts')
+  const resourcesVisible = allowed('/resources')
+  const { data: snapshot, loading, stale, error: loadError, reload: loadHome } = useLiveResource((signal) =>
     apiGet<AccountHomePayload>('/api/account/home', { signal }),
   )
-  const error = loadError ? extractErrorMessage(loadError, locale) : null
+  const data = stale ? null : snapshot
+  const canCreateDomain = !!data && domainsVisible && !me?.disabledFeatures?.includes('create-domain')
+  const error = stale ? { message: t('states.stale'), unknownOutcome: false }
+    : loadError ? extractErrorMessage(loadError, locale) : null
   const [dismissingId, setDismissingId] = useState<string | null>(null)
 
   const [pickedMailbox, setSelectedMailbox] = useState('')
@@ -186,7 +192,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           </span>
         ),
         badge: data?.account.primaryDomain
-          ? { tone: 'ok', label: data.account.status === 'active' ? t('common.active') : data.account.status }
+          ? { tone: data.account.status === 'active' ? 'ok' : 'warn', label: stateLabel(locale, data.account.status) }
           : undefined,
       },
       {
@@ -211,12 +217,12 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
       cell: row => (
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            <Link
+            {settingsVisible ? <Link
               to={`/domains/site-settings?domain=${encodeURIComponent(row.name)}`}
-              className="font-mono text-[14px] leading-[22px] font-semibold text-accent hover:underline"
+              className="min-w-0 wrap-anywhere font-mono text-[14px] leading-(--ds-lh-14) font-semibold text-accent hover:underline"
             >
               <Bdi>{row.name}</Bdi>
-            </Link>
+            </Link> : <Bdi className="font-mono wrap-anywhere font-semibold">{row.name}</Bdi>}
             <StatusBadge
               tone={row.kind === 'primary' ? 'info' : 'neutral'}
               label={
@@ -230,7 +236,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
               }
             />
           </div>
-          <p className="text-[12px] leading-[18px] font-mono text-muted truncate">
+          <p className="text-[12px] leading-(--ds-lh-12) font-mono text-text-2 wrap-anywhere">
             <Bdi>{row.docRoot}</Bdi>
           </p>
         </div>
@@ -257,7 +263,9 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           return <StatusBadge tone="warn" label={bi(locale, 'Suspended', 'معلّق')} />
         }
         if (cert) {
-          const expired = Date.parse(cert.notAfter) <= Date.now()
+          const expiry = Date.parse(cert.notAfter)
+          if (!Number.isFinite(expiry)) return <StatusBadge tone="neutral" label={t('common.unknown')} />
+          const expired = expiry <= Date.now()
           return (
             <StatusBadge
               tone={expired ? 'bad' : 'ok'}
@@ -268,12 +276,12 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         return <StatusBadge tone="neutral" label={bi(locale, 'No certificate', 'بدون شهادة')} />
       },
     },
-    {
+    ...(settingsVisible ? [{
       id: 'actions',
       header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: row => (
+      align: 'end' as const,
+      mobileRole: 'actions' as const,
+      cell: (row: DomainInfo) => (
         <div className="inline-flex items-center gap-2">
           <Link
             to={`/domains/site-settings?domain=${encodeURIComponent(row.name)}`}
@@ -283,8 +291,8 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           </Link>
         </div>
       ),
-    },
-  ], [data?.certificates, locale, t])
+    }] : []),
+  ], [data?.certificates, locale, t, settingsVisible])
 
   const handleDismissAnnouncement = async (announcement: AccountAnnouncement) => {
     setDismissingId(announcement.id)
@@ -308,7 +316,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
   }
 
   const handleOpenWebmail = async () => {
-    if (!selectedMailbox || handoffPending) return
+    if (!mailVisible || !selectedMailbox || handoffPending) return
     setHandoffPending(true)
     try {
       const res = await apiPost<HandoffResponse>('/api/handoff/xmail', {
@@ -329,6 +337,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
 
   const handleCreateDomain = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (!canCreateDomain || domainSaving) return
     const trimmed = domainName.trim().toLowerCase()
     if (!trimmed) {
       setDomainError(bi(locale, 'Enter a domain name.', 'أدخل اسم النطاق.'))
@@ -417,7 +426,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             icon: <ShieldCheck className="size-4" aria-hidden="true" />,
             onSelect: () => navigate('/health'),
           },
-        ].filter(item => !me?.disabledPages?.includes(item.id))}
+        ].filter(item => item.id === 'refresh' || (item.id === 'resources' ? resourcesVisible : allowed('/health')))}
       />
 
       {loading && !data ? (
@@ -434,7 +443,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         <ErrorState
           message={error.message}
           unknownOutcome={error.unknownOutcome}
-          onRetry={() => { void loadHome() }}
+          onRetry={loadHome}
         />
       ) : data ? (
         <>
@@ -471,7 +480,8 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                       variant="ghost"
                       size="sm"
                       iconOnly
-                      disabled={dismissingId === item.id}
+                      disabled={dismissingId !== null}
+                      loading={dismissingId === item.id}
                       onClick={() => { void handleDismissAnnouncement(item) }}
                       aria-label={bi(locale, 'Dismiss announcement', 'إخفاء الإعلان')}
                     >
@@ -490,7 +500,8 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                 columns={domainColumns}
                 getRowId={row => row.id}
                 getRowLabel={row => row.name}
-                searchable
+                searchable={data.domains.length > 1}
+                scrollRegionLabel={bi(locale, 'Sites & domains', 'المواقع والنطاقات')}
                 searchPlaceholder={bi(locale, 'Filter domains...', 'تصفية النطاقات...')}
                 searchMatcher={(row, q) => row.name.toLowerCase().includes(q) || row.docRoot.toLowerCase().includes(q)}
                 pageSize={10}
@@ -525,23 +536,23 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                   ) : (
                     <ul className="divide-y divide-line p-0 list-none">
                       {data.recentAudit.map((entry, index) => (
-                        <li key={`${entry.at}-${entry.action}-${index}`} className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0 space-y-0.5">
+                        <li key={`${entry.at}-${entry.action}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 py-3 first:pt-0 last:pb-0">
+                          <div className="min-w-0 space-y-1 wrap-anywhere">
                             <p className="text-[14px] leading-[22px] font-medium text-text">
                               <Bdi>{entry.action}</Bdi>
                             </p>
-                            <p className="text-[12px] leading-[18px] text-muted">
+                            <p className="text-[12px] leading-(--ds-lh-12) text-text-2">
                               <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi>
                             </p>
+                            <time dateTime={entry.at} className="block text-[12px] leading-(--ds-lh-12) text-muted tabular-nums">
+                              <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
+                            </time>
                           </div>
-                          <div className="flex items-center gap-3 shrink-0">
+                          <div>
                             <StatusBadge
                               tone={entry.outcome === 'ok' ? 'ok' : entry.outcome === 'denied' ? 'warn' : 'bad'}
                               label={stateLabel(locale, entry.outcome)}
                             />
-                            <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                              <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
-                            </span>
                           </div>
                         </li>
                       ))}
@@ -562,7 +573,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                     </Link>
                   )}
                 />
-                <CardBody className="space-y-3">
+                <CardBody className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4">
                   <QuotaMeter
                     label={bi(locale, 'Disk space', 'مساحة القرص')}
                     usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
@@ -619,7 +630,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                         className="flex items-center gap-2 min-h-[44px] rounded-control border border-line bg-subtle px-3 py-2 text-[13px] leading-[20px] font-medium text-text hover:border-line-strong hover:bg-surface no-underline transition-colors"
                       >
                         {item.icon}
-                        <span className="truncate">{item.label}</span>
+                        <span className="min-w-0 wrap-anywhere">{item.label}</span>
                       </Link>
                     ))}
                   </div>
@@ -650,7 +661,8 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                             id={id}
                             value={selectedMailbox}
                             onValueChange={setSelectedMailbox}
-                            options={mailboxes.map(user => ({ value: user.login, label: user.login }))}
+                            disabled={handoffPending}
+                            options={mailboxes.map(user => ({ value: user.login, label: user.login, technical: true }))}
                           />
                         )}
                       </Field>
@@ -659,6 +671,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                           <Select
                             id={id}
                             value={handoffLanding}
+                            disabled={handoffPending}
                             onValueChange={val => setHandoffLanding(val as 'home' | 'calendar' | 'contacts')}
                             options={[
                               { value: 'home', label: bi(locale, 'Inbox', 'البريد الوارد') },
@@ -736,7 +749,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
       ) : null}
 
       <Drawer
-        open={addDomainOpen}
+        open={addDomainOpen && canCreateDomain}
         onOpenChange={(open) => {
           if (!domainSaving) setAddDomainOpen(open)
         }}
@@ -783,7 +796,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                   value={parentDomainId}
                   onValueChange={setParentDomainId}
                   disabled={domainSaving}
-                  options={nonAliasDomains.map(d => ({ value: d.id, label: d.name }))}
+                  options={nonAliasDomains.map(d => ({ value: d.id, label: d.name, technical: true }))}
                 />
               )}
             </Field>

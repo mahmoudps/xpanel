@@ -97,7 +97,8 @@ export default function DashboardPage(props: WorkspacePageProps) {
     }
   }, [autoSslBusy, locale, overview, pushToast, t])
 
-  const data = overview.data
+  const current = isRoot ? overview : resellerSummary
+  const data = isRoot ? overview.data : null
   const host = data?.hostSample ?? null
   const perf = data?.performanceHistory ?? null
   const orderedSamples = useMemo(() => {
@@ -262,37 +263,31 @@ export default function DashboardPage(props: WorkspacePageProps) {
       <PageHeader
         title={title}
         breadcrumbs={breadcrumbs}
-        statusPill={<LiveReadState state={capabilityState} />}
+        statusPill={!current.loading && <LiveReadState state={current.stale || current.error || !current.data ? 'unavailable' : capabilityState} />}
         primaryAction={primaryAction}
         secondaryActions={secondaryActions}
       />
 
-      {isRoot && overview.error && (
+      {current.stale && <ErrorState tone="warn" title={t('states.partialDataTitle')} message={t('states.stale')} onRetry={current.reload} />}
+      {current.error && (
         <ErrorState
-          message={overview.error.message}
-          unknownOutcome={overview.error instanceof ApiError ? overview.error.unknownOutcome : false}
-          onRetry={overview.reload}
-        />
-      )}
-
-      {!isRoot && resellerSummary.error && (
-        <ErrorState
-          message={resellerSummary.error.message}
-          onRetry={resellerSummary.reload}
+          message={current.error.message}
+          unknownOutcome={current.error instanceof ApiError && current.error.unknownOutcome}
+          onRetry={current.reload}
         />
       )}
 
       <div data-ds-dashboard="true">
-        {(isRoot ? overview.loading && !data : resellerSummary.loading && !resellerSummary.data) ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-busy="true">
+        {current.loading && !current.data ? (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" aria-busy="true">
             <Skeleton heightClass="h-32" />
             <Skeleton heightClass="h-32" />
             <Skeleton heightClass="h-32" />
             <Skeleton heightClass="h-32" />
           </div>
-        ) : (
+        ) : current.data ? (
           <StatStrip items={stats} />
-        )}
+        ) : null}
       </div>
 
       {!isRoot ? (
@@ -344,16 +339,16 @@ export default function DashboardPage(props: WorkspacePageProps) {
                   description={pick(locale, 'Connect the host agent to inspect live systemd units.', 'اربط وكيل الخادم لفحص وحدات systemd المباشرة.')}
                 />
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4">
                   {data.services.map((svc) => (
                     <div
                       key={svc.unit || svc.name}
-                      className="rounded-control border border-line bg-subtle p-3 flex items-center justify-between gap-3"
+                      className="rounded-control border border-line bg-subtle p-3 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2"
                     >
                       <div className="min-w-0">
-                        <p className="text-[14px] leading-[22px] font-medium text-text truncate">{svc.name}</p>
+                        <p className="text-[14px] leading-[22px] font-medium text-text wrap-anywhere">{svc.name}</p>
                         {svc.unit && (
-                          <p className="text-[12px] leading-[18px] text-muted font-mono truncate">
+                          <p className="text-[12px] leading-[18px] text-muted font-mono wrap-anywhere">
                             <Bdi>{svc.unit}</Bdi>
                           </p>
                         )}
@@ -513,10 +508,10 @@ export default function DashboardPage(props: WorkspacePageProps) {
                     {data.nearLimits.slice(0, 6).map((item, idx) => (
                       <li
                         key={`${item.name}-${idx}`}
-                        className="rounded-control border border-warn-line bg-warn-soft px-3 py-2 flex items-center justify-between gap-3 text-[13px] leading-[20px]"
+                        className="rounded-control border border-warn-line bg-warn-soft px-3 py-2 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 text-[13px] leading-[20px]"
                       >
-                        <Bdi className="font-semibold text-text">{item.name}</Bdi>
-                        <span className="text-text-2 tabular-nums">
+                        <Bdi className="font-semibold text-text wrap-anywhere">{item.name}</Bdi>
+                        <span className="text-text-2 tabular-nums max-w-32 wrap-anywhere">
                           <Bdi>{item.note}</Bdi>
                         </span>
                       </li>
@@ -561,13 +556,13 @@ export default function DashboardPage(props: WorkspacePageProps) {
                   {data.recentAudit.slice(0, 6).map((entry) => (
                     <div
                       key={String(entry.id)}
-                      className="rounded-control border border-line bg-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                      className="rounded-control border border-line bg-subtle px-3 py-2 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-[13px] leading-[20px] font-medium text-text truncate">
+                        <div className="text-[13px] leading-[20px] font-medium text-text wrap-anywhere">
                           <Bdi>{entry.action}</Bdi>
                         </div>
-                        <div className="text-[12px] leading-[18px] text-muted truncate" data-ds-ts="true">
+                        <div className="text-[12px] leading-[18px] text-muted wrap-anywhere" data-ds-ts="true">
                           <Bdi>{entry.actor}</Bdi> · <Bdi>{entry.target}</Bdi> · <Bdi>{formatDateTime(entry.at, locale)}</Bdi>
                         </div>
                       </div>

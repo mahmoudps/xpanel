@@ -34,7 +34,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
-import { Wizard } from '../../../components/Wizard.tsx'
+import { useWizardReview, Wizard } from '../../../components/Wizard.tsx'
 import {
   formatApiError,
   FormattedTime,
@@ -215,7 +215,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
       page={page}
       loading={domainsLoading || (iniLoading && !previewText)}
       error={domainsError ? { message: domainsError } : error}
-      onRetry={() => { if (domainsError) void reloadDomains(); else void loadIni() }}
+      onRetry={domainsError ? reloadDomains : loadIni}
     >
       {phpDomains.length === 0 ? (
         <Card>
@@ -421,16 +421,8 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
   const [appId, setAppId] = useState('')
   const [version, setVersion] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  // The target the view was last read for; the wizard's typed path applies on domain change or preflight.
-  const [target, setTarget] = useState({ domainId: '', path: '' })
-
   const { data, loading, error: loadError, reload: load } = useLiveResource(
-    (signal) => {
-      const p = target.path.trim()
-      const qs = target.domainId ? `?domainId=${encodeURIComponent(target.domainId)}${p ? `&path=${encodeURIComponent(p)}` : ''}` : ''
-      return apiGet<SwApplicationsView>(`/api/account/applications${qs}`, { signal })
-    },
-    { deps: [target.domainId, target.path] },
+    signal => apiGet<SwApplicationsView>('/api/account/applications', { signal }),
   )
   const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
 
@@ -446,22 +438,23 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
     }
   }, [data, domainId, appId])
 
-  // The revisions the preflight checked for this target; the install is refused if either changed since.
-  const [checked, setChecked] = useState<{ readonly key: string; readonly revision: string; readonly catalogRevision: string } | null>(null)
-  // Stable so the wizard re-checks only when the target changes, not on every live refresh.
-  const runPreflight = useCallback(async () => {
+  const { preflightKey, publish, review: checked, refresh } = useWizardReview<NonNullable<SwApplicationsView['selected']>>(
+    domainId, subPath.trim(), data?.catalog.revision,
+  )
+  const runPreflight = useCallback(async (signal: AbortSignal) => {
     if (!domainId) return { ok: false, message: t('wizard.preflightWarning') }
     const qs = `?domainId=${encodeURIComponent(domainId)}${subPath.trim() ? `&path=${encodeURIComponent(subPath.trim())}` : ''}`
-    const view = await apiGet<SwApplicationsView>(`/api/account/applications${qs}`)
-    setTarget(prev => (prev.domainId === domainId && prev.path === subPath ? prev : { domainId, path: subPath }))
-    setChecked(view.selected?.revision && view.catalog.revision
-      ? { key: `${domainId}:${subPath}`, revision: view.selected.revision, catalogRevision: view.catalog.revision }
-      : null)
-    if (!view.selected?.writesAvailable) {
+    const view = await apiGet<SwApplicationsView>(`/api/account/applications${qs}`, { signal })
+    if (!view.catalog.revision || view.catalog.revision !== data?.catalog.revision ||
+        view.selected?.domainId !== domainId || view.selected.path !== subPath.trim()) {
+      return { ok: false, message: t('wizard.preflightWarning') }
+    }
+    publish(signal, view.selected)
+    if (!view.selected.writesAvailable || !view.selected.revision) {
       return { ok: false, message: view.selected?.reason ?? t('wizard.preflightWarning') }
     }
     return { ok: true, message: t('wizard.preflightPassed') }
-  }, [domainId, subPath, t])
+  }, [domainId, subPath, t, publish, data?.catalog.revision])
 
   const selectedApp = useMemo(() =>
     data?.catalog.applications.find(a => a.id === appId) ?? null,
@@ -573,7 +566,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
       capability={data?.catalog.state === 'read' ? 'verified' : 'host-gated'}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
     >
       {data && (
         <Tabs
@@ -642,10 +635,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                               <Select
                                 id={id}
                                 value={domainId}
-                                onValueChange={(d) => {
-                                  setDomainId(d)
-                                  setTarget({ domainId: d, path: subPath })
-                                }}
+                                onValueChange={setDomainId}
                                 options={data.domains.map(d => ({ value: d.id, label: d.name }))}
                               />
                             )}
@@ -672,16 +662,24 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                           <p>
                             {tr(locale, 'The installer verifies target directory cleanliness, creates any required database, and installs signed artifacts atomically.', 'يتحقق المثبّت من جاهزية المجلد المستهدف وينشئ قاعدة البيانات المطلوبة ويثبت الحزم الموقّعة بأمان.')}
                           </p>
-                          {data.selected?.recoveryRequired && (
+                          {checked?.recoveryRequired && (
                             <Button
                               variant="secondary"
                               size="sm"
                               onClick={async () => {
-                                await apiPost('/api/account/applications/recover', { domainId, path: subPath.trim() })
-                                pushToast({ title: tr(locale, 'Recovery checked', 'تم فحص الاسترداد'), tone: 'ok' })
-                                setTarget({ domainId, path: subPath })
-                                await load()
+                                setSubmitting(true)
+                                try {
+                                  await apiPost('/api/account/applications/recover', { domainId, path: subPath.trim() })
+                                  pushToast({ title: tr(locale, 'Recovery checked', 'تم فحص الاسترداد'), tone: 'ok' })
+                                  await load()
+                                } catch (error) {
+                                  pushToast({ title: formatApiError(error, t('states.errorDefaultBody')).message, tone: 'bad' })
+                                } finally {
+                                  refresh()
+                                  setSubmitting(false)
+                                }
                               }}
+                              disabled={submitting}
                             >
                               {tr(locale, 'Recover pending transaction', 'استرداد العملية المعلقة')}
                             </Button>
@@ -690,7 +688,8 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                       ),
                     },
                   ]}
-                  preflightKey={`${domainId}:${subPath}`}
+                  preflightKey={preflightKey}
+                  submitDisabled={!checked?.writesAvailable || !checked.revision || !selectedApp?.versions.includes(version)}
                   onPreflight={runPreflight}
                   summaryItems={[
                     { label: tr(locale, 'Application', 'التطبيق'), value: selectedApp?.name ?? '—' },
@@ -703,7 +702,7 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                     if (!domainId || !appId || !version) return
                     setSubmitting(true)
                     try {
-                      if (!checked || checked.key !== `${domainId}:${subPath}`) {
+                      if (!checked?.writesAvailable || !checked.revision || !data.catalog.revision || !selectedApp?.versions.includes(version)) {
                         throw new Error(tr(locale, 'Target revision unavailable', 'مراجعة الهدف غير متاحة'))
                       }
                       await apiPost('/api/account/applications/jobs', {
@@ -713,13 +712,14 @@ export function AppInstallerPage({ surface, section, page }: WorkspacePageProps)
                         appId,
                         version,
                         expectedRevision: checked.revision,
-                        expectedCatalogRevision: checked.catalogRevision,
+                        expectedCatalogRevision: data.catalog.revision,
                       })
                       pushToast({ title: tr(locale, 'Installation started', 'تم بدء التثبيت'), tone: 'ok' })
                       await load()
                     } catch (err) {
                       pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
                     } finally {
+                      refresh()
                       setSubmitting(false)
                     }
                   }}
@@ -876,7 +876,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
       page={page}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: tr(locale, 'Create application', 'إنشاء تطبيق'),
         icon: <Plus className="size-4" />,
@@ -1150,7 +1150,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
       capability={data?.host.containers.available && data.plan.containers ? 'verified' : 'host-gated'}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: tr(locale, 'Run container', 'تشغيل حاوية'),
         icon: <Box className="size-4" />,
@@ -1345,7 +1345,7 @@ export function CachePage({ surface, section, page }: WorkspacePageProps) {
       page={page}
       loading={loading && !runtime}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
       primaryAction={{
         label: t('common.refresh'),
         icon: <RefreshCw className="size-4" />,
@@ -1611,7 +1611,7 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
       capability={view && !view.capabilities.canSave ? 'host-gated' : 'verified'}
       loading={domainsLoading || (loading && !view)}
       error={domainsError ? { message: domainsError } : error}
-      onRetry={() => { if (domainsError) void reloadDomains(); else void load() }}
+      onRetry={domainsError ? reloadDomains : load}
     >
       {view && (
         <div className="space-y-6">
@@ -1807,7 +1807,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
       capability={data?.state === 'read' ? 'verified' : 'host-gated'}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
     >
       {data && (
         <div className="space-y-6">
@@ -2032,7 +2032,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       capability={data?.engine ? 'verified' : 'host-gated'}
       loading={loading && !data}
       error={error}
-      onRetry={() => { void load() }}
+      onRetry={load}
     >
       {data && (
         <div className="space-y-6">

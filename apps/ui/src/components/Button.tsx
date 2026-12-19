@@ -1,3 +1,4 @@
+import { Loader2 } from 'lucide-react'
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
@@ -31,21 +32,23 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   const variantClass = `ds-btn--${variant}`
   const sizeClass = size === 'md' ? '' : `ds-btn--${size}`
   const iconClass = iconOnly ? 'ds-btn--icon' : ''
-  const classes = ['ds-btn', variantClass, sizeClass, iconClass, className].filter(Boolean).join(' ')
+  const classes = ['ds-btn max-w-full wrap-anywhere', variantClass, sizeClass, iconClass, className].filter(Boolean).join(' ')
 
   return (
     <button
       ref={ref}
       type={type}
       className={classes}
-      disabled={disabled || loading}
-      aria-busy={loading || undefined}
-      aria-disabled={disabled || loading || undefined}
       {...rest}
+      disabled={disabled || loading}
+      aria-busy={loading || rest['aria-busy']}
+      aria-disabled={disabled || loading || rest['aria-disabled']}
     >
-      {leadingIcon && <span className="inline-flex shrink-0 items-center" aria-hidden="true">{leadingIcon}</span>}
-      {children}
-      {trailingIcon && <span className="inline-flex shrink-0 items-center" aria-hidden="true">{trailingIcon}</span>}
+      {loading ? (
+        <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+      ) : leadingIcon && <span className="inline-flex shrink-0 items-center" aria-hidden="true">{leadingIcon}</span>}
+      {iconOnly && loading ? <span className="sr-only">{children}</span> : children}
+      {!loading && trailingIcon && <span className="inline-flex shrink-0 items-center" aria-hidden="true">{trailingIcon}</span>}
     </button>
   )
 })
