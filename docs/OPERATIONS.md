@@ -23,6 +23,7 @@ journalctl -u xpanel-agent.service -n 100 --no-pager
 
 | Tool | Purpose |
 |---|---|
+| `xpanel-mcp` (`rust/bin/xpanel-mcp`) | Local MCP server over standard input and output using the caller's CLI permissions |
 | `xpanel-ctl` (`rust/bin/xpanel-ctl`) | Lifecycle state, diagnostics, release verification/packaging, installation, upgrades, cutover, management TLS, kernel quotas, DB migrations |
 | `xuapi`, `xwhmapi` (`rust/bin/xpanel-cli`) | The account and server APIs over `/run/xpanel-api/{xuapi,xwhmapi}.sock` using `SO_PEERCRED`, with the same authorization and audit as the web |
 
@@ -69,13 +70,9 @@ Sign-in links, link codes and API tokens are issued only by a signed-in session 
 
 An upgrade installs the new release (`rust/bin/*` + `apps/ui/dist/` + `deploy/systemd/`) beside the running one and switches over only after its checks pass. The release must be signed by a key in `/etc/xpanel/release-keys.json` and authenticated with the archive key in `/etc/xpanel/release-hmac.key`.
 
-The upgrade machine (`xpanel-lifecycle::transition`):
+When an upgrade introduces new host tools or database migrations, use the installed controller to verify and extract the signed archive into a fresh root-owned directory outside the release tree. Use the authenticated candidate's `rust/bin/xpanel-ctl upgrade` with the same archive, digest, signing key path and key ID. Keep this controller available for recovery until the upgrade settles. An older controller can verify a newer archive without knowing how to install its new tools or migrations.
 
-1. runs the preflight: free space, supported OS, a newer version, a compatible schema, and no active transfer or package job;
-2. drains writers under lifecycle admission and snapshots the state files, index and units;
-3. applies expand-only SQLite migrations;
-4. switches `/opt/xpanel/current` to the new release, reconciles, and restarts `xpanel-agent` and `xpanel-api`;
-5. passes the health gate, or rewinds the release link, state files, index and units from the snapshot and runs the health checks again.
+The upgrade checks the active release's signed inventory and schema, verifies any existing candidate tree and compares the candidate's migration names, versions and checksums with the controller. It fences writers, saves a checked SQLite backup and the previous receipts, then migrates the database, installs the tools, renders units and switches the release. It publishes the journal only after checking the installed binaries and links, starting the services and timer, checking both service states and completing SQLite `quick_check`.
 
 - **From xWHM:** **Server > Upgrade** (`xwhmapi server upgrade_preflight` / `xwhmapi server upgrade_start`) displays staged releases, runs preflight, and triggers the upgrade over `/run/xpanel-lifecycle/upgrade.sock`, waking the socket-activated `xpanel-lifecycle` coordinator.
 
@@ -91,9 +88,9 @@ After an upgrade settles, the agent installs any OS packages the new release dec
 
 | Situation | Action |
 |---|---|
-| An upgrade failed its health checks | `xpanel-lifecycle` rewinds to the previous release automatically and reports `rolled_back`. |
-| An upgrade or recovery was interrupted | `xpanel-ctl status` reports retained attention. Run `xpanel-ctl recover --apply --yes`. Do not delete lifecycle barrier files by hand. |
-| A committed release must be withdrawn | Run `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes` if prerequisites hold), or restore the off-host recovery set. |
+| An upgrade failed its health checks | The upgrade returns an error. It checks the backup digest and integrity, restores the previous database, release, tools, receipts and any recorded state layout backup, then restarts the previous services. Failed recovery retains the writer barrier and reports `UPGRADE_RECOVERY_REQUIRED`. |
+| An upgrade or recovery was interrupted | `xpanel-ctl status` reports retained attention. Use the authenticated candidate controller to run `recover --apply --yes`. Recovery requires one pending journal matching the writer barrier for a restore. Do not delete lifecycle barrier files by hand. |
+| A committed release must be withdrawn | Run `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes` if prerequisites hold), or restore the off-host recovery set. A release-only rollback requires a matching database schema and complete tool inventory. It cannot safely replace a newer live database with an old snapshot. |
 | The root password is lost | As root: `(umask 077; read -rs -p "New root password: " p; printf %s "$p" > /var/lib/xpanel/root-password.request)`, then `chown xpanel:xpanel /var/lib/xpanel/root-password.request` and `systemctl restart xpanel-api`. At start the API takes the request once (a regular file of `xpanel`, mode `0600`, at most 4 KiB), deletes it, ends every root session and API token, clears the sign-in lockout and asks for a new password at the next sign-in (audit `server.root_password.reset_from_host`). |
 | A configuration change broke a service | Roll back to an earlier generation via xWHM or `xwhmapi` generation rollback (`POST /api/generations/{id}/rollback`). |
 | A reconciliation was interrupted (crash, kill, dropped request) | The agent recovers `generations/journal/active-journal.json` at start and before the next reconcile: before activation the generation is marked failed; from activation on the backed-up files are restored and the generation rolled back (audit `reconcile.recovered`). Do not delete the journal by hand. |

@@ -98,7 +98,7 @@ install -d -m 0755 /root/xpanel-src
 tar -xzf /root/xpanel-release/xpanel-release-X.Y.Z.tar.gz -C /root/xpanel-src
 ```
 
-Run the installer from this extracted copy. It verifies the archive and compiled Rust runtime (`rust/bin/*` and `apps/ui/dist/index.html`) before changing the host.
+Run the installer from this extracted copy. It prefers the bundled controller. If the bootstrap needs to extract the controller from a digest-checked archive, it uses a private directory under `/root` so every parent passes the trust checks. It verifies the archive and compiled Rust runtime (`rust/bin/*` and `apps/ui/dist/index.html`) before changing the host.
 
 ## 4. Inspect the plan
 
@@ -138,9 +138,11 @@ The installer runs in numbered phases and records each one in `/var/lib/xpanel/i
 1. prepares the kernel quota modules, then verifies the Rust binaries (`rust/bin/*`), static SPA (`apps/ui/dist/index.html`), and release;
 2. creates the `xpanel` and `xpanel-agent` service identities and the directory layout, and sets `/home` to `0711`;
 3. installs the packages, applies the OS profile, sets SELinux policy on Enterprise Linux, and configures the optional services;
-4. installs the jailed shell and the compiled Rust helpers/CLIs (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-ctl`, `xpanel-cli` as `xuapi`/`xwhmapi`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`; `xpanel-bind-guard` runs from the release itself, `/opt/xpanel/current/rust/bin`);
+4. installs the jailed shell and the compiled Rust helpers/CLIs (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-ctl`, `xpanel-mcp`, `xpanel-cli` as `xuapi`/`xwhmapi`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`; `xpanel-bind-guard` runs from the release itself, `/opt/xpanel/current/rust/bin`);
 5. applies kernel link protection, writes the systemd slice, units, and socket-activated `xpanel-lifecycle.socket`, initializes `control.db` via `xpanel-ctl db migrate`, and enforces user disk quota on `/home` via `xpanel-ctl quota-setup --apply --yes`;
 6. finalizes installation via `xpanel-ctl install --apply --yes`, plans/applies management TLS (`xpanel-ctl tls plan/apply`), configures nginx for static `apps/ui/dist/` + `xpanel-api`, and enables `xpanel.slice`, `xpanel-lifecycle.socket`, `xpanel-agent.service`, and `xpanel-api.service`.
+
+Before selecting an existing release directory the installer verifies its complete file inventory, modes and digests against the signed archive. If a file is missing, changed, linked or unexpected, preserve the directory for investigation.
 
 If the run stops after the release was prepared, resume it with `--resume-prepared` and the same release inputs instead of `--new-install`.
 
