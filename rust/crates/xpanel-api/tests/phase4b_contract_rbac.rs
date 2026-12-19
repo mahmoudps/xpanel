@@ -350,6 +350,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.starts_with("POST /transfers/ssh-host-keys ")
                     || head.starts_with("POST /transfers/cpanel-accounts ")
                     || head.starts_with("POST /transfers/cpanel-packages ")
+                    || head.starts_with("POST /transfers/cpanel-settings ")
                     || head.starts_with("GET /host/monitoring/disk ")
                     || head.contains(" /accounts/alice/database-engines/phpmyadmin")
                     || head.starts_with("GET /accounts/alice/runtime/log?")
@@ -616,6 +617,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","tool":"dns"},"query":{"name":"example.com","type":"A"},"outcome":"completed","target":null,"result":{"status":"answer","records":["93.184.215.14"],"truncated":false},"observedAt":"2026-12-16T00:00:00.000Z"}"#
                     } else if head.starts_with("POST /transfers/cpanel-packages ") {
                         r#"{"packages":[{"name":"StandardPlan","diskQuotaMb":1024,"bandwidthMbMonth":"unlimited","caps":{},"featureList":"default"},{"name":"silver","diskQuotaMb":2048,"bandwidthMbMonth":"unlimited","caps":{"databases":5},"featureList":"default"}]}"#
+                    } else if head.starts_with("POST /transfers/cpanel-settings ") {
+                        r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
                         r#"{"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
@@ -26772,6 +26775,185 @@ async fn account_and_reseller_lists_carry_measured_usage_from_the_host() {
     assert!(reseller["accounts"].is_u64(), "{body}");
     assert_eq!(reseller["disk"]["state"], json!("read"), "{body}");
     assert_eq!(reseller["traffic"]["unmeasured"], reseller["accounts"]);
+}
+
+#[tokio::test]
+async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_server_settings(&fix);
+    let root = whm_root(&fix).await;
+    let source = json!({
+        "host": "cp.example.test",
+        "port": 22,
+        "hostKeyFingerprint": "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc",
+    });
+    let path = "/api/transfers/cpanel-imports/ssh/settings";
+    let (st, review) = root(Method::POST, path.into(), Some(source.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{review}");
+    let items = review["items"].as_array().unwrap();
+    let row = |id: &str| {
+        items
+            .iter()
+            .find(|i| i["id"] == json!(id))
+            .unwrap_or_else(|| panic!("no item {id}: {review}"))
+            .clone()
+    };
+    let ns = row("nameservers");
+    assert_eq!(ns["here"], json!(["ns1.example.test", "ns2.example.test"]));
+    assert_eq!(
+        ns["value"],
+        json!(["ns1.source.example.test", "ns2.source.example.test"])
+    );
+    assert_eq!(ns["state"], json!("change"));
+    assert_eq!(row("adminEmail")["value"], json!("ops@source.example.test"));
+    assert_eq!(row("defaultTtl")["value"], json!(14400));
+    let php = row("defaultPhpVersion");
+    assert_eq!(
+        (php["here"].clone(), php["value"].clone()),
+        (json!("8.3"), json!("8.2"))
+    );
+    assert_eq!(php["state"], json!("change"), "this host runs PHP-FPM 8.2");
+    assert_eq!(row("sql.autotuneLimits")["state"], json!("same"));
+    assert_eq!(row("sql.innodbBufferPoolByRam")["value"], json!(true));
+    let mail_only = row("featureList:Mail Only");
+    assert_eq!(mail_only["here"], Value::Null, "a new list");
+    assert_eq!(mail_only["notMapped"], json!(["cpanelpro_images"]));
+    assert_eq!(
+        mail_only["value"],
+        json!([
+            "anonymous-ftp",
+            "database-wizard",
+            "ftp-accounts",
+            "mysql-databases",
+            "mysql-users"
+        ])
+    );
+    for (id, reason) in [
+        (
+            "featureList:disabled",
+            "here each plan's feature list does that",
+        ),
+        ("tweak:maxemailsperhour", "it does not hold mail back"),
+        ("tweak:skipboxtrapper", "this server has no equivalent"),
+        ("basic:HOST", "names the source server itself"),
+    ] {
+        let r = row(id);
+        assert_eq!(r["state"], json!("not-mapped"), "{r}");
+        assert!(r["reason"].as_str().unwrap().contains(reason), "{r}");
+    }
+
+    let apply = "/api/transfers/cpanel-imports/ssh/settings/apply";
+    let with = |digest: &Value, ids: Value| {
+        let mut b = source.clone();
+        b["digest"] = digest.clone();
+        b["items"] = ids;
+        b
+    };
+    let digest = review["digest"].clone();
+    for (body, want) in [
+        (with(&digest, json!([])), StatusCode::BAD_REQUEST),
+        (
+            with(&json!("0".repeat(64)), json!(["nameservers"])),
+            StatusCode::CONFLICT,
+        ),
+        (
+            with(&digest, json!(["tweak:maxemailsperhour"])),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+        (
+            with(&digest, json!(["sql.autotuneLimits"])),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+    ] {
+        let (st, out) = root(Method::POST, apply.into(), Some(body)).await;
+        assert_eq!(st, want, "{out}");
+    }
+    let store = test_store(&fix);
+    assert_eq!(
+        store
+            .get_server_settings()
+            .unwrap()
+            .unwrap()
+            .settings
+            .nameservers,
+        ["ns1.example.test", "ns2.example.test"],
+        "a refused take changes nothing"
+    );
+
+    let taken = json!([
+        "nameservers",
+        "defaultPhpVersion",
+        "sql.innodbBufferPoolByRam",
+        "featureList:Mail Only",
+        "featureList:default"
+    ]);
+    let (st, done) = root(
+        Method::POST,
+        apply.into(),
+        Some(with(&digest, taken.clone())),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["applied"], taken);
+    let saved = store.get_server_settings().unwrap().unwrap().settings;
+    assert_eq!(
+        saved.nameservers,
+        ["ns1.source.example.test", "ns2.source.example.test"]
+    );
+    assert_eq!(saved.default_php_version.as_deref(), Some("8.2"));
+    assert_eq!(
+        saved.admin_email, "admin@example.test",
+        "not chosen, not taken"
+    );
+    let lists = store.list_feature_lists(Some(None)).unwrap();
+    let list = |name: &str| lists.iter().find(|f| f.name == name).unwrap().clone();
+    assert!(
+        list("Mail Only")
+            .disabled
+            .contains(&"mysql-users".to_owned())
+    );
+    assert_eq!(
+        list("default").disabled,
+        ["file-manager", "file-text-editor"]
+    );
+
+    // The same review now finds what was taken already the same here.
+    let (_, again) = root(Method::POST, path.into(), Some(source.clone())).await;
+    for id in taken.as_array().unwrap() {
+        let r = again["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| &i["id"] == id)
+            .unwrap();
+        assert_eq!(r["state"], json!("same"), "{r}");
+    }
+    // The old digest no longer matches.
+    let (st, _) = root(
+        Method::POST,
+        apply.into(),
+        Some(with(&digest, json!(["adminEmail"]))),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // A package naming a feature list that is here now makes its plan with that list.
+    let mut b = source.clone();
+    b["names"] = json!(["silver"]);
+    let (st, out) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/ssh/packages/import".into(),
+        Some(b),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let silver = store
+        .list_plans(Some(None))
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "silver")
+        .unwrap();
+    assert_eq!(silver.feature_list_id, list("default").id);
 }
 
 #[tokio::test]

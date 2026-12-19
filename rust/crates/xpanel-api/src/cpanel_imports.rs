@@ -916,16 +916,17 @@ fn plan_named(
         return Ok((p.id, None));
     }
     let acc = limits;
-    let features = store
-        .list_feature_lists(Some(None))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            unchanged(
-                ErrorCode::PreconditionFailed,
-                "this server has no feature list for a new plan",
-            )
-        })?;
+    // The feature list the package names when one of that name is here, else the first one.
+    let lists = store.list_feature_lists(Some(None))?;
+    let named = acc["featureList"]
+        .as_str()
+        .and_then(|n| lists.iter().position(|f| f.name.eq_ignore_ascii_case(n)));
+    let features = lists.into_iter().nth(named.unwrap_or(0)).ok_or_else(|| {
+        unchanged(
+            ErrorCode::PreconditionFailed,
+            "this server has no feature list for a new plan",
+        )
+    })?;
     // A value the archive does not state, or states in a form not read here, keeps the default.
     let read = |v: Option<&Value>, default: Limit| {
         v.and_then(|v| serde_json::from_value::<Limit>(v.clone()).ok())

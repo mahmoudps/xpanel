@@ -494,6 +494,14 @@ pub fn router() -> Router<AppState> {
             post(transfers_cpanel_ssh_packages_import),
         )
         .route(
+            "/api/transfers/cpanel-imports/ssh/settings",
+            post(transfers_cpanel_ssh_settings),
+        )
+        .route(
+            "/api/transfers/cpanel-imports/ssh/settings/apply",
+            post(transfers_cpanel_ssh_settings_apply),
+        )
+        .route(
             "/api/transfers/cpanel-imports/{id}",
             put(transfers_cpanel_imports_put).patch(transfers_cpanel_imports_patch),
         )
@@ -8997,6 +9005,93 @@ async fn transfers_cpanel_ssh_packages_import(
             &caller,
             "transfers.cpanel_packages.import",
             json!({ "packages": chosen }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+/// A cPanel source's own settings, read over the pinned SSH connection, and this host's PHP.
+async fn cpanel_source_settings(
+    state: &AppState,
+    caller: &CallerContext,
+    source: Map<String, Value>,
+) -> Result<(Value, Value), ApiError> {
+    let settings = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/transfers/cpanel-settings",
+            Some(Value::Object(source)),
+        )
+        .await?;
+    // An unknown PHP state blocks the PHP item rather than guessing.
+    let observed = state
+        .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
+        .await
+        .unwrap_or(Value::Null);
+    Ok((settings, observed))
+}
+
+/// What a cPanel source's server settings would change here, each mapped or not.
+async fn transfers_cpanel_ssh_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/ssh/settings",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["host", "port", "hostKeyFingerprint"],
+        "reading cPanel server settings",
+    )?;
+    let (settings, observed) = cpanel_source_settings(&state, &caller, parsed).await?;
+    let mut res = crate::cpanel_settings::review(&state.store, &settings, &observed)
+        .map_err(ApiError::from_xpanel)?;
+    res["stateChanged"] = json!(false);
+    translate_texts(&mut res, &["reason"], reader_locale(&headers));
+    Ok(json_response(res))
+}
+
+/// Takes the chosen settings of a review, read again from the source and unchanged since.
+async fn transfers_cpanel_ssh_settings_apply(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/ssh/settings/apply",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let mut parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["host", "port", "hostKeyFingerprint", "digest", "items"],
+        "taking cPanel server settings",
+    )?;
+    let digest = parsed.remove("digest").unwrap_or(Value::Null);
+    let items = parsed.remove("items").unwrap_or(Value::Null);
+    let (settings, observed) = cpanel_source_settings(&state, &caller, parsed).await?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "transfers.cpanel_settings.apply",
+            json!({ "settings": settings, "_observedPhp": observed, "digest": digest, "items": items }),
         )
         .await?;
     Ok(json_response(res))
