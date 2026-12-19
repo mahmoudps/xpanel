@@ -300,7 +300,7 @@ async function auditSizes(page, language, theme, name) {
 async function reviewAndRun(browser) {
   const { createBrowserFixture } = await import('../browser/fixture.mjs')
   process.env.XPANEL_OPS_ASSISTANT = '1'
-  process.env.XPANEL_OPS_ACTIONS = 'rebuild-index,audit-changes,archive-logs'
+  process.env.XPANEL_OPS_ACTIONS = 'rebuild-index,audit-changes,archive-logs,mail-retry'
   const panel = await createBrowserFixture({ rootForcePasswordChange: false })
   const page = await browser.newPage()
   let step = 'sign in'
@@ -382,6 +382,29 @@ async function reviewAndRun(browser) {
     await expect(main.getByText('Rolled back', { exact: true }).first()).toBeVisible()
     assert.deepEqual(posts.slice(7), ['preview', 'execute', 'rollback', 'execute'])
     console.log('Rust fixture passed for review, rejection, execution, policy changes and rollback')
+
+    step = 'schedule and pause conditional proposals without executing the action'
+    const start = posts.length
+    const mail = 'mail-retry'
+    const schedule = 'Schedule proposals'
+    const pause = 'Pause proposals'
+    await tab('Modules and policies')
+    await expect(row(mail)).toContainText('Proposals on request')
+    for (const label of [schedule, pause, schedule]) {
+      await button(row(mail), label).click()
+      await confirm(label, mail)
+      await expect(button(row(mail), label === schedule ? pause : schedule)).toBeEnabled()
+    }
+    step = 'restore the manual approval policy from the latest mail policy entry'
+    await tab('History')
+    await button(row(mail), 'Restore policy').click()
+    await confirm(pause, mail)
+    await tab('Modules and policies')
+    await expect(button(row(mail), schedule)).toBeEnabled()
+    await expect(row(mail)).toContainText('Proposals on request')
+    await expect(button(row(mail), 'Request approval')).toBeEnabled()
+    assert.deepEqual(posts.slice(start), ['policy', 'policy', 'policy', 'policy'])
+    console.log('Mail proposals scheduled, paused and restored to manual approval with only policy requests')
   } catch {
     throw new Error('Rust fixture failed during ' + step)
   } finally {
@@ -397,7 +420,7 @@ async function stageCycle() {
   const { request } = await import('node:http')
   const { randomBytes } = await import('node:crypto')
   const whm = 'https://whm.stage.invalid:2087'
-  process.env.XPANEL_OPS_ACTIONS = 'rebuild-index,audit-changes'
+  process.env.XPANEL_OPS_ACTIONS = 'rebuild-index,audit-changes,mail-retry'
   for (const enabled of [false, true]) {
     if (enabled) process.env.XPANEL_OPS_ASSISTANT = '1'
     else delete process.env.XPANEL_OPS_ASSISTANT
@@ -442,7 +465,7 @@ async function stageCycle() {
       assert.equal(report.status, enabled ? 200 : 403)
       console.log('Stage fixture, assistant ' + (enabled ? 'on' : 'off') + ', GET ' + report.status)
       if (!enabled) continue
-      assert.deepEqual(report.data.actions, ['audit-changes', 'rebuild-index'])
+      assert.deepEqual(report.data.actions, ['audit-changes', 'mail-retry', 'rebuild-index'])
       step = 'check origin and concurrent approvals'
       const selection = { action: 'rebuild-index' }
       assert.equal((await call(api + '/preview', selection, 'https://foreign.invalid')).status, 403)
@@ -464,6 +487,50 @@ async function stageCycle() {
       assert.equal(completed.length, 1)
       assert.ok(completed[0].metrics.events > 0)
       console.log('One automatic audit after 63 seconds without a cycle or run request')
+
+      step = 'verify manual approval defaults and the proposal grant boundary'
+      const mail = 'mail-retry'
+      const findMail = data => data.policies.find(p => p.action === mail)
+      const initial = findMail(report.data)
+      assert.equal(initial.granted, true)
+      assert.equal(initial.trigger, 'condition')
+      assert.equal(initial.mode, 'approval')
+      assert.equal(initial.revision, 0)
+      assert.equal(initial.proposalsScheduled, false)
+      const policy = (revision, scheduleProposals, action = mail) => ({
+        action, mode: 'approval', revision, scheduleProposals, confirm: action,
+      })
+      const save = body => call(api + '/policy', body)
+      assert.equal((await save(policy(0, true, 'restore-missing-config'))).status, 403)
+      assert.equal((await save({ ...policy(0, true), confirm: mail + '-other' })).status, 403)
+      assert.equal((await save(policy(0, true, 'rebuild-index'))).status, 400)
+      for (const invalid of [null, 'true', 1]) assert.equal((await save(policy(0, invalid))).status, 400)
+      step = 'verify explicit opt-in and refuse stale or identical policy submissions'
+      const scheduled = await save(policy(0, true))
+      assert.equal(scheduled.status, 200)
+      assert.equal(scheduled.data.proposalsScheduled, true)
+      assert.equal(scheduled.data.mode, 'approval')
+      assert.equal(scheduled.data.revision, 1)
+      assert.equal((await save(policy(0, false))).status, 409)
+      assert.equal((await save(policy(1, true))).status, 409)
+      const persisted = await call(api)
+      assert.equal(persisted.status, 200)
+      assert.deepEqual(findMail(persisted.data), { ...initial, revision: 1, proposalsScheduled: true })
+      step = 'pause scheduling without revoking access, creating approvals or retrying mail'
+      const paused = await save(policy(1, false))
+      assert.equal(paused.status, 200)
+      assert.equal(paused.data.proposalsScheduled, false)
+      assert.equal(paused.data.revision, 2)
+      const manual = await call(api)
+      assert.equal(manual.status, 200)
+      assert.deepEqual(manual.data.actions, report.data.actions)
+      assert.deepEqual(findMail(manual.data), { ...initial, revision: 2 })
+      assert.ok(!manual.data.pending.some(p => p.action === mail))
+      const history = manual.data.history.filter(e => e.action === mail).sort((a, b) => a.revision - b.revision)
+      assert.deepEqual(history.map(e => [e.revision, e.status, e.metrics.previousProposals, e.metrics.scheduledProposals]), [
+        [1, 'policy', false, true], [2, 'policy', true, false],
+      ])
+      console.log('Stage fixture verified opt-in, revision guards, policy history and preserved approval permissions')
     } catch {
       throw new Error('Stage fixture failed during ' + step)
     } finally {

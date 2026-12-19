@@ -9,6 +9,35 @@ const entry: Entry = { id: 'event', action, status: 'completed', at: 90, metrics
 const ops: Operations = { actions: [action], policies: [policy], pending: [review], history: [entry] }
 
 describe('Ops Assistant requests', () => {
+  it('schedules proposals without switching to automatic or accepting an obsolete confirmation', () => {
+    const conditional: Policy = { ...policy, trigger: 'condition', proposalsScheduled: false }
+    const data = { ...ops, policies: [conditional] }
+    const enable = { kind: 'policy', policy: conditional, mode: 'approval', scheduleProposals: true } as const
+    expect(payload(data, enable, 100)).toEqual({ action, mode: 'approval', revision: 3, confirm: action, scheduleProposals: true })
+    expect(payload(data, { ...enable, mode: 'automatic' }, 100)).toBeNull()
+    expect(payload(data, { ...enable, scheduleProposals: false }, 100)).toBeNull()
+    expect(payload(data, { ...enable, scheduleProposals: undefined }, 100)).toBeNull()
+    for (const change of [{ revision: 4 }, { granted: false }, { proposalsScheduled: true },
+      { proposalsScheduled: undefined }, { trigger: 'request' as const }, { trigger: 'scheduled' as const }]) {
+      expect(payload({ ...data, policies: [{ ...conditional, ...change }] }, enable, 100)).toBeNull()
+    }
+    expect(payload({ ...data, simulation: true }, enable, 100)).toBeNull()
+  })
+
+  it('offers the inverse schedule only for the current conditional policy and its recorded state', () => {
+    const scheduled: Policy = { ...policy, trigger: 'condition', proposalsScheduled: true }
+    const data = { ...ops, policies: [scheduled] }
+    const change: Entry = { ...entry, rollback: 'policy', status: 'policy', previousMode: 'approval',
+      metrics: { previousProposals: false, scheduledProposals: true } }
+    const undo = previousPolicy(data, change)
+    expect(undo).toEqual({ policy: scheduled, mode: 'approval', scheduleProposals: false })
+    expect(payload(data, { kind: 'policy', ...undo! }, 100))
+      .toEqual({ action, mode: 'approval', revision: 3, confirm: action, scheduleProposals: false })
+    expect(previousPolicy(data, { ...change, revision: 2 })).toBeNull()
+    expect(previousPolicy(data, { ...change, metrics: {} })).toBeNull()
+    expect(previousPolicy(data, { ...change, metrics: { previousProposals: true, scheduledProposals: false } })).toBeNull()
+  })
+
   it('keeps approval and automatic execution distinct and refuses missing server grants', () => {
     expect(payload(ops, { kind: 'preview', policy }, 100)).toEqual({ action })
     expect(payload(ops, { kind: 'run', policy }, 100)).toBeNull()

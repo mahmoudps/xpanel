@@ -234,6 +234,55 @@ struct Change {
     mode: Mode,
     revision: u64,
     confirm: String,
+    #[serde(
+        rename = "scheduleProposals",
+        default,
+        deserialize_with = "proposal_flag"
+    )]
+    schedule_proposals: Option<bool>,
+}
+
+// Missing is allowed. Explicit null must not be interpreted as a scheduling decision.
+fn proposal_flag<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(value).map(Some)
+}
+
+impl Change {
+    fn apply(&self, old: &Rule, actor: &Actor<'_>) -> Result<(Rule, Entry), ApiError> {
+        let conditional = trigger(&self.action) == "condition";
+        let approval = conditional && self.mode == Mode::Approval;
+        if self.schedule_proposals.is_some() && !approval {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "operation unavailable",
+            ));
+        }
+        let previous = old.proposals_scheduled(&self.action);
+        if self.revision != old.revision
+            || (self.mode == old.mode && self.schedule_proposals.is_none_or(|on| on == previous))
+        {
+            return Err(conflict());
+        }
+        let rule = Rule {
+            mode: self.mode,
+            revision: self.revision.checked_add(1).ok_or_else(conflict)?,
+            operator: if approval && self.schedule_proposals != Some(true) {
+                String::new()
+            } else {
+                actor.principal.to_owned()
+            },
+            locale: actor.locale,
+        };
+        let mut entry = Entry::new(&self.action, &rule, "policy");
+        entry.previous = Some(old.mode);
+        if conditional && (old.mode == Mode::Approval || self.mode == Mode::Approval) {
+            entry.metrics = json!({
+                "previousProposals": previous,
+                "scheduledProposals": rule.proposals_scheduled(&self.action),
+            });
+        }
+        Ok((rule, entry))
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -289,7 +338,19 @@ async fn audit(
     event: &str,
     id: Uuid,
     mode: Mode,
+    policy_metrics: Option<&Value>,
 ) -> Result<(), ApiError> {
+    let mut detail = std::collections::BTreeMap::from([
+        ("decision".into(), json!(id)),
+        ("mode".into(), json!(mode)),
+    ]);
+    if let Some(metrics) = policy_metrics {
+        for key in ["previousProposals", "scheduledProposals"] {
+            if let Some(value) = metrics[key].as_bool() {
+                detail.insert(key.into(), json!(value));
+            }
+        }
+    }
     state
         .emit_audit(
             xpanel_db::NewAuditEntry {
@@ -297,7 +358,7 @@ async fn audit(
                 principal_id: Some(actor.principal.to_owned()),
                 action: format!("ops.{event}"),
                 target: format!("host:{action}"),
-                detail: [("decision".into(), json!(id)), ("mode".into(), json!(mode))].into(),
+                detail,
                 outcome: if matches!(event, "unconfirmed" | "unavailable") {
                     AuditOutcome::Failed
                 } else {
@@ -316,30 +377,26 @@ async fn policy(
     book: &mut Ledger,
     change: Change,
 ) -> Result<Value, ApiError> {
-    let Change {
-        action,
-        mode,
-        revision,
-        confirm,
-    } = change;
-    if confirm != action || !state.config.ops_actions.contains(&action) || module(&action).is_none()
+    if change.confirm != change.action
+        || !state.config.ops_actions.contains(&change.action)
+        || module(&change.action).is_none()
     {
         return Err(denied());
     }
-    let old = book.rule(state, &action);
-    if revision != old.revision || old.mode == mode {
-        return Err(conflict());
-    }
-    let revision = revision.checked_add(1).ok_or_else(conflict)?;
-    let rule = Rule {
-        mode,
-        revision,
-        operator: actor.principal.to_owned(),
-        locale: actor.locale,
-    };
-    let mut entry = Entry::new(&action, &rule, "policy");
-    entry.previous = Some(old.mode);
-    audit(state, actor, &action, "policy", entry.id, mode).await?;
+    let (rule, entry) = change.apply(&book.rule(state, &change.action), actor)?;
+    let action = change.action;
+    let response = json!({"action":action,"mode":rule.mode,"revision":rule.revision,
+        "proposalsScheduled":rule.proposals_scheduled(&action)});
+    audit(
+        state,
+        actor,
+        &action,
+        "policy",
+        entry.id,
+        rule.mode,
+        Some(&entry.metrics),
+    )
+    .await?;
     let cancel: Vec<_> = book
         .pending
         .iter()
@@ -360,9 +417,9 @@ async fn policy(
         book.record(event)?;
     }
     book.record(entry)?;
-    book.policies.insert(action.clone(), rule);
+    book.policies.insert(action, rule);
     book.save(state).await?;
-    Ok(json!({"action":action,"mode":mode,"revision":revision}))
+    Ok(response)
 }
 
 fn rollback(book: &Ledger, state: &AppState, id: Uuid) -> Result<Undo, ApiError> {
@@ -409,7 +466,7 @@ async fn queue(
     if book.pending.len() >= 64 {
         return Err(unavailable());
     }
-    audit(state, actor, action, "queued", review.id, rule.mode).await?;
+    audit(state, actor, action, "queued", review.id, rule.mode, None).await?;
     let view = review.view(owner.as_deref().unwrap_or_default());
     book.pending.push(review);
     book.save(state).await?;
@@ -467,6 +524,7 @@ async fn perform_one(
         },
         id,
         rule.mode,
+        None,
     )
     .await?;
     // Commit the single-use claim before touching the host. A crash or dropped
@@ -486,7 +544,7 @@ async fn perform_one(
         Err(_) if read_only => "unavailable",
         Err(_) => "unconfirmed",
     };
-    audit(state, actor, action, status, id, rule.mode)
+    audit(state, actor, action, status, id, rule.mode, None)
         .await
         .map_err(|_| unverified())?;
     entry.at = now();
@@ -587,7 +645,7 @@ pub(crate) async fn command(
                 .ok_or_else(conflict)?;
             let p = book.pending.remove(at);
             let rule = book.rule(&state, &p.action);
-            audit(&state, &actor, &p.action, "rejected", p.id, rule.mode).await?;
+            audit(&state, &actor, &p.action, "rejected", p.id, rule.mode, None).await?;
             let mut entry = Entry::new(&p.action, &rule, "rejected");
             entry.id = p.id;
             book.checked.insert(p.action, now());
@@ -662,7 +720,16 @@ pub(crate) async fn command(
                 .ok_or_else(conflict)?;
             native::acknowledge_traffic(&state, &headers, &meta, &mut book.history, index).await?;
             let event = &mut book.history[index];
-            audit(&state, &actor, &confirm, "acknowledged", id, event.mode).await?;
+            audit(
+                &state,
+                &actor,
+                &confirm,
+                "acknowledged",
+                id,
+                event.mode,
+                None,
+            )
+            .await?;
             event.status = "acknowledged".into();
             book.checked.insert(confirm, now());
             book.save(&state).await?;
@@ -676,6 +743,130 @@ pub(crate) async fn command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn operator() -> Actor<'static> {
+        Actor {
+            principal: "operator",
+            name: "root",
+            web: None,
+            owner: None,
+            locale: xpanel_core::Locale::En,
+        }
+    }
+
+    fn approval() -> Rule {
+        Rule {
+            mode: Mode::Approval,
+            revision: 0,
+            operator: String::new(),
+            locale: xpanel_core::Locale::En,
+        }
+    }
+
+    #[test]
+    fn conditional_proposal_schedule_requires_an_explicit_revision_checked_change() {
+        let action = "mail-retry";
+        let mut change: Change = serde_json::from_value(json!({
+            "action":action,"mode":"approval","revision":0,"confirm":action,"scheduleProposals":true
+        }))
+        .unwrap();
+        let (on, event) = change.apply(&approval(), &operator()).unwrap();
+        assert_eq!(on.mode, Mode::Approval);
+        assert_eq!(on.revision, 1);
+        assert_eq!(on.operator, "operator");
+        assert_eq!(event.previous, Some(Mode::Approval));
+        assert_eq!(
+            event.metrics,
+            json!({"previousProposals":false,"scheduledProposals":true})
+        );
+        change.schedule_proposals = Some(false);
+        assert!(change.apply(&on, &operator()).is_err()); // stale
+        change.revision = on.revision;
+        for flag in [None, Some(true)] {
+            change.schedule_proposals = flag;
+            assert!(change.apply(&on, &operator()).is_err());
+        }
+        change.schedule_proposals = Some(false);
+        let (off, event) = change.apply(&on, &operator()).unwrap();
+        assert_eq!(off.revision, 2);
+        assert!(off.operator.is_empty());
+        assert_eq!(
+            event.metrics,
+            json!({"previousProposals":true,"scheduledProposals":false})
+        );
+        change.revision = off.revision;
+        change.schedule_proposals = event.metrics["previousProposals"].as_bool();
+        let (restored, _) = change.apply(&off, &operator()).unwrap();
+        assert!(restored.proposals_scheduled(action));
+    }
+
+    #[test]
+    fn changing_modes_does_not_inherit_a_conditional_proposal_schedule() {
+        let action = "mail-retry";
+        let old = Rule {
+            operator: "prior".into(),
+            ..approval()
+        };
+        for mode in [Mode::Automatic, Mode::Denied] {
+            let mut change: Change = serde_json::from_value(json!({
+                "action":action,"mode":mode,"revision":0,"confirm":action
+            }))
+            .unwrap();
+            let (next, exit) = change.apply(&old, &operator()).unwrap();
+            assert_eq!(next.operator, "operator");
+            assert_eq!(
+                exit.metrics,
+                json!({"previousProposals":true,"scheduledProposals":false})
+            );
+            change.revision = next.revision;
+            change.mode = Mode::Approval;
+            let (manual, enter) = change.apply(&next, &operator()).unwrap();
+            assert!(manual.operator.is_empty());
+            assert_eq!(
+                enter.metrics,
+                json!({"previousProposals":false,"scheduledProposals":false})
+            );
+            change.schedule_proposals = exit.metrics["previousProposals"].as_bool();
+            let (restored, _) = change.apply(&next, &operator()).unwrap();
+            assert!(restored.proposals_scheduled(action));
+            assert_eq!(restored.operator, "operator");
+        }
+    }
+
+    #[test]
+    fn only_a_conditional_approval_accepts_a_boolean_proposal_flag() {
+        for value in [Value::Null, json!(1), json!("true")] {
+            assert!(
+                serde_json::from_value::<Change>(json!({
+                    "action":"mail-retry","mode":"approval","revision":0,
+                    "confirm":"mail-retry","scheduleProposals":value
+                }))
+                .is_err()
+            );
+        }
+        for (action, mode) in [
+            ("mail-retry", Mode::Denied),
+            ("mail-retry", Mode::Automatic),
+            ("mail-check", Mode::Approval),
+            ("backup", Mode::Approval),
+        ] {
+            let old = Rule {
+                mode: if mode == Mode::Approval {
+                    Mode::Denied
+                } else {
+                    Mode::Approval
+                },
+                ..approval()
+            };
+            for flag in [true, false] {
+                let change: Change = serde_json::from_value(json!({
+                    "action":action,"mode":mode,"revision":0,"confirm":action,"scheduleProposals":flag
+                })).unwrap();
+                assert!(change.apply(&old, &operator()).is_err());
+            }
+        }
+    }
+
     #[test]
     fn one_invalid_grant_disables_all_execution() {
         for setting in [

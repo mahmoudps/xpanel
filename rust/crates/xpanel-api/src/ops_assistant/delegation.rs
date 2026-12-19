@@ -84,6 +84,17 @@ fn disposition(mode: Mode, trigger: &str, interactive: bool) -> &'static str {
     }
 }
 
+fn worker_allowed(rule: &super::Rule, action: &str, principal: &str) -> bool {
+    match rule.mode {
+        Mode::Denied => false,
+        Mode::Automatic => rule.operator == principal,
+        Mode::Approval if trigger(action) == "condition" => {
+            rule.proposals_scheduled(action) && rule.operator == principal
+        }
+        Mode::Approval => true,
+    }
+}
+
 async fn apply(
     state: &AppState,
     actor: &Actor<'_>,
@@ -96,7 +107,7 @@ async fn apply(
     let rule = permit(state, book, action)?;
     // A worker cannot borrow another administrator's unattended permission.
     if !schedule::authorized(state, actor.principal).await?
-        || (actor.web.is_none() && rule.mode == Mode::Automatic && rule.operator != actor.principal)
+        || (actor.web.is_none() && !worker_allowed(&rule, action, actor.principal))
     {
         return Ok("deferred");
     }
@@ -179,6 +190,22 @@ pub(super) async fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_background_model_cannot_schedule_a_conditional_proposal_for_another_operator() {
+        let mut rule = super::super::Rule {
+            mode: Mode::Approval,
+            revision: 0,
+            operator: String::new(),
+            locale: xpanel_core::Locale::En,
+        };
+        assert!(!worker_allowed(&rule, "mail-retry", "grantor"));
+        assert!(worker_allowed(&rule, "mail-check", "grantor"));
+        rule.operator = "grantor".into();
+        assert!(!worker_allowed(&rule, "mail-retry", "other"));
+        assert!(worker_allowed(&rule, "mail-retry", "grantor"));
+    }
+
     #[test]
     fn only_a_reviewed_position_can_select_a_non_recursive_action() {
         let ids = vec!["mail-check".into(), "hermes-review".into()];

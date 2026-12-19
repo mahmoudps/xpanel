@@ -170,6 +170,15 @@ pub(super) async fn authorized(state: &AppState, principal: &str) -> Result<bool
     .unwrap_or(false))
 }
 
+// A one-time cycle can evaluate a conditional approval without granting the timer a principal.
+fn evaluator<'a>(rule: &'a Rule, action: &str, requested: Option<&'a str>) -> Option<&'a str> {
+    match (rule.mode, trigger(action)) {
+        (Mode::Denied, _) | (_, "request") | (Mode::Approval, "scheduled") => None,
+        _ if rule.operator.is_empty() => requested,
+        _ => Some(&rule.operator),
+    }
+}
+
 // Limit cycles to one host mutation. A missing observation never justifies a repair.
 pub(super) async fn cycle(
     state: &AppState,
@@ -189,29 +198,24 @@ pub(super) async fn cycle(
     for action in actions {
         let trigger = trigger(action);
         let rule = book.rule(state, action);
-        if rule.mode == Mode::Denied
-            || trigger == "request"
-            || (rule.mode == Mode::Approval && trigger == "scheduled")
-            || (changed
-                && (trigger == "condition" || action == "hermes-review")
-                && rule.mode == Mode::Automatic)
+        let Some(principal) = evaluator(&rule, action, requested.map(|actor| actor.principal))
+        else {
+            continue;
+        };
+        if (changed
+            && (trigger == "condition" || action == "hermes-review")
+            && rule.mode == Mode::Automatic)
             || !due(book, action, now())
         {
             continue;
         }
-        let principal = if rule.operator.is_empty() {
-            let Some(actor) = requested else { continue };
-            actor.principal.to_owned()
-        } else {
-            rule.operator.clone()
-        };
-        let authorized = authorized(state, &principal).await?;
+        let authorized = authorized(state, principal).await?;
         if !authorized {
             unavailable_count += 1;
             continue;
         }
         let actor = Actor {
-            principal: &principal,
+            principal,
             name: "system:ops",
             owner: None,
             locale: rule.locale,
@@ -277,7 +281,16 @@ async fn unavailable_entry(
     rule: &Rule,
 ) -> Result<(), ApiError> {
     let entry = Entry::new(action, rule, "unavailable");
-    audit(state, actor, action, "unavailable", entry.id, rule.mode).await?;
+    audit(
+        state,
+        actor,
+        action,
+        "unavailable",
+        entry.id,
+        rule.mode,
+        None,
+    )
+    .await?;
     book.checked.insert(action.to_owned(), entry.at);
     book.record(entry)?;
     book.save(state).await
@@ -286,6 +299,32 @@ async fn unavailable_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_time_evaluation_preserves_an_unscheduled_conditional_approval() {
+        let mut rule = Rule {
+            operator: String::new(),
+            locale: xpanel_core::Locale::En,
+            revision: 0,
+            mode: Mode::Approval,
+        };
+        assert_eq!(evaluator(&rule, "mail-retry", None), None);
+        assert_eq!(
+            evaluator(&rule, "mail-retry", Some("operator")),
+            Some("operator")
+        );
+        assert!(!rule.proposals_scheduled("mail-retry"));
+        rule.operator = "grantor".into();
+        assert_eq!(evaluator(&rule, "mail-retry", None), Some("grantor"));
+        assert_eq!(evaluator(&rule, "mail-check", None), None);
+        assert_eq!(evaluator(&rule, "backup", Some("operator")), None);
+        rule.mode = Mode::Denied;
+        assert_eq!(evaluator(&rule, "mail-retry", Some("operator")), None);
+        rule.mode = Mode::Automatic;
+        assert_eq!(evaluator(&rule, "mail-check", None), Some("grantor"));
+        assert!(!rule.proposals_scheduled("mail-retry"));
+    }
+
     #[test]
     fn only_a_failed_enabled_service_is_a_recovery_candidate() {
         let mut view = json!({"state":"read","manage":true,"units":[{"unit":"nginx.service","load":"loaded","active":"failed","boot":"enabled","restart":true}]});

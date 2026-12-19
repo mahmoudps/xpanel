@@ -9,6 +9,7 @@ export interface Policy {
   mode: Mode
   revision: number
   granted: boolean
+  proposalsScheduled?: boolean
   trigger: 'scheduled' | 'condition' | 'request'
 }
 
@@ -33,7 +34,7 @@ export interface Entry {
   action: string
   status: string
   at: number
-  metrics: Record<string, number>
+  metrics: Record<string, number | boolean>
   rollback: string | null
   rollbackOf?: string | null
   mode: string
@@ -68,7 +69,7 @@ export function recommendation(entry: Entry, policies: Policy[]) {
 }
 
 export type Request =
-  | { kind: 'policy'; policy: Policy; mode: Mode }
+  | { kind: 'policy'; policy: Policy; mode: Mode; scheduleProposals?: boolean }
   | { kind: 'run'; policy: Policy }
   | { kind: 'preview'; policy: Policy }
   | { kind: 'execute'; review: Review }
@@ -94,9 +95,16 @@ export function permitted(ops: Operations, action: string) {
 
 export function previousPolicy(ops: Operations, entry: Entry) {
   const policy = ops.policies.find(p => p.action === entry.action)
-  return entry.rollback === 'policy' && entry.previousMode && policy?.granted &&
-    policy.revision === entry.revision && policy.mode === entry.mode && policy.mode !== entry.previousMode
-    ? { policy, mode: entry.previousMode } : null
+  const mode = entry.previousMode
+  if (entry.rollback !== 'policy' || !mode || !policy?.granted ||
+    policy.revision !== entry.revision || policy.mode !== entry.mode) return null
+  const previous = entry.metrics.previousProposals
+  if (policy.trigger === 'condition' && mode === 'approval' && typeof previous === 'boolean') {
+    if (policy.mode === mode && (policy.proposalsScheduled !== entry.metrics.scheduledProposals ||
+      policy.proposalsScheduled === previous)) return null
+    return { policy, mode, scheduleProposals: previous }
+  }
+  return mode !== policy.mode ? { policy, mode } : null
 }
 
 // Keep a confirmation bound to the exact revision or approval the operator saw.
@@ -110,7 +118,15 @@ export function payload(ops: Operations, request: Request, now: number) {
       const current = ops.policies.find(p => p.action === action)
       if (!current?.granted || current.revision !== revision || current.mode !== mode) return null
       if (request.kind === 'policy') {
-        return request.mode !== mode ? { action, mode: request.mode, revision, confirm: action } : null
+        const change = { action, mode: request.mode, revision, confirm: action }
+        if (request.scheduleProposals !== undefined) {
+          if (current.trigger !== 'condition' || request.mode !== 'approval' ||
+            current.proposalsScheduled !== request.policy.proposalsScheduled ||
+            (mode === 'approval' && (typeof current.proposalsScheduled !== 'boolean' ||
+              current.proposalsScheduled === request.scheduleProposals))) return null
+          return { ...change, scheduleProposals: request.scheduleProposals }
+        }
+        return request.mode !== mode ? change : null
       }
       if (!permitted(ops, action)) return null
       if (request.kind === 'preview') return mode === 'approval' ? { action } : null

@@ -28,6 +28,12 @@ pub(super) struct Rule {
     pub locale: xpanel_core::Locale,
 }
 
+impl Rule {
+    pub fn proposals_scheduled(&self, action: &str) -> bool {
+        self.mode == Mode::Approval && trigger(action) == "condition" && !self.operator.is_empty()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Review {
     pub id: Uuid,
@@ -255,6 +261,7 @@ impl Ledger {
                 let rule = self.rule(state, action);
                 json!({"action":action,"mode":rule.mode,"revision":rule.revision,
             "module":module(action),"trigger":trigger(action),
+            "proposalsScheduled":rule.proposals_scheduled(action),
             "granted":state.config.ops_actions.iter().any(|a|a==action)})
             })
             .collect();

@@ -342,11 +342,12 @@ access to native administration pages remains subject to their own controls.
   when needed. The API evaluates eligible rules every minute while online. The usual minimum
   interval is 15 minutes, 4 minutes for Linux health and the panel certificate, and one day for archive checks.
 - **Conditional** actions require current evidence for unattended execution. In approval
-  mode a cycle can instead queue a proposal. A timed evaluation needs a saved policy with
-  a granting operator. The initial approval default has no such operator. A root operator
-  can also request one evaluation from the page. A cycle may dispatch at most one conditional
-  change. The minimum interval is an hour for mail and service recovery and a day for the
-  other conditional changes. A direct operator review is separate from the timed trigger.
+  mode, enable scheduled proposals for the individual action to let the timer queue a review.
+  Each proposal still requires approval. New grants and changes into approval mode leave
+  scheduling off unless explicitly enabled. A root operator can request one evaluation from
+  the page without enabling the timer. A cycle may dispatch at most one conditional change.
+  The minimum interval is an hour for mail and service recovery and a day for the other
+  conditional changes. A direct operator review is separate from the timed trigger.
 
 The worker rechecks that the granting principal is an enabled root without a required
 password change. It never stores a session credential. No user-supplied command, shell,
@@ -422,12 +423,20 @@ pending reviews and history. The following POST operations are relative to that 
 
 | Operation | Operator contract |
 |---|---|
-| `policy` | Send the action, mode, current revision and exact action ID in `confirm`. Restore an earlier mode with a new revision-checked change. |
+| `policy` | Send the action, mode, current revision and exact action ID in `confirm`. Only conditional actions entering or remaining in `approval` accept the optional boolean `scheduleProposals`. Keeping the mode requires an explicit change to that flag. |
 | `preview`, `reject` | Queue by action or reject a preview ID. A new review replaces that session's earlier review of the same action. At most 64 reviews can wait. |
 | `execute` | Submit a preview ID and type the action ID in `confirm`. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
 | `run`, `cycle` | Run an automatic action at its current policy revision or evaluate eligible policies once with an empty object. |
 | `rollback` | Request a reviewed inverse using the history ID. Confirm it through `execute` even in automatic mode. |
 | `acknowledge` | After independent verification, submit the history ID and exact action ID. This records the operator's review without asserting success or confirming a firewall change. |
+
+The report and policy response show `proposalsScheduled`. Changing the schedule increments
+the policy revision and revokes related pending reviews. For conditional approvals, policy
+history and audit events record `previousProposals` and `scheduledProposals`. To restore
+an earlier policy, submit its previous mode against the current revision. For a conditional
+approval, review and send the previous scheduling choice explicitly. Enabling the schedule
+binds it to the operator confirming that change. A background Hermes review can queue a
+conditional proposal only with the same operator's scheduled approval grant.
 
 The journal binds policy changes and single-use approvals to a server-authenticated
 record under the state writer lease. An unreadable or invalid record blocks processing.

@@ -145,20 +145,30 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       </div>}
     </Card>
   }
-  function openPolicy(policy: Policy, mode: Mode) {
+  const proposalLabel = (enable: boolean) => enable
+    ? text('Schedule proposals', 'جدولة الاقتراحات')
+    : text('Pause proposals', 'إيقاف جدولة الاقتراحات')
+  function openPolicy(policy: Policy, mode: Mode, scheduleProposals?: boolean) {
+    const proposalsOnly = mode === policy.mode && scheduleProposals !== undefined
+    const proposalNote = scheduleProposals
+      ? text('When the condition is met, a proposal enters the approval queue. You decide whether to run it.',
+        'عند تحقّق الشرط، يُضاف اقتراح إلى قائمة الموافقات. أنت تقرّر إن كنت تريد تنفيذه.')
+      : text('Scheduled checks will no longer queue this action. You can still request a review.',
+        'لن تضيف الفحوص الدورية هذا الإجراء إلى قائمة الموافقات. يمكنك طلب مراجعته يدويًا.')
     const rule = mode === 'denied' ? text('This blocks further runs.', 'يمنع هذا أي تشغيل جديد.')
+      : mode === 'approval' && policy.trigger === 'condition' ? proposalNote
       : mode === 'approval' ? text('Execution requires approval.', 'يتطلب التنفيذ موافقة.')
       : policy.trigger === 'request' ? text('Requests run without a queued approval.', 'تُنفّذ الطلبات دون انتظار موافقة.')
       : text('This action can run in the background without further approval.', 'قد يُنفّذ هذا الإجراء في الخلفية دون طلب موافقة أخرى.')
     setPrompt({
-      request: { kind: 'policy', policy, mode },
-      title: text('Change policy', 'تغيير السياسة'),
+      request: { kind: 'policy', policy, mode, scheduleProposals },
+      title: proposalsOnly ? proposalLabel(scheduleProposals) : text('Change policy', 'تغيير السياسة'),
       description: [
-        text(`From ${modes[policy.mode]} to ${modes[mode]}.`, `من «${modes[policy.mode]}» إلى «${modes[mode]}».`),
+        proposalsOnly ? '' : text(`From ${modes[policy.mode]} to ${modes[mode]}.`, `من «${modes[policy.mode]}» إلى «${modes[mode]}».`),
         effect(policy.action), rule,
         text('Changing the policy cancels related pending reviews.', 'يُلغي تغيير السياسة طلبات الموافقة المرتبطة بها.'),
         typed,
-      ].join(' '),
+      ].filter(Boolean).join(' '),
       target: policy.action,
     })
   }
@@ -174,7 +184,10 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       const result = await apiPost<Record<string, unknown>>(reportPath + '/' + request.kind, body)
       switch (request.kind) {
         case 'policy':
-          if (result.action !== request.policy.action || result.mode !== request.mode || !Number.isSafeInteger(result.revision)) throw new Error()
+          if (result.action !== request.policy.action || result.mode !== request.mode ||
+            result.revision !== request.policy.revision + 1 ||
+            (request.mode === 'approval' && request.policy.trigger === 'condition' &&
+              result.proposalsScheduled !== (request.scheduleProposals ?? false))) throw new Error()
           setMessage(text('Policy saved.', 'حُفظت السياسة.'))
           break
         case 'preview':
@@ -245,7 +258,11 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           cell: p => <><div className="font-medium">{modules[p.module]}</div>{identifier(p.action)}</> },
         { id: 'effect', header: text('Effect and timing', 'الأثر والتوقيت'), mobileRole: 'secondary',
           cell: p => <>{effect(p.action)}<div className="text-sm text-text-2">
-            {triggers[p.trigger === 'scheduled' && p.mode === 'approval' ? 'request' : p.trigger]}
+            {p.trigger === 'condition' && p.mode === 'approval' && typeof p.proposalsScheduled === 'boolean'
+              ? p.proposalsScheduled
+                ? text('Proposals scheduled · Approval required', 'الاقتراحات مجدولة والتنفيذ بموافقتك')
+                : text('Proposals on request', 'الاقتراحات عند الطلب')
+              : triggers[p.trigger === 'scheduled' && p.mode === 'approval' ? 'request' : p.trigger]}
           </div></> },
         { id: 'policy', header: text('Policy', 'السياسة'), mobileRole: 'metric',
           cell: p => p.granted ? <div className="w-32"><Select value={p.mode} ariaLabel={text('Policy for ', 'سياسة ') + p.action}
@@ -259,9 +276,15 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           const request: Request = { kind: review ? 'preview' : 'run', policy: p }
           const label = review ? text('Request approval', 'طلب الموافقة')
             : p.trigger === 'condition' ? text('Run if eligible', 'تشغيل عند تحقق الشرط') : text('Run now', 'تشغيل الآن')
-          return <Button className="lg:whitespace-nowrap" disabled={inactive(request)} onClick={() => review ? void submit(request) : setPrompt({
-            request, title: label, description: effect(p.action) + ' ' + typed, target: p.action,
-          })}>{label}</Button>
+          return <div className="flex flex-wrap gap-2">
+            <Button className="lg:whitespace-nowrap" disabled={inactive(request)} onClick={() => review ? void submit(request) : setPrompt({
+              request, title: label, description: effect(p.action) + ' ' + typed, target: p.action,
+            })}>{label}</Button>
+            {review && p.trigger === 'condition' && typeof p.proposalsScheduled === 'boolean' &&
+              <Button variant="ghost" disabled={locked} onClick={() => openPolicy(p, 'approval', !p.proposalsScheduled)}>
+                {proposalLabel(!p.proposalsScheduled)}
+              </Button>}
+          </div>
         } },
       ]} />
     <p className="text-sm text-text-2">{text('Only actions granted in server configuration can be enabled here.',
@@ -355,7 +378,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           </div>
         }
         const previous = previousPolicy(report, entry)
-        if (previous) return <Button disabled={locked} onClick={() => openPolicy(previous.policy, previous.mode)}>
+        if (previous) return <Button disabled={locked} onClick={() => openPolicy(previous.policy, previous.mode, previous.scheduleProposals)}>
           {text('Restore policy', 'استعادة السياسة')}</Button>
         return entry.rollback && entry.rollback !== 'policy' &&
           <Button disabled={inactive({ kind: 'rollback', entry })} onClick={() => void submit({ kind: 'rollback', entry })}>

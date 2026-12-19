@@ -81,6 +81,8 @@ export function operationLabels(locale: LocaleCode) {
       'يلغي الحدّين الثابتين لطلبات الصدى والاتصالات الجديدة ويُبقي حدود الويب دون تغيير.'),
   }
   const metrics: Record<string, string> = {
+    previousProposals: text('Scheduled proposals before', 'جدولة الاقتراحات قبل التغيير'),
+    scheduledProposals: text('Scheduled proposals after', 'جدولة الاقتراحات بعد التغيير'),
     actions: text('Actions', 'الإجراءات'),
     logicalCpus: text('Logical CPUs', 'المعالجات المنطقية'),
     load1: text('Load over 1 minute', 'متوسط الحمل خلال دقيقة'),
