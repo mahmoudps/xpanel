@@ -532,7 +532,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
             {
               id: 'scheduler',
               label: bi(locale, 'AutoSSL scheduler', 'مجدول AutoSSL'),
-              value: workspace.renewalScheduler.state,
+              value: stateLabel(locale, workspace.renewalScheduler.state),
               helper: workspace.renewalScheduler.nextRunAt ? <Bdi data-ds-ts="true">{formatTimestamp(workspace.renewalScheduler.nextRunAt, locale)}</Bdi> : undefined,
             },
           ]}

@@ -22,6 +22,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -293,12 +294,12 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
               ? hasWarn
                 ? row.warnings[0]!
                 : text('Valid', 'صالحة')
-              : row.state
+              : stateLabel(locale, row.state)
           return <StatusBadge tone={tone} label={label} />
         },
       },
     ],
-    [text, formatTs, formatNum],
+    [locale, text, formatTs, formatNum],
   )
 
   return (

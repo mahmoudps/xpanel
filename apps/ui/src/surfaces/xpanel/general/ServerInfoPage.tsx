@@ -110,7 +110,7 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
       label: bi(locale, 'Hosting plan', 'خطة الاستضافة'),
       value: serverInfo?.plan ?? home?.plan.name ?? '—',
       badge: home?.account.status
-        ? { tone: home.account.status === 'active' ? 'ok' : 'warn', label: home.account.status }
+        ? { tone: home.account.status === 'active' ? 'ok' : 'warn', label: stateLabel(locale, home.account.status) }
         : undefined,
     },
     {

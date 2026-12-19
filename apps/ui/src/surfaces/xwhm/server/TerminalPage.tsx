@@ -1,7 +1,6 @@
 import { Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Bdi,
   Button,
   Card,
   CardBody,
@@ -19,6 +18,7 @@ import {
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatDuration } from '../../../lib/formatters.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import {
   bi,
   extractErrorInfo,
@@ -274,7 +274,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                 value: execution?.state === 'available' ? t('states.verified') : t('states.unavailable'),
                 badge: {
                   tone: execution?.state === 'available' ? 'ok' : 'warn',
-                  label: execution?.state === 'available' ? 'PTY' : execution?.reason ?? 'unavailable',
+                  label: execution?.state === 'available' ? 'PTY' : stateLabel(locale, execution?.reason ?? 'unavailable'),
                 },
               },
               {
@@ -283,7 +283,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                 value: phase === 'connected' ? bi(locale, 'Connected', 'متصل') : status?.session.open ? bi(locale, 'Open elsewhere', 'مفتوحة') : bi(locale, 'Idle', 'خاملة'),
                 badge: {
                   tone: phase === 'connected' ? 'ok' : status?.session.open ? 'warn' : 'neutral',
-                  label: closeReason ?? phase,
+                  label: stateLabel(locale, closeReason ?? phase),
                 },
               },
               {
@@ -370,7 +370,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                 <div className="flex items-center gap-2">
                   <StatusBadge
                     tone={phase === 'connected' ? 'ok' : phase === 'connecting' ? 'info' : 'neutral'}
-                    label={phase}
+                    label={stateLabel(locale, phase)}
                   />
                   {(phase === 'connected' || phase === 'connecting') && (
                     <Button variant="danger" size="sm" onClick={() => void handleCloseRemoteSession()}>
@@ -391,7 +391,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
             </div>
             {closeReason && (
               <div className="px-6 py-3 border-t border-line text-[13px] text-muted">
-                {bi(locale, 'Session ended:', 'انتهت الجلسة:')} <Bdi>{closeReason}</Bdi>
+                {bi(locale, 'Session ended:', 'انتهت الجلسة:')} {stateLabel(locale, closeReason)}
               </div>
             )}
           </Card>

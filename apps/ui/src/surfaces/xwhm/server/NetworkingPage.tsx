@@ -327,7 +327,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                 value: <Bdi>{network?.hostname.value ?? '—'}</Bdi>,
                 badge: {
                   tone: network?.hostnameComparison === 'match' ? 'ok' : 'warn',
-                  label: network?.hostnameComparison ?? 'unverified',
+                  label: stateLabel(locale, network?.hostnameComparison ?? 'unverified'),
                 },
               },
               {

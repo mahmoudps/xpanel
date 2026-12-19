@@ -132,7 +132,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
       cell: (row) => (
         <div className="font-mono text-[13px]">
           <div className="text-text"><Bdi>{row.account ?? row.user}</Bdi></div>
-          <div className="text-[12px] text-muted">{row.stat} · {formatDuration(row.elapsedSeconds, locale)}</div>
+          <div className="text-[12px] text-muted"><Bdi>{row.stat}</Bdi> · {formatDuration(row.elapsedSeconds, locale)}</div>
         </div>
       ),
       sortValue: (row) => row.account ?? row.user,
@@ -161,7 +161,7 @@ export default function ProcessesPage(props: WorkspacePageProps) {
           <StatusBadge
             tone="neutral"
             icon={<Shield className="size-3.5 shrink-0" />}
-            label={row.protection}
+            label={stateLabel(locale, row.protection)}
           />
         ) : (
           <div className="inline-flex items-center gap-2">

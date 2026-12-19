@@ -182,7 +182,7 @@ export default function TrustedProxiesPage(props: WorkspacePageProps) {
                     : bi(locale, 'Default', 'افتراضية'),
                 badge: {
                   tone: data?.state === 'saved' ? 'ok' : data?.state === 'invalid' ? 'bad' : 'neutral',
-                  label: data?.state ?? 'default',
+                  label: stateLabel(locale, data?.state ?? 'default'),
                 },
               },
               {

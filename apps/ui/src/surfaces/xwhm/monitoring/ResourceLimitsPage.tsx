@@ -139,7 +139,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
       cell: (row) => (
         <StatusBadge
           tone={row.slice === 'read' ? 'ok' : row.slice === 'not-active' ? 'info' : 'neutral'}
-          label={row.slice}
+          label={stateLabel(locale, row.slice)}
         />
       ),
       sortValue: (row) => row.slice,
@@ -281,7 +281,7 @@ export default function ResourceLimitsPage(props: WorkspacePageProps) {
                   <span className="text-[14px] font-semibold text-text">{resourceLabel(row.id)}</span>
                   <StatusBadge
                     tone={row.enforcement === 'match' ? 'ok' : row.enforcement === 'drift' ? 'bad' : 'neutral'}
-                    label={row.enforcement}
+                    label={stateLabel(locale, row.enforcement)}
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-[12px] leading-[18px]">

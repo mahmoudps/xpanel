@@ -231,6 +231,16 @@ export default function ServerRolePage(props: WorkspacePageProps) {
 
   const profileDefinition = PROFILE_ROLES[profile]
 
+  const profileOptions = useMemo(
+    () => [
+      { value: 'full', label: bi(locale, 'Full hosting server (Web, Mail, DNS, FTP, MySQL)', 'خادم استضافة كامل (ويب، بريد، DNS، FTP، MySQL)') },
+      { value: 'dns-only', label: bi(locale, 'DNS-only nameserver', 'خادم DNS فقط') },
+      { value: 'mail-only', label: bi(locale, 'Mail & anti-spam server', 'خادم بريد ومكافحة رسائل مزعجة') },
+      { value: 'database', label: bi(locale, 'Dedicated database server', 'خادم قواعد بيانات مخصص') },
+    ],
+    [locale],
+  )
+
   const wizardSteps = useMemo<WizardStep[]>(
     () => [
       {
@@ -250,12 +260,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                   id={id}
                   value={profile}
                   onValueChange={(v) => handleProfileChange(v as ServerProfileId)}
-                  options={[
-                    { value: 'full', label: bi(locale, 'Full hosting server (Web, Mail, DNS, FTP, MySQL)', 'خادم استضافة كامل (ويب، بريد، DNS، FTP، MySQL)') },
-                    { value: 'dns-only', label: bi(locale, 'DNS-only nameserver', 'خادم DNS فقط') },
-                    { value: 'mail-only', label: bi(locale, 'Mail & anti-spam server', 'خادم بريد ومكافحة رسائل مزعجة') },
-                    { value: 'database', label: bi(locale, 'Dedicated database server', 'خادم قواعد بيانات مخصص') },
-                  ]}
+                  options={profileOptions}
                 />
               )}
             </Field>
@@ -308,7 +313,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [locale, optionalRoles, profile, profileDefinition, profileForm.changedUnderneath],
+    [locale, optionalRoles, profile, profileDefinition, profileForm.changedUnderneath, profileOptions],
   )
 
   const serviceColumns = useMemo<DataTableColumn<RoleObservationResponse['services']['items'][number]>[]>(
@@ -376,13 +381,13 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                 <Wizard
                   steps={wizardSteps}
                   summaryItems={[
-                    { label: bi(locale, 'Profile', 'الملف'), value: profile },
+                    { label: bi(locale, 'Profile', 'الملف'), value: profileOptions.find((o) => o.value === profile)?.label ?? profile },
                     {
                       label: bi(locale, 'Optional roles', 'الأدوار الاختيارية'),
-                      value: optionalRoles.length > 0 ? optionalRoles.join(', ') : bi(locale, 'None', 'لا يوجد'),
+                      value: optionalRoles.length > 0 ? optionalRoles.map((role) => stateLabel(locale, role)).join(', ') : bi(locale, 'None', 'لا يوجد'),
                     },
-                    { label: bi(locale, 'DNS daemon', 'خدمة DNS'), value: dnsServer },
-                    { label: bi(locale, 'FTP daemon', 'خدمة FTP'), value: ftpServer },
+                    { label: bi(locale, 'DNS daemon', 'خدمة DNS'), value: dnsServer === 'powerdns' ? <Bdi>PowerDNS</Bdi> : stateLabel(locale, dnsServer) },
+                    { label: bi(locale, 'FTP daemon', 'خدمة FTP'), value: ftpServer === 'pure-ftpd' ? <Bdi>Pure-FTPd</Bdi> : stateLabel(locale, ftpServer) },
                   ]}
                   preflightKey={`${profile}:${optionalRoles.join(',')}`}
                   onPreflight={handlePreflight}

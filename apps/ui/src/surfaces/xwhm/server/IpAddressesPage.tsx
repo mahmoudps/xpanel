@@ -262,10 +262,10 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
         const binding = usage?.binding ?? 'unverified'
         return (
           <div className="flex items-center gap-2">
-            <StatusBadge tone={bindingTone(binding)} label={binding} />
+            <StatusBadge tone={bindingTone(binding)} label={stateLabel(locale, binding)} />
             {usage && (
               <span className="text-[12px] text-muted tabular-nums">
-                {formatCount(usage.accounts.length, locale)} acct
+                {bi(locale, 'Accounts', 'الحسابات')}: {formatCount(usage.accounts.length, locale)}
               </span>
             )}
           </div>

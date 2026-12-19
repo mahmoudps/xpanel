@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
 import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { useToast } from '../../../components/Toast.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -380,13 +381,13 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
               : tr(locale, 'Disabled', 'معطلة'),
           badge: {
             tone: info.shell === 'jailed' ? 'ok' : 'warn',
-            label: info.shell,
+            label: stateLabel(locale, info.shell),
           },
         },
         {
           id: 'execution',
           label: tr(locale, 'Execution gate', 'حالة التنفيذ'),
-          value: info.execution.state,
+          value: stateLabel(locale, info.execution.state),
           badge: {
             tone: executionAvailable ? 'ok' : 'warn',
             label: executionAvailable ? tr(locale, 'Ready', 'جاهز') : tr(locale, 'Gated', 'مقيد'),

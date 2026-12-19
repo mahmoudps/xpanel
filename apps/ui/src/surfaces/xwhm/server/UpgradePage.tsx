@@ -459,9 +459,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                 value:
                   resolvedUpgradeState === 'unavailable'
                     ? t('states.unavailable')
-                    : resolvedUpgradeState === 'idle'
-                      ? bi(locale, 'Idle', 'خامل')
-                      : resolvedUpgradeState,
+                    : stateLabel(locale, resolvedUpgradeState),
                 badge: {
                   tone:
                     resolvedUpgradeState === 'failed'
@@ -474,7 +472,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                   label:
                     resolvedUpgradeState === 'unavailable'
                       ? t('states.unavailable')
-                      : resolvedUpgradeState,
+                      : stateLabel(locale, resolvedUpgradeState),
                 },
               },
               {

@@ -14,6 +14,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -162,14 +163,14 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
         header: text('Kind', 'النوع'),
         sortValue: (row) => row.kind,
         mobileRole: 'secondary',
-        cell: (row) => <StatusBadge tone="info" label={row.kind} />,
+        cell: (row) => <StatusBadge tone="info" label={stateLabel(locale, row.kind)} />,
       },
       {
         id: 'siteType',
         header: text('Site runtime', 'بيئة الموقع'),
         sortValue: (row) => row.siteType,
         mobileRole: 'metric',
-        cell: (row) => <StatusBadge tone="neutral" label={row.siteType} />,
+        cell: (row) => <StatusBadge tone="neutral" label={stateLabel(locale, row.siteType)} />,
       },
       {
         id: 'actions',
@@ -190,7 +191,7 @@ export function DefaultIndexPage(props: WorkspacePageProps) {
         ),
       },
     ],
-    [text],
+    [locale, text],
   )
 
   return (

@@ -257,7 +257,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
         value: draft.enabled ? t('common.enabled') : t('common.disabled'),
         badge: {
           tone: draft.enabled ? 'ok' : 'neutral',
-          label: draft.frequency,
+          label: stateLabel(locale, draft.frequency),
         },
       },
       {
@@ -279,7 +279,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
         helper: workspace?.application?.schedulerReason ?? undefined,
         badge: {
           tone: workspace?.application?.schedulerVerified ? 'ok' : 'warn',
-          label: workspace?.application?.schedulerVerified ? 'ok' : 'pending',
+          label: stateLabel(locale, workspace?.application?.schedulerVerified ? 'ok' : 'pending'),
         },
       },
     ]

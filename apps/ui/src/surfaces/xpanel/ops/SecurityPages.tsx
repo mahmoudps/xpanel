@@ -2433,7 +2433,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
       id: 'shell',
       label: tr(locale, 'SSH shell', 'طرفية SSH'),
       value: data?.login.enabled ? tr(locale, 'Jailed', 'معزولة') : t('common.disabled'),
-      badge: { tone: data?.login.enabled ? 'ok' : 'neutral', label: data?.login.accountShell ?? '—' },
+      badge: { tone: data?.login.enabled ? 'ok' : 'neutral', label: data?.login.accountShell ? stateLabel(locale, data.login.accountShell) : '—' },
     },
     {
       id: 'port',

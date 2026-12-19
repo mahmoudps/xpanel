@@ -25,6 +25,7 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import {
   bi,
   extractErrorInfo,
@@ -465,7 +466,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
                   : bi(locale, 'Unavailable', 'غير متاحة'),
                 badge: {
                   tone: data?.channel.verification === 'available' ? 'ok' : 'warn',
-                  label: data?.channel.verification ?? 'unavailable',
+                  label: stateLabel(locale, data?.channel.verification ?? 'unavailable'),
                 },
               },
             ]}

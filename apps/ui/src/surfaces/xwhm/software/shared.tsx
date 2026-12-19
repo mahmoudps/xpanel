@@ -270,7 +270,7 @@ export function ServiceStateBadge({
       case 'unavailable':
         return bi(locale, 'Unavailable', 'غير متاح')
       default:
-        return state || bi(locale, 'Unknown', 'غير معروف')
+        return state ? stateLabel(locale, state) : bi(locale, 'Unknown', 'غير معروف')
     }
   })()
 

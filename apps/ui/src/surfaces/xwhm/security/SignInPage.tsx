@@ -21,6 +21,7 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -530,7 +531,7 @@ export function SignInPage(props: WorkspacePageProps) {
             label={
               me.totpEnabled
                 ? text('2FA enrolled', 'المصادقة الثنائية مفعّلة')
-                : text('MFA mode: {mode}', 'وضع المصادقة: {mode}', { mode: me.mfaMode })
+                : text('MFA mode: {mode}', 'وضع المصادقة: {mode}', { mode: stateLabel(locale, me.mfaMode) })
             }
           />
         ) : undefined
@@ -577,7 +578,7 @@ export function SignInPage(props: WorkspacePageProps) {
                     {
                       id: 'mfa-mode',
                       label: text('Authenticator mode', 'وضع المصادقة الثنائية'),
-                      value: me?.mfaMode ?? 'optional',
+                      value: stateLabel(locale, me?.mfaMode ?? 'optional'),
                       badge: {
                         tone: me?.totpEnabled ? 'ok' : 'info',
                         label: me?.totpEnabled ? text('Enrolled', 'مفعّل') : text('Optional opt-in', 'اختياري'),

@@ -21,6 +21,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import {
   bi,
   extractErrorInfo,
@@ -238,7 +239,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                 id: 'setup-complete',
                 label: bi(locale, 'Setup status', 'حالة الإعداد'),
                 value: wizardInfo?.setupComplete ? bi(locale, 'Completed', 'مكتمل') : bi(locale, 'Pending', 'معلق'),
-                badge: { tone: wizardInfo?.setupComplete ? 'ok' : 'warn', label: wizardInfo?.setupComplete ? 'ready' : 'setup' },
+                badge: { tone: wizardInfo?.setupComplete ? 'ok' : 'warn', label: wizardInfo?.setupComplete ? bi(locale, 'Ready', 'جاهز') : bi(locale, 'Setup', 'الإعداد') },
               },
               {
                 id: 'hostname',
@@ -248,7 +249,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               {
                 id: 'engine',
                 label: bi(locale, 'Web engine', 'محرك الويب'),
-                value: settings?.engine ?? '—',
+                value: <Bdi>{settings?.engine ?? '—'}</Bdi>,
               },
               {
                 id: 'quotas',
@@ -256,7 +257,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
                 value: wizardInfo?.quotaInitialized ? t('states.verified') : t('states.hostGated'),
                 badge: {
                   tone: wizardInfo?.quotaInitialized ? 'ok' : 'warn',
-                  label: wizardInfo?.quotaInitialization?.status ?? 'unchecked',
+                  label: stateLabel(locale, wizardInfo?.quotaInitialization?.status ?? 'unchecked'),
                 },
               },
             ]}

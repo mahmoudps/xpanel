@@ -139,7 +139,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
           <div className="font-mono text-[13px] leading-[20px] font-semibold text-text">
             <Bdi>{row.id}</Bdi>
           </div>
-          <div className="text-[12px] text-muted">{row.area}</div>
+          <div className="text-[12px] text-muted">{stateLabel(locale, row.area)}</div>
         </div>
       ),
       sortValue: (row) => row.id,
@@ -326,7 +326,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                         actions={
                           <StatusBadge
                             tone={configResource.data.drift === 'clean' ? 'ok' : configResource.data.drift === 'drift' ? 'warn' : 'neutral'}
-                            label={configResource.data.drift}
+                            label={stateLabel(locale, configResource.data.drift)}
                           />
                         }
                       />
@@ -340,7 +340,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
                         ))}
                         {!configResource.data.canRepair && (
                           <span className="text-[13px] text-muted">
-                            {configResource.data.repairReason}
+                            {stateLabel(locale, configResource.data.repairReason)}
                           </span>
                         )}
                       </CardBody>

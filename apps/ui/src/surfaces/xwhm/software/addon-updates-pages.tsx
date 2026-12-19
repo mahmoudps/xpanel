@@ -20,6 +20,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import {
   ApiErrorBanner,
@@ -505,7 +506,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
         id: 'total',
         label: bi(locale, 'Pending updates', 'التحديثات المعلقة'),
         value: counts ? formatNumber(counts.total, locale) : '—',
-        helper: data?.plan.source ? `${data.plan.source}` : undefined,
+        helper: data?.plan.source ? <Tech>{data.plan.source}</Tech> : undefined,
       },
       {
         id: 'security',
@@ -532,7 +533,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
       {
         id: 'db',
         label: bi(locale, 'Package database', 'قاعدة الحزم'),
-        value: <StatusBadge tone={stateTone(data?.safety.database)} label={data?.safety.database ?? '—'} />,
+        value: <StatusBadge tone={stateTone(data?.safety.database)} label={data?.safety.database ? stateLabel(locale, data.safety.database) : '—'} />,
         helper: data?.plan.observedAt ? <TimestampCell value={data.plan.observedAt} locale={locale} /> : undefined,
       },
     ]
@@ -561,7 +562,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     {
       id: 'origin',
       header: bi(locale, 'Origin', 'المصدر'),
-      cell: r => r.origin || '—',
+      cell: r => (r.origin ? stateLabel(locale, r.origin) : '—'),
     },
     {
       id: 'kind',
