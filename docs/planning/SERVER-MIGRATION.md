@@ -162,6 +162,9 @@ sections listed in section 7 (plans and packages move with their accounts).
 - A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
   move saved here, only when that account still has the id the run recorded, and moves the account again; an account
   of that name with another id is never touched and the retry refuses it.
+- A run keeps two accounts in flight: the next account is packaged on the source and copied while the one before it
+  is built, restored, checked and cut over here. Building here stays one account at a time, so plans made for a run
+  are made once and the server restores one account at a time.
 
 Not built yet: cPanel packages and feature lists are not created
 here as such (a plan is made from each account's own limits instead), WHM settings are not mapped, and other panels are not supported.
