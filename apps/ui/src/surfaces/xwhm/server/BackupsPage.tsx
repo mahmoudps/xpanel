@@ -107,6 +107,8 @@ interface BackupRunRecord {
   readonly finishedAt: string | null
   readonly state: 'running' | 'completed' | 'partial' | 'failed' | 'unknown'
   readonly accounts: readonly { readonly username: string; readonly archive: string | null; readonly outcome: string }[]
+  /** Each destination's cleanup after the run: `applied` or `verified`, `skipped` or `failed`. */
+  readonly retention: readonly { readonly destinationId: string; readonly outcome: string; readonly deleted?: number }[]
 }
 
 interface BackupRunsResponse {
@@ -317,6 +319,20 @@ export default function BackupsPage(props: WorkspacePageProps) {
       id: 'state',
       header: t('common.status'),
       cell: row => <StatusBadge tone={runStateTone(row.state)} label={stateLabel(locale, row.state)} />,
+    },
+    {
+      id: 'retention',
+      header: bi(locale, 'Remote cleanup', 'التنظيف في الوجهات'),
+      cell: row => {
+        if (row.retention.length === 0) return <span className="text-text-muted">{bi(locale, 'Not run', 'لم يُشغَّل')}</span>
+        const failed = row.retention.filter(r => r.outcome === 'failed').length
+        const skipped = row.retention.filter(r => r.outcome === 'skipped').length
+        const deleted = row.retention.reduce((n, r) => n + (r.deleted ?? 0), 0)
+        if (failed > 0) return <StatusBadge tone="bad" label={bi(locale, `Failed on ${formatNumber(failed, locale)} of ${formatNumber(row.retention.length, locale)}`, `فشل في ${formatNumber(failed, locale)} من ${formatNumber(row.retention.length, locale)}`)} />
+        if (skipped > 0) return <StatusBadge tone="warn" label={bi(locale, 'Held: an upload failed', 'لم يُنفَّذ: فشل رفع')} />
+        if (deleted === 0) return <StatusBadge tone="ok" label={bi(locale, 'Nothing due', 'لا شيء مستحق للحذف')} />
+        return <StatusBadge tone="ok" label={bi(locale, `Removed ${formatNumber(deleted, locale)}`, `حُذف ${formatNumber(deleted, locale)}`)} />
+      },
     },
   ], [locale, t])
 

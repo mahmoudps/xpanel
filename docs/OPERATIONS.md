@@ -130,7 +130,7 @@ Every archive is built as the account with GNU tar `--listed-incremental` under 
 - Without **strict retention**, only after the account's archive was made and sent to every destination of the run; a failed run never removes older archives.
 - With **strict retention**, after every run, also when an archive or upload failed.
 
-A scheduled run then applies each destination's retention plan to the archives listed there, with the destination's *retention days* as a floor (archives newer than it are kept), under the same rule: a destination that missed an archive of the run is skipped unless retention is strict. The run record lists each destination's outcome. *Prune expired archives* on a destination shows the same plan and deletes exactly the reviewed one.
+Each run then applies each destination's retention plan to the archives listed there, with the destination's *retention days* as a floor (archives newer than it are kept), under the same rule: a destination that missed an archive of the run is skipped unless retention is strict. The run record lists each destination's outcome, and **Run history** shows it as *Remote cleanup*: removed archives, nothing due, held after a failed upload, or failed. *Prune expired archives* on a destination shows the same plan and deletes exactly the reviewed one.
 
 ### Remote destinations
 

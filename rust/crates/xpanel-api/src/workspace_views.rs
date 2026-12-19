@@ -698,6 +698,7 @@ fn backup_runs_wire(observed: &Value) -> Value {
                         "finishedAt": r.get("finishedAt"),
                         "state": r.get("state"),
                         "accounts": r.get("accounts").cloned().unwrap_or_else(|| json!([])),
+                        "retention": r.get("retention").cloned().unwrap_or_else(|| json!([])),
                     })
                 })
                 .collect()
