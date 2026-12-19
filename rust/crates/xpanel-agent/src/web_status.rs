@@ -272,11 +272,14 @@ fn parse_apache(data: &[u8], now_us: u64, version: &str) -> Option<Value> {
     let mut active = 0usize;
     let (mut busy, mut idle, mut count, mut bytes) = (0usize, 0usize, 0u64, 0u64);
     let (parents, workers) = data[HEADER..].split_at(slots * PROCESS);
-    for (slot, (parent, worker)) in parents
-        .chunks_exact(PROCESS)
-        .zip(workers.chunks_exact(WORKER))
-        .enumerate()
-    {
+    // The total length and the slot count were checked before the split.
+    let (parents, []) = parents.as_chunks::<PROCESS>() else {
+        return None;
+    };
+    let (workers, []) = workers.as_chunks::<WORKER>() else {
+        return None;
+    };
+    for (slot, (parent, worker)) in parents.iter().zip(workers).enumerate() {
         let status = *b".S_RWKLDCGI ".get(worker[20] as usize)? as char;
         scoreboard.push(status);
         let pid = u32::from_ne_bytes(word(parent, 0)?);
@@ -396,6 +399,10 @@ mod tests {
     fn malformed_or_unsupported_apache_layout_never_looks_idle() {
         let mut data = scoreboard(1);
         assert!(parse_apache(&data[..64], 2_000_000, "2.4.66").is_none());
+        let mut partial = data[..data.len() - 1].to_vec();
+        let size = partial.len() as u64;
+        partial[..8].copy_from_slice(&size.to_ne_bytes());
+        assert!(parse_apache(&partial, 2_000_000, "2.4.66").is_none());
         assert!(parse_apache(&data, 999_999, "2.4.66").is_none());
         assert!(parse_apache(&data, 1_000_000, "2.4.66").unwrap()["requestsPerSecond"].is_null());
         data[12..16].copy_from_slice(&2u32.to_ne_bytes());
