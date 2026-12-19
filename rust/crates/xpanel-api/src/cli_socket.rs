@@ -20,8 +20,9 @@ use tower::ServiceExt;
 use xpanel_core::{EntryPoint, ErrorCode, Result, XpanelError};
 use xpanel_peer_identity::KernelPeerCredentials;
 
-use crate::config::{cli_api_allows_route, cli_command_for};
+use crate::config::cli_command_for;
 use crate::session::RequestMeta;
+use xpanel_core::authz::cli_api_allows_route;
 
 pub const CLI_ACT_AS_HEADER: &str = "x-xpanel-act-as";
 pub const MAX_CLI_CONNECTIONS: usize = 32;

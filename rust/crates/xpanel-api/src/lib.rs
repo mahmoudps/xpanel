@@ -153,8 +153,8 @@ pub use config::{
     XWHM_BACKEND_PORT,
 };
 use config::{
-    entry_point_admits_principal, entry_point_allows_api_route, entry_point_name,
-    is_mailbox_principal_username, load_secret_from_opt_or_file,
+    entry_point_admits_principal, entry_point_name, is_mailbox_principal_username,
+    load_secret_from_opt_or_file,
 };
 use csrf::{
     extract_client_ip as extract_client_ip_raw, has_valid_ingress_secret, is_mutating_method,
@@ -178,6 +178,7 @@ use terminal_ws::{
     handle_terminal_ws_upgrade_from_routes,
 };
 use ws::{LiveEventHub, handle_ws_upgrade_from_routes};
+use xpanel_core::authz::entry_point_allows_api_route;
 
 tokio::task_local! {
     pub static LISTENER_ENTRY_POINT: EntryPoint;
@@ -801,13 +802,10 @@ impl AppState {
                     ));
                 }
                 // A token reaches only the routes its scopes name, as the route policy declares.
-                let self_route =
-                    xpanel_core::authz::is_token_self_route(path, method.as_str());
+                let self_route = xpanel_core::authz::is_token_self_route(path, method.as_str());
                 if !self_route {
                     let scope = xpanel_core::authz::policy_for_request(path, method.as_str())
-                        .map(|policy| {
-                            xpanel_core::authz::required_scope(&policy, method.as_str())
-                        })
+                        .map(|policy| xpanel_core::authz::required_scope(&policy, method.as_str()))
                         .map_err(ApiError::from_xpanel)?;
                     if !xpanel_core::authz::has_api_scope(&tok.scopes, &scope, false) {
                         return Err(ApiError::unchanged(
@@ -848,18 +846,15 @@ impl AppState {
                     record_api_token_use(&db_c3, &tid, ip_c.as_deref())
                 })
                 .await;
-                // Every change a token asks for is recorded with the token, before it runs; the
-                // handler records its own outcome.
-                if is_mutating_method(method) && !self_route {
+                // Record authentication separately from the outcome of the requested operation.
+                {
                     self.emit_audit(
                         NewAuditEntry {
                             actor: rec.username.clone(),
                             action: "api.token_call".to_owned(),
                             target: format!("{method} {path}"),
-                            detail: BTreeMap::from([
-                                ("tokenId".to_owned(), json!(tok.id)),
-                                ("tokenName".to_owned(), json!(tok.name)),
-                            ]),
+                            // Only the grant UUID belongs in the audit. Names are free text.
+                            detail: BTreeMap::from([("grantId".to_owned(), json!(tok.id))]),
                             outcome: xpanel_core::AuditOutcome::Ok,
                             principal_id: Some(rec.id.clone()),
                             ip: client_ip.clone(),
@@ -1552,7 +1547,9 @@ impl AppState {
         let name = segment.to_owned();
         let found = tokio::task::spawn_blocking(move || store.get_account(&name))
             .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "account lookup failed"))?
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "account lookup failed")
+            })?
             .map_err(ApiError::from_xpanel)?;
         match found {
             Some(account) if accounts.contains(&account.id) => Ok(()),
@@ -3463,9 +3460,7 @@ impl AppState {
 
         if matches!(
             op,
-            "owner_api_tokens.create"
-                | "owner_api_tokens.update"
-                | "owner_api_tokens.revoke"
+            "owner_api_tokens.create" | "owner_api_tokens.update" | "owner_api_tokens.revoke"
         ) && let Some(c) = caller
         {
             let action = match op {
@@ -10868,7 +10863,9 @@ fn dispatch_db_op(
             }
             let role = xpanel_contract::Role::parse(c.kind_str())
                 .filter(|_| !c.is_mailbox)
-                .ok_or_else(|| XpanelError::new(ErrorCode::Forbidden, "principal owner required"))?;
+                .ok_or_else(|| {
+                    XpanelError::new(ErrorCode::Forbidden, "principal owner required")
+                })?;
             let body = body_of(params);
             let name = req_str_param(body, "name", "token name is required")?;
             if !valid_token_name(name) {
@@ -10894,8 +10891,9 @@ fn dispatch_db_op(
                     format!("the scope {scope} is not one this role can hold"),
                 ));
             }
-            if body.get("readOnly").and_then(Value::as_bool) == Some(true)
-                && scopes.iter().any(|s| s.ends_with(":write"))
+            if body.get("readOnly").is_some_and(|v| !v.is_boolean())
+                || (body.get("readOnly").and_then(Value::as_bool) == Some(true)
+                    && scopes.iter().any(|s| !s.ends_with(":read")))
             {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
@@ -10914,7 +10912,14 @@ fn dispatch_db_op(
                 })?;
             let allowed_ips: Vec<String> = body
                 .get("allowedIps")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|_| {
+                    XpanelError::new(
+                        ErrorCode::Validation,
+                        "allowedIps must be a list of addresses",
+                    )
+                })?
                 .unwrap_or_default();
             if allowed_ips.len() > 16 {
                 return Err(XpanelError::new(

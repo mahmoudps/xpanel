@@ -2244,6 +2244,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                 name: "RestrictedFeatures".into(),
                 owner_id: None,
                 disabled: vec![
+                    "api-tokens".into(),
                     "mysql-databases".into(),
                     "cron-jobs".into(),
                     "domains".into(),
@@ -2317,6 +2318,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         .filter_map(|t| t.get("id").and_then(Value::as_str))
         .collect();
     for disabled_id in [
+        "api-tokens",
         "mysql-databases",
         "cron-jobs",
         "domains",
@@ -2331,6 +2333,12 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
 
     // Server enforces 403 directly on corresponding API endpoints (including GETs)
     for (method, path, body) in [
+        (Method::GET, "/api/auth/api-tokens".to_owned(), None),
+        (
+            Method::POST,
+            "/api/auth/api-tokens".to_owned(),
+            Some(json!({"name":"restricted", "scopes":["domains:read"],"expiresInDays":1})),
+        ),
         (Method::GET, "/api/databases".to_owned(), None),
         (Method::GET, "/api/domains".to_owned(), None),
         (
@@ -26880,6 +26888,24 @@ async fn make_token(
 }
 
 #[tokio::test]
+async fn api_tokens_reject_invalid_restrictions() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    // Invalid restrictions must never produce a less restricted token.
+    for bad in [
+        json!({ "readOnly": true, "scopes": ["*"] }),
+        json!({ "readOnly": true, "scopes": ["accounts:*"] }),
+        json!({ "allowedIps": "bad", "scopes": ["accounts:read"] }),
+        json!({ "accountIds": ["alice"], "scopes": ["accounts:read"] }),
+    ] {
+        let mut body = bad;
+        body["name"] = json!("invalid");
+        body["expiresInDays"] = json!(1);
+        let (st, _) = make_token(&fix, EntryPoint::Xwhm, "root", body).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
 async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     use xpanel_contract::{Role, Surface, role_resources};
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
@@ -26924,15 +26950,16 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     .await;
     assert!(st.is_client_error(), "{st} {res}");
     let db = fix.base_state.db.clone().unwrap();
-    let audit = serde_json::to_string(
-        &xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap(),
-    )
-    .unwrap();
-    assert!(audit.contains("api.token_call"), "{audit}");
-    assert!(
-        audit.contains(made["token"]["id"].as_str().unwrap()),
-        "{audit}"
-    );
+    let audit = xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap();
+    for target in ["GET /api/access", "POST /api/accounts"] {
+        assert!(
+            audit.iter().any(|entry| entry.action == "api.token_call"
+                && entry.target == target
+                && entry.detail.get("grantId") == Some(&made["token"]["id"])),
+            "missing grant audit for {target}"
+        );
+    }
+    assert!(!serde_json::to_string(&audit).unwrap().contains(&root_token));
 
     // A token's scope reaches only its resource.
     let (st, made) = make_token(

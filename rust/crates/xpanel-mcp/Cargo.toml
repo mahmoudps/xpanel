@@ -20,4 +20,3 @@ serde_json.workspace = true
 tokio.workspace = true
 xpanel-cli.workspace = true
 xpanel-contract.workspace = true
-

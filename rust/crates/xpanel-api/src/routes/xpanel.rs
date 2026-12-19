@@ -1452,22 +1452,35 @@ async fn auth_sessions_revoke_one(
         .await
 }
 
-async fn owner_api_tokens_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
+async fn token_owner(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    revoking: bool,
+) -> Result<CallerContext, ApiError> {
+    require_any_entry_point(state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
+    let caller = state.authenticate_request(headers, meta).await?;
     forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
+    if !caller.in_person() {
         return Err(ApiError::unchanged(
             ErrorCode::Forbidden,
             "principal owner session required",
         ));
     }
+    // A plan change must not prevent a principal from revoking their own credentials.
+    if caller.is_user() && !revoking {
+        resolve_scoped_account_for_body(state, &caller, None, "api_tokens.manage", &["api-tokens"])
+            .await?;
+    }
+    Ok(caller)
+}
+
+async fn owner_api_tokens_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let res = state
         .db_op(
             Some(&caller),
@@ -1484,18 +1497,20 @@ async fn owner_api_tokens_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &[
+            "name",
+            "scopes",
+            "accounts",
+            "expiresInDays",
+            "allowedIps",
+            "readOnly",
+        ],
+        "API token",
+    )?;
     // Named accounts are resolved and authorized here, as any account route would; the token
     // stores their ids, so a later rename cannot widen it.
     let mut account_ids = Vec::new();
@@ -1541,17 +1556,7 @@ async fn owner_api_tokens_revoke_body(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), true).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .db_op(
@@ -1570,23 +1575,13 @@ async fn owner_api_tokens_update(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "API token not found",
         ));
     }
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .db_op(
@@ -1604,23 +1599,13 @@ async fn owner_api_tokens_revoke_one(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "API token not found",
         ));
     }
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if caller.team.is_some() || caller.impersonator.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
+    let caller = token_owner(&state, &headers, meta.as_deref(), true).await?;
     let res = state
         .db_op(
             Some(&caller),
@@ -5039,7 +5024,7 @@ fn website_backup_query(
     let query = ensure_allowed_single_query(q, keys, "unsupported website backup selectors")?;
     if query
         .get("domainId")
-        .is_some_and(|d| !crate::config::is_uuid_lower_or_mixed(d))
+        .is_some_and(|d| !xpanel_core::validation::is_uuid(d))
     {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,

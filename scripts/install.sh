@@ -415,6 +415,7 @@ assert_rust_runtime() {
     rust/bin/xpanel-ctl \
     rust/bin/xpanel-lifecycle \
     rust/bin/xpanel-cli \
+    rust/bin/xpanel-mcp \
     rust/bin/xpanel-account-files \
     rust/bin/xpanel-terminal-pty \
     rust/bin/xpanel-boxtrapper \
@@ -1405,6 +1406,8 @@ install_rust_binary "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-account-files" "$ACCOU
 install_rust_binary "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-terminal-pty" "$TERMINAL_PTY_BIN"
 install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-ctl" /opt/xpanel/bin/xpanel-ctl
 ln -sfnT /opt/xpanel/bin/xpanel-ctl /usr/local/bin/xpanel-ctl
+install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-mcp" /opt/xpanel/bin/xpanel-mcp
+ln -sfnT /opt/xpanel/bin/xpanel-mcp /usr/local/bin/xpanel-mcp
 for cli in "${CLI_API_COMMANDS[@]}"; do
   install -o root -g root -m 0755 "$INSTALL_SOURCE_ROOT/rust/bin/xpanel-cli" "/opt/xpanel/bin/$cli"
   ln -sfnT "/opt/xpanel/bin/$cli" "/usr/local/bin/$cli"

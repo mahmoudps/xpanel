@@ -46,8 +46,9 @@ A bearer request is checked in this order (`AppState::resolve_caller`):
 3. the route's scope is one of the token's scopes (`/api/access` and `/api/mcp` need none);
 4. an account-limited token may only call `/api/accounts/<one of its accounts>/...`;
 5. the token's principal exists, is enabled and may use this listener;
-6. the use is recorded, and every change (`POST`, `PUT`, `PATCH`, `DELETE`) appends an `api.token_call` audit entry
-   with the token id and name, before the handler runs; if the entry cannot be written the call fails.
+6. successful authentication appends an `api.token_call` audit entry with the grant UUID
+   (`grantId`), method and path before the handler runs. A failed audit write blocks the call.
+   Credential text and user-supplied names are excluded. Invalid stored scope, IP and account lists fail closed.
 
 Then the handler runs the same ownership, reseller ACL, feature and suspension checks as for a session, because the
 token's caller is its principal.
@@ -110,6 +111,8 @@ for await (const page of api.pages('audit.get', { query: { limit: 100 } })) cons
 - `pnpm --filter @xpanel/sdk typecheck` and `pnpm --filter @xpanel/sdk test` run in the fast lane.
 
 ## 5. MCP server (`rust/crates/xpanel-mcp`)
+
+The signed release includes `xpanel-mcp`. Installation and upgrade both expose it at `/usr/local/bin/xpanel-mcp`.
 
 ### Transports
 
@@ -186,4 +189,3 @@ over HTTP and MCP over stdio. The secret is shown once.
 - `Idempotency-Key` for `POST` and signed outbound webhooks.
 - Per-token rate limits (the command-line socket and sign-in have limits; bearer calls use the route's own).
 - A Python SDK, and a published npm package of the SDK (it is a workspace package today).
-- Packaging `xpanel-mcp` into the release and the installer.

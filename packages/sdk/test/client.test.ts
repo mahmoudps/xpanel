@@ -101,3 +101,50 @@ test('operation ids and path parameters are checked by the compiler', () => {
     void client.call('accounts.get');
   }
 });
+
+test('a stream lost after headers can retry a read, never a change', async () => {
+  const interrupted = () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.error(new TypeError('connection closed')); },
+  }), { status: 200 });
+  const reader = fakeFetch([interrupted(), json(200, { accounts: [] })]);
+  const read = createClient({ surface: 'server', baseUrl: 'https://h:2087', token: 't', fetch: reader.fn });
+  assert.deepEqual(await read.call('accounts.list'), { accounts: [] });
+  assert.equal(reader.seen.length, 2);
+
+  for (const reply of [interrupted(), new Response('{', { headers: { 'content-type': 'application/json' } })]) {
+    const writer = fakeFetch([reply]);
+    const client = createClient({ surface: 'server', baseUrl: 'https://h:2087', token: 't', fetch: writer.fn });
+    await assert.rejects(client.call('accounts.bulk_owner'), (error: unknown) =>
+      error instanceof XpanelApiError && error.code === 'NETWORK' && error.unknownOutcome);
+    assert.equal(writer.seen.length, 1);
+  }
+});
+
+test('a gateway failure leaves a change unverified unless the API ruled it out', async () => {
+  for (const status of [408, 500, 502, 503, 504]) {
+    const writer = fakeFetch([new Response(null, { status }), json(status, { stateChanged: false })]);
+    const client = createClient({ surface: 'server', baseUrl: 'https://h:2087', token: 't', fetch: writer.fn });
+    await assert.rejects(client.call('accounts.bulk_owner'), (error: unknown) =>
+      error instanceof XpanelApiError && error.status === status && error.unknownOutcome);
+    assert.equal(writer.seen.length, 1);
+    await assert.rejects(client.call('accounts.bulk_owner'), (error: unknown) =>
+      error instanceof XpanelApiError && error.stateChanged === false && !error.unknownOutcome);
+    assert.equal(writer.seen.length, 2);
+  }
+  const reader = fakeFetch([new Response(null, { status: 503 })]);
+  const read = createClient({ surface: 'server', baseUrl: 'https://h:2087', token: 't', retries: 0, fetch: reader.fn });
+  await assert.rejects(read.call('accounts.list'), (error: unknown) =>
+    error instanceof XpanelApiError && error.status === 503 && !error.unknownOutcome);
+});
+
+test('bearer calls omit browser credentials and cannot follow redirects that replay a change', async () => {
+  const client = createClient({
+    surface: 'server', baseUrl: 'https://h:2087', token: 't',
+    fetch: async (_url, init) => {
+      assert.equal(init?.credentials, 'omit');
+      assert.equal(init?.redirect, 'error');
+      return json(200, { ok: true });
+    },
+  });
+  assert.deepEqual(await client.call('accounts.bulk_owner'), { ok: true });
+});

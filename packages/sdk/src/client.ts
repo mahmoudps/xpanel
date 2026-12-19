@@ -137,32 +137,40 @@ export function createClient<S extends Surface>(options: ClientOptions<S>): Clie
     for (let attempt = 0; ; attempt += 1) {
       const signals = [AbortSignal.timeout(timeoutMs), ...(args.signal ? [args.signal] : [])];
       let response: Response;
+      let parsed: unknown;
       try {
-        response = await send(url, { method: op.method, headers, body, signal: AbortSignal.any(signals) });
-      } catch (cause) {
+        response = await send(url, {
+          method: op.method, headers, body, signal: AbortSignal.any(signals),
+          credentials: 'omit', redirect: 'error',
+        });
+        if (op.idempotent && attempt < retries && !args.signal?.aborted && RETRY_STATUS.has(response.status)) {
+          await response.body?.cancel();
+          await new Promise((r) => setTimeout(r, retryDelay(attempt, response.headers.get('retry-after'))));
+          continue;
+        }
+        // Headers alone do not prove completion. A connection can close while the body
+        // is still arriving, even after a successful status.
+        const text = await response.text();
+        try {
+          parsed = text === '' ? null : JSON.parse(text);
+        } catch (cause) {
+          if (response.ok && response.headers.get('content-type')?.includes('application/json')) throw cause;
+          parsed = text;
+        }
+      } catch {
         if (op.idempotent && attempt < retries && !args.signal?.aborted) {
           await new Promise((r) => setTimeout(r, retryDelay(attempt, null)));
           continue;
         }
-        const error = new XpanelApiError(0, 'NETWORK', `${id}: ${String(cause)}`, {
+        throw new XpanelApiError(0, 'NETWORK', `${id}: the response could not be verified`, {
           unknownOutcome: op.method !== 'GET',
         });
-        throw Object.assign(error, { cause });
-      }
-      if (op.idempotent && attempt < retries && RETRY_STATUS.has(response.status)) {
-        await response.body?.cancel();
-        await new Promise((r) => setTimeout(r, retryDelay(attempt, response.headers.get('retry-after'))));
-        continue;
-      }
-      const text = await response.text();
-      let parsed: unknown = text;
-      try {
-        parsed = text === '' ? null : JSON.parse(text);
-      } catch {
-        // A body that is not JSON is answered as text.
       }
       if (response.ok) return parsed;
       const problem = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
+      if (op.method !== 'GET' && (response.status === 408 || response.status >= 500) && problem['stateChanged'] !== false) {
+        problem['unknownOutcome'] = true;
+      }
       throw new XpanelApiError(
         response.status,
         typeof problem['code'] === 'string' ? problem['code'] : `HTTP_${response.status}`,

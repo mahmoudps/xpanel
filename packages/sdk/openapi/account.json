@@ -78,6 +78,44 @@
   "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
   "openapi": "3.1.1",
   "paths": {
+    "/api/access": {
+      "get": {
+        "operationId": "access_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Access: get",
+        "tags": [
+          "access"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "get",
+          "module": "access"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "user"
+        ],
+        "x-xpanel-scope": ""
+      }
+    },
     "/api/account/announcements": {
       "get": {
         "operationId": "announcements_get",

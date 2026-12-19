@@ -87,10 +87,10 @@ pub(crate) async fn access_get(
 }
 
 /// Sends a tool call through the router as the MCP request's own caller.
-struct RouterDispatch<'a> {
-    state: &'a AppState,
-    headers: &'a HeaderMap,
-    meta: Option<&'a RequestMeta>,
+pub(crate) struct RouterDispatch<'a> {
+    pub(crate) state: &'a AppState,
+    pub(crate) headers: &'a HeaderMap,
+    pub(crate) meta: Option<&'a RequestMeta>,
 }
 
 impl Dispatch for RouterDispatch<'_> {
@@ -155,8 +155,13 @@ pub(crate) async fn mcp_post(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     // A web page may not drive the endpoint: any Origin it sends must be this panel's own.
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
-        && !state.allowed_origins_slice().iter().any(|o| o == origin)
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    if let Some(origin) = origins.next()
+        && (origins.next().is_some()
+            || !state
+                .allowed_origins_slice()
+                .iter()
+                .any(|o| o.as_bytes() == origin.as_bytes()))
     {
         return Err(ApiError::unchanged(
             ErrorCode::Forbidden,

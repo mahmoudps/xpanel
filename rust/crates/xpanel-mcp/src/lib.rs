@@ -227,7 +227,35 @@ fn brief(op: &Operation) -> Value {
     })
 }
 
-fn catalog_tools() -> Vec<Value> {
+/// Search only the operations offered by the caller, before applying the page limit.
+pub fn search<'a>(
+    operations: impl Iterator<Item = &'a Operation>,
+    args: &Map<String, Value>,
+) -> Value {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let effect = args.get("effect").cloned();
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(25, |n| n.clamp(1, 100) as usize);
+    let found: Vec<Value> = operations
+        .filter(|op| effect.is_none() || serde_json::to_value(op.effect).ok() == effect)
+        .filter(|op| {
+            let hay = format!("{} {} {}", op.id, op.summary, op.path).to_ascii_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .take(limit)
+        .map(brief)
+        .collect();
+    json!({ "operations": found })
+}
+
+pub fn catalog_tools() -> Vec<Value> {
     let call_props = json!({
         "operation": { "type": "string", "description": "An operation id from find_operations." },
         "params": { "type": "object", "description": "Path parameters by name." },
@@ -477,29 +505,7 @@ impl<D: Dispatch> Server<'_, D> {
     }
 
     fn find_operations(&self, args: &Map<String, Value>) -> Value {
-        let query = args
-            .get("query")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let words: Vec<&str> = query.split_whitespace().collect();
-        let effect = args.get("effect").cloned();
-        let limit = args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .map_or(25, |n| n.clamp(1, 100) as usize);
-        let found: Vec<Value> = self
-            .access
-            .operations()
-            .filter(|op| effect.is_none() || serde_json::to_value(op.effect).ok() == effect)
-            .filter(|op| {
-                let hay = format!("{} {} {}", op.id, op.summary, op.path).to_ascii_lowercase();
-                words.iter().all(|w| hay.contains(w))
-            })
-            .take(limit)
-            .map(brief)
-            .collect();
-        let view = json!({ "operations": found });
+        let view = search(self.access.operations(), args);
         tool_result(view.to_string(), view, false)
     }
 
