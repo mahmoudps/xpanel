@@ -1,12 +1,11 @@
-//! Embedded catalog manifest and loader (`202` canonical pages, `18` registered aliases,
+//! Embedded catalog manifest and loader (`203` canonical pages, `18` registered aliases,
 //! `601` catalog tools / `516` qualification-eligible tools, disposition lookup, and visibility rules).
 
 use crate::authz::{Reseller, ResellerAcl};
 use crate::{ErrorCode, Principal, Result, XpanelError};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -286,7 +285,6 @@ pub struct Catalog {
     page_by_route: BTreeMap<String, (usize, usize, usize)>,
     tool_by_id: BTreeMap<String, usize>,
     group_by_id: BTreeMap<String, usize>,
-    feature_label_to_tools: BTreeMap<String, Vec<String>>,
 }
 
 fn is_sha256_hex(s: &str) -> bool {
@@ -314,12 +312,24 @@ fn valid_target(target: &VerificationTarget) -> bool {
     true
 }
 
-fn saved_feature_key_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"^(?:[a-z0-9][a-z0-9._-]{0,63}|plugin:[A-Za-z0-9_-]{1,57})$")
-            .expect("valid saved feature key re")
-    })
+/// A capability checked by the account API or host. The same file provides the bilingual
+/// labels for the editor. Pages name primary entry points, not every optional action on a page.
+#[derive(Debug, Deserialize)]
+pub struct AccountFeature {
+    pub key: String,
+    #[serde(default)]
+    pub pages: Vec<String>,
+    #[serde(default)]
+    pub cpanel: Vec<String>,
+}
+
+pub static ACCOUNT_FEATURES: LazyLock<Vec<AccountFeature>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("account_features.json"))
+        .expect("embedded account features must be valid")
+});
+
+pub fn is_account_feature(key: &str) -> bool {
+    ACCOUNT_FEATURES.iter().any(|feature| feature.key == key)
 }
 
 impl Catalog {
@@ -368,19 +378,6 @@ impl Catalog {
             .map(|(i, g)| (g.id.clone(), i))
             .collect();
 
-        let fk_re = saved_feature_key_re();
-        let mut feature_label_to_tools: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for tool in &manifest.tools {
-            if let Some(fk) = &tool.feature_key
-                && !fk_re.is_match(fk)
-            {
-                feature_label_to_tools
-                    .entry(fk.clone())
-                    .or_default()
-                    .push(tool.id.clone());
-            }
-        }
-
         Ok(Self {
             groups: manifest.groups,
             tools: manifest.tools,
@@ -395,7 +392,6 @@ impl Catalog {
             page_by_route,
             tool_by_id,
             group_by_id,
-            feature_label_to_tools,
         })
     }
 
@@ -748,45 +744,17 @@ impl Catalog {
             .collect()
     }
 
-    /// Translates cPanel label feature keys to saved tool IDs (`packages/catalog/src/feature-keys.ts`).
-    pub fn saved_feature_keys(&self, keys: &[String]) -> Vec<String> {
-        let mut out = BTreeSet::new();
-        for key in keys {
-            if let Some(ids) = self.feature_label_to_tools.get(key) {
-                for id in ids {
-                    out.insert(id.clone());
-                }
-            } else {
-                out.insert(key.clone());
-            }
-        }
-        out.into_iter().collect()
-    }
-
-    pub fn shown_feature_keys(&self, saved: &[String]) -> Vec<String> {
-        let saved_set: BTreeSet<&str> = saved.iter().map(String::as_str).collect();
-        let mut labels = Vec::new();
-        let mut covered = BTreeSet::new();
-        for (label, ids) in &self.feature_label_to_tools {
-            if ids.iter().all(|id| saved_set.contains(id.as_str())) {
-                labels.push(label.clone());
-                for id in ids {
-                    covered.insert(id.as_str());
-                }
-            }
-        }
-        let mut out: Vec<String> = saved
-            .iter()
-            .filter(|k| !covered.contains(k.as_str()))
-            .cloned()
-            .collect();
-        out.extend(labels);
-        out
-    }
-
     pub fn allows_page_role(page: &NavPage, ctx: &VisibilityContext<'_>) -> bool {
         match ctx.principal {
-            Principal::User { .. } => page.roles.iter().any(|r| r == "owner"),
+            Principal::User { .. } => {
+                page.roles.iter().any(|r| r == "owner")
+                    && !ACCOUNT_FEATURES.iter().any(|feature| {
+                        feature.pages.contains(&page.id)
+                            && ctx
+                                .disabled_features
+                                .is_none_or(|keys| keys.contains(&feature.key))
+                    })
+            }
             Principal::Root { .. } => page
                 .roles
                 .iter()
@@ -984,13 +952,6 @@ pub fn is_tool_authorized(tool: &CatalogTool, ctx: &VisibilityContext<'_>) -> bo
             }
         }
         Principal::User { .. } => {
-            if tool.id == "domain-htaccess"
-                && ctx
-                    .disabled_features
-                    .is_some_and(|df| df.contains(&tool.id))
-            {
-                return false;
-            }
             if let Some(allowed_ids) = ctx.allowed_tool_ids
                 && !allowed_ids.contains(&tool.id)
             {
@@ -998,9 +959,7 @@ pub fn is_tool_authorized(tool: &CatalogTool, ctx: &VisibilityContext<'_>) -> bo
             }
             match &tool.feature_key {
                 None => true,
-                Some(fk) => ctx
-                    .disabled_features
-                    .is_some_and(|df| !df.contains(fk) && !df.contains(&tool.id)),
+                Some(fk) => ctx.disabled_features.is_some_and(|df| !df.contains(fk)),
             }
         }
     }

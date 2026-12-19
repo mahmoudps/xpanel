@@ -336,6 +336,47 @@ pub fn assert_id(v: &str, what: &str) -> Result<String> {
     }
 }
 
+/// A DNS name or an IPv4 address, as the source host of a fetch.
+pub fn is_source_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.starts_with('-') {
+        return false;
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            (1..=63).contains(&l.len())
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        })
+        && labels
+            .last()
+            .is_some_and(|t| t.len() >= 2 && t.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+/// `SHA256:` and 43 base64 characters, as `ssh-keygen -l -E sha256` prints it.
+pub fn is_host_key_fingerprint(value: &str) -> bool {
+    value.strip_prefix("SHA256:").is_some_and(|rest| {
+        let rest = rest.strip_suffix('=').unwrap_or(rest);
+        rest.len() == 43
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    })
+}
+
+/// A cPanel user name as pkgacct takes it.
+pub fn is_cpanel_user(value: &str) -> bool {
+    let b = value.as_bytes();
+    (1..=16).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
 // ---- Username & Principal Username ----------------------------------------------------------
 
 pub fn validate_username(name: &str) -> Result<String> {

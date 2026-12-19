@@ -1633,6 +1633,30 @@ impl AppState {
         Ok(acct)
     }
 
+    async fn disabled_plan_features(
+        &self,
+        plan_id: &str,
+    ) -> std::result::Result<Vec<String>, ApiError> {
+        let store = self.store.clone();
+        let plan_id = plan_id.to_owned();
+        tokio::task::spawn_blocking(move || disabled_plan_features(&store, &plan_id))
+            .await
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "feature check failed")
+            })?
+            .map_err(ApiError::from_xpanel)
+    }
+
+    async fn account_policy(&self, aid: &str) -> std::result::Result<Vec<String>, ApiError> {
+        let account = self.read_account_by_id(aid).await?.ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "account feature policy is unavailable",
+            )
+        })?;
+        self.disabled_plan_features(&account.plan_id).await
+    }
+
     pub async fn assert_account_features(
         &self,
         caller: &CallerContext,
@@ -1642,28 +1666,9 @@ impl AppState {
         if tool_ids.is_empty() || caller.is_root() {
             return Ok(());
         }
-        let store = self.store.clone();
-        let plan_id = account.plan_id.clone();
-        let fl_disabled = tokio::task::spawn_blocking(move || {
-            let plan = store.get_plan(&plan_id)?;
-            let Some(p) = plan else {
-                return Ok::<_, XpanelError>(None);
-            };
-            let fl = store.get_feature_list(&p.feature_list_id)?;
-            Ok(fl.map(|f| f.disabled))
-        })
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "feature check failed"))?
-        .map_err(ApiError::from_xpanel)?
-        .ok_or_else(|| {
-            ApiError::unchanged(
-                ErrorCode::Forbidden,
-                "account feature policy is unavailable",
-            )
-        })?;
-
+        let disabled = self.disabled_plan_features(&account.plan_id).await?;
         for id in tool_ids {
-            if fl_disabled.iter().any(|d| d == id) {
+            if disabled.iter().any(|d| d == id) {
                 return Err(ApiError::unchanged(
                     ErrorCode::Forbidden,
                     "this feature is disabled by the account plan",
@@ -1987,26 +1992,13 @@ impl AppState {
             items.retain(|t| t.get("surface").and_then(Value::as_str) == Some(want_surface));
         }
 
-        if let Some(aid) = caller.account_id().map(str::to_owned) {
-            let store = self.store.clone();
-            let disabled_set: HashSet<String> = tokio::task::spawn_blocking(move || {
-                let mut disabled = HashSet::new();
-                if let Ok(Some(acc)) = store.get_account_by_id(&aid)
-                    && let Ok(Some(plan)) = store.get_plan(&acc.plan_id)
-                    && let Ok(Some(fl)) = store.get_feature_list(&plan.feature_list_id)
-                {
-                    disabled.extend(fl.disabled);
-                }
-                disabled
-            })
-            .await
-            .unwrap_or_default();
-            if !disabled_set.is_empty() {
-                items.retain(|t| {
-                    let id = t.get("id").and_then(Value::as_str).unwrap_or("");
-                    !disabled_set.contains(id)
-                });
-            }
+        if let Some(aid) = caller.account_id() {
+            let disabled = self.account_policy(aid).await?;
+            items.retain(|tool| {
+                tool["featureKey"]
+                    .as_str()
+                    .is_none_or(|key| !disabled.iter().any(|d| d == key))
+            });
         } else if caller.is_reseller() {
             items.retain(|t| !t.get("rootOnly").and_then(Value::as_bool).unwrap_or(false));
         }
@@ -3814,7 +3806,12 @@ fn job_view(job: &xpanel_db::repos::jobs::JobRecord, locale: Locale) -> Value {
     view["logBytes"] = detail.get("logBytes").cloned().unwrap_or_else(|| json!(0));
     view["failureClass"] = detail.get("failureClass").cloned().unwrap_or(Value::Null);
     view["verification"] = detail.get("verification").cloned().unwrap_or(Value::Null);
-    view["cancelRequested"] = json!(false);
+    view["cancelRequested"] = json!(
+        detail
+            .get("cancelRequested")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    );
     if let Some(d) = view["detail"].as_object_mut() {
         d.remove("log");
     }
@@ -4558,6 +4555,65 @@ fn admin_preferences_view(raw: Option<Value>, principal_id: &str) -> Value {
     }
 }
 
+fn disabled_plan_features(store: &StateStore, plan_id: &str) -> xpanel_core::Result<Vec<String>> {
+    let unavailable = || {
+        XpanelError::new(
+            ErrorCode::Forbidden,
+            "account feature policy is unavailable",
+        )
+    };
+    let plan = store.get_plan(plan_id)?.ok_or_else(unavailable)?;
+    let fl = store
+        .get_feature_list(&plan.feature_list_id)?
+        .ok_or_else(unavailable)?;
+    Ok(fl.disabled)
+}
+
+// A service login has one password for all enabled services. A disabled service must not
+// become manageable via the shared user manager or by patching a different service.
+fn service_user_allowed(services: &ServiceUserServices, disabled: &[String]) -> bool {
+    !disabled.iter().any(|id| match id.as_str() {
+        "email-accounts" => services.email,
+        "ftp-accounts" => services.ftp,
+        "web-disk" => services.webdisk,
+        _ => false,
+    })
+}
+
+fn check_service_user_features(
+    store: &StateStore,
+    caller: &CallerContext,
+    account_id: &str,
+    services: &[ServiceUserServices],
+) -> xpanel_core::Result<()> {
+    if caller.is_user() {
+        let account = store
+            .get_account_by_id(account_id)?
+            .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+        let disabled = disabled_plan_features(store, &account.plan_id)?;
+        if services.iter().any(|s| !service_user_allowed(s, &disabled)) {
+            return Err(XpanelError::new(
+                ErrorCode::Forbidden,
+                "this feature is disabled by the account plan",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn feature_list_disabled(body: &Value) -> xpanel_core::Result<Option<Vec<String>>> {
+    body.get("disabled")
+        .map(|v| {
+            serde_json::from_value(v.clone()).map_err(|_| {
+                XpanelError::new(
+                    ErrorCode::Validation,
+                    "disabled must be an array of feature keys",
+                )
+            })
+        })
+        .transpose()
+}
+
 fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_core::Result<Value> {
     let caller = caller_from_params(params);
     let reseller_id = reseller_owner_filter(caller.as_ref());
@@ -4893,7 +4949,17 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             web_stats::reseller_view(store, rid)?
         }
         "service_users.list" | "service_users.list_scoped" => {
-            json!({ "serviceUsers": store.list_service_users(aid_param)? })
+            let mut users = store.list_service_users(aid_param)?;
+            if let Some(aid) = aid_param
+                && caller.as_ref().is_some_and(CallerContext::is_user)
+            {
+                let account = store
+                    .get_account_by_id(aid)?
+                    .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+                let disabled = disabled_plan_features(store, &account.plan_id)?;
+                users.retain(|u| service_user_allowed(&u.services, &disabled));
+            }
+            json!({ "serviceUsers": users })
         }
         "dns.zones.list" => {
             let zones: Vec<Value> = store
@@ -5283,7 +5349,26 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "ui.theme_stylesheet" => {
             theme_packages::stylesheet(store, req_str_param(params, "id", "theme id is required")?)?
         }
-        "plugins.for_account" | "server.plugins.list" | "server.plan_features.plugins" => store
+        "server.plan_features.plugins" => plugin_generator::plan_features(store)?,
+        "plugins.for_account" => {
+            let aid = caller
+                .as_ref()
+                .and_then(CallerContext::account_id)
+                .ok_or_else(|| {
+                    XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "hosting account owner access is required",
+                    )
+                })?;
+            let account = store
+                .get_account_by_id(aid)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+            plugin_generator::account_items(
+                store,
+                &disabled_plan_features(store, &account.plan_id)?,
+            )?
+        }
+        "server.plugins.list" => store
             .server_settings()
             .read_or_default("plugins/installed.json", json!({ "plugins": [] }))?,
         "autossl.scheduler" => workspace_views::build_autossl_scheduler(store)?,
@@ -6067,10 +6152,11 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "personal_preferences.",
         "admin_preferences.",
         "admin_notifications.",
+        "feature_lists.create",
+        "feature_lists.delete",
         "admin_favorites.",
         "announcements.",
         "server.announcements.",
-        "feature_lists.",
         "account.pg.",
         "dynamic_dns.",
         // The cluster file names members; zones move through the host agent's own passes.
@@ -6820,10 +6906,7 @@ fn dispatch_store_mutate(
             let name = req_str_param(body, "name", "feature list name is required")?.to_owned();
             let owner_id =
                 opt_str_param(body, "ownerId").or_else(|| parse_reseller_id_or_none(Some(caller)));
-            let disabled = body
-                .get("disabled")
-                .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
-                .unwrap_or_default();
+            let disabled = feature_list_disabled(body)?.unwrap_or_default();
             let fl = store.create_feature_list(
                 &NewFeatureList {
                     name,
@@ -6849,9 +6932,7 @@ fn dispatch_store_mutate(
             }
             let patch = FeatureListPatch {
                 name: opt_str_param(body, "name"),
-                disabled: body
-                    .get("disabled")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
+                disabled: feature_list_disabled(body)?,
             };
             let fl = store.update_feature_list(id, &patch, &opts)?;
             Ok(json!({ "featureList": fl }))
@@ -7692,6 +7773,7 @@ fn dispatch_store_mutate(
                 .get("mailboxQuotaMb")
                 .and_then(|v| serde_json::from_value::<Limit>(v.clone()).ok())
                 .unwrap_or(Limit::Bounded(512));
+            check_service_user_features(store, caller, aid, &[services])?;
             let su = store.create_service_user(
                 &NewServiceUser {
                     id: None,
@@ -7769,6 +7851,15 @@ fn dispatch_store_mutate(
                     ));
                 }
             }
+            check_service_user_features(
+                store,
+                caller,
+                &existing.account_id,
+                &[
+                    existing.services,
+                    patch.services.unwrap_or(existing.services),
+                ],
+            )?;
             let su = store.update_service_user(id, &patch, &opts)?;
             Ok(json!({ "serviceUser": xpanel_state::ServiceUser::from(&su) }))
         }
@@ -7777,6 +7868,7 @@ fn dispatch_store_mutate(
             let existing = store
                 .get_service_user(id)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "service user not found"))?;
+            check_service_user_features(store, caller, &existing.account_id, &[existing.services])?;
             if let Some(ref team) = caller.team
                 && !team.roles.contains(&TeamRole::Administrator)
             {

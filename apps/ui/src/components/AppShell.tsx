@@ -88,7 +88,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
     setDensity,
     setLanguage,
     logout,
-    canAccessRoles,
+    canAccessPage,
   } = useAuth()
 
   const [collapsed, setCollapsed] = useState(false)
@@ -101,10 +101,10 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
     return manifest.sections
       .map(section => ({
         ...section,
-        pages: section.pages.filter(page => canAccessRoles(page.roles)),
+        pages: section.pages.filter(page => canAccessPage(page)),
       }))
       .filter(section => section.pages.length > 0)
-  }, [manifest, canAccessRoles])
+  }, [manifest, canAccessPage])
 
   const canonicalPath = useMemo(() => {
     const alias = manifest.aliases.find(item => item.route === pathname)

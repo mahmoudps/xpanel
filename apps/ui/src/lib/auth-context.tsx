@@ -9,6 +9,7 @@ import type {
   LocaleCode,
   LoginSuccessResponse,
   NavRole,
+  RoutePageDef,
   Surface,
   ThemeMode,
 } from './types.ts'
@@ -135,6 +136,7 @@ export interface AuthStateValue {
   readonly refreshContext: () => Promise<void>
   readonly logout: () => Promise<void>
   readonly clearNotices: () => void
+  readonly canAccessPage: (page: RoutePageDef) => boolean
   readonly canAccessRoles: (roles: readonly NavRole[]) => boolean
 }
 
@@ -433,6 +435,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     return false
   }, [me])
 
+  const canAccessPage = useCallback((page: RoutePageDef): boolean =>
+    canAccessRoles(page.roles) && !me?.disabledPages?.includes(page.id), [canAccessRoles, me])
+
   const value = useMemo<AuthStateValue>(() => ({
     loading,
     offline,
@@ -455,6 +460,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     refreshContext,
     logout,
     clearNotices,
+    canAccessPage,
     canAccessRoles,
   }), [
     loading,
@@ -475,6 +481,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     refreshContext,
     logout,
     clearNotices,
+    canAccessPage,
     canAccessRoles,
   ])
 

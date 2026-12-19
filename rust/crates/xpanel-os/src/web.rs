@@ -1484,6 +1484,16 @@ pub fn render_nginx_main(
     })
 }
 
+const NGINX_STATUS_DIRECTORY: &str = "nginx-xpanel-status";
+
+pub fn nginx_status_directory() -> String {
+    format!("/run/{NGINX_STATUS_DIRECTORY}")
+}
+
+pub fn nginx_status_socket() -> String {
+    format!("{}/status.sock", nginx_status_directory())
+}
+
 pub const NGINX_LIMITS_DROPIN: &str = "/etc/systemd/system/nginx.service.d/90-xpanel-limits.conf";
 
 /// nginx starts with the open-file limit `worker_rlimit_nofile` names, so it never raises its
@@ -1494,7 +1504,7 @@ pub fn nginx_limits_dropin(settings: &ServerSettings) -> Result<RenderedFile> {
     Ok(RenderedFile {
         path: NGINX_LIMITS_DROPIN.to_string(),
         content: format!(
-            "# Managed by xPanel. Changes are overwritten on the next config generation.\n[Service]\nLimitNOFILE={}\n",
+            "# Managed by xPanel. Changes are overwritten on the next config generation.\n[Service]\nLimitNOFILE={}\nRuntimeDirectory={NGINX_STATUS_DIRECTORY}\nRuntimeDirectoryMode=0700\n",
             n.worker_rlimit_nofile
         ),
         mode: 0o644,
@@ -1512,6 +1522,14 @@ pub fn nginx_edge_dirs(os: &XpanelOsProfile) -> Result<Vec<HostAction>> {
         .map(|(p, _)| p)
         .unwrap_or("/usr/share");
     Ok(vec![
+        // nginx -t binds Unix listeners before the service starts. systemd recreates
+        // this directory on subsequent boots with the same restricted permissions.
+        HostAction::EnsureDir {
+            path: nginx_status_directory(),
+            mode: 0o700,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        },
         HostAction::EnsureDir {
             path: cache_parent.to_string(),
             mode: 0o711,

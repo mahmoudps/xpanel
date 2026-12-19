@@ -1297,15 +1297,10 @@ pub fn validate_feature_keys(keys: &[String]) -> Result<Vec<String>> {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         } else {
-            !k.is_empty()
-                && k.len() <= 64
-                && (k.as_bytes()[0].is_ascii_lowercase() || k.as_bytes()[0].is_ascii_digit())
-                && k.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-                })
+            xpanel_core::catalog::is_account_feature(k)
         };
         if !valid {
-            return Err(validation(format!("invalid feature key: {k}")));
+            return Err(validation("invalid feature key"));
         }
         set.insert(k.clone());
     }

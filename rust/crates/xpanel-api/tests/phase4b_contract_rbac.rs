@@ -377,6 +377,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains(" /host/site-software")
                     || head.contains(" /host/dns-cluster")
                     || head.starts_with("POST /transfers/source-call ")
+                    || head.starts_with("POST /transfers/site-probe ")
                     || head.contains(" /transfers/tasks")
                     || head.starts_with("GET /transfers/packages/")
                     || head.contains(" /accounts/alice/database-engines/phppgadmin")
@@ -544,6 +545,10 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         fs::write(dir.join(format!("{id}.tar.gz")), &archive).unwrap();
                         let got = json!({ "archive": format!("{id}.tar.gz"), "bytes": archive.len(), "sha256": hex::encode(Sha256::digest(&archive)), "sourceStartedAt": 1_766_140_000 });
                         Box::leak(got.to_string().into_boxed_str())
+                    } else if head.starts_with("POST /transfers/cpanel-imports/")
+                        && head.contains(r#""cleanup":["#)
+                    {
+                        r#"{"home":{"files":2,"compared":true},"cleanupTrashId":"ba6f5f00-3c88-49e5-bcd3-536deae92ea0","certificates":[]}"#
                     } else if head.starts_with("POST /transfers/cpanel-imports/") {
                         r#"{"home":{"files":2,"directories":3,"bytes":40,"compared":true},"databases":[{"name":"bobimp_wp"}],"certificates":[],"dkimKept":["bobshop.example.test"]}"#
                     } else if head.starts_with("GET /accounts/alice/git ") {
@@ -568,6 +573,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.contains(" /host/db-profiles") {
                         // The agent's profile view: never a password, only what the page lists.
                         r#"{"active":"localhost","localProfile":"localhost","profiles":[{"name":"remote1","host":"db.example.test","port":3306,"user":"xpanel","description":"","validation":{"state":"passed","reason":null,"version":"11.4.4-MariaDB","clientHost":"198.51.100.20","at":"2026-12-16T00:00:00.000Z"},"createdAt":"2026-12-16T00:00:00.000Z","updatedAt":"2026-12-16T00:00:00.000Z"}]}"#
+                    } else if head.starts_with("GET /host/services/web-status ") {
+                        r#"{"state":"partial","apache":null,"nginx":{"active":12,"reading":1,"writing":2,"waiting":9}}"#
                     } else if head.starts_with("GET /host/services/certificates ") {
                         r#"{"kind":"certificates","observedAt":"2026-12-16T00:00:00.000Z","hostname":"panel.example.test","endpoints":[{"id":"panel","state":"read","warnings":[]}]}"#
                     } else if head.starts_with("POST /host/services/openlitespeed/action ") {
@@ -640,7 +647,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("POST /transfers/cpanel-settings ") {
                         r#"{"tweakSettings":{"mycnf_auto_adjust_maxallowedpacket":"1","mycnf_auto_adjust_openfiles_limit":"1","mycnf_auto_adjust_innodb_buffer_pool":"1","maxemailsperhour":"200","skipboxtrapper":"0"},"basicSetup":{"NS":"ns1.source.example.test","NS2":"ns2.source.example.test","CONTACTEMAIL":"ops@source.example.test","TTL":"14400","HOST":"cp.example.test","HOMEDIR":"/home"},"featureLists":[{"name":"default","disabled":["filemanager"],"enabled":["backup"]},{"name":"Mail Only","disabled":["mysql","ftpaccts","cpanelpro_images"],"enabled":[]},{"name":"disabled","disabled":["webdisk"],"enabled":[]}],"phpDefault":"ea-php82"}"#
                     } else if head.starts_with("POST /transfers/cpanel-accounts ") {
-                        r#"{"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true}]}"#
+                        r#"{"source":{"panel":"cpanel","os":"Linux 9","tools":["tar","gzip","sha256sum","nice","ionice","pkgacct","whmapi1"],"workers":1,"freeBytes":2147483648,"stagingFreeBytes":4294967296,"importLimit":53687091200},"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true},{"user":"erin","domain":"erin.example.test","plan":"basic","diskBytes":null,"suspended":false}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
                         r#"{"host":"cp.example.test","port":22,"hostKeys":[{"type":"ssh-ed25519","fingerprint":"SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc"}]}"#
                     } else if head.starts_with("GET /host/monitoring/disk ") {
@@ -753,7 +760,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","username":"alice"},"sites":[],"report":null}"#
                     } else if head.starts_with("POST /transfers/site-probe ") {
                         // A moved site answers here as it does at the source.
-                        r#"{"status":200,"title":"Carol's shop"}"#
+                        r#"{"status":200,"title":"Carol's shop","bytes":1024,"finalUrl":"https://carol.example.org/"}"#
                     } else if head.starts_with("POST /host/nodes/call ") {
                         // The linked node as the pinned channel reached it.
                         let sent: Value =
@@ -2285,6 +2292,37 @@ async fn suspended_account_mutation_denial_enforced() {
 }
 
 #[tokio::test]
+async fn feature_lists_refuse_malformed_or_unenforced_keys_without_enabling_access() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let (status, body) = root(
+        Method::POST,
+        "/api/feature-lists".into(),
+        Some(json!({"name":"Restricted", "disabled":["file-manager","mysql-databases"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["featureList"]["id"].as_str().unwrap();
+    for malformed in [
+        json!("mysql"),
+        json!(["mysql"]),
+        json!([true]),
+        json!(["Forwarder Manager"]),
+        json!(["does-not-exist"]),
+    ] {
+        let (status, _) = root(
+            Method::PATCH,
+            format!("/api/feature-lists/{id}"),
+            Some(json!({"disabled":malformed})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let saved = test_store(&fix).get_feature_list(id).unwrap().unwrap();
+    assert_eq!(saved.disabled, ["file-manager", "mysql-databases"]);
+}
+
+#[tokio::test]
 async fn disabled_feature_list_tool_denial_is_server_enforced() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
@@ -2301,7 +2339,8 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         .clone();
 
     let mbx_hash = format!("{{ARGON2ID}}{}", fix.root_pw_hash);
-    fix.base_state
+    let mailbox = fix
+        .base_state
         .store
         .create_service_user(
             &NewServiceUser {
@@ -2333,6 +2372,9 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                 disabled: vec![
                     "api-tokens".into(),
                     "mysql-databases".into(),
+                    "git-version-control".into(),
+                    "plugin:store".into(),
+                    "file-manager".into(),
                     "cron-jobs".into(),
                     "domains".into(),
                     "site-staging".into(),
@@ -2381,10 +2423,104 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         )
         .unwrap();
 
+    fix.base_state
+        .store
+        .server_settings()
+        .write_json(
+            "plugins/installed.json",
+            &json!({
+                "plugins": [{"name": "links", "items": [
+                    {"name":"Editor", "feature":"file-text-editor"},
+                    {"name":"Store", "feature":"plugin:store"},
+                    {"name":"Help", "feature":null}
+                ]}]
+            }),
+        )
+        .unwrap();
+
     let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
+
+    let (status, me) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/auth/me",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hidden = me["disabledPages"].as_array().unwrap();
+    assert!(
+        me["disabledFeatures"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("api-tokens"))
+    );
+    for page in [
+        "mariadb",
+        "cron",
+        "git",
+        "file-manager",
+        "trash",
+        "domains",
+        "site-settings",
+        "email-accounts",
+        "staging",
+    ] {
+        assert!(hidden.contains(&json!(page)), "missing hidden page {page}");
+    }
+    assert!(!hidden.contains(&json!("postgresql")));
+    let (status, users) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/service-users",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        data(users)["serviceUsers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|u| u["id"] != mailbox.id)
+    );
+
+    let (status, links) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/account/plugins",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        data(links)["items"],
+        json!([{"name":"Help", "feature":null}])
+    );
+    let root = whm_root(&fix).await;
+    let (status, features) = root(
+        Method::GET,
+        "/api/server/plan-features/plugins".into(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        features["pluginFeatures"],
+        json!([{"key":"plugin:store","label":"Store"}])
+    );
 
     // Catalog omits disabled tools
     let (cat_st, cat_body) = authed_request(
@@ -2407,6 +2543,12 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
     for disabled_id in [
         "api-tokens",
         "mysql-databases",
+        "mysql-users",
+        "database-wizard",
+        "file-manager",
+        "file-text-editor",
+        "file-trash",
+        "git-deployments",
         "cron-jobs",
         "domains",
         "site-staging",
@@ -2426,7 +2568,18 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
             "/api/auth/api-tokens".to_owned(),
             Some(json!({"name":"restricted", "scopes":["domains:read"],"expiresInDays":1})),
         ),
+        (
+            Method::PATCH,
+            format!("/api/auth/api-tokens/{}", Uuid::new_v4()),
+            Some(json!({"name":"restricted"})),
+        ),
         (Method::GET, "/api/databases".to_owned(), None),
+        (Method::GET, "/api/account/git".to_owned(), None),
+        (
+            Method::PATCH,
+            format!("/api/service-users/{}", mailbox.id),
+            Some(json!({"mailboxQuotaMb": 320})),
+        ),
         (Method::GET, "/api/domains".to_owned(), None),
         (
             Method::POST,
@@ -7224,12 +7377,13 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let rev = "a".repeat(64);
     let php = json!({ "operation": "install-version", "version": "8.4", "expectedRevision": rev });
-    let pkg = json!({ "action": "install", "componentIds": ["git"], "expectedRevision": rev });
+    let pkg = json!({ "action": "install", "componentIds": ["zip-tools"], "packageNames": ["unzip"], "expectedRevision": rev });
     let (_, rcookie, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (rcookie, rcsrf) = (rcookie.unwrap(), rcsrf.unwrap());
     let before = agent_log(&fix);
     for (path, body) in [
         ("/api/server/php/manage/apply", php.clone()),
+        ("/api/server/software-center/preview", pkg.clone()),
         ("/api/server/software-center/apply", pkg.clone()),
         ("/api/server/software/distro-packages/apply", pkg.clone()),
         (
@@ -7269,6 +7423,7 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
     assert_eq!(st, StatusCode::OK);
     for (path, body) in [
         ("/api/server/php/manage/apply", php),
+        ("/api/server/software-center/preview", pkg.clone()),
         ("/api/server/software-center/apply", pkg.clone()),
         ("/api/server/software/distro-packages/apply", pkg),
     ] {
@@ -7294,6 +7449,15 @@ async fn package_and_php_version_changes_reach_the_agent_for_root_only() {
         "{log}"
     );
     assert!(log.contains(r#""operation":"install-version""#), "{log}");
+    assert!(
+        log.contains("POST /host/software-center/preview HTTP"),
+        "{log}"
+    );
+    assert_eq!(
+        log.matches(r#""packageNames":["unzip"]"#).count(),
+        3,
+        "{log}"
+    );
     assert!(
         log.contains("POST /host/software-center/apply HTTP"),
         "{log}"
@@ -15465,7 +15629,26 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     use base64::Engine as _;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let archive = cpanel_archive();
+    let mut archive = cpanel_archive();
+    let mut home = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o600);
+    let message = b"Subject: main inbox\n";
+    header.set_size(message.len() as u64);
+    home.append_data(&mut header, "cpmove-bob/homedir/mail/new/77", &message[..])
+        .unwrap();
+    let aliases = b"news@bobshop.example.test: info@bobshop.example.test, sales@bobshop.example.test\n*: info@bobshop.example.test\n";
+    header.set_size(aliases.len() as u64);
+    home.append_data(
+        &mut header,
+        "cpmove-bob/va/bobshop.example.test",
+        &aliases[..],
+    )
+    .unwrap();
+    archive.extend(home.into_inner().unwrap().finish().unwrap());
     let create = json!({ "filename": "cpmove-bob.tar.gz", "bytes": archive.len(), "targetUsername": "bobimp" });
 
     // RBAC: a reseller cannot import accounts, and nothing is saved.
@@ -15559,6 +15742,15 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(review["source"], json!("bob"));
     assert_eq!(review["targetUsername"], json!("bobimp"));
     assert_eq!(review["conflicts"], json!([]));
+    let inbox = review["plan"]["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["mainInbox"] == true)
+        .unwrap();
+    assert_eq!(inbox["address"], "bob@bobshop.example.test");
+    assert_eq!(inbox["passwordResetRequired"], true);
+    assert!(inbox.get("authString").is_none());
     assert!(
         review["unmapped"]
             .as_array()
@@ -15597,11 +15789,19 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
             .iter()
             .any(|p| p.name == "basic")
     );
+    assert_eq!(review["plan"]["mail"][0]["forwarders"][0]["local"], "news");
+    let (st, _) = call(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true })),
+    ).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "mail routes require a choice");
+    assert!(store.get_account("bobimp").unwrap().is_none());
     // The plan the archive names is made here from its limits over this server's defaults.
     let (st, started) = call(
         Method::PATCH,
         item.clone(),
-        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true })),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planFromSource": true, "importMailRouting":true })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
@@ -15746,10 +15946,38 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
         .unwrap();
     assert!(dev.services.ftp && !dev.services.email);
     assert_eq!(dev.ftp_dir, "public_html/dev");
+    let main = boxes
+        .iter()
+        .find(|u| u.login == "bob@bobshop.example.test")
+        .unwrap();
+    assert!(main.services.email && !main.services.ftp && !main.services.webdisk);
+    assert_eq!(main.mailbox_quota_mb, made[0].default_mailbox_quota_mb);
+    assert_ne!(hash(&main.login), hash("sales@bobshop.example.test"));
+    let routing = store.get_mail_routing().unwrap().unwrap();
+    let f = routing
+        .forwarders
+        .iter()
+        .find(|f| f["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(f["sourceAddress"], "news@bobshop.example.test");
+    assert_eq!(
+        f["destinations"],
+        json!(["info@bobshop.example.test", "sales@bobshop.example.test"])
+    );
+    let catch = routing
+        .default_addresses
+        .iter()
+        .find(|r| r["accountId"] == acc.id)
+        .unwrap();
+    assert_eq!(catch["kind"], "forward");
+    assert_eq!(catch["destination"], "info@bobshop.example.test");
+    assert_eq!(done["result"]["forwarders"], 1);
+    assert_eq!(done["result"]["defaultAddresses"], 1);
+    assert!(done["result"].get("_mainInbox").is_none());
     assert!(
         !boxes
             .iter()
-            .any(|u| u.login.starts_with("out@") || u.login.starts_with("bob"))
+            .any(|u| u.login.starts_with("out@") || (u.login.starts_with("bob") && u.services.ftp))
     );
     let zone = store.get_zone("bobshop.example.test").unwrap().unwrap();
     assert!(
@@ -15780,8 +16008,8 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     let log = agent_log(&fix);
     assert!(log.contains("POST /state/apply "), "{log}");
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"sha256":"{}","username":"bobimp"}}"#,
-        hex::encode(Sha256::digest(&archive))
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"bob_wp","target":"bobimp_wp"}}],"mainInbox":{{"address":"bob@bobshop.example.test","id":"{}"}},"sha256":"{}","username":"bobimp"}}"#,
+        main.id, hex::encode(Sha256::digest(&archive))
     )), "{log}");
     assert!(log.contains(r#"POST /accounts/bobimp/leech-protection HTTP/1.1 {"op":"apply","path":"public_html/members"}"#), "{log}");
 
@@ -15819,22 +16047,25 @@ fn hestia_archive() -> Vec<u8> {
         e.finish().unwrap()
     }
     let hash = format!("$6$saltsalt${}", "a".repeat(86));
-    let site = tar_of(&[("./public_html/index.php", b"<?php echo 1;")]);
+    let site = tar_of(&[
+        ("./public_html/index.php", b"<?php echo 1;"),
+        ("./stats/source.html", b"statistics"),
+    ]);
     let mail = tar_of(&[("info/cur/1", b"Subject: hi\n")]);
     let accounts = format!(
-        "ACCOUNT='info' ALIAS='' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
+        "ACCOUNT='info' ALIAS='support' FWD='' MD5='{{SHA512-CRYPT}}{hash}' QUOTA='100' SUSPENDED='no'\n"
     );
     tar_of(&[
         ("./pam/passwd", b"hes:x:1001:1001::/home/hes:/bin/bash\n"),
         ("./hestia/user.conf", b"PACKAGE='default'\nCONTACT='owner@hes.example.test'\nDISK_QUOTA='2048'\nDATABASES='5'\n"),
         ("./web/hes.example.test/hestia/web.conf", b"DOMAIN='hes.example.test' IP='192.0.2.7' ALIAS='www.hes.example.test' CUSTOM_DOCROOT='' BACKEND='PHP-8_2'\n"),
         ("./web/hes.example.test/domain_data.tar.gz", &gz(&site)),
-        ("./mail/hes.example.test/hestia/mail.conf", b"DOMAIN='hes.example.test' DKIM='no'\n"),
+        ("./mail/hes.example.test/hestia/mail.conf", b"DOMAIN='hes.example.test' DKIM='no' CATCHALL='info@hes.example.test'\n"),
         ("./mail/hes.example.test/hestia/hes.example.test.conf", accounts.as_bytes()),
         ("./mail/hes.example.test/accounts.tar.gz", &gz(&mail)),
         ("./db/hes_wp/hestia/db.conf", b"DB='hes_wp' DBUSER='hes_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql'\n"),
         ("./db/hes_wp/hes_wp.mysql.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
-        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
+        ("./dns/hes.example.test/hestia/hes.example.test.conf", b"ID='1' RECORD='@' TYPE='NS' PRIORITY='' VALUE='ns1.old.example.' SUSPENDED='no' TTL='86400'\nID='2' RECORD='@' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\nID='3' RECORD='webmail' TYPE='A' PRIORITY='' VALUE='192.0.2.7' SUSPENDED='no' TTL='3600'\n"),
     ])
 }
 
@@ -15908,21 +16139,45 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
         "a password hash never reaches a page"
     );
 
+    let rows = review["plan"]["cleanup"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let dns = rows
+        .iter()
+        .position(|row| row["kind"] == "dns-record")
+        .unwrap();
+    let (st, _) = call(Method::PATCH,item.clone(),Some(json!({
+        "expectedRevision":review["revision"],"action":"import","planId":fix.global_plan_id,"cleanup":[rows.len()]
+    }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, started) = call(
         Method::PATCH,
         item.clone(),
-        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id })),
+        Some(json!({ "expectedRevision": review["revision"], "action": "import", "planId": fix.global_plan_id, "cleanup":[dns],"importMailRouting":true })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{started}");
     let done = wait_for("imported").await;
     assert_eq!(done["state"], json!("imported"), "{done}");
+    assert!(done["result"]["cleanupTrashId"].is_string());
+    assert_eq!(done["plan"]["cleanup"][dns]["selected"], true);
 
     let store = &fix.base_state.store;
     let acc = store
         .get_account("hesimp")
         .unwrap()
         .expect("imported account");
+    let routing = store.get_mail_routing().unwrap().unwrap();
+    assert!(routing.forwarders.iter().any(|f| f["accountId"] == acc.id
+        && f["sourceAddress"] == "support@hes.example.test"
+        && f["destinations"] == json!(["info@hes.example.test"])));
+    assert!(
+        routing
+            .default_addresses
+            .iter()
+            .any(|d| d["accountId"] == acc.id
+                && d["domain"] == "hes.example.test"
+                && d["destination"] == "info@hes.example.test")
+    );
     let site = store
         .list_domains(Some(&acc.id))
         .unwrap()
@@ -15965,8 +16220,9 @@ async fn a_hestia_backup_is_read_by_its_layout_and_imported_through_the_same_rev
             .any(|r| r.name == "@" && r.content == acc.ipv4),
         "the old address becomes this server's: {zone:?}"
     );
+    assert!(!zone.records.iter().any(|r| r.name == "webmail"));
     assert!(agent_log(&fix).contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
+        r#"POST /transfers/cpanel-imports/{id}/restore HTTP/1.1 {{"certificates":[],"cleanup":[{{"kind":"dns-record","target":"webmail.hes.example.test A"}}],"databases":[{{"sourceName":"hes_wp","target":"hesimp_wp"}}],"sha256":"{}","username":"hesimp"}}"#,
         hex::encode(Sha256::digest(&archive))
     )));
 }
@@ -18173,6 +18429,14 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
             "DELETE /host/db-profiles/remote1 HTTP",
             "",
             "profiles",
+        ),
+        (
+            Method::GET,
+            "/api/server/services/web-status",
+            None,
+            "GET /host/services/web-status HTTP",
+            "",
+            "nginx",
         ),
         (
             Method::GET,
@@ -21411,9 +21675,25 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert!(!agent_log(&fix).contains("/fetch "));
 
-    // Root confirms the key: the host copies the archive, then the upload's own review reads it.
+    // Root confirms the key. Even with a valid pin no archive is fetched before review.
     let mut confirmed = scan;
     confirmed["hostKeyFingerprint"] = json!(pinned);
+    let path = "/api/transfers/cpanel-imports/ssh";
+    let (st, preview) = root(Method::POST, path.into(), Some(confirmed.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{preview}");
+    assert_eq!(preview["stateChanged"], false);
+    assert_eq!(preview["accounts"][0]["method"], "pkgacct");
+    assert_eq!(preview["targetUsername"], "bobimp");
+    confirmed["reviewDigest"] = preview["digest"].clone();
+    let mut changed = confirmed.clone();
+    changed["targetUsername"] = json!("renamed");
+    let (st, stale) = root(Method::POST, path.into(), Some(changed)).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{stale}");
+    assert!(!agent_log(&fix).contains("/fetch "));
+    assert_eq!(
+        saved_json(&fix, "server/transfers/cpanel-imports.json"),
+        Value::Null
+    );
     let (st, created) = root(
         Method::POST,
         "/api/transfers/cpanel-imports/ssh".into(),
@@ -21445,7 +21725,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(review["source"], json!("bob"));
     let log = agent_log(&fix);
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","port":22}}"#
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
     )), "{log}");
     assert!(
         log.contains(&format!(
@@ -21510,7 +21790,7 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert!(synced["createdAccountId"].is_string());
     let log = agent_log(&fix);
     assert!(log.contains(&format!(
-        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","port":22}}"#
+        r#"POST /transfers/cpanel-imports/{id}/fetch HTTP/1.1 {{"changedSince":1766140000,"cpanelUser":"bob","host":"cp.example.test","hostKeyFingerprint":"{pinned}","method":"pkgacct","port":22}}"#
     )), "{log}");
     assert_eq!(
         log.matches(&format!("POST /transfers/cpanel-imports/{id}/restore "))
@@ -21540,7 +21820,8 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{listed}");
-    assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["source"]["panel"], "cpanel");
     assert_eq!(listed["stateChanged"], json!(false));
     let mut extra = source.clone();
     extra["cpanelUser"] = json!("bob");
@@ -21576,12 +21857,15 @@ async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     }
     assert!(!agent_log(&fix).contains("/fetch "));
-    let (st, created) = root(
-        Method::POST,
-        "/api/transfers/cpanel-imports/ssh".into(),
-        Some(batch(json!(["bob", "dave", "erin"]), None)),
-    )
-    .await;
+    let mut all = batch(json!(["erin", "bob", "dave"]), None);
+    let path = "/api/transfers/cpanel-imports/ssh";
+    let (st, preview) = root(Method::POST, path.into(), Some(all.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{preview}");
+    assert_eq!(preview["accounts"][0]["user"], "bob");
+    assert_eq!(preview["accounts"][1]["method"], "tar");
+    assert_eq!(preview["parallelism"], 1);
+    all["reviewDigest"] = preview["digest"].clone();
+    let (st, created) = root(Method::POST, path.into(), Some(all)).await;
     assert_eq!(st, StatusCode::CREATED, "{created}");
     let states: Vec<&str> = created["cpanelImports"]
         .as_array()
@@ -23461,7 +23745,10 @@ fn transfer_carol_bundle() -> Value {
                             "grants": [{ "database": "carol_shop", "privileges": ["SELECT", "INSERT"] }] }],
         "mailboxes": [{ "login": "info@carol.example.org", "passwordHash": "{SHA512-CRYPT}$6$saltsalt$abcdefghijklmnop",
                         "services": { "email": true, "ftp": false, "webdisk": false },
-                        "mailboxQuotaMb": 1024, "ftpDir": "" }],
+                        "mailboxQuotaMb": 1024, "ftpDir": "" },
+                      { "login":"files@carol.example.org", "passwordHash":"{SHA512-CRYPT}$6$saltsalt$abcdefghijklmnop",
+                        "services": { "email": false, "ftp": true, "webdisk": false },
+                        "mailboxQuotaMb": 1024, "ftpDir": "public_html" }],
         "zones": [{ "name": "carol.example.org", "records": [
             { "name": "www", "type": "CNAME", "ttl": 3600, "content": "carol.example.org.", "priority": null },
         ] }],
@@ -23776,7 +24063,11 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
         json!(["carol.example.org", "shop.carol.example.org"])
     );
     assert_eq!(result["databases"], json!(["carol_shop"]));
-    assert_eq!(result["mailboxes"], json!(1));
+    assert_eq!(
+        result["mailboxes"],
+        json!(1),
+        "FTP-only users are not mailboxes"
+    );
     assert_eq!(result["cronJobs"], json!(1));
     assert_eq!(result["home"], json!({ "bytes": 2048, "compared": true }));
     assert_eq!(result["plan"], json!("StandardPlan"));
@@ -26868,6 +27159,20 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
         first < freeze && freeze < delta && delta < incremental && apply < cutover,
         "{log}"
     );
+    let after_apply = &log[apply..cutover];
+    assert_eq!(
+        after_apply.matches("POST /transfers/site-probe ").count(),
+        2
+    );
+    assert_eq!(
+        after_apply.matches(r#""via":"here""#).count(),
+        2,
+        "the source is frozen"
+    );
+    let result = &s["results"]["carol"];
+    assert_eq!(result["initialVerification"]["state"], "passed");
+    assert_eq!(result["verification"]["state"], "passed");
+    assert_eq!(result["syncedHome"]["compared"], true);
     assert!(log[cutover..].contains(&format!(r#""ipv4":"{}""#, carol.ipv4)));
 
     // RBAC: a reseller cannot preview or revert.
@@ -27138,13 +27443,7 @@ async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
     assert_eq!(mail_only["notMapped"], json!(["cpanelpro_images"]));
     assert_eq!(
         mail_only["value"],
-        json!([
-            "anonymous-ftp",
-            "database-wizard",
-            "ftp-accounts",
-            "mysql-databases",
-            "mysql-users"
-        ])
+        json!(["anonymous-ftp", "ftp-accounts", "mysql-databases"])
     );
     for (id, reason) in [
         (
@@ -27228,12 +27527,9 @@ async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
     assert!(
         list("Mail Only")
             .disabled
-            .contains(&"mysql-users".to_owned())
+            .contains(&"mysql-databases".to_owned())
     );
-    assert_eq!(
-        list("default").disabled,
-        ["file-manager", "file-text-editor"]
-    );
+    assert_eq!(list("default").disabled, ["file-manager"]);
 
     // The same review now finds what was taken already the same here.
     let (_, again) = root(Method::POST, path.into(), Some(source.clone())).await;

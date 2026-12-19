@@ -975,6 +975,11 @@ mod tests {
             (CliApiMethod::Get, "/api/server/overview")
         );
 
+        let web = parse_call(CliApiCommand::Xwhmapi, &["service", "web-status"], None).unwrap();
+        assert_eq!(web.method, CliApiMethod::Get);
+        assert_eq!(web.path, "/api/server/services/web-status");
+        assert!(parse_call(CliApiCommand::Xuapi, &["service", "web-status"], None).is_err());
+
         let missing = parse_call(CliApiCommand::Xwhmapi, &["service", "restart"], None);
         assert!(missing.is_err(), "a command without its target is refused");
         assert!(parse_call(CliApiCommand::Xuapi, &["service", "restart", "nginx"], None).is_err());

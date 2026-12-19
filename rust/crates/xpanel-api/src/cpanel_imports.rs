@@ -3,6 +3,9 @@
 //! and, once the account is saved and applied, restores its home, databases and certificates
 //! (`/restore`). A failed import removes only the account it created.
 
+mod cleanup;
+mod mail;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -116,6 +119,9 @@ fn revision(rec: &Value) -> String {
 
 fn project(rec: &Value) -> Value {
     let mut out = rec.clone();
+    if let Some(result) = out["result"].as_object_mut() {
+        result.remove("_mainInbox");
+    }
     // A password hash stays in the record for the build and never reaches a page.
     for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
         for user in out["plan"][list].as_array_mut().into_iter().flatten() {
@@ -276,57 +282,7 @@ pub(crate) fn create(
     )
 }
 
-/// The source of an SSH fetch, checked before anything is saved; the host checks it again.
-fn ssh_source(body: &Value) -> xpanel_core::Result<Value> {
-    only_keys(
-        body,
-        &[
-            "host",
-            "port",
-            "hostKeyFingerprint",
-            "cpanelUser",
-            "cpanelUsers",
-            "targetUsername",
-        ],
-    )?;
-    let host = body["host"]
-        .as_str()
-        .map(|h| h.trim().to_ascii_lowercase())
-        .filter(|h| {
-            (1..=253).contains(&h.len())
-                && h.contains('.')
-                && !h.starts_with(['-', '.'])
-                && h.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        })
-        .ok_or_else(|| invalid("the source host must be a DNS name or an IPv4 address"))?;
-    let port = body["port"]
-        .as_u64()
-        .filter(|p| (1..=65_535).contains(p))
-        .ok_or_else(|| invalid("the SSH port must be 1 to 65535"))?;
-    let user = body["cpanelUser"]
-        .as_str()
-        .filter(|u| {
-            (1..=16).contains(&u.len())
-                && u.starts_with(|c: char| c.is_ascii_lowercase())
-                && u.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-        .ok_or_else(|| invalid("the cPanel username is invalid"))?;
-    let fingerprint = body["hostKeyFingerprint"]
-        .as_str()
-        .map(str::trim)
-        .filter(|f| {
-            f.strip_prefix("SHA256:").is_some_and(|r| {
-                let r = r.strip_suffix('=').unwrap_or(r);
-                r.len() == 43
-                    && r.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
-            })
-        })
-        .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
-    Ok(json!({ "host": host, "port": port, "cpanelUser": user, "hostKeyFingerprint": fingerprint }))
-}
+pub(crate) mod source_plan;
 
 /// The cPanel users one SSH fetch takes: `cpanelUser` with an optional `targetUsername`, or a
 /// list `cpanelUsers` whose accounts keep their names here.
@@ -356,21 +312,21 @@ fn fetch_users(body: &Value) -> xpanel_core::Result<Vec<Value>> {
 }
 
 /// `transfers.cpanel_imports.fetch`: a record for each archive the host fetches over SSH. The
-/// first is fetched now, the others wait their turn as `queued`, one source command at a time.
+/// first group is fetched now and the others wait their turn as `queued`.
 pub(crate) fn fetch_create(
     store: &StateStore,
     caller: &CallerContext,
     body: &Value,
 ) -> xpanel_core::Result<Value> {
-    let mut sources = Vec::new();
-    for user in fetch_users(body)? {
-        let mut one = body.clone();
-        if let Some(o) = one.as_object_mut() {
-            o.remove("cpanelUsers");
-            o.insert("cpanelUser".to_owned(), user);
-        }
-        sources.push(ssh_source(&one)?);
-    }
+    // This is the server-computed queue, never the caller's selection.
+    let sources = body["sources"]
+        .as_array()
+        .filter(|v| (1..=MAX_BATCH).contains(&v.len()))
+        .ok_or_else(|| invalid("the source inventory is incomplete"))?;
+    let workers = body["parallelism"]
+        .as_u64()
+        .filter(|w| (1..=2).contains(w))
+        .ok_or_else(|| invalid("the source inventory is incomplete"))? as usize;
     let target = target_username(body)?;
     let now = crate::session::now_iso_utc();
     let records: Vec<Value> = sources
@@ -384,7 +340,7 @@ pub(crate) fn fetch_create(
                 // Kept so the account can be synced again before the cut-over.
                 "ssh": source, "sourceFetchedAt": null, "lastSync": null, "syncError": null,
                 "actor": caller.username(), "createdAt": now, "updatedAt": now,
-                "state": if n == 0 { "fetching" } else { "queued" },
+                "state": if n < workers { "fetching" } else { "queued" },
                 "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
                 "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
             })
@@ -414,30 +370,38 @@ pub(crate) fn fetch_create(
     }))
 }
 
-/// Fetches the queued archives in order; each starts only when the one before it settled.
+/// Fill each reviewed slot in order. A discarded record never reaches the host.
 pub(crate) async fn fetch_queue(
     state: AppState,
     caller: CallerContext,
     queue: Vec<(String, Value)>,
+    workers: usize,
 ) {
-    for (n, (id, source)) in queue.into_iter().enumerate() {
-        if n > 0 {
-            let store = state.store.clone();
-            let id_c = id.clone();
-            let turn = tokio::task::spawn_blocking(move || {
-                update(&store, &id_c, |rec| {
-                    rec["state"] = json!("fetching");
-                    Ok(())
-                })
-            })
-            .await;
-            if !matches!(turn, Ok(Ok(()))) {
-                set_running(&id, false);
-                continue;
+    use futures::{StreamExt, stream};
+    stream::iter(queue.into_iter().enumerate())
+        .for_each_concurrent(workers, |(n, (id, source))| {
+            let state = state.clone();
+            let caller = caller.clone();
+            async move {
+                if n >= workers {
+                    let store = state.store.clone();
+                    let id_c = id.clone();
+                    let turn = tokio::task::spawn_blocking(move || {
+                        update(&store, &id_c, |rec| {
+                            rec["state"] = json!("fetching");
+                            Ok(())
+                        })
+                    })
+                    .await;
+                    if !matches!(turn, Ok(Ok(()))) {
+                        set_running(&id, false);
+                        return;
+                    }
+                }
+                fetch(state, caller, id, source).await;
             }
-        }
-        fetch(state.clone(), caller.clone(), id, source).await;
-    }
+        })
+        .await;
 }
 
 /// Has the host fetch the archive over the pinned SSH connection, then reads it exactly like an
@@ -765,7 +729,14 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let body = &params["body"];
     only_keys(
         body,
-        &["expectedRevision", "action", "planId", "planFromSource"],
+        &[
+            "expectedRevision",
+            "action",
+            "planId",
+            "planFromSource",
+            "cleanup",
+            "importMailRouting",
+        ],
     )?;
     let from_source = body.get("planFromSource") == Some(&json!(true));
     let chosen = body["planId"].as_str();
@@ -794,6 +765,8 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             "only a reviewed import that is not running can be imported",
         ));
     }
+    cleanup::select(&mut rec["plan"], body)?;
+    mail::select(&mut rec["plan"], body)?;
     let plan = rec["plan"].clone();
     if let Some(c) = conflicts(store, &plan)?.first() {
         return Err(unchanged(
@@ -1183,25 +1156,52 @@ fn build(
             .map_or_else(|| mailbox_hash.clone(), str::to_owned)
     };
     let mailboxes = list(&plan["mailboxes"]);
+    let mut main_inbox = Value::Null;
     for m in &mailboxes {
+        let main = m["mainInbox"] == true;
         let ftp_dir = m["ftpDir"].as_str();
-        store.create_service_user(
+        let quota = if main {
+            let quota = store
+                .get_plan(&account.plan_id)?
+                .ok_or_else(|| unchanged(ErrorCode::NotFound, "plan not found"))?
+                .default_mailbox_quota_mb;
+            let bytes = m["mailboxBytes"]
+                .as_u64()
+                .ok_or_else(|| invalid("the main inbox does not match the reviewed mailbox"))?;
+            if !quota.fits(0, bytes.div_ceil(1024 * 1024)) {
+                return Err(unchanged(
+                    ErrorCode::LimitExceeded,
+                    "the main inbox exceeds the available mailbox quota",
+                ));
+            }
+            quota
+        } else {
+            limit_of(&m["quotaMb"])
+        };
+        let mailbox = store.create_service_user(
             &NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
-                password_hash: hash_of(m),
+                password_hash: if main {
+                    crate::auth::hash_service_password(&crate::auth::random_token_b64url(32))
+                } else {
+                    hash_of(m)
+                },
                 services: ServiceUserServices {
                     email: true,
                     ftp: ftp_dir.is_some(),
                     webdisk: false,
                 },
-                mailbox_quota_mb: limit_of(&m["quotaMb"]),
+                mailbox_quota_mb: quota,
                 ftp_dir: ftp_dir.unwrap_or_default().to_owned(),
                 webdisk_read_only: None,
             },
             &opts,
         )?;
+        if main {
+            main_inbox = json!({"address":mailbox.login,"id":mailbox.id});
+        }
     }
     let ftp_accounts = list(&plan["ftpAccounts"]);
     for f in &ftp_accounts {
@@ -1248,6 +1248,7 @@ fn build(
             0o600,
         )?;
     }
+    let (forwarders, default_addresses) = mail::apply(store, account, plan, &opts)?;
     let mut names: Vec<&String> = domains.keys().collect();
     names.sort();
     Ok(json!({
@@ -1256,6 +1257,9 @@ fn build(
         "databases": databases.keys().collect::<Vec<_>>(),
         "databaseUsers": users.len(),
         "mailboxes": mailboxes.len(),
+        "_mainInbox": main_inbox,
+        "forwarders": forwarders,
+        "defaultAddresses": default_addresses,
         "zones": zones,
         "cronJobsPaused": cron.len(),
         "phpFallback": php_missing(&plan["domains"], observed),
@@ -1279,6 +1283,7 @@ pub(crate) fn import_zones(
         .map(|s| s.settings.nameservers)
         .unwrap_or_default();
     let source_ip = plan["account"]["sourceIp"].as_str();
+    let skip = cleanup::skipped_records(plan)?;
     let mut out = Vec::new();
     for zone in plan["dnsZones"].as_array().into_iter().flatten() {
         let name = zone["zone"].as_str().unwrap_or_default().to_owned();
@@ -1296,7 +1301,10 @@ pub(crate) fn import_zones(
             ));
         }
         let mut records = Vec::new();
-        for r in zone["records"].as_array().into_iter().flatten() {
+        for (index, r) in zone["records"].as_array().into_iter().flatten().enumerate() {
+            if skip.contains(&(name.as_str(), index)) {
+                continue;
+            }
             let kind = r["type"].as_str().unwrap_or_default();
             if kind == "NS" && r["name"] == "@" && !nameservers.is_empty() {
                 continue;
@@ -1384,6 +1392,7 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
         rec["state"] = json!("imported");
         rec["result"]["certificates"] = json!(bound);
         rec["result"]["home"] = restored["home"].clone();
+        rec["result"]["cleanupTrashId"] = restored["cleanupTrashId"].clone();
         rec["result"]["dkimKept"] = match &restored["dkimKept"] {
             Value::Array(a) => json!(a),
             _ => json!([]),
@@ -1427,6 +1436,18 @@ fn certificate_choices(plan: &Value) -> Vec<Value> {
     out
 }
 
+/// The service mailbox identity stays private and stable across subsequent syncs.
+fn restore_request(rec: &Value, request: Value, delta: bool) -> Value {
+    let mut request = cleanup::restore(&rec["plan"], request, delta);
+    if let Some(inbox) = rec["result"].get("_mainInbox").filter(|v| v.is_object()) {
+        request["mainInbox"] = inbox.clone();
+        if delta {
+            request["delta"] = json!(true);
+        }
+    }
+    request
+}
+
 /// Restores the archive into the account the import created, then records the result. Any
 /// failure removes that account, so a retry starts clean.
 pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String) {
@@ -1462,14 +1483,32 @@ async fn restore_steps(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(json!({
-                "username": username,
-                "sha256": rec["sha256"],
-                "databases": databases,
-                "certificates": certificate_choices(plan),
-            })),
+            Some(restore_request(
+                &rec,
+                json!({
+                    "username": username,
+                    "sha256": rec["sha256"],
+                    "databases": databases,
+                    "certificates": certificate_choices(plan),
+                }),
+                false,
+            )),
         )
         .await?;
+    if plan["cleanup"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["selected"] == true)
+        && !restored["cleanupTrashId"]
+            .as_str()
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "the account trash receipt is missing",
+        ));
+    }
     let mut applied = 0;
     for folder in plan["leechProtection"].as_array().into_iter().flatten() {
         state
@@ -1598,18 +1637,23 @@ async fn sync_steps(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(json!({
-                "username": plan["account"]["username"],
-                "sha256": got["sha256"],
-                "databases": databases,
-                "certificates": [],
-            })),
+            Some(restore_request(
+                &rec,
+                json!({
+                    "username": plan["account"]["username"],
+                    "sha256": got["sha256"],
+                    "databases": databases,
+                    "certificates": [],
+                }),
+                true,
+            )),
         )
         .await?;
     Ok(json!({
         "at": crate::session::now_iso_utc(),
         "changedSince": rec["sourceFetchedAt"],
         "home": restored["home"],
+        "cleanupTrashId": restored["cleanupTrashId"],
         "databases": restored["databases"],
     }))
 }

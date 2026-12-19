@@ -79,7 +79,7 @@ fn parse_origin(raw: &str) -> Result<(String, String, u16)> {
         ));
     }
     let host = match url.host() {
-        Some(url::Host::Domain(d)) if crate::cpanel_fetch::is_source_host(d) => d.to_owned(),
+        Some(url::Host::Domain(d)) if xpanel_core::validation::is_source_host(d) => d.to_owned(),
         Some(url::Host::Ipv4(ip)) => ip.to_string(),
         _ => {
             return Err(invalid(

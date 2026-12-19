@@ -2356,12 +2356,19 @@ async fn domains_create(
         .get("accountId")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let mut features = vec!["domains", "create-domain"];
+    if parsed.contains_key("php") {
+        features.push("php-version-selector");
+    }
+    if parsed.contains_key("forceHttps") {
+        features.push("force-https-redirect");
+    }
     let acct = resolve_scoped_account_for_body(
         &state,
         &caller,
         req_aid.as_deref(),
         "domains.create",
-        &["domains"],
+        &features,
     )
     .await?;
     let username = acct.username.clone();
@@ -2421,8 +2428,14 @@ async fn domains_force_https(
         .and_then(Value::as_str)
         .map(str::to_owned)
     {
-        let _ = assert_domain_access(&state, &caller, &did, "domains.force_https", &["domains"])
-            .await?;
+        let _ = assert_domain_access(
+            &state,
+            &caller,
+            &did,
+            "domains.force_https",
+            &["domains", "force-https-redirect"],
+        )
+        .await?;
     } else if let Some(arr) = parsed.get("domainIds").and_then(Value::as_array) {
         if arr.is_empty() {
             return Err(ApiError::unchanged(
@@ -2439,9 +2452,14 @@ async fn domains_force_https(
                 .ok_or_else(|| {
                     ApiError::unchanged(ErrorCode::Validation, "domainIds must contain valid IDs")
                 })?;
-            let (acct, _dom) =
-                assert_domain_access(&state, &caller, did, "domains.force_https", &["domains"])
-                    .await?;
+            let (acct, _dom) = assert_domain_access(
+                &state,
+                &caller,
+                did,
+                "domains.force_https",
+                &["domains", "force-https-redirect"],
+            )
+            .await?;
             match &resolved_aid {
                 Some(aid) if aid != &acct.id => {
                     return Err(ApiError::unchanged(
@@ -2466,7 +2484,7 @@ async fn domains_force_https(
             &caller,
             req_aid.as_deref(),
             "domains.force_https",
-            &["domains"],
+            &["domains", "force-https-redirect"],
         )
         .await?;
         parsed.insert("accountId".to_owned(), Value::String(acct.id));
@@ -2496,7 +2514,7 @@ async fn domains_update(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ =
+    let (account, _) =
         assert_domain_access(&state, &caller, &domain_id, "domains.update", &["domains"]).await?;
     if caller.is_user() {
         ensure_no_query(
@@ -2505,6 +2523,16 @@ async fn domains_update(
         )?;
     }
     let parsed = parse_json_object(&body)?;
+    if caller.is_user() && parsed.contains_key("php") {
+        state
+            .assert_account_features(&caller, &account, &["php-version-selector"])
+            .await?;
+    }
+    if caller.is_user() && parsed.contains_key("forceHttps") {
+        state
+            .assert_account_features(&caller, &account, &["force-https-redirect"])
+            .await?;
+    }
     if parsed.contains_key("indexFiles") {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
@@ -6699,7 +6727,7 @@ async fn service_users_list(
             &caller,
             query.get("accountId").map(String::as_str),
             "service_users.read",
-            &[],
+            &["user-manager"],
         )
         .await?;
         Some(acct.id)
@@ -6746,7 +6774,7 @@ async fn service_users_create(
         &caller,
         req_aid.as_deref(),
         "service_users.create",
-        &[],
+        &["user-manager"],
     )
     .await?;
     parsed.insert("accountId".to_owned(), Value::String(acct.id));
@@ -6777,7 +6805,14 @@ async fn service_users_update(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_service_user_access(&state, &caller, &id, "service_users.update", &[]).await?;
+    let _ = assert_service_user_access(
+        &state,
+        &caller,
+        &id,
+        "service_users.update",
+        &["user-manager"],
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .store_mutate(
@@ -6805,7 +6840,14 @@ async fn service_users_delete(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_service_user_access(&state, &caller, &id, "service_users.delete", &[]).await?;
+    let _ = assert_service_user_access(
+        &state,
+        &caller,
+        &id,
+        "service_users.delete",
+        &["user-manager"],
+    )
+    .await?;
     let res = state
         .store_mutate(
             &caller,

@@ -1227,7 +1227,7 @@ fn check_lifecycle_fence(state: &AgentAppState) -> Option<Response> {
     }
 }
 
-async fn acquire_writer_admission(
+pub(crate) async fn acquire_writer_admission(
     state: &AgentAppState,
 ) -> std::result::Result<Option<WriterAdmissionGuard>, Response> {
     if let Some(fenced) = check_lifecycle_fence(state) {
@@ -1940,6 +1940,10 @@ async fn host_services_sub_get_handler(
     let run = state.executor.as_ref();
     let settings = state.store.get_server_settings().ok().flatten();
     let out = match rest.as_str() {
+        "web-status" => {
+            crate::web_status::observe(run, settings.as_ref().map(|s| s.engine), state.os.family)
+                .await
+        }
         "certificates" => {
             crate::service_detail::certificates(settings.as_ref().map(|s| s.hostname.as_str()))
         }
@@ -10613,7 +10617,7 @@ async fn transfers_ssh_host_keys_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// The accounts of a cPanel source, listed over the pinned SSH connection.
+/// Read-only source discovery over the pinned SSH connection.
 async fn transfers_cpanel_accounts_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -10624,7 +10628,7 @@ async fn transfers_cpanel_accounts_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::cpanel_fetch::accounts(&parsed)
+    let out = crate::cpanel_fetch::accounts(&parsed, state.store.root_dir())
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
@@ -10664,7 +10668,7 @@ async fn transfers_cpanel_settings_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// Runs pkgacct on a cPanel source over the pinned SSH connection and stores its archive.
+/// Fetches the reviewed archive over the pinned SSH connection.
 async fn transfers_cpanel_fetch_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -10710,13 +10714,26 @@ async fn transfers_cpanel_restore_handler(
         .store
         .list_databases(&acc.account.id)
         .map_err(|e| RouteError::from_err(e, &uri))?;
+    let plan = state
+        .store
+        .get_plan(&acc.account.plan_id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let files = plan
+        .as_ref()
+        .zip(state.file_runner.as_ref())
+        .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
+            runner,
+            account: &acc,
+            disk_quota_mb: acc.effective_resources(plan).disk_mb,
+        });
     let out = crate::cpanel_import::restore(
         &state.executor,
-        state.store.root_dir(),
+        &state.store,
         &id,
         &acc,
         &databases,
         &parsed,
+        files.as_ref(),
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;

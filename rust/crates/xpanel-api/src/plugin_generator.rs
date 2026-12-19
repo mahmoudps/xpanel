@@ -77,6 +77,55 @@ fn is_feature(v: &Value) -> bool {
     }
 }
 
+fn installed_items(store: &StateStore) -> Result<Vec<Value>> {
+    let installed = store
+        .server_settings()
+        .read_value_if_exists(INSTALLED_FILE)?
+        .unwrap_or(Value::Null);
+    Ok(installed["plugins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|package| package["items"].as_array().into_iter().flatten())
+        .cloned()
+        .collect())
+}
+
+/// Only the feature and its display name belong in a reseller's plan editor.
+pub(crate) fn plan_features(store: &StateStore) -> Result<Value> {
+    let mut features = std::collections::BTreeMap::new();
+    for item in installed_items(store)? {
+        if let Some(key) = item["feature"]
+            .as_str()
+            .filter(|s| s.starts_with("plugin:"))
+        {
+            features
+                .entry(key.to_owned())
+                .or_insert_with(|| item["name"].clone());
+        }
+    }
+    let rows = features
+        .into_iter()
+        .map(|(key, label)| json!({ "key": key, "label": label }))
+        .collect::<Vec<_>>();
+    Ok(json!({ "pluginFeatures": rows }))
+}
+
+pub(crate) fn account_items(store: &StateStore, disabled: &[String]) -> Result<Value> {
+    let mut items = installed_items(store)?;
+    items.retain(|item| {
+        let Some(id) = item["feature"].as_str() else {
+            return item["feature"].is_null();
+        };
+        let key = Catalog::embedded()
+            .tool_by_id(id)
+            .and_then(|tool| tool.feature_key.as_deref())
+            .unwrap_or(id);
+        !disabled.iter().any(|d| d == key)
+    });
+    Ok(json!({ "items": items }))
+}
+
 fn png_size(bytes: &[u8]) -> Option<(f64, f64)> {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     let be =

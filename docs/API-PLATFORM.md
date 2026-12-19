@@ -76,6 +76,8 @@ a server resource.
 Tokens are made, listed, renamed and revoked by a signed-in person through `/api/auth/api-tokens` on xPanel and
 xWHM, or by root's shell (`xwhmapi token create name=ci scopes:='["accounts:read"]' expiresInDays=30`). A token can
 never make another token: `/api/auth/*` refuses bearer credentials.
+On xPanel the account plan must permit `api-tokens` to list, create or rename tokens. If that permission is
+removed, a signed-in owner can still revoke a known token with `POST /api/auth/api-tokens/{id}/revoke`.
 
 `GET /api/access` answers who a credential is and how far it reaches: role, username, surface, `via`
 (`token`, `session` or `shell`), token id, scopes, accounts and a reseller's ACL. Any token may call it.
@@ -142,7 +144,7 @@ a mailbox never reaches MCP, an account token never sees server operations. Two 
 
 - `?tools=catalog` (default, for any client): `find_operations`, `describe_operation`, `read` (read-only) and
   `change` (destructive). The agent searches, reads the description, then calls. This keeps the tool list small
-  for about 340 account and 840 server operations.
+  on each surface.
 - `?tools=operations` (or `--tools=operations`): one tool per operation, named by its id (`accounts.list`), with
   `readOnlyHint`, `destructiveHint`, `idempotentHint` and an input schema of its path parameters, query and body.
 

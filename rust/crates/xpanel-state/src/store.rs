@@ -849,6 +849,51 @@ impl StateStore {
     // Feature Lists
     // -----------------------------------------------------------------------
 
+    /// Cut over the server and reseller lists atomically before either host or API reads.
+    /// Keep the originals, including retired controls with no corresponding permission.
+    pub fn migrate_feature_lists(&self) -> Result<usize> {
+        let revision = self.authority()?.revision;
+        let lists: Vec<FeatureList> =
+            self.read_collections(self.catalog_rels(paths::feature_lists_dir)?)?;
+        let mut originals = Vec::new();
+        let mut updates = Vec::new();
+        for list in lists {
+            let mut next = list.clone();
+            next.disabled = crate::feature_list_move::account_keys(&list.disabled);
+            let next = validate_feature_list(&next)?;
+            if next.disabled == list.disabled {
+                continue;
+            }
+            let rel = self.owner_rel(next.owner_id.as_deref(), |s| {
+                paths::feature_list(s, &next.id)
+            })?;
+            let saved = read_json_if_exists::<FeatureList>(&self.path_for(&rel)?)?;
+            if saved.as_ref() != Some(&list) {
+                return Err(conflict("feature list changed during migration"));
+            }
+            originals.push(list);
+            updates.push((rel, next));
+        }
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let archive = paths::feature_list_backup(&Uuid::new_v4().to_string());
+        let opts = MutationOptions {
+            expected_revision: Some(revision),
+            ..Default::default()
+        };
+        self.run_locked_mutation_value("migrate-feature-lists", &opts, |lease| {
+            let prior: Vec<&str> = updates.iter().map(|(rel, _)| rel.as_str()).collect();
+            lease.record_intent("migrate-feature-lists", vec![archive.clone()], &prior)?;
+            lease.write_state_json(&self.path_for(&archive)?, &originals, 0o600)?;
+            for (rel, next) in &updates {
+                lease.write_state_json(&self.path_for(rel)?, next, 0o600)?;
+            }
+            Ok(())
+        })?;
+        Ok(updates.len())
+    }
+
     pub fn list_feature_lists(&self, owner_id: Option<Option<&str>>) -> Result<Vec<FeatureList>> {
         let raw: Vec<FeatureList> =
             self.read_collections(self.catalog_rels(paths::feature_lists_dir)?)?;

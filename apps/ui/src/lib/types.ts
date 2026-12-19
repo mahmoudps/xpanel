@@ -95,6 +95,8 @@ export interface AdminPreferencesData {
 }
 
 export interface AuthMeResponse {
+  readonly disabledPages?: readonly string[]
+  readonly disabledFeatures?: readonly string[] | null
   readonly entryPoint?: Surface
   readonly surface?: Surface
   readonly home?: string

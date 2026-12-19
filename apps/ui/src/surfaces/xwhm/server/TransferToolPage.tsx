@@ -43,6 +43,9 @@ import {
   type TransferSessionEntry,
 } from './TransferSessionWizard.tsx'
 import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'
+import { TransferSourcePlan, type SourceInventory } from './TransferSourcePlan.tsx'
+import { TransferCleanup, cleanupIndices, type CleanupRow } from './TransferCleanup.tsx'
+import { TransferMailRouting, type DomainMail } from './TransferMailRouting.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface CpanelImportRecord {
@@ -59,10 +62,24 @@ interface CpanelImportRecord {
   readonly conflicts: readonly { readonly kind: 'username' | 'domain'; readonly value: string }[]
   readonly unmapped: readonly { readonly tag: string; readonly code: string; readonly message: string }[]
   readonly error: string | null
-  readonly plan?: { readonly format?: string } | null
+  readonly plan?: {
+    readonly format?: string
+    readonly cleanup?: readonly CleanupRow[]
+    readonly mail?: readonly DomainMail[]
+    readonly mailboxes?: readonly {
+      readonly mainInbox?: boolean
+      readonly address: string
+      readonly messageCount?: number
+      readonly passwordResetRequired: boolean
+    }[]
+  } | null
+  readonly result?: { readonly cleanupTrashId?: string | null } | null
   readonly revision: string
   readonly createdAt: string
 }
+
+const mainInbox = (item: CpanelImportRecord) => item.plan?.mailboxes?.find(mailbox => mailbox.mainInbox)
+const hasImportChoices = (item: CpanelImportRecord) => Boolean(item.plan?.cleanup?.length || item.plan?.mail?.length || mainInbox(item))
 
 // The panel that made the archive, as the agent read it from the archive itself.
 const SOURCE_PANELS: Readonly<Record<string, string>> = {
@@ -75,14 +92,6 @@ const SOURCE_PANELS: Readonly<Record<string, string>> = {
 }
 
 const sourcePanel = (item: CpanelImportRecord): string | undefined => SOURCE_PANELS[item.plan?.format ?? '']
-
-interface CpanelSourceAccount {
-  readonly user: string
-  readonly domain: string
-  readonly plan: string
-  readonly diskBytes: number | null
-  readonly suspended: boolean
-}
 
 type SourceLimit = number | 'unlimited'
 
@@ -214,18 +223,25 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [cpanelTargetUser, setCpanelTargetUser] = useState('')
   const [sshHost, setSshHost] = useState('')
   const [sshPort, setSshPort] = useState('22')
-  const [sshUser, setSshUser] = useState('')
   const [sshFingerprint, setSshFingerprint] = useState('')
   const [sshHostKeys, setSshHostKeys] = useState<readonly { readonly type: string; readonly fingerprint: string }[] | null>(null)
-  const [sshAccounts, setSshAccounts] = useState<readonly CpanelSourceAccount[] | null>(null)
+  const [sshInventory, setSshInventory] = useState<SourceInventory | null>(null)
   const [sshPackages, setSshPackages] = useState<readonly CpanelSourcePackage[] | null>(null)
   const [sshSettings, setSshSettings] = useState<CpanelSettingsReview | null>(null)
   const [transferKey, setTransferKey] = useState<{ readonly publicKey: string; readonly fingerprint: string } | null>(null)
   const [selectedImportId, setSelectedImportId] = useState('')
   const [planChoice, setSelectedPlanId] = useState('')
   const selectedPlanId = planChoice || plans[0]?.id || ''
+  const [cleanup, setCleanup] = useState<Readonly<Record<string, readonly number[]>>>({})
+  const [mailRouting, setMailRouting] = useState<Readonly<Record<string, boolean>>>({})
+  const mailReviewed = (item: CpanelImportRecord) => !item.plan?.mail?.length || mailRouting[item.revision] !== undefined
+  const [reviewed, setReviewed] = useState<Readonly<Record<string, boolean>>>({})
   // The plan the archive names, made here from its limits when no plan has that name.
-  const planBody = () => selectedPlanId === SOURCE_PLAN ? { planFromSource: true } : { planId: selectedPlanId }
+  const planBody = (item: CpanelImportRecord) => ({
+    ...(selectedPlanId === SOURCE_PLAN ? { planFromSource: true } : { planId: selectedPlanId }),
+    cleanup: cleanupIndices(item.plan?.cleanup ?? [], cleanup[item.revision]),
+    importMailRouting: mailRouting[item.revision] ?? false,
+  })
   const [importProgress, setImportProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
 
   // Remote xPanel transfer state
@@ -292,11 +308,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   // Trust on first use: the source's host keys are shown, and root confirms one before any fetch.
   const handleSshScan = async () => {
+    changeSource()
     setSubmitting(true)
     try {
       const res = await apiPost<{ hostKeys: readonly { type: string; fingerprint: string }[] }>('/api/transfers/cpanel-imports/ssh', {
         host: sshHost.trim(),
-        port: Number(sshPort) || 22,
+        port: Number(sshPort),
       })
       setSshHostKeys(res.hostKeys)
     } catch (err) {
@@ -316,17 +333,31 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
+  const canScan = Boolean(sshHost.trim() && Number.isInteger(Number(sshPort)) && Number(sshPort) >= 1 && Number(sshPort) <= 65535 && workspace?.capabilities.cpanelImport)
+
+  const canReadCpanel = canScan && Boolean(sshFingerprint.trim()) && (!sshInventory || sshInventory.source.panel === 'cpanel')
+
   const sshSource = () => ({
     host: sshHost.trim(),
-    port: Number(sshPort) || 22,
+    port: Number(sshPort),
     hostKeyFingerprint: sshFingerprint.trim(),
   })
 
+  const changeSource = (fingerprint = '') => {
+    setSshFingerprint(fingerprint)
+    setSshInventory(null)
+    setSshPackages(null)
+    setSshSettings(null)
+    if (!fingerprint) setSshHostKeys(null)
+  }
+
   const handleSshAccounts = async () => {
     setSubmitting(true)
+    setSshInventory(null)
+    setSshPackages(null)
+    setSshSettings(null)
     try {
-      const res = await apiPost<{ accounts: readonly CpanelSourceAccount[] }>('/api/transfers/cpanel-imports/ssh/accounts', sshSource())
-      setSshAccounts(res.accounts)
+      setSshInventory(await apiPost<SourceInventory>('/api/transfers/cpanel-imports/ssh/accounts', sshSource()))
     } catch (err) {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
@@ -411,41 +442,15 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     }
   }
 
-  // One account keeps an optional new name; a list is fetched one after another, names unchanged.
-  const handleSshFetch = async (users?: readonly string[]) => {
-    setSubmitting(true)
-    try {
-      const res = await apiPost<{ cpanelImports: readonly CpanelImportRecord[] }>('/api/transfers/cpanel-imports/ssh', {
-        ...sshSource(),
-        ...(users
-          ? { cpanelUsers: users }
-          : { cpanelUser: sshUser.trim(), ...(cpanelTargetUser.trim() ? { targetUsername: cpanelTargetUser.trim() } : {}) }),
-      })
-      setSelectedImportId(res.cpanelImports[0]?.id ?? '')
-      pushToast({
-        title: res.cpanelImports.length > 1
-          ? bi(locale, `Fetching ${res.cpanelImports.length} accounts one after another`, `جارٍ جلب ${formatCount(res.cpanelImports.length, locale)} حساب واحداً تلو الآخر`)
-          : bi(locale, 'SSH archive fetch started', 'بدأ جلب الأرشيف عبر SSH'),
-        tone: 'ok',
-      })
-      await loadAll()
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
   const handleExecuteImport = async () => {
-    if (!activeImport || !selectedPlanId) return
+    if (!activeImport || !selectedPlanId || !mailReviewed(activeImport)) return
     setSubmitting(true)
     setImportProgress({ status: 'running', message: bi(locale, 'Importing account...', 'جارٍ استيراد الحساب...'), percent: 50 })
     try {
       await apiPatch(`/api/transfers/cpanel-imports/${activeImport.id}`, {
         expectedRevision: activeImport.revision,
         action: 'import',
-        ...planBody(),
+        ...planBody(activeImport),
       })
       setImportProgress({ status: 'succeeded', message: bi(locale, 'Import queued', 'تم إدراج الاستيراد في قائمة الانتظار'), percent: 100 })
       pushToast({ title: bi(locale, 'Import started', 'بدأ الاستيراد'), tone: 'ok' })
@@ -461,14 +466,16 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   // Each ready archive is imported on its own with the chosen plan; one refusal does not stop the rest.
   const readyImports = (workspace?.cpanelImports ?? []).filter(i => i.state === 'review' && i.conflicts.length === 0)
+  const mailbox = activeImport ? mainInbox(activeImport) : undefined
+  const batchReviewed = readyImports.every(item => !hasImportChoices(item) || (reviewed[item.revision] && mailReviewed(item)))
   const handleImportAllReady = async () => {
-    if (!selectedPlanId || readyImports.length === 0) return
+    if (!selectedPlanId || readyImports.length === 0 || !batchReviewed) return
     setSubmitting(true)
     let started = 0
     const refused: string[] = []
     for (const item of readyImports) {
       try {
-        await apiPatch(`/api/transfers/cpanel-imports/${item.id}`, { expectedRevision: item.revision, action: 'import', ...planBody() })
+        await apiPatch(`/api/transfers/cpanel-imports/${item.id}`, { expectedRevision: item.revision, action: 'import', ...planBody(item) })
         started += 1
       } catch (err) {
         refused.push(`${item.filename}: ${extractErrorInfo(err, locale).message}`)
@@ -586,40 +593,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       setSubmitting(false)
     }
   }
-
-  const sshAccountColumns: DataTableColumn<CpanelSourceAccount>[] = [
-    {
-      id: 'user',
-      header: bi(locale, 'Account', 'الحساب'),
-      cell: a => (
-        <div>
-          <div className="font-mono font-medium"><Bdi>{a.user}</Bdi></div>
-          <div className="text-[12px] text-muted font-mono"><Bdi>{a.domain}</Bdi></div>
-        </div>
-      ),
-      sortValue: a => a.user,
-      mobileRole: 'primary',
-    },
-    {
-      id: 'plan',
-      header: bi(locale, 'Plan', 'الخطة'),
-      cell: a => (
-        <div className="space-y-1">
-          <Bdi className="font-mono">{a.plan}</Bdi>
-          {a.suspended && <StatusBadge tone="warn" label={bi(locale, 'Suspended', 'موقوف')} />}
-        </div>
-      ),
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'disk',
-      header: bi(locale, 'Disk', 'المساحة'),
-      align: 'end',
-      sortValue: a => a.diskBytes ?? -1,
-      cell: a => <span className="tabular-nums"><Bdi>{a.diskBytes === null ? '—' : formatBytes(a.diskBytes, locale)}</Bdi></span>,
-      mobileRole: 'metric',
-    },
-  ]
 
   const limitText = (value: SourceLimit | undefined, unit: string) =>
     value === undefined ? '—' : value === 'unlimited' ? bi(locale, 'Unlimited', 'غير محدود') : `${formatCount(value, locale)}${unit}`
@@ -760,7 +733,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             </Field>
             <Field label={bi(locale, 'Destination username (optional override)', 'اسم المستخدم المستهدف (اختياري)')}>
               {({ id }) => (
-                <Input id={id} technicalLtr value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
+                <Input id={id} technicalLtr disabled={submitting} value={cpanelTargetUser} onChange={(e) => setCpanelTargetUser(e.target.value)} placeholder="account1" />
               )}
             </Field>
             <div>
@@ -782,16 +755,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label={bi(locale, 'Remote host', 'المضيف البعيد')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshHost} onChange={(e) => setSshHost(e.target.value)} />}
+                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshHost} onChange={(e) => { setSshHost(e.target.value); changeSource() }} />}
               </Field>
               <Field label={bi(locale, 'SSH port', 'منفذ SSH')}>
-                {({ id }) => <Input id={id} type="number" technicalLtr value={sshPort} onChange={(e) => setSshPort(e.target.value)} />}
-              </Field>
-              <Field label={bi(locale, 'cPanel username', 'اسم مستخدم cPanel')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshUser} onChange={(e) => setSshUser(e.target.value)} />}
+                {({ id }) => <Input id={id} type="number" technicalLtr min={1} max={65535} disabled={submitting} value={sshPort} onChange={(e) => { setSshPort(e.target.value); changeSource() }} />}
               </Field>
               <Field label={bi(locale, 'Host key fingerprint', 'بصمة مفتاح المضيف')}>
-                {({ id }) => <Input id={id} technicalLtr value={sshFingerprint} onChange={(e) => setSshFingerprint(e.target.value)} placeholder="SHA256:..." />}
+                {({ id }) => <Input id={id} technicalLtr disabled={submitting} value={sshFingerprint} onChange={(e) => changeSource(e.target.value)} placeholder="SHA256:..." />}
               </Field>
             </div>
             <p className="text-sm text-muted">
@@ -828,7 +798,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                         variant="secondary"
                         size="sm"
                         aria-pressed={sshFingerprint === key.fingerprint}
-                        onClick={() => setSshFingerprint(key.fingerprint)}
+                        disabled={submitting} onClick={() => changeSource(key.fingerprint)}
                       >
                         {bi(locale, 'Trust this key', 'الثقة بهذا المفتاح')}
                       </Button>
@@ -844,7 +814,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={submitting || !canScan}
                 onClick={() => void handleSshScan()}
               >
                 {bi(locale, 'Scan host keys', 'فحص مفاتيح المضيف')}
@@ -852,23 +822,15 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !sshUser.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
-                onClick={() => void handleSshFetch()}
-              >
-                {bi(locale, 'Fetch via SSH', 'جلب عبر SSH')}
-              </Button>
-              <Button
-                variant="secondary"
-                loading={submitting}
-                disabled={!sshHost.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={submitting || !canScan || !sshFingerprint.trim()}
                 onClick={() => void handleSshAccounts()}
               >
-                {bi(locale, 'List the source accounts', 'عرض حسابات المصدر')}
+                {t('sourcePlan.discover')}
               </Button>
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={submitting || !canReadCpanel}
                 onClick={() => void handleSshPackages()}
               >
                 {bi(locale, 'List the source packages', 'عرض حزم المصدر')}
@@ -876,29 +838,22 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <Button
                 variant="secondary"
                 loading={submitting}
-                disabled={!sshHost.trim() || !sshFingerprint.trim() || !workspace?.capabilities.cpanelImport}
+                disabled={submitting || !canReadCpanel}
                 onClick={() => void handleSshSettings()}
               >
                 {bi(locale, 'Review the source server settings', 'مراجعة إعدادات خادم المصدر')}
               </Button>
             </div>
-            {sshAccounts && (
-              <DataTable
-                rows={sshAccounts}
-                columns={sshAccountColumns}
-                getRowId={a => a.user}
-                getRowLabel={a => a.user}
-                selectable
-                searchable={sshAccounts.length > 10}
-                bulkActions={[{
-                  id: 'fetch',
-                  label: bi(locale, 'Fetch the selected accounts', 'جلب الحسابات المحددة'),
-                  onAction: rows => rows.length > 50
-                    ? pushToast({ title: bi(locale, 'Choose at most 50 accounts at a time', 'اختر 50 حساباً على الأكثر في كل مرة'), tone: 'warn' })
-                    : void handleSshFetch(rows.map(a => a.user)),
-                }]}
-                emptyTitle={bi(locale, 'The source has no accounts', 'لا توجد حسابات على المصدر')}
-                emptyDescription={bi(locale, 'Up to 50 accounts are fetched in one go, one after another.', 'يُجلب حتى 50 حساباً في المرة الواحدة، واحداً تلو الآخر.')}
+            {sshInventory && (
+              <TransferSourcePlan
+                key={JSON.stringify([sshHost, sshPort, sshFingerprint, cpanelTargetUser])}
+                endpoint={sshSource()}
+                inventory={sshInventory}
+                target={cpanelTargetUser}
+                busy={submitting}
+                enabled={Boolean(workspace?.capabilities.cpanelImport)}
+                onBusy={setSubmitting}
+                onStarted={id => { setSelectedImportId(id); void loadAll() }}
               />
             )}
             {sshPackages && (
@@ -951,6 +906,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     },
     {
       id: 'review',
+      validate: () => Boolean(activeImport && mailReviewed(activeImport)),
       title: bi(locale, 'Review & map plan', 'المراجعة وتعيين الخطة'),
       description: bi(locale, 'Inspect unmapped warnings, name/domain conflicts, and select the local hosting plan.', 'راجع التحذيرات والتعارضات واختر خطة الاستضافة المحلية.'),
       content: (
@@ -986,11 +942,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
           {readyImports.length > 1 && (
             <div className="flex flex-wrap items-center gap-4">
-              <Button variant="secondary" loading={submitting} disabled={submitting || !selectedPlanId} onClick={() => void handleImportAllReady()}>
+              <Button variant="secondary" loading={submitting} disabled={submitting || !selectedPlanId || !batchReviewed} onClick={() => void handleImportAllReady()}>
                 {bi(locale, `Import every ready archive (${readyImports.length})`, `استيراد كل الأرشيفات الجاهزة (${formatCount(readyImports.length, locale)})`)}
               </Button>
               <span className="text-sm text-muted">
-                {bi(locale, 'Archives with conflicts wait for their own review.', 'تنتظر الأرشيفات ذات التعارضات مراجعتها الخاصة.')}
+                {batchReviewed
+                  ? bi(locale, 'Archives with conflicts wait for their own review.', 'تنتظر الأرشيفات ذات التعارضات مراجعتها الخاصة.')
+                  : bi(locale, 'Review each archive’s settings before importing the group.', 'راجع إعدادات كل أرشيف قبل استيراد المجموعة.')}
               </span>
             </div>
           )}
@@ -1021,6 +979,61 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   ))}
                 </div>
               )}
+              {mailbox && (
+                <div className="grid min-w-0 gap-4">
+                  <dl className="grid grid-cols-2 gap-4">
+                    <div className="grid content-start gap-2 min-w-0">
+                      <dt className="text-muted">{bi(locale, 'Main inbox', 'صندوق البريد الرئيسي')}</dt>
+                      <dd><Bdi className="font-mono wrap-anywhere">{mailbox.address}</Bdi></dd>
+                    </div>
+                    <div className="grid content-start gap-2">
+                      <dt className="text-muted">{bi(locale, 'Messages', 'الرسائل')}</dt>
+                      <dd><Bdi>{formatCount(mailbox.messageCount, locale)}</Bdi></dd>
+                    </div>
+                  </dl>
+                  {mailbox.passwordResetRequired && (
+                    <p className="text-sm">{bi(locale,
+                      'This mailbox uses the plan’s default quota. Set a new mailbox password after import.',
+                      'تسري على هذا الصندوق حصة البريد الافتراضية للخطة. عيّن كلمة مرور جديدة للصندوق بعد الاستيراد.',
+                    )}</p>
+                  )}
+                </div>
+              )}
+              {activeImport.state === 'review' && hasImportChoices(activeImport) && (
+                <div className="grid min-w-0 gap-4">
+                  {Boolean(activeImport.plan?.mail?.length) && <TransferMailRouting
+                    rows={activeImport.plan?.mail ?? []}
+                    selection={mailRouting[activeImport.revision]}
+                    disabled={submitting}
+                    onChange={choice => {
+                      setMailRouting(prev => ({ ...prev, [activeImport.revision]: choice }))
+                      setReviewed(prev => ({ ...prev, [activeImport.revision]: false }))
+                    }}
+                  />}
+                  {Boolean(activeImport.plan?.cleanup?.length) && <TransferCleanup
+                    rows={activeImport.plan?.cleanup ?? []}
+                    selected={cleanup[activeImport.revision]}
+                    disabled={submitting}
+                    onChange={selection => {
+                      setCleanup(prev => ({ ...prev, [activeImport.revision]: selection }))
+                      setReviewed(prev => ({ ...prev, [activeImport.revision]: false }))
+                    }}
+                  />}
+                  {readyImports.length > 1 && activeImport.conflicts.length === 0 && (
+                    <label className="flex gap-2 min-h-[44px] items-center">
+                      <input type="checkbox" disabled={submitting || !mailReviewed(activeImport)} checked={Boolean(reviewed[activeImport.revision])}
+                        onChange={event => {
+                          const checked = event.target.checked
+                          setReviewed(prev => ({ ...prev, [activeImport.revision]: checked }))
+                        }} />
+                      {bi(locale, 'I reviewed these choices for the group import.', 'راجعت هذه الخيارات للاستيراد الجماعي.')}
+                    </label>
+                  )}
+                </div>
+              )}
+              {activeImport.result?.cleanupTrashId && (
+                <p className="text-sm">{bi(locale, 'The originals are in the account’s Trash.', 'النسخ الأصلية محفوظة في سلة مهملات الحساب.')}</p>
+              )}
               {activeImport.unmapped.length > 0 && (
                 <div className="space-y-1">
                   <p className="text-[13px] font-semibold text-warn">{bi(locale, 'Unmapped items', 'عناصر غير منقولة')}</p>
@@ -1039,7 +1052,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'import',
       title: bi(locale, 'Execute import', 'تنفيذ الاستيراد'),
-      validate: () => Boolean(activeImport && activeImport.state === 'review' && selectedPlanId),
+      validate: () => Boolean(activeImport && activeImport.state === 'review' && selectedPlanId && mailReviewed(activeImport)),
       content: (
         <div className="space-y-3 text-[14px] text-text-2">
           <p>
@@ -1053,7 +1066,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshUser, sshFingerprint, sshHostKeys, sshAccounts, sshPackages, sshSettings, transferKey, activeImport, plans, selectedPlanId])
+  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, sshSettings, transferKey, activeImport, plans, selectedPlanId, cleanup, mailRouting, reviewed])
 
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {
