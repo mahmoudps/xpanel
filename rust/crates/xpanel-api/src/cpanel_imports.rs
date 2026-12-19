@@ -572,12 +572,14 @@ fn conflicts(store: &StateStore, plan: &Value) -> xpanel_core::Result<Vec<Value>
     Ok(out)
 }
 
-fn record_failure(store: &StateStore, id: &str, message: &str) {
-    let _ = update(store, id, |rec| {
+/// Settles a record as failed; false when the record could not be written.
+fn record_failure(store: &StateStore, id: &str, message: &str) -> bool {
+    update(store, id, |rec| {
         rec["state"] = json!("failed");
         rec["error"] = json!(message.chars().take(500).collect::<String>());
         Ok(())
-    });
+    })
+    .is_ok()
 }
 
 /// Reads the sealed archive on the host and saves its plan for review.
@@ -613,7 +615,9 @@ pub(crate) async fn inspect(state: AppState, caller: CallerContext, id: String) 
     };
     let store = state.store.clone();
     let id_c = id.clone();
-    let _ = tokio::task::spawn_blocking(move || match answer {
+    // A settled record ends the run under the records' lock (see `update`); clearing the mark
+    // after that could end a run started since, such as an import begun as the review appears.
+    let settled = tokio::task::spawn_blocking(move || match answer {
         Ok(mut read) => {
             if observed["state"] == "read" {
                 let default = default_php_settings(&store).version;
@@ -642,14 +646,18 @@ pub(crate) async fn inspect(state: AppState, caller: CallerContext, id: String) 
                 }
                 Ok(())
             });
-            if let Err(e) = saved {
+            if let Err(e) = &saved {
                 tracing::error!(error = ?e, "saving the cPanel archive review failed");
             }
+            saved.is_ok()
         }
         Err(e) => record_failure(&store, &id_c, &e.message),
     })
-    .await;
-    set_running(&id, false);
+    .await
+    .unwrap_or(false);
+    if !settled {
+        set_running(&id, false);
+    }
 }
 
 /// `transfers.cpanel_imports.discard`: removes a record that is not running, and its archive.
@@ -1408,10 +1416,12 @@ fn certificate_choices(plan: &Value) -> Vec<Value> {
 /// failure removes that account, so a retry starts clean.
 pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String) {
     let outcome = restore_steps(&state, &caller, &id).await;
-    if let Err(e) = outcome {
-        rollback(&state, &caller, &id, e.message).await;
+    // A completed restore settled its record, which ended the run; a later sync may run already.
+    if let Err(e) = outcome
+        && !rollback(&state, &caller, &id, e.message).await
+    {
+        set_running(&id, false);
     }
-    set_running(&id, false);
 }
 
 async fn restore_steps(
@@ -1590,7 +1600,12 @@ async fn sync_steps(
 }
 
 /// Removes the account an import created (by id) and records the failure honestly.
-pub(crate) async fn rollback(state: &AppState, caller: &CallerContext, id: &str, cause: String) {
+pub(crate) async fn rollback(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    cause: String,
+) -> bool {
     let created = read_all(&state.store)
         .ok()
         .and_then(|all| all.into_iter().find(|r| r["id"] == id))
@@ -1609,7 +1624,7 @@ pub(crate) async fn rollback(state: &AppState, caller: &CallerContext, id: &str,
             }
         }
     };
-    record_failure(&state.store, id, &message);
+    record_failure(&state.store, id, &message)
 }
 
 #[cfg(test)]

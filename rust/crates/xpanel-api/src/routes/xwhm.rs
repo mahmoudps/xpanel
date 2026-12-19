@@ -9100,8 +9100,9 @@ async fn transfers_cpanel_imports_patch(
         }
         // The account was saved but the host did not apply it: remove it, then say so.
         Err(mut err) if err.detail.get("stateChanged") == Some(&Value::Bool(true)) => {
-            crate::cpanel_imports::rollback(&state, &caller, &id, err.message.clone()).await;
-            crate::cpanel_imports::stop(&id);
+            if !crate::cpanel_imports::rollback(&state, &caller, &id, err.message.clone()).await {
+                crate::cpanel_imports::stop(&id);
+            }
             err.message = format!(
                 "{}; see the import record for whether the partial account was removed",
                 err.message
