@@ -550,7 +550,6 @@
       "tables": "tables"
     },
     "planFailed": "The plan could not be made. Check the goals and try again.",
-    "planReady": "The plan is ready to review.",
     "appliedToast": "Changes applied: {count}",
     "applyFailed": "The changes were not applied",
     "revertedToast": "The last tuning was reverted",

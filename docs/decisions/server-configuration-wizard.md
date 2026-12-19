@@ -143,3 +143,9 @@ but not the MariaDB drop-in; a generation rollback restores `server.json` only.
   figures; measuring the host's real RSS per pool would replace them.
 - Covered by unit tests (four host sizes) and an API feature test with the test agent; not yet run
   against a real host.
+
+Review fetches a fresh plan when leaving the goals step. A repeated review of the
+same revision preserves the operator's selection. Apply and revert serialize in the
+API process. Duplicate, unmanaged and malformed rows are rejected before writes.
+The wizard requires the database agent to confirm changes and return a revision
+before continuing. A failed web restore prevents reporting a successful rollback.

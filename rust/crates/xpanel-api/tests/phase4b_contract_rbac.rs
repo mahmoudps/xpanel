@@ -817,15 +817,24 @@ fn tuning_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, S
         let body = head.split("\r\n\r\n").nth(1).unwrap_or_default();
         log(&format!("POST /host/databases/tuning/apply {body}\n"))?;
         if !body.contains(&format!("\"expectedRevision\":\"{revision}\"")) {
-            return Some((409, json!({ "code": "CONFLICT", "message": "changed" }).to_string()));
+            return Some((
+                409,
+                json!({ "code": "CONFLICT", "message": "changed" }).to_string(),
+            ));
         }
         std::fs::write(&rev_file, "rev-after").ok()?;
-        return Some((200, json!({ "applied": true, "revision": "rev-after" }).to_string()));
+        return Some((
+            200,
+            json!({ "applied": true, "revision": "rev-after" }).to_string(),
+        ));
     }
     if head.starts_with("POST /host/databases/tuning/rollback ") {
         log("POST /host/databases/tuning/rollback\n")?;
         std::fs::write(&rev_file, "rev-before").ok()?;
-        return Some((200, json!({ "rolledBack": true, "revision": "rev-before" }).to_string()));
+        return Some((
+            200,
+            json!({ "rolledBack": true, "revision": "rev-before" }).to_string(),
+        ));
     }
     None
 }
@@ -26902,9 +26911,22 @@ async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
     assert_eq!(view["lastRun"], Value::Null);
 
     let goals = json!({ "workload": "wordpress", "siteCount": 40, "safetyMarginPercent": 20 });
-    let (st, plan) = call(Method::POST, "/api/server/tuning/plan", Some(json!({ "goals": goals }))).await;
+    let (st, plan) = call(
+        Method::POST,
+        "/api/server/tuning/plan",
+        Some(json!({ "goals": goals })),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{plan}");
-    let row = |id: &str| plan["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(id)).cloned().unwrap();
+    let row = |id: &str| {
+        plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == json!(id))
+            .cloned()
+            .unwrap()
+    };
     assert_eq!(row("nginx.workerConnections")["current"], json!(1024));
     assert_eq!(row("nginx.workerConnections")["recommended"], json!(2048));
     assert_eq!(row("nginx.workerConnections")["state"], json!("change"));
@@ -26914,8 +26936,25 @@ async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
 
     // A row that is only advice, a stale plan and a bad goal are refused before any change.
     let apply = |items: Value, revision: Value| {
-        call(Method::POST, "/api/server/tuning/apply", Some(json!({ "goals": goals, "items": items, "expectedRevision": revision })))
+        call(
+            Method::POST,
+            "/api/server/tuning/apply",
+            Some(json!({ "goals": goals, "items": items, "expectedRevision": revision })),
+        )
     };
+    let (st, _) = call(
+        Method::POST,
+        "/api/server/tuning/apply",
+        Some(json!({"goals":goals, "extra":[], "expectedRevision":revision})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = apply(
+        json!(["nginx.workerConnections", "nginx.workerConnections"]),
+        revision.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = apply(json!(["kernel.swappiness"]), revision.clone()).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = apply(json!(["nginx.workerConnections"]), json!("stale")).await;
@@ -26924,29 +26963,61 @@ async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(!agent_log(&fix).contains("tuning/apply"));
 
-    let (st, run) = apply(json!(["nginx.workerConnections", "php.maxChildren", "db.innodbBufferPool"]), revision).await;
+    let (st, run) = apply(
+        json!([
+            "nginx.workerConnections",
+            "php.maxChildren",
+            "db.innodbBufferPool"
+        ]),
+        revision,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{run}");
     assert_eq!(run["items"].as_array().unwrap().len(), 3);
-    let saved = test_store(&fix).get_server_settings().unwrap().unwrap().settings;
+    let saved = test_store(&fix)
+        .get_server_settings()
+        .unwrap()
+        .unwrap()
+        .settings;
     assert_eq!(saved.nginx.worker_connections, 2048);
-    assert_eq!(saved.nginx.worker_rlimit_nofile, 65535, "a row not chosen keeps its value");
+    assert_eq!(
+        saved.nginx.worker_rlimit_nofile, 65535,
+        "a row not chosen keeps its value"
+    );
     assert_eq!(saved.php_pool_defaults.as_ref().unwrap().max_children, 2);
     let log = agent_log(&fix);
     assert!(log.contains("POST /state/apply"));
     // The drop-in keeps its other rows and gets the chosen one.
-    assert!(log.contains("\"innodb_buffer_pool_size\":805306368"), "{log}");
+    assert!(
+        log.contains("\"innodb_buffer_pool_size\":805306368"),
+        "{log}"
+    );
     assert!(log.contains("\"slow_query_log\":1"), "{log}");
 
     let (_, view) = call(Method::GET, "/api/server/tuning", None).await;
     assert_eq!(view["lastRun"]["id"], run["id"]);
-    let (st, reverted) = call(Method::POST, "/api/server/tuning/revert", Some(json!({ "expectedRevision": view["lastRun"]["revision"] }))).await;
+    let (st, reverted) = call(
+        Method::POST,
+        "/api/server/tuning/revert",
+        Some(json!({ "expectedRevision": view["lastRun"]["revision"] })),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{reverted}");
     assert!(reverted["reverted"]["at"].is_string());
-    let saved = test_store(&fix).get_server_settings().unwrap().unwrap().settings;
+    let saved = test_store(&fix)
+        .get_server_settings()
+        .unwrap()
+        .unwrap()
+        .settings;
     assert_eq!(saved.nginx.worker_connections, 1024);
     assert_eq!(saved.php_pool_defaults.as_ref().unwrap().max_children, 4);
     assert!(agent_log(&fix).contains("POST /host/databases/tuning/rollback"));
-    let (st, _) = call(Method::POST, "/api/server/tuning/revert", Some(json!({ "expectedRevision": reverted["revision"] }))).await;
+    let (st, _) = call(
+        Method::POST,
+        "/api/server/tuning/revert",
+        Some(json!({ "expectedRevision": reverted["revision"] })),
+    )
+    .await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 }
 
@@ -26958,8 +27029,26 @@ async fn server_tuning_is_root_only() {
         login_portal(&router, EntryPoint::Xwhm, "resellera", TEST_PASSWORD).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
-    let (st, _) = authed_request(&router, EntryPoint::Xwhm, Method::GET, "/api/server/tuning", &cookie, None, None).await;
+    let (st, _) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/server/tuning",
+        &cookie,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    let (st, _) = authed_request(&router, EntryPoint::Xwhm, Method::POST, "/api/server/tuning/apply", &cookie, Some(&csrf), Some(json!({}))).await;
+    let (st, _) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/server/tuning/apply",
+        &cookie,
+        Some(&csrf),
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 }

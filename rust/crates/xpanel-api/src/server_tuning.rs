@@ -611,7 +611,10 @@ fn database(b: &mut Builder, f: &Facts, budget: Option<&Budget>, g: &Goals) {
         as_mib(cur("tmp_table_size")),
         rec.as_ref().map(|r| json!(r["tmp_table_size"] / MIB)),
         Some("MiB"),
-        reason("tuning.reason.tmpTableSize", json!({ "databaseMib": db_mib })),
+        reason(
+            "tuning.reason.tmpTableSize",
+            json!({ "databaseMib": db_mib }),
+        ),
         true,
         None,
     );
@@ -702,11 +705,7 @@ pub fn journal_size_mib(raw: &str) -> Option<u64> {
         _ => (t, 0),
     };
     let n: u64 = num.parse().ok()?;
-    Some(if mult == 0 {
-        n / MIB
-    } else {
-        n * mult / 1024
-    })
+    Some(if mult == 0 { n / MIB } else { n * mult / 1024 })
 }
 
 /// Swap for a server by the Red Hat table: twice the memory up to 2 GiB, the memory up to
@@ -830,15 +829,20 @@ fn security_and_backups(b: &mut Builder, f: &Facts) {
 
 /// The renderer's own check of the nginx workers (the state validator copies them as given).
 fn validate_nginx(n: &NginxWorkers) -> Result<()> {
-    let os: xpanel_os::NginxWorkers = serde_json::from_value(json!(n))
-        .map_err(|e| XpanelError::new(ErrorCode::Validation, format!("invalid nginx workers: {e}")))?;
+    let os: xpanel_os::NginxWorkers = serde_json::from_value(json!(n)).map_err(|e| {
+        XpanelError::new(ErrorCode::Validation, format!("invalid nginx workers: {e}"))
+    })?;
     xpanel_os::validate::validate_nginx_workers(&os).map(|_| ())
 }
 
 /// The renderer's own check of the Apache workers.
 fn validate_apache(a: &ApacheWorkers) -> Result<()> {
-    let os: xpanel_os::ApacheWorkers = serde_json::from_value(json!(a))
-        .map_err(|e| XpanelError::new(ErrorCode::Validation, format!("invalid Apache workers: {e}")))?;
+    let os: xpanel_os::ApacheWorkers = serde_json::from_value(json!(a)).map_err(|e| {
+        XpanelError::new(
+            ErrorCode::Validation,
+            format!("invalid Apache workers: {e}"),
+        )
+    })?;
     xpanel_os::validate::validate_apache_workers(&os).map(|_| ())
 }
 
@@ -873,15 +877,9 @@ pub fn apache_from_plan(mut a: ApacheWorkers, items: &[Item]) -> Option<ApacheWo
 pub fn nginx_from_plan(mut n: NginxWorkers, items: &[Item]) -> Option<NginxWorkers> {
     for item in items {
         match item.id {
-            "nginx.workerProcesses" => {
-                n.worker_processes = json!(item.recommended.as_str()?)
-            }
-            "nginx.workerConnections" => {
-                n.worker_connections = item.recommended.as_u64()?
-            }
-            "nginx.workerRlimitNofile" => {
-                n.worker_rlimit_nofile = item.recommended.as_u64()?
-            }
+            "nginx.workerProcesses" => n.worker_processes = json!(item.recommended.as_str()?),
+            "nginx.workerConnections" => n.worker_connections = item.recommended.as_u64()?,
+            "nginx.workerRlimitNofile" => n.worker_rlimit_nofile = item.recommended.as_u64()?,
             _ => {}
         }
     }
@@ -927,6 +925,7 @@ pub fn pool_from_plan(
 
 // --- Reading the facts, applying chosen rows and reverting ---------------------------------------
 
+static APPLY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The last wizard run, kept beside the database tuning rollback copy (under `server/`).
 const RUN_FILE: &str = "panel/server-tuning.json";
@@ -1124,7 +1123,7 @@ fn changes(
             .iter()
             .find(|i| i.id == *id)
             .ok_or_else(|| api(ErrorCode::Validation, format!("unknown tuning item: {id}")))?;
-        if item.state != "change" {
+        if !item.managed || item.state != "change" {
             return Err(api(
                 ErrorCode::Validation,
                 format!("tuning item {id} has no change to apply"),
@@ -1137,7 +1136,10 @@ fn changes(
         .cloned()
         .collect();
     let invalid = |e: XpanelError| api(ErrorCode::Validation, e.message);
-    let nginx = match (picked.iter().any(|i| i.id.starts_with("nginx.")), &facts.nginx) {
+    let nginx = match (
+        picked.iter().any(|i| i.id.starts_with("nginx.")),
+        &facts.nginx,
+    ) {
         (true, Some(cur)) => {
             let next = nginx_from_plan(cur.clone(), &picked)
                 .ok_or_else(|| api(ErrorCode::Validation, "the nginx rows are incomplete"))?;
@@ -1146,7 +1148,10 @@ fn changes(
         }
         _ => None,
     };
-    let apache = match (picked.iter().any(|i| i.id.starts_with("apache.")), &facts.apache) {
+    let apache = match (
+        picked.iter().any(|i| i.id.starts_with("apache.")),
+        &facts.apache,
+    ) {
         (true, Some(cur)) => {
             let next = apache_from_plan(cur.clone(), &picked)
                 .ok_or_else(|| api(ErrorCode::Validation, "the Apache rows are incomplete"))?;
@@ -1226,10 +1231,7 @@ async fn put_pool(
     next: &FpmSettings,
 ) -> std::result::Result<Value, ApiError> {
     let mut body = json!(next);
-    body["expectedRevision"] = json!(panel_config_revision(
-        "php-pool-defaults",
-        &json!(expected)
-    ));
+    body["expectedRevision"] = json!(panel_config_revision("php-pool-defaults", &json!(expected)));
     state
         .store_mutate(
             caller,
@@ -1244,14 +1246,21 @@ async fn db_rollback(
     caller: &CallerContext,
     revision: &str,
 ) -> std::result::Result<Value, ApiError> {
-    state
+    let reply = state
         .forward_agent_json(
             Some(caller),
             Method::POST,
             "/host/databases/tuning/rollback",
             Some(json!({ "expectedRevision": revision })),
         )
-        .await
+        .await?;
+    if reply["rolledBack"] != true {
+        return Err(api(
+            ErrorCode::ServiceUnavailable,
+            "database rollback was not confirmed",
+        ));
+    }
+    Ok(reply)
 }
 
 async fn audit(
@@ -1291,14 +1300,26 @@ pub(crate) async fn apply(
     let ids: Vec<String> = body
         .get("items")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default();
     let mut detail = BTreeMap::from([("items".to_owned(), json!(ids))]);
+    let _guard = APPLY_LOCK.lock().await;
     let res = apply_inner(state, caller, body, &ids).await;
     if let Ok(run) = &res {
         detail.insert("runId".into(), run["id"].clone());
     }
-    audit(state, caller, "server.tuning.apply", &res, std::mem::take(&mut detail)).await;
+    audit(
+        state,
+        caller,
+        "server.tuning.apply",
+        &res,
+        std::mem::take(&mut detail),
+    )
+    .await;
     res
 }
 
@@ -1325,8 +1346,8 @@ async fn apply_inner(
 ) -> std::result::Result<Value, ApiError> {
     if body.len() != 3
         || !body.contains_key("goals")
-        || !body["items"].is_array()
-        || !body["expectedRevision"].is_string()
+        || body.get("items").is_none_or(|v| !v.is_array())
+        || body.get("expectedRevision").is_none_or(|v| !v.is_string())
     {
         return Err(api(
             ErrorCode::Validation,
@@ -1334,7 +1355,16 @@ async fn apply_inner(
         ));
     }
     if ids.is_empty() || ids.len() != body["items"].as_array().map_or(0, Vec::len) {
-        return Err(api(ErrorCode::Validation, "choose at least one row to apply"));
+        return Err(api(
+            ErrorCode::Validation,
+            "choose at least one row to apply",
+        ));
+    }
+    if ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len() {
+        return Err(api(
+            ErrorCode::Validation,
+            "choose each tuning row only once",
+        ));
     }
     let goals = Goals::parse(&body["goals"]).map_err(ApiError::from_xpanel)?;
     let (profile, facts, _) = read_facts(state, caller).await?;
@@ -1358,7 +1388,18 @@ async fn apply_inner(
                 Some(json!({ "settings": settings, "expectedRevision": revision })),
             )
             .await?;
-        db_after = res["revision"].as_str().map(str::to_owned);
+        db_after = Some(
+            res["revision"]
+                .as_str()
+                .filter(|rev| !rev.is_empty() && res["applied"] == true)
+                .ok_or_else(|| {
+                    api(
+                        ErrorCode::ServiceUnavailable,
+                        "database tuning was not confirmed",
+                    )
+                })?
+                .to_owned(),
+        );
     }
     let web_changed = c.nginx.is_some() || c.apache.is_some();
     if web_changed
@@ -1375,16 +1416,20 @@ async fn apply_inner(
     if let Some((before, next)) = &c.pool
         && let Err(e) = put_pool(state, caller, before, next).await
     {
-        if web_changed {
-            let _ = put_web(
+        let web_restored = !web_changed
+            || put_web(
                 state,
                 caller,
                 c.nginx.as_ref().map(|(b, _)| b),
                 c.apache.as_ref().map(|(b, _)| b),
             )
-            .await;
+            .await
+            .is_ok();
+        let mut err = undo_db(state, caller, db_after.as_deref(), e).await;
+        if !web_restored {
+            err.detail.insert("rolledBack".into(), json!(false));
         }
-        return Err(undo_db(state, caller, db_after.as_deref(), e).await);
+        return Err(err);
     }
 
     let rows: Vec<Value> = items
@@ -1433,6 +1478,7 @@ pub(crate) async fn revert(
     caller: &CallerContext,
     body: &Map<String, Value>,
 ) -> std::result::Result<Value, ApiError> {
+    let _guard = APPLY_LOCK.lock().await;
     let res = revert_inner(state, caller, body).await;
     let detail = BTreeMap::from([(
         "runId".to_owned(),
@@ -1451,7 +1497,12 @@ async fn revert_inner(
         .get("expectedRevision")
         .and_then(Value::as_str)
         .filter(|_| body.len() == 1)
-        .ok_or_else(|| api(ErrorCode::Validation, "exactly expectedRevision is required"))?;
+        .ok_or_else(|| {
+            api(
+                ErrorCode::Validation,
+                "exactly expectedRevision is required",
+            )
+        })?;
     let store = state.store.clone();
     let run = blocking(move || read_run(&store))
         .await?
@@ -1554,10 +1605,10 @@ mod tests {
             ),
             engine: Some(Engine::Apache),
             nginx: Some(serde_json::from_value(json!(xpanel_os::NginxWorkers::default())).unwrap()),
-            apache: Some(serde_json::from_value(json!(xpanel_os::ApacheWorkers::default())).unwrap()),
-            pool: Some(
-                serde_json::from_value(json!(xpanel_os::FpmSettings::default())).unwrap(),
+            apache: Some(
+                serde_json::from_value(json!(xpanel_os::ApacheWorkers::default())).unwrap(),
             ),
+            pool: Some(serde_json::from_value(json!(xpanel_os::FpmSettings::default())).unwrap()),
             firewall_enabled: Some(true),
             ssh_ban_enabled: Some(false),
             backups_enabled: Some(false),
@@ -1655,7 +1706,9 @@ mod tests {
         let g = goals(Workload::AppHosting, 12);
         let items = plan(&f, &g);
         assert_eq!(rec(&items, "php.mode"), json!("dynamic"));
-        assert_eq!(rec(&items, "php.maxChildren"), json!(39));
+        // 17,812 MiB for PHP supports 185 workers of 96 MiB across six busy pools.
+        assert_eq!(budget(64_000, &g).php_mib, 17_812);
+        assert_eq!(rec(&items, "php.maxChildren"), json!(30));
         assert_eq!(rec(&items, "db.innodbBufferPool"), json!(17_792));
         assert_eq!(rec(&items, "db.tmpTableSize"), json!(256));
         assert_eq!(rec(&items, "apache.maxRequestWorkers"), json!(339));
@@ -1684,7 +1737,11 @@ mod tests {
         f.database = None;
         let items = plan(&f, &goals(Workload::SmallSites, 5));
         assert_eq!(
-            items.iter().find(|i| i.id == "db.maxConnections").unwrap().state,
+            items
+                .iter()
+                .find(|i| i.id == "db.maxConnections")
+                .unwrap()
+                .state,
             "unknown"
         );
     }
@@ -1693,17 +1750,39 @@ mod tests {
     fn advisory_rows_never_count_as_changes() {
         let items = plan(&facts(2048, 2), &goals(Workload::MailHeavy, 3));
         for i in items.iter().filter(|i| !i.managed) {
-            assert!(matches!(i.state, "advisory" | "keep" | "unknown"), "{}", i.id);
+            assert!(
+                matches!(i.state, "advisory" | "keep" | "unknown"),
+                "{}",
+                i.id
+            );
         }
         assert!(!items.iter().any(|i| i.id == "cache.redisMaxmemory"));
     }
 
     #[test]
     fn goals_and_journal_sizes_are_checked() {
-        assert!(Goals::parse(&json!({"workload": "wordpress", "siteCount": 0, "safetyMarginPercent": 20})).is_err());
-        assert!(Goals::parse(&json!({"workload": "wordpress", "siteCount": 5, "safetyMarginPercent": 90})).is_err());
-        assert!(Goals::parse(&json!({"workload": "games", "siteCount": 5, "safetyMarginPercent": 20})).is_err());
-        assert!(Goals::parse(&json!({"workload": "mail-heavy", "siteCount": 5, "safetyMarginPercent": 20})).is_ok());
+        assert!(
+            Goals::parse(
+                &json!({"workload": "wordpress", "siteCount": 0, "safetyMarginPercent": 20})
+            )
+            .is_err()
+        );
+        assert!(
+            Goals::parse(
+                &json!({"workload": "wordpress", "siteCount": 5, "safetyMarginPercent": 90})
+            )
+            .is_err()
+        );
+        assert!(
+            Goals::parse(&json!({"workload": "games", "siteCount": 5, "safetyMarginPercent": 20}))
+                .is_err()
+        );
+        assert!(
+            Goals::parse(
+                &json!({"workload": "mail-heavy", "siteCount": 5, "safetyMarginPercent": 20})
+            )
+            .is_ok()
+        );
         assert_eq!(journal_size_mib("2G"), Some(2048));
         assert_eq!(journal_size_mib("500M"), Some(500));
         assert_eq!(journal_size_mib("x"), None);

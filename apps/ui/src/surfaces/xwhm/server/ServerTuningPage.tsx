@@ -149,17 +149,18 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
     return t(item.reason.key, vars)
   }, [locale, t])
 
-  const preflight = useCallback(async () => {
-    if (!goals) return { ok: false, message: t('tuning.planFailed') }
+  const review = useCallback(async () => {
+    if (!goals || !Number.isInteger(goals.siteCount) || goals.siteCount < 1 || goals.siteCount > 10000) return false
     try {
       const next = await apiPost<Plan>('/api/server/tuning/plan', { goals })
       setPlan(next)
-      setChosen(chosenByDefault(next))
-      return { ok: true, message: t('tuning.planReady') }
+      if (next.revision !== plan?.revision) setChosen(chosenByDefault(next))
+      return true
     } catch (err) {
-      return { ok: false, message: extractErrorInfo(err, locale).message }
+      pushToast({ tone: 'bad', title: t('tuning.planFailed'), description: extractErrorInfo(err, locale).message })
+      return false
     }
-  }, [goals, locale, t])
+  }, [goals, locale, plan, pushToast, t])
 
   const apply = async () => {
     if (!plan || !goals || chosen.length === 0) return
@@ -210,7 +211,7 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
         id: 'goals',
         title: t('tuning.step.goals'),
         description: t('tuning.step.goalsHelp'),
-        validate: () => goals.siteCount >= 1 && goals.siteCount <= 10000,
+        validate: review,
         content: (
           <div className="ds-form grid grid-cols-1 md:grid-cols-3 gap-4">
             <Field label={t('tuning.goal.workload')} required>
@@ -301,7 +302,7 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
         ),
       },
     ]
-  }, [chosen, data, goals, locale, plan, reasonText, t, value])
+  }, [chosen, data, goals, locale, plan, reasonText, review, t, value])
 
   const error = loadError ? extractErrorInfo(loadError, locale) : null
   const changeCount = plan?.items.filter(i => chosen.includes(i.id)).length ?? 0
@@ -349,8 +350,6 @@ export default function ServerTuningPage(props: WorkspacePageProps) {
               { label: t('tuning.goal.margin'), value: t('tuning.percent', { value: formatNumber(goals.safetyMarginPercent, locale) }) },
               { label: t('tuning.summary.changes'), value: formatNumber(changeCount, locale) },
             ] : []}
-            preflightKey={goals ? JSON.stringify(goals) : undefined}
-            onPreflight={preflight}
             submitLabel={t('tuning.applyChanges', { count: formatNumber(changeCount, locale) })}
             onSubmit={apply}
             submitting={applying}
@@ -404,7 +403,7 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
         {facts.map(f => (
           <div key={f.label} className="space-y-2">
             <dt className="text-[12px] leading-[18px] font-medium text-muted">{f.label}</dt>
-            <dd className="text-[14px] leading-[22px] font-medium text-text tabular-nums">{f.value}</dd>
+            <dd className="text-[14px] leading-[22px] font-medium text-text tabular-nums [overflow-wrap:anywhere]">{f.value}</dd>
           </div>
         ))}
       </dl>
@@ -429,7 +428,7 @@ function ProfileFacts({ profile, siteCount, locale, t }: { profile: Profile; sit
   )
 }
 
-function PlanRow({ item, checked, onToggle, value, reason, t }: {
+export function PlanRow({ item, checked, onToggle, value, reason, t }: {
   item: PlanItem
   checked: boolean
   onToggle: () => void
@@ -441,7 +440,7 @@ function PlanRow({ item, checked, onToggle, value, reason, t }: {
   const id = `tuning-row-${item.id}`
   return (
     <li className="grid grid-cols-1 md:grid-cols-12 gap-2 md:gap-4 p-4">
-      <div className="md:col-span-4 flex items-start gap-2">
+      <div className="md:col-span-4 min-w-0 flex items-start gap-2 [overflow-wrap:anywhere]">
         <input
           id={id}
           type="checkbox"
@@ -450,17 +449,17 @@ function PlanRow({ item, checked, onToggle, value, reason, t }: {
           checked={selectable && checked}
           onChange={onToggle}
         />
-        <label htmlFor={id} className="space-y-1">
+        <label htmlFor={id} className="space-y-2">
           <span className="block font-mono text-[13px] leading-[20px] text-text"><Bdi>{item.setting}</Bdi></span>
           <StatusBadge tone={stateTone(item.state)} label={t(`tuning.state.${item.state}`)} />
         </label>
       </div>
       <dl className="md:col-span-3 grid grid-cols-2 gap-4">
-        <div className="space-y-1">
+        <div className="space-y-2">
           <dt className="text-[12px] leading-[18px] text-muted">{t('tuning.current')}</dt>
           <dd className="text-[14px] leading-[22px] tabular-nums">{value(item.current, item.unit)}</dd>
         </div>
-        <div className="space-y-1">
+        <div className="space-y-2">
           <dt className="text-[12px] leading-[18px] text-muted">{t('tuning.recommended')}</dt>
           <dd className="text-[14px] leading-[22px] font-semibold tabular-nums">{value(item.recommended, item.unit)}</dd>
         </div>
