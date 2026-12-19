@@ -18386,11 +18386,8 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
     );
 }
 
-#[tokio::test]
-async fn mail_reports_queue_trace_and_server_pages_carry_the_agent_views() {
-    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    test_store(&fix)
+fn seed_reseller_account(fix: &TestFixture) -> String {
+    test_store(fix)
         .create_account(
             &NewAccount {
                 username: "rbmail".into(),
@@ -18407,7 +18404,16 @@ async fn mail_reports_queue_trace_and_server_pages_carry_the_agent_views() {
             },
             &MutationOptions::default(),
         )
-        .expect("create reseller b account");
+        .expect("create reseller b account")
+        .0
+        .id
+}
+
+#[tokio::test]
+async fn mail_reports_queue_trace_and_server_pages_carry_the_agent_views() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    seed_reseller_account(&fix);
     let session = |user: &'static str| {
         let router = router.clone();
         async move {
@@ -27553,6 +27559,71 @@ async fn make_token(
     )
     .await;
     (st, data(res))
+}
+
+#[tokio::test]
+async fn account_and_workspace_reads_stay_inside_the_callers_accounts() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
+    let owned = seed_reseller_account(&fix);
+    let ep = EntryPoint::Xpanel;
+    let (_, cookie, _, _) = sign_in(&fix, ep, "alice");
+    let (st, list) = authed_request(
+        &panel,
+        ep,
+        Method::GET,
+        "/api/accounts",
+        &cookie.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let list = data(list);
+    assert_eq!(list["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(list["accounts"][0]["id"], alice.id);
+    let (st, issued) = make_token(
+        &fix,
+        ep,
+        "alice",
+        json!({
+            "name":"read","scopes":["accounts:read"],"expiresInDays":1
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, list) = token_request(
+        &panel,
+        ep,
+        Method::GET,
+        "/api/accounts",
+        issued["secret"].as_str().unwrap(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let list = data(list);
+    assert_eq!(list["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(list["accounts"][0]["id"], alice.id);
+
+    let ep = EntryPoint::Xwhm;
+    let (_, cookie, _, _) = sign_in(&fix, ep, "resellerb");
+    let cookie = cookie.unwrap();
+    let (st, list) =
+        authed_request(&whm, ep, Method::GET, "/api/accounts", &cookie, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let list = data(list);
+    assert_eq!(list["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(list["accounts"][0]["id"], owned);
+    for resource in ["domains", "databases"] {
+        for (account, expected) in [(&alice.id, StatusCode::FORBIDDEN), (&owned, StatusCode::OK)] {
+            let path = format!("/api/{resource}?accountId={account}");
+            let (st, _) = authed_request(&whm, ep, Method::GET, &path, &cookie, None, None).await;
+            assert_eq!(st, expected, "{resource}");
+        }
+    }
 }
 
 #[tokio::test]

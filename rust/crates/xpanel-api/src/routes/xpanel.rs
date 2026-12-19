@@ -943,16 +943,14 @@ async fn assert_database_item_access(
         return Ok(acct);
     }
 
-    let accts_val = state.store_read("accounts.list_scoped", json!({})).await?;
+    let accts_val = state
+        .store_read("accounts.list_scoped", json!({ "caller": caller }))
+        .await?;
     let candidates: Vec<String> = accts_val
         .get("accounts")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter(|a| {
-                    caller.is_root()
-                        || a.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id())
-                })
                 .filter_map(|a| a.get("id").and_then(Value::as_str).map(str::to_owned))
                 .collect()
         })
@@ -2319,10 +2317,20 @@ async fn domains_list(
             .await?;
         return Ok(json_response(ws));
     }
+    let account_id = if let Some(id) = query.get("accountId") {
+        Some(
+            state
+                .assert_can_access_account(&caller, id, "domains.list", false)
+                .await?
+                .id,
+        )
+    } else {
+        None
+    };
     let res = state
         .store_read(
             "domains.list_scoped",
-            json!({ "caller": caller, "accountId": query.get("accountId") }),
+            json!({ "caller": caller, "accountId": account_id }),
         )
         .await?;
     Ok(json_response(res))
@@ -5197,10 +5205,16 @@ async fn databases_list(
             "application": { "status": "unverified", "targetVerified": false },
         })));
     }
+    let account_id = query
+        .get("accountId")
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "accountId is required"))?;
+    let account = state
+        .assert_can_access_account(&caller, account_id, "database.list", false)
+        .await?;
     let res = state
         .store_read(
             "databases.list_scoped",
-            json!({ "caller": caller, "accountId": query.get("accountId"), "includeTrashed": include_trashed }),
+            json!({ "caller": caller, "accountId": account.id, "includeTrashed": include_trashed }),
         )
         .await?;
     Ok(json_response(res))
