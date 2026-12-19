@@ -367,6 +367,51 @@ pub async fn call(body: &Value) -> Result<Value> {
     Ok(json!({ "status": status, "contentType": content_type, "body": reply }))
 }
 
+/// What a site answers at `/`, for the check of a moved account: `local` asks this server
+/// (the name resolved to 127.0.0.1), otherwise the server the name points at now, the source
+/// before a cutover. Certificates are not checked: the probe compares content, and a moved site
+/// may not hold its certificate here yet. `{ status, title }`; no answer is `status: null`.
+pub async fn site_probe(body: &Value) -> Result<Value> {
+    let domain = body["domain"]
+        .as_str()
+        .and_then(|d| xpanel_core::validation::validate_domain_name(d).ok())
+        .ok_or_else(|| invalid("a domain name is required"))?;
+    let local = match &body["local"] {
+        Value::Bool(b) => *b,
+        _ => return Err(invalid("local is true or false")),
+    };
+    let mut argv: Vec<String> = [
+        CURL, "-q", "-sS", "-k", "-L", "--max-redirs", "5", "--max-time", "15",
+        "--max-filesize", "262144", "-o", "-", "-w", "\n%{http_code}",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    if local {
+        for port in [80, 443] {
+            argv.extend(["--resolve".to_owned(), format!("{domain}:{port}:127.0.0.1")]);
+        }
+    }
+    argv.push(format!("https://{domain}/"));
+    let executor = LinuxHostExecutor::with_limits(20_000, 300_000);
+    let out = executor.run_command(&argv).await;
+    let (page, status) = match &out {
+        Ok(o) if o.ok => o.stdout.rsplit_once('\n').unwrap_or(("", &o.stdout)),
+        _ => return Ok(json!({ "status": null, "title": null })),
+    };
+    let status = status.trim().parse::<u16>().ok().filter(|s| *s > 0);
+    Ok(json!({ "status": status, "title": page_title(page) }))
+}
+
+/// The page's `<title>`, whitespace collapsed, at most 200 characters.
+pub fn page_title(page: &str) -> Option<String> {
+    let lower = page.to_ascii_lowercase();
+    let open = lower.find("<title")?;
+    let start = open + lower[open..].find('>')? + 1;
+    let end = start + lower[start..].find("</title")?;
+    let title: String = page[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(title.chars().take(200).collect())
+}
+
 /// Downloads one package artifact into `output` (a new file in a root-only folder); curl stops
 /// past `max_bytes`. The caller checks the signed size and digest before using it.
 pub async fn download(req: &SourceRequest, path: &str, output: &str, max_bytes: u64) -> Result<()> {
@@ -417,7 +462,10 @@ const LIVE_STEP_TIMEOUT_SECS: u64 = 280;
 pub fn is_node_peer_path(method: &str, path: &str) -> bool {
     match path.strip_prefix(NODE_PEER_PREFIX) {
         Some("identity") => method == "GET",
-        Some("join" | "pin" | "unlink" | "config/apply" | "config/rollback") => method == "POST",
+        Some(
+            "join" | "pin" | "unlink" | "config/apply" | "config/rollback" | "migration-grant"
+            | "migration-grant/revoke",
+        ) => method == "POST",
         Some(rest) => method == "POST" && is_live_step(rest),
         None => false,
     }
@@ -543,6 +591,14 @@ pub async fn management_certificate() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_title_is_read_whatever_its_case_and_spacing() {
+        assert_eq!(page_title("<html><TITLE lang=en>\n My  Shop </TITLE>").as_deref(), Some("My Shop"));
+        assert_eq!(page_title("<title></title>").as_deref(), Some(""));
+        assert_eq!(page_title("<h1>no title</h1>"), None);
+        assert_eq!(page_title("<title>open"), None);
+    }
 
     const TOKEN: &str = "xp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 

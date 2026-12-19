@@ -1,0 +1,221 @@
+//! Pre-flight of a reviewed transfer: what this server must hold before anything moves. A
+//! blocking problem stops the run; a warning names what was not certain. A fact that could not
+//! be read is a warning that says so, never a pass.
+
+use std::collections::BTreeSet;
+
+use axum::http::Method;
+use serde_json::{Value, json};
+
+use crate::AppState;
+use crate::routes::CallerContext;
+use crate::transfer_sessions::{Review, Session};
+
+/// Where homes land and where one account's archive waits between copy and restore.
+const HOME: &str = "/home";
+const STAGING: &str = "/var/lib/xpanel/transfers";
+
+/// What this server holds, as read for one check.
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    /// Mounted filesystems as `(mount, available bytes)`; `None` when they could not be read.
+    pub filesystems: Option<Vec<(String, u64)>>,
+    /// Installed PHP versions; `None` when they could not be read.
+    pub php: Option<BTreeSet<String>>,
+    pub local_version: String,
+}
+
+fn mount_of<'a>(filesystems: &'a [(String, u64)], path: &str) -> Option<&'a (String, u64)> {
+    filesystems
+        .iter()
+        .filter(|(m, _)| {
+            path == m
+                || m == "/"
+                || path
+                    .strip_prefix(m.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
+        .max_by_key(|(m, _)| m.len())
+}
+
+fn problem(code: &str, message: String, fix: &str) -> Value {
+    json!({ "code": code, "message": message, "fix": fix })
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30))
+}
+
+/// The checks, pure: the session's reviewed accounts against the facts.
+pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Value {
+    let mut blocking = Vec::new();
+    let mut warnings = Vec::new();
+    let chosen: BTreeSet<&str> = review.accounts.iter().map(|a| a.source.as_str()).collect();
+    let accounts: Vec<_> = session
+        .inventory
+        .iter()
+        .flat_map(|i| i.accounts.iter())
+        .filter(|a| chosen.contains(a.username.as_str()))
+        .collect();
+    let total: u64 = accounts.iter().map(|a| a.disk_bytes).sum();
+    let largest = accounts.iter().map(|a| a.disk_bytes).max().unwrap_or(0);
+    // A tenth more than the source uses, for logs and growth during the copy.
+    let need = |b: u64| b.saturating_add(b / 10);
+    match &facts.filesystems {
+        None => warnings.push(problem(
+            "disk_unverified",
+            "the free space of this server could not be read".to_owned(),
+            "check the free space under /home before starting",
+        )),
+        Some(fs) => {
+            let home = mount_of(fs, HOME);
+            let staging = mount_of(fs, STAGING);
+            let mut wanted: Vec<(&(String, u64), u64)> = Vec::new();
+            if let Some(h) = home {
+                wanted.push((h, need(total)));
+            }
+            if let Some(s) = staging {
+                match wanted.iter_mut().find(|(m, _)| m.0 == s.0) {
+                    Some(w) => w.1 = w.1.saturating_add(need(largest)),
+                    None => wanted.push((s, need(largest))),
+                }
+            }
+            if wanted.is_empty() {
+                warnings.push(problem(
+                    "disk_unverified",
+                    "the filesystem that holds /home could not be found".to_owned(),
+                    "check the free space under /home before starting",
+                ));
+            }
+            for ((mount, free), want) in wanted {
+                if *free < want {
+                    blocking.push(problem(
+                        "disk_space",
+                        format!(
+                            "{mount} has {} free; the transfer needs {}",
+                            gib(*free),
+                            gib(want)
+                        ),
+                        "free space there or select fewer accounts",
+                    ));
+                }
+            }
+        }
+    }
+    // A version xPanel does not offer falls back to the default (the review names it); one it
+    // offers must be installed here, or the site would not run.
+    let wanted_php: BTreeSet<&str> = accounts
+        .iter()
+        .flat_map(|a| a.php_versions.iter().map(String::as_str))
+        .filter(|v| xpanel_os::validate::is_php_version(v))
+        .collect();
+    match &facts.php {
+        None if !wanted_php.is_empty() => warnings.push(problem(
+            "php_unverified",
+            "the installed PHP versions could not be read".to_owned(),
+            "check that every PHP version the sites use is installed",
+        )),
+        Some(installed) => {
+            for v in wanted_php.iter().filter(|v| !installed.contains(**v)) {
+                let users: Vec<&str> = accounts
+                    .iter()
+                    .filter(|a| a.php_versions.iter().any(|p| p == v))
+                    .map(|a| a.username.as_str())
+                    .collect();
+                blocking.push(problem(
+                    "php_missing",
+                    format!(
+                        "PHP {v} is not installed here; used by {}",
+                        users.join(", ")
+                    ),
+                    "install it under Software, PHP versions",
+                ));
+            }
+        }
+        None => {}
+    }
+    if let Some(src) = &session.source
+        && crate::server_nodes::same_major(&facts.local_version, &src.version).is_err()
+    {
+        blocking.push(problem(
+            "version_mismatch",
+            format!(
+                "the source runs xPanel {}, this server {}",
+                src.version, facts.local_version
+            ),
+            "upgrade the older server to the same major version",
+        ));
+    }
+    json!({
+        "blocking": blocking,
+        "warnings": warnings,
+        "accounts": accounts.len(),
+        "diskBytes": total,
+        "checkedAt": crate::session::now_iso_utc(),
+    })
+}
+
+/// Reads the facts from the host agent and runs the checks.
+pub(crate) async fn check(state: &AppState, caller: &CallerContext, session: &Session) -> Value {
+    let disk = state
+        .forward_agent_json(Some(caller), Method::GET, "/host/monitoring/disk", None)
+        .await
+        .ok();
+    let filesystems = disk
+        .as_ref()
+        .filter(|d| d["filesystems"]["state"] == "read")
+        .map(|d| {
+            d["filesystems"]["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| {
+                    Some((
+                        f["mount"].as_str()?.to_owned(),
+                        f["availableBytes"].as_u64()?,
+                    ))
+                })
+                .collect()
+        });
+    let php = state
+        .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
+        .await
+        .ok()
+        .filter(|p| p["state"] == "read")
+        .map(|p| {
+            p["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["version"].as_str().map(str::to_owned))
+                .collect()
+        });
+    let facts = Facts {
+        filesystems,
+        php,
+        local_version: env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    evaluate(
+        session,
+        &crate::transfer_sessions::build_review(session),
+        &facts,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_deepest_mount_holds_a_path() {
+        let fs = vec![
+            ("/".to_owned(), 10),
+            ("/home".to_owned(), 20),
+            ("/homes".to_owned(), 30),
+        ];
+        assert_eq!(mount_of(&fs, "/home").unwrap().1, 20);
+        assert_eq!(mount_of(&fs, "/home/alice").unwrap().1, 20);
+        assert_eq!(mount_of(&fs, "/var/lib/xpanel/transfers").unwrap().1, 10);
+        assert!(mount_of(&[("/data".to_owned(), 1)], "/home").is_none());
+    }
+}

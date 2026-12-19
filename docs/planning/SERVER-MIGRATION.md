@@ -1,0 +1,125 @@
+# Server and site migration — design
+
+Owner decision 2026-12-19: migrate one site, several sites or a whole server, with site and server settings, from
+every control panel type; linked xPanel servers first, then cPanel, then other panels. The move must be real (no
+success on an unknown outcome), professional, fast, and easy for a non-technical operator.
+
+This document is the design of batch 1 (linked xPanel source) and the order of the later batches. It builds on what
+exists; nothing here is a second transfer path.
+
+## 1. What exists
+
+- **Transfer sessions** (`xpanel-api/src/transfer_sessions.rs`, `transfer_runs.rs`): states `created → connected →
+  inventoried → selected → reviewed → applying → completed | failed | cancelled`; up to 5000 accounts per session;
+  conflicts (`username`, `uid`, `domain`, `plan-missing`, `plan`) with per-conflict resolutions; a review digest that the
+  run must present; per-account phases `exporting → copying → importing → reconciling` (+ `freezing → syncing →
+  cutting-over` for live sessions); per-account rollback of what the destination created; signed manifests (HMAC under
+  the caller's token) with size and sha256 of the archive.
+- **Source routes** on the source server: `GET /api/transfers/source/inventory`, `POST|GET|DELETE
+  /api/transfers/source/accounts/{u}/package[/{id}]`, archive download. They need a root API token with
+  `lifecycle:read`.
+- **Server nodes** (`server_nodes.rs`): pinned TLS and a 365-day link token per direction, scopes `nodes:read`,
+  `nodes:write`. The module comment says link tokens carry `lifecycle:read`; the code does not grant it.
+- **Configuration cluster** (`config_cluster.rs`): portable configuration sections (`tweak-settings`,
+  `update-preferences`, `maintenance-schedule`, `sign-in-policy`) pushed master → member through each section's own
+  validator, with the previous content kept for an exact rollback.
+- **cPanel import** (`cpanel_imports.rs`, agent `cpanel_fetch.rs`, `cpanel_import.rs`): one archive per import, by
+  upload or by SSH (`pkgacct` for one named user, pinned host key, key `/root/.ssh/xpanel_transfer_ed25519`).
+
+## 2. Gaps closed by batch 1
+
+| Gap | Today | Batch 1 |
+|---|---|---|
+| Source trust | A root API token from the source, pasted by hand | A migration grant on the linked node (section 3) |
+| Scope | Client lists every username | `scope: all \| accounts[]`; whole server, several sites or one site in one session |
+| Conflicts | One PATCH per conflict | Apply-to-all policies plus per-row overrides, one PATCH |
+| Pre-flight | Inventory checks only | Disk per destination filesystem, PHP versions, IP pool, versions; blocking vs warning; re-run at start |
+| Throughput | One account at a time, host tasks serial | Pipeline: the source packages account N+1 while the destination restores N; bounded parallelism |
+| Progress | No event; page sees phases on the next refetch | Phase and byte progress published on the `state` topic |
+| Restart | An API restart fails the run | The run resumes: done accounts stay done, the interrupted one is cleaned up and retried |
+| Audit | Session log only | `transfer.run.started / stopped / finished`, `transfer.account.done / failed / retried` |
+| Verify | None after import | Per-account checks (section 6), stored as results |
+| Retry | A finished session cannot run again | Retry failed accounts; re-sync one account (final delta) |
+| Server settings | Only cluster push master → member | Pull the source's portable sections into this server, with diff, validation and rollback |
+
+## 3. Source trust
+
+A linked node does not gain access to the accounts of the other by being linked. Root on the **source** grants it:
+*Server nodes → node → Allow migration to this node*, either for a window (24 h by default, at most 7 days) or
+always, until revoked (owner decision 2026-12-19: all three ways are offered — window, standing grant, pasted token).
+Every grant is revocable and audited on both sides. It mints a token with `lifecycle:read` for the source routes only,
+delivered over the existing pinned peer channel and sealed on the destination like a transfer credential. When the
+window ends or root revokes it, the source refuses the token. The module comment in `server_nodes.rs` is corrected to
+state the real scopes.
+
+The pasted root API token stays for sources that are not linked.
+
+## 4. Session flow (the page `/whm/transfers/server`; the Transfer tool opens the same session for one site)
+
+1. **Source**: pick a linked node; the page shows whether it has granted migration and, if not, what root does there.
+2. **Scope**: whole server, or a searchable, sortable account table with select-all; each row shows the primary
+   domain, plan, disk, databases, mailboxes and PHP versions. A second panel lists the server settings modules
+   (section 7) with a diff count each.
+3. **Plan**: conflicts in one table. Policies apply to every row (rename with a suffix, skip, map plan to …, new uid),
+   and a row can override. Plans and packages missing here are copied or mapped.
+4. **Pre-flight**: blocking problems first, then warnings, each with the fix. Blocking: free space on the
+   filesystem that holds `/home` and the database data directory below the selected disk total plus 10 %; a PHP
+   version an account uses that is not installed here; an incompatible major version; no free IP for an account that
+   needs a dedicated one. Warnings: DNS of a domain not served by either server, TTL above 1 h, mail held at the source.
+5. **Run**: per-account table with phase, bytes copied, elapsed time and ETA; a log per account; stop after the
+   current accounts. Defaults are the cPanel ones: live transfer on (the source keeps serving and proxies until DNS
+   follows), DNS zones rewritten to this server's addresses.
+6. **Verify and cut over**: the checks of section 6 per account; a failed check keeps the account from cutting over
+   and says why; the operator can preview a site before DNS moves (hosts line shown).
+7. **Finish**: the session closes; the source is never deleted. Its accounts stay suspended (live) or untouched.
+
+## 5. Execution model
+
+- One run per server as today; inside it a pipeline of two stages with a bounded queue: source packaging and copy
+  (network bound) and destination import and restore (disk bound). Parallelism defaults by host: 1 account per stage
+  under 2 CPUs or 2 GB of memory, 2 up to 8 GB, 4 above; root can lower it. Host tasks keep their lowest CPU and IO
+  priority.
+- Progress is written through the state store so every change publishes a `state.changed` event; the page subscribes
+  as every live view does.
+- The session file is the run's checkpoint. On start the API resumes any session saved as `applying`: accounts `done`
+  stay, an account mid-move is rolled back with its existing rollback and run again.
+- A step that cannot know its outcome (agent restart, network drop after a request) is recorded as `unknown` and
+  re-checked against the destination before the account is counted; it is never reported as done.
+
+## 6. Verification per account
+
+All read-only, run on the destination before cutover:
+- **Web**: for each domain, request `/` from this server with the site's Host and SNI, and the same from the source;
+  pass when the status codes match, the destination is not 4xx/5xx (401 allowed) and the `<title>` is equal.
+- **Databases**: every database exists, its users authenticate, and the table lists match the source manifest.
+- **Mail**: every mailbox exists and its message count is within 5 of the source's.
+- **DNS**: the zone on this server holds the A, AAAA and MX records pointing at this server's mapped addresses.
+- **Files**: file count and total bytes of the home match the manifest.
+
+A check that cannot run is `unverified` with its reason, never `passed`.
+
+## 7. Server settings
+
+The source exposes its portable sections read-only to a granted node (`GET /api/server/nodes/peer/config/export`).
+This server shows a per-module diff, applies the chosen modules through the same validators as the configuration
+cluster, keeps the previous content and offers an exact rollback. Batch 1 sections: tweak settings, update preferences,
+maintenance schedule, sign-in policy, plans and feature lists, PHP defaults per version, mail server settings, spam
+and greylisting settings, security lists (blocked and allowed addresses appended, never replaced), backup schedule and
+retention (destinations need their own credentials re-entered), branding and default theme. Anything naming one
+server's address, certificate or credential is not portable and is listed as such.
+
+## 8. Later batches
+
+- **Batch 2, cPanel over SSH**: enumerate accounts (`whmapi1 listaccts`) through the existing SSH fetch; one session
+  per source with many accounts; packages and feature lists; WHM settings mapped by module from `cpconftool` output,
+  each mapping documented, unmapped settings listed as not transferred.
+- **Batch 3, other panels** (DirectAdmin, Plesk, HestiaCP, CyberPanel): one source adapter each, the same session, plan,
+  pre-flight, run and verify.
+
+## 9. Tests
+
+- Unit: scope selection, policy resolution, pre-flight rules, pipeline scheduling, resume decisions, verification
+  comparisons, grant window.
+- Feature (API with a fake agent and a fake source): whole-server session from a granted node; a revoked grant
+  refuses; resume after a simulated restart; a failed verification blocks cutover; settings diff, apply and rollback.
+- Journey (`slow`): one per flow on the lab pair of servers.

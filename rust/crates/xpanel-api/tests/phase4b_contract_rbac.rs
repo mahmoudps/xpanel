@@ -722,6 +722,9 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         || head.starts_with("GET /accounts/alice/web-stats ")
                     {
                         r#"{"context":{"accountId":"a","username":"alice"},"sites":[],"report":null}"#
+                    } else if head.starts_with("POST /transfers/site-probe ") {
+                        // A moved site answers here as it does at the source.
+                        r#"{"status":200,"title":"Carol's shop"}"#
                     } else if head.starts_with("POST /host/nodes/call ") {
                         // The linked node as the pinned channel reached it.
                         let sent: Value =
@@ -21888,17 +21891,27 @@ async fn transfer_sessions_discover_select_resolve_and_review_as_root_only() {
     .await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{body}");
 
-    let mut rev = selected["revision"].clone();
-    for conflict in ["username:alice", "domain:alice:alice.example.test"] {
-        let (st, res) = root(
-            Method::PATCH,
-            item.clone(),
-            Some(json!({ "expectedRevision": rev, "action": "resolve", "conflictId": conflict, "resolution": { "action": "skip" } })),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{res}");
-        rev = res["revision"].clone();
-    }
+    // Every conflict is settled in one step, or none is: an unknown one changes nothing.
+    let skip = |id: &str| json!({ "conflictId": id, "resolution": { "action": "skip" } });
+    let (st, res) = root(
+        Method::PATCH,
+        item.clone(),
+        Some(
+            json!({ "expectedRevision": selected["revision"], "action": "resolve-many",
+                     "resolutions": [skip("username:alice"), skip("username:nobody")] }),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+    let (st, res) = root(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "expectedRevision": selected["revision"], "action": "resolve-many",
+                     "resolutions": [skip("username:alice"), skip("domain:alice:alice.example.test")] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let rev = res["revision"].clone();
     let (st, reviewed) = root(
         Method::PATCH,
         item.clone(),
@@ -21906,6 +21919,16 @@ async fn transfer_sessions_discover_select_resolve_and_review_as_root_only() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{reviewed}");
+    // The pre-flight reads this server's disk and PHP versions for the accounts left.
+    let (st, checked) = root(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({ "action": "preflight" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{checked}");
+    assert_eq!(checked["preflight"]["accounts"], 1);
+    assert_eq!(checked["preflight"]["blocking"], json!([]), "{checked}");
     assert_eq!(reviewed["session"]["state"], json!("reviewed"));
     assert_eq!(reviewed["review"]["skipped"], json!(["alice"]));
     assert_eq!(reviewed["review"]["accounts"][0]["target"], json!("carol"));
@@ -23191,6 +23214,25 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     // A finished run does not run again, and nothing was moved live to revert.
     let (st, _) = root(Method::PATCH, item.clone(), Some(json!({ "expectedRevision": session["revision"], "action": "run", "digest": reviewed["digest"] }))).await;
     assert_eq!(st, StatusCode::CONFLICT);
+    // The moved account was checked here before it counted as moved.
+    let checked = serde_json::to_string(&session).unwrap();
+    assert!(checked.contains(r#""verification":{"#), "{session}");
+    assert!(!checked.contains(r#""state":"failed""#), "{session}");
+    // Nor is a completed one retried: it has no account left to move.
+    let (st, body) = root(Method::PATCH, item.clone(), Some(json!({ "expectedRevision": session["revision"], "action": "retry", "digest": reviewed["digest"] }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    let db = fix.base_state.db.clone().unwrap();
+    let audit = serde_json::to_string(
+        &xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap(),
+    )
+    .unwrap();
+    for action in [
+        "transfer.run.started",
+        "transfer.account.done",
+        "transfer.run.finished",
+    ] {
+        assert!(audit.contains(action), "{action}: {audit}");
+    }
     let (st, body) = root(
         Method::PATCH,
         item.clone(),
@@ -25011,6 +25053,8 @@ fn node_peer_reply(sent: &Value, renewed: bool) -> Value {
             json!({ "applied": true, "repeated": false })
         }
         ("POST", "/api/server/nodes/peer/config/rollback") => json!({ "rolledBack": true }),
+        ("POST", "/api/server/nodes/peer/migration-grant") => json!({ "received": true }),
+        ("POST", "/api/server/nodes/peer/migration-grant/revoke") => json!({ "removed": true }),
         ("POST", "/api/server/nodes/peer/live/carol/freeze") => {
             json!({ "frozen": true, "repeated": false })
         }
@@ -25499,6 +25543,206 @@ async fn linked_node_token(fix: &TestFixture, whm: &Router, host: &str) -> Strin
     .await;
     assert_eq!(st, StatusCode::OK, "{joined}");
     joined["token"].as_str().unwrap().to_owned()
+}
+
+/// The migration token this server last handed a node over the pinned channel.
+fn granted_token(fix: &TestFixture) -> String {
+    let log = agent_log(fix);
+    let line = log
+        .lines()
+        .rev()
+        .find(|l| l.contains("/api/server/nodes/peer/migration-grant\"") && l.contains("\"token\""))
+        .expect("a grant was sent");
+    let sent: Value = serde_json::from_str(&line[line.find('{').unwrap()..]).unwrap();
+    sent["payload"]["token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_migration_grant_lets_one_linked_node_read_the_accounts_until_it_ends() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let root = whm_root(&fix).await;
+    let link_token = linked_node_token(&fix, &whm, "edge.example.test").await;
+    let (_, view) = root(Method::GET, "/api/server/nodes".into(), None).await;
+    let id = view["config"]["nodes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(view["config"]["nodes"][0]["migrationGrant"], Value::Null);
+    let grant = format!("/api/server/nodes/{id}/migration-grant");
+
+    // A window is 1 to 168 hours or standing; nothing else is a grant.
+    for bad in [
+        json!({}),
+        json!({ "hours": 0 }),
+        json!({ "hours": 169 }),
+        json!({ "standing": false }),
+    ] {
+        let (st, res) = root(Method::POST, grant.clone(), Some(bad.clone())).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}: {res}");
+    }
+    // Only root, signed in, grants: a node credential cannot grant itself access.
+    let (st, res, _) = bearer_request(
+        &whm,
+        Method::POST,
+        &grant,
+        &link_token,
+        Some(json!({ "hours": 24 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{res}");
+
+    let (st, granted) = root(Method::POST, grant.clone(), Some(json!({ "hours": 24 }))).await;
+    assert_eq!(st, StatusCode::OK, "{granted}");
+    let shown = &granted["config"]["nodes"][0]["migrationGrant"];
+    assert_eq!(shown["standing"], false);
+    assert!(shown["expiresAt"].as_str().is_some(), "{shown}");
+    assert!(
+        !granted.to_string().contains("xp_"),
+        "no token leaves the server: {granted}"
+    );
+    // The token reads the source transfer routes and nothing of the node routes.
+    let token = granted_token(&fix);
+    let (st, res, _) = bearer_request(
+        &whm,
+        Method::GET,
+        "/api/transfers/source/inventory",
+        &token,
+        None,
+    )
+    .await;
+    assert_ne!(st, StatusCode::UNAUTHORIZED, "{res}");
+    assert_ne!(st, StatusCode::FORBIDDEN, "{res}");
+    let (st, _, _) = bearer_request(&whm, Method::GET, "/api/server/nodes", &token, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Revoking it stops the token at once and tells the node.
+    let (st, revoked) = root(Method::DELETE, grant.clone(), None).await;
+    assert_eq!(st, StatusCode::OK, "{revoked}");
+    assert_eq!(revoked["peerNotified"], true);
+    assert_eq!(revoked["config"]["nodes"][0]["migrationGrant"], Value::Null);
+    let (st, _, _) = bearer_request(
+        &whm,
+        Method::GET,
+        "/api/transfers/source/inventory",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, res) = root(Method::DELETE, grant.clone(), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+    let db = fix.base_state.db.clone().unwrap();
+    let audit = serde_json::to_string(
+        &xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap(),
+    )
+    .unwrap();
+    assert!(audit.contains("server.nodes.migration_granted"), "{audit}");
+    assert!(audit.contains("server.nodes.migration_revoked"), "{audit}");
+}
+
+#[tokio::test]
+async fn a_node_that_granted_migration_is_a_transfer_source_until_it_withdraws() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let root = whm_root(&fix).await;
+    let link_token = linked_node_token(&fix, &whm, "edge.example.test").await;
+    let (_, view) = root(Method::GET, "/api/server/nodes".into(), None).await;
+    let id = view["config"]["nodes"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let from_node = json!({ "auth": { "kind": "node", "nodeId": id } });
+    let (st, res) = root(
+        Method::POST,
+        "/api/transfers/sessions".into(),
+        Some(from_node.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
+    assert_eq!(res["details"]["reason"], "migration_grant_missing");
+
+    let received = "/api/server/nodes/peer/migration-grant";
+    let token = format!("xp_{}", "B".repeat(43));
+    let (st, res, _) = bearer_request(
+        &whm,
+        Method::POST,
+        received,
+        &link_token,
+        Some(json!({ "token": token, "expiresAt": "2001-01-01T00:00:00.000Z" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "an expired grant is refused: {res}"
+    );
+    let later = "2999-01-01T00:00:00.000Z";
+    let (st, res, _) = bearer_request(
+        &whm,
+        Method::POST,
+        received,
+        &link_token,
+        Some(json!({ "token": token, "expiresAt": later })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let (_, creds) = root(Method::GET, "/api/transfers/credentials".into(), None).await;
+    let cred = &creds["credentials"][0];
+    assert_eq!(cred["kind"], "node-grant");
+    assert_eq!(cred["nodeId"], json!(id));
+    assert_eq!(cred["expiresAt"], later);
+    assert!(
+        !creds.to_string().contains(&token),
+        "the token stays sealed: {creds}"
+    );
+    let (_, view) = root(Method::GET, "/api/server/nodes".into(), None).await;
+    assert_eq!(
+        view["config"]["nodes"][0]["migrationReceived"]["expiresAt"],
+        later
+    );
+
+    // The session reaches the node at its pinned management address with that credential.
+    let (st, session) = root(
+        Method::POST,
+        "/api/transfers/sessions".into(),
+        Some(from_node.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{session}");
+    assert_eq!(
+        session["session"]["auth"]["url"],
+        "https://edge.example.test:2087"
+    );
+    assert_eq!(session["session"]["auth"]["tokenId"], cred["id"]);
+    let (st, res) = root(
+        Method::POST,
+        "/api/transfers/sessions".into(),
+        Some(json!({ "auth": { "kind": "node", "nodeId": id, "url": "https://x.test" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+
+    // The node withdraws: the credential goes, and a new session from it is refused.
+    let (st, res, _) = bearer_request(
+        &whm,
+        Method::POST,
+        "/api/server/nodes/peer/migration-grant/revoke",
+        &link_token,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["removed"], true);
+    let (_, creds) = root(Method::GET, "/api/transfers/credentials".into(), None).await;
+    assert_eq!(creds["credentials"], json!([]));
+    let (st, _) = root(
+        Method::POST,
+        "/api/transfers/sessions".into(),
+        Some(from_node),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 }
 
 #[tokio::test]

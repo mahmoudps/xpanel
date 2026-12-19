@@ -1,5 +1,5 @@
 //! Linked server nodes. Two xPanel servers link to each other: each side issues the other a
-//! narrow API token (`nodes:read`, `nodes:write`, `lifecycle:read`) and pins the other's
+//! narrow API token (`nodes:read`, `nodes:write`) and pins the other's
 //! management certificate, so every call proves both ends: the pin the callee, the token the
 //! caller. The links are `server/managed-nodes.json`; the tokens the peers issued us are
 //! sealed with the server secret in `server/node-credentials.json` (mode 0600) and only
@@ -37,8 +37,8 @@ pub const IDENTITY_PATH: &str = "/api/server/nodes/peer/identity";
 const JOIN_PATH: &str = "/api/server/nodes/peer/join";
 const PIN_PATH: &str = "/api/server/nodes/peer/pin";
 const UNLINK_PATH: &str = "/api/server/nodes/peer/unlink";
-/// A link token reaches the peer routes and reads the account packages of a transfer.
-/// Link and invitation tokens reach the peer routes only (`/api/server/nodes/peer/*`).
+/// Link and invitation tokens reach the peer routes only (`/api/server/nodes/peer/*`); reading
+/// the accounts of a transfer needs a migration grant (`crate::migration_grants`).
 const SCOPES: [&str; 2] = ["nodes:read", "nodes:write"];
 const ROLES: [&str; 5] = ["web", "dns", "mail", "db", "all"];
 const NODE_KEYS: [&str; 9] = [
@@ -59,7 +59,7 @@ type Api<T> = std::result::Result<T, ApiError>;
 static LOCK: Mutex<()> = Mutex::new(());
 
 /// Every refusal here leaves the saved links unchanged.
-fn refuse(code: ErrorCode, message: &str, reason: Option<&str>) -> XpanelError {
+pub(crate) fn refuse(code: ErrorCode, message: &str, reason: Option<&str>) -> XpanelError {
     let mut detail = BTreeMap::from([("stateChanged".to_owned(), json!(false))]);
     if let Some(r) = reason {
         detail.insert("reason".to_owned(), json!(r));
@@ -504,12 +504,20 @@ pub fn peer_of(store: &StateStore, caller: &CallerContext) -> Result<Value> {
 /// `GET /api/server/nodes`. No token and no token id leaves the server.
 pub fn view(store: &StateStore, self_id: &str, origin: bool) -> Result<Value> {
     let (raw, list) = read(store)?;
+    let grants = crate::migration_grants::view(store)?;
+    let received = crate::migration_grants::received_view(store)?;
     let public: Vec<Value> = list
         .iter()
         .flatten()
         .map(|n| {
             let mut n = n.clone();
-            n.as_object_mut().map(|o| o.remove("inboundTokenId"));
+            let id = n["id"].as_str().unwrap_or_default().to_owned();
+            if let Some(o) = n.as_object_mut() {
+                o.remove("inboundTokenId");
+                // What this server granted the node, and what the node granted this server.
+                o.insert("migrationGrant".to_owned(), json!(grants.get(&id)));
+                o.insert("migrationReceived".to_owned(), json!(received.get(&id)));
+            }
             n
         })
         .collect();
@@ -742,7 +750,7 @@ pub async fn identity(state: &AppState) -> Api<Identity> {
 }
 
 /// Mints a token the way the API tokens page does: only its SHA-256 is saved.
-async fn mint(
+pub(crate) async fn mint(
     state: &AppState,
     principal_id: &str,
     kind: &str,
@@ -823,7 +831,7 @@ pub(crate) fn host_of(node: &Value) -> String {
     format!("node:{}", node["hostname"].as_str().unwrap_or_default())
 }
 
-fn interactive(caller: &CallerContext) -> Api<()> {
+pub(crate) fn interactive(caller: &CallerContext) -> Api<()> {
     if caller.session_id.is_none() || caller.api_token_id.is_some() || caller.impersonator.is_some()
     {
         return Err(api(
@@ -1176,6 +1184,7 @@ async fn remove_link(state: &AppState, node: &Value) -> Api<()> {
         Ok(())
     })
     .map_err(ApiError::from_xpanel)?;
+    crate::migration_grants::forget(state, &id).await?;
     revoke(state, node["inboundTokenId"].as_str().unwrap_or_default()).await
 }
 
@@ -1359,6 +1368,35 @@ pub async fn peer(
         ("POST", "config/rollback") => {
             let from = peer_of(store, caller).map_err(ApiError::from_xpanel)?;
             crate::config_cluster::rollback(state, caller, &from, body).await
+        }
+        ("POST", "migration-grant") => {
+            let from = peer_of(store, caller).map_err(ApiError::from_xpanel)?;
+            let out = crate::migration_grants::receive(state, &from, body)?;
+            audit(
+                state,
+                Some(caller),
+                "server.nodes.migration_received",
+                host_of(&from),
+                json!({ "id": from["id"], "expiresAt": body["expiresAt"] }),
+                true,
+            )
+            .await;
+            Ok(out)
+        }
+        ("POST", "migration-grant/revoke") => {
+            exact(body, &[], &[]).map_err(ApiError::from_xpanel)?;
+            let from = peer_of(store, caller).map_err(ApiError::from_xpanel)?;
+            let out = crate::migration_grants::received_revoked(state, &from)?;
+            audit(
+                state,
+                Some(caller),
+                "server.nodes.migration_dropped",
+                host_of(&from),
+                json!({ "id": from["id"], "byPeer": true }),
+                true,
+            )
+            .await;
+            Ok(out)
         }
         (_, live) if live.starts_with("live/") => {
             let from = peer_of(store, caller).map_err(ApiError::from_xpanel)?;

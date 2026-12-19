@@ -1177,7 +1177,19 @@ pub(crate) fn create(store: &StateStore, caller: &CallerContext, body: &Value) -
         Value::Bool(true) => true,
         _ => return Err(invalid("live is true or false")),
     };
-    let auth = parse_auth(&body["auth"])?;
+    // A linked node that granted migration is reached at its pinned management address.
+    let auth = match body["auth"]["kind"].as_str() {
+        Some("node") => {
+            if body["auth"].as_object().is_some_and(|o| o.len() != 2) {
+                return Err(invalid("a node source is its kind and nodeId only"));
+            }
+            let node_id = body["auth"]["nodeId"]
+                .as_str()
+                .ok_or_else(|| invalid("a node source needs its nodeId"))?;
+            parse_auth(&crate::migration_grants::session_auth(store, node_id)?)?
+        }
+        _ => parse_auth(&body["auth"])?,
+    };
     if sealed_token(store, &auth.token_id)?.is_none() {
         return Err(fail(ErrorCode::NotFound, "transfer credential not found"));
     }
@@ -1304,6 +1316,7 @@ pub(crate) fn update(store: &StateStore, params: &Value) -> Result<Value> {
     let fields: &[&str] = match action {
         "select" => &["accounts", "plans"],
         "resolve" => &["conflictId", "resolution"],
+        "resolve-many" => &["resolutions"],
         "review" | "cancel" => &[],
         _ => return Err(invalid("unsupported transfer session action")),
     };
@@ -1317,6 +1330,32 @@ pub(crate) fn update(store: &StateStore, params: &Value) -> Result<Value> {
     let expected = expected_revision(body)?;
     let local = local_inventory(store)?;
     let now = crate::session::now_iso_utc();
+    // Several conflicts settled in one step: every one applies, or none does.
+    if action == "resolve-many" {
+        let events = body["resolutions"]
+            .as_array()
+            .filter(|l| (1..=MAX_ACCOUNTS * 4).contains(&l.len()))
+            .ok_or_else(|| invalid("resolutions must be a non-empty list"))?
+            .iter()
+            .map(|r| {
+                if r.as_object().is_none_or(|o| o.len() != 2) {
+                    return Err(invalid("each resolution is a conflictId and a resolution"));
+                }
+                Ok(Event::Resolve {
+                    conflict_id: r["conflictId"]
+                        .as_str()
+                        .ok_or_else(|| invalid("a conflict and resolution are required"))?
+                        .to_owned(),
+                    resolution: parse_resolution(&r["resolution"])?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return change(store, id, expected, |s| {
+            events
+                .into_iter()
+                .try_fold(s.clone(), |s, e| transition(&s, e, &now))
+        });
+    }
     let event = match action {
         "select" => Event::Select {
             accounts: string_list(&body["accounts"])?,

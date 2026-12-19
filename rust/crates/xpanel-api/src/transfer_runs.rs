@@ -690,6 +690,8 @@ fn log(s: &mut Session, event: &str, detail: impl Into<String>) {
 }
 
 /// `run`: a current reviewed transfer starts in the background; 202 with the applying session.
+/// `retry` runs a failed or stopped transfer again for the accounts it did not move; the moved
+/// ones stay as they are.
 pub(crate) async fn start(
     state: &AppState,
     caller: &CallerContext,
@@ -699,6 +701,16 @@ pub(crate) async fn start(
     only_keys(body, &["expectedRevision", "action", "digest"]).map_err(api)?;
     let expected = sessions::expected_revision(body).map_err(api)?.to_owned();
     let local = sessions::local_inventory(&state.store).map_err(api)?;
+    let retry = body["action"] == "retry";
+    // The pre-flight runs again at the start: a problem found since the review stops the run.
+    let session = sessions::get(&state.store, id).map_err(api)?;
+    let preflight = crate::transfer_preflight::check(state, caller, &session).await;
+    if let Some(first) = preflight["blocking"].as_array().and_then(|b| b.first()) {
+        return Err(api(precondition(format!(
+            "the pre-flight found a blocking problem: {}",
+            first["message"].as_str().unwrap_or_default()
+        ))));
+    }
     let store = state.store.clone();
     let mut claimed = false;
     let out = change(&store, id, |s| {
@@ -710,7 +722,16 @@ pub(crate) async fn start(
         }
         let review = sessions::build_review(s);
         let digest = sessions::review_digest(&review);
-        if s.state != "reviewed"
+        if retry
+            && (!matches!(s.state.as_str(), "failed" | "cancelled")
+                || !s.progress.values().any(|p| p.phase != "done"))
+        {
+            return Err(fail(
+                ErrorCode::Conflict,
+                "only a failed or stopped transfer with accounts left to move can be retried",
+            ));
+        }
+        if (!retry && s.state != "reviewed")
             || s.review_digest.as_deref() != Some(digest.as_str())
             || body["digest"].as_str() != Some(digest.as_str())
         {
@@ -719,7 +740,8 @@ pub(crate) async fn start(
                 "a current reviewed transfer is required",
             ));
         }
-        if s.local.as_ref() != Some(&local) {
+        // A retry runs after accounts were moved here, so the inventory reviewed has changed.
+        if !retry && s.local.as_ref() != Some(&local) {
             return Err(fail(
                 ErrorCode::Conflict,
                 "local inventory changed; select and review again",
@@ -737,25 +759,29 @@ pub(crate) async fn start(
                 "another transfer is running; wait for it to finish",
             ));
         }
+        let done: BTreeSet<String> = s
+            .progress
+            .iter()
+            .filter(|(_, p)| retry && p.phase == "done")
+            .map(|(k, _)| k.clone())
+            .collect();
         s.state = "applying".to_owned();
         s.error = None;
         s.stop_requested_at = None;
-        s.results.clear();
-        s.progress = review
-            .accounts
-            .iter()
-            .map(|a| {
-                (
+        s.results.retain(|k, _| done.contains(k));
+        for a in &review.accounts {
+            if !done.contains(&a.source) {
+                s.progress.insert(
                     a.source.clone(),
                     Progress {
                         target_username: a.target.clone(),
                         phase: "pending".to_owned(),
                         error: None,
                     },
-                )
-            })
-            .collect();
-        log(s, "confirm", digest);
+                );
+            }
+        }
+        log(s, if retry { "retry" } else { "confirm" }, digest);
         Ok(())
     })
     .map_err(|e| {
@@ -765,6 +791,17 @@ pub(crate) async fn start(
         }
         api(e)
     })?;
+    let accounts = out["summary"]["readyCount"].clone();
+    audit(
+        state.clone(),
+        caller.clone(),
+        format!("transfer.run.{}", if retry { "retried" } else { "started" }),
+        format!("transfer:{id}"),
+        json!({ "session": id, "accounts": accounts }),
+        true,
+    )
+    .await;
+    state.publish_state_change(caller, "transfers.sessions.progress", &[]);
     let (state, caller, id) = (state.clone(), caller.clone(), id.to_owned());
     tokio::spawn(async move {
         run(&state, &caller, &id).await;
@@ -968,15 +1005,17 @@ async fn package_on_source(
     }
 }
 
-fn set_phase(
-    store: &StateStore,
+/// Saves one account's phase and tells every open page, so a run is followed as it moves.
+async fn set_phase(
+    state: &AppState,
+    caller: &CallerContext,
     id: &str,
     source: &str,
     phase: &str,
     error: Option<String>,
     result: Option<Value>,
 ) {
-    let _ = change(store, id, |s| {
+    let saved = change(&state.store, id, |s| {
         if let Some(p) = s.progress.get_mut(source) {
             p.phase = phase.to_owned();
             p.error.clone_from(&error);
@@ -987,6 +1026,53 @@ fn set_phase(
         log(s, "progress", format!("{source} {phase}"));
         Ok(())
     });
+    if saved.is_ok() {
+        state.publish_state_change(caller, "transfers.sessions.progress", &[]);
+    }
+    if matches!(phase, "done" | "failed") {
+        let target = format!("transfer:{id}:{source}");
+        let detail = json!({ "session": id, "account": source, "error": error });
+        audit(
+            state.clone(),
+            caller.clone(),
+            format!("transfer.account.{phase}"),
+            target,
+            detail,
+            phase == "done",
+        )
+        .await;
+    }
+}
+
+pub(crate) async fn audit(
+    state: AppState,
+    caller: CallerContext,
+    action: String,
+    target: String,
+    detail: Value,
+    ok: bool,
+) {
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action,
+                target,
+                detail: detail
+                    .as_object()
+                    .map(|o| o.clone().into_iter().collect())
+                    .unwrap_or_default(),
+                outcome: if ok {
+                    xpanel_core::AuditOutcome::Ok
+                } else {
+                    xpanel_core::AuditOutcome::Failed
+                },
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
 }
 
 async fn run(state: &AppState, caller: &CallerContext, id: &str) {
@@ -1012,12 +1098,16 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
         };
         let review = sessions::build_review(&session);
         for account in &review.accounts {
-            if sessions::get(store, id)
-                .map_err(api)?
-                .stop_requested_at
-                .is_some()
-            {
+            let now = sessions::get(store, id).map_err(api)?;
+            if now.stop_requested_at.is_some() {
                 break;
+            }
+            if now
+                .progress
+                .get(&account.source)
+                .is_some_and(|p| p.phase == "done")
+            {
+                continue;
             }
             run_account(state, caller, id, &src, &review, account).await;
         }
@@ -1045,6 +1135,19 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
         log(s, &state, "run finished");
         Ok(())
     });
+    if let Ok(s) = sessions::get(store, id) {
+        let moved = s.progress.values().filter(|p| p.phase == "done").count();
+        audit(
+            state.clone(),
+            caller.clone(),
+            "transfer.run.finished".to_owned(),
+            format!("transfer:{id}"),
+            json!({ "session": id, "state": s.state, "moved": moved, "accounts": s.progress.len() }),
+            s.state == "completed",
+        )
+        .await;
+    }
+    state.publish_state_change(caller, "transfers.sessions.progress", &[]);
 }
 
 /// One account: package, verify, copy, build here, restore; a live transfer then freezes the
@@ -1076,7 +1179,7 @@ async fn run_account(
             true => Some(crate::live_transfer::source_node(store, &src.url).map_err(api)?),
             false => None,
         };
-        set_phase(store, id, source, "exporting", None, None);
+        set_phase(state, caller, id, source, "exporting", None, None).await;
         let live = json!({ "live": true });
         let manifest = package_on_source(
             state,
@@ -1088,9 +1191,9 @@ async fn run_account(
         )
         .await?;
         let pid = manifest["package"].as_str().unwrap_or_default().to_owned();
-        set_phase(store, id, source, "copying", None, None);
+        set_phase(state, caller, id, source, "copying", None, None).await;
         let fid = fetch_package(state, caller, src, account, &manifest, &mut fetches).await?;
-        set_phase(store, id, source, "importing", None, None);
+        set_phase(state, caller, id, source, "importing", None, None).await;
         let create_plan = review.plans.iter().any(|p| p.target == account.plan && p.action != "map");
         let imported = state
             .store_mutate(
@@ -1104,7 +1207,7 @@ async fn run_account(
         created = store.get_account(&account.target).map_err(api)?;
         let imported = imported?;
         if let Some(acc) = &created {
-            set_phase(store, id, source, "reconciling", None, Some(json!({ "createdAccountId": acc.id })));
+            set_phase(state, caller, id, source, "reconciling", None, Some(json!({ "createdAccountId": acc.id }))).await;
         }
         let map: Vec<Value> = list(&manifest["bundle"]["databases"])
             .iter()
@@ -1127,14 +1230,39 @@ async fn run_account(
         result["plan"] = json!(account.plan);
         result["createdAccountId"] = json!(created.as_ref().map(|a| &a.id));
         result["rolledBack"] = json!(false);
+        if let Some(acc) = &created {
+            set_phase(state, caller, id, source, "verifying", None, None).await;
+            result["verification"] = crate::transfer_verify::account(
+                state,
+                caller,
+                &acc.id,
+                &acc.primary_domain,
+                &imported["result"],
+                &restored,
+                map.len(),
+            )
+            .await;
+        }
         let (Some(node), Some(acc)) = (node, created.as_ref()) else {
             return Ok(result);
         };
-        set_phase(store, id, source, "freezing", None, None);
+        // A live move cuts over only an account whose checks found nothing missing here.
+        if result["verification"]["state"] == "failed" {
+            let failed: Vec<String> = list(&result["verification"]["checks"])
+                .into_iter()
+                .filter(|c| c["state"] == "failed")
+                .filter_map(|c| c["detail"].as_str().map(str::to_owned))
+                .collect();
+            return Err(api(precondition(format!(
+                "the checks after the copy failed, so the source was not switched over: {}",
+                failed.join("; ")
+            ))));
+        }
+        set_phase(state, caller, id, source, "freezing", None, None).await;
         // From the request on the source may be frozen: a failure releases it.
         frozen = Some(node.clone());
         crate::live_transfer::step(state, &node, source, "freeze", json!({ "session": id })).await?;
-        set_phase(store, id, source, "syncing", None, None);
+        set_phase(state, caller, id, source, "syncing", None, None).await;
         let delta = json!({ "live": true, "base": pid });
         let last = package_on_source(state, caller, src, source, Some(&delta), &mut packages[1]).await?;
         if crate::live_transfer::state_digest(&last["bundle"])
@@ -1156,7 +1284,7 @@ async fn run_account(
         state
             .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})))
             .await?;
-        set_phase(store, id, source, "cutting-over", None, None);
+        set_phase(state, caller, id, source, "cutting-over", None, None).await;
         let cut = crate::live_transfer::step(
             state,
             &node,
@@ -1181,7 +1309,7 @@ async fn run_account(
     }
     .await;
     match steps {
-        Ok(result) => set_phase(store, id, source, "done", None, Some(result)),
+        Ok(result) => set_phase(state, caller, id, source, "done", None, Some(result)).await,
         Err(e) => {
             let why: String = e.message.chars().take(300).collect();
             let released = match &frozen {
@@ -1228,13 +1356,15 @@ async fn run_account(
                 }
             };
             set_phase(
-                store,
+                state,
+                caller,
                 id,
                 source,
                 "failed",
                 Some(message),
                 Some(json!({ "rolledBack": rolled_back, "rollbackFailed": rollback_failed })),
-            );
+            )
+            .await;
         }
     }
     for fid in fetches {

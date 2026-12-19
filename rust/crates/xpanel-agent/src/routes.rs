@@ -1009,6 +1009,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/transfers/source-call",
             post(transfers_source_call_handler),
         )
+        .route("/transfers/site-probe", post(transfers_site_probe_handler))
         .route("/host/nodes/call", post(nodes_call_handler))
         .route("/host/nodes/observe", post(nodes_observe_handler))
         .route("/host/nodes/certificate", get(nodes_certificate_handler))
@@ -10455,6 +10456,23 @@ async fn transfers_source_call_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let out = crate::transfer_source::call(&parsed)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// What a moved site answers here and where its name points now, for the transfer check.
+async fn transfers_site_probe_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed = parse_json_value(&body, &uri)?;
+    let out = crate::transfer_source::site_probe(&parsed)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))

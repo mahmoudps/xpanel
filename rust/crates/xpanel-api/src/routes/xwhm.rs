@@ -699,6 +699,10 @@ pub fn router() -> Router<AppState> {
                 .delete(server_nodes_delete),
         )
         .route(
+            "/api/server/nodes/{id}/migration-grant",
+            post(server_nodes_grant_post).delete(server_nodes_grant_delete),
+        )
+        .route(
             "/api/server/nodes/peer/{*rest}",
             get(server_nodes_peer).post(server_nodes_peer),
         )
@@ -8546,13 +8550,30 @@ async fn transfers_sessions_update(
         Some("discover") => {
             crate::transfer_sessions::discover(&state, &caller, &id, &Value::Object(parsed)).await?
         }
-        Some("run") => {
+        Some("preflight") => {
+            let session =
+                crate::transfer_sessions::get(&state.store, &id).map_err(ApiError::from_xpanel)?;
+            json!({ "preflight": crate::transfer_preflight::check(&state, &caller, &session).await })
+        }
+        Some("run" | "retry") => {
             let res =
                 crate::transfer_runs::start(&state, &caller, &id, &Value::Object(parsed)).await?;
             return Ok(json_status(res, StatusCode::ACCEPTED));
         }
-        Some("stop") => crate::transfer_runs::stop(&state.store, &id, &Value::Object(parsed))
-            .map_err(ApiError::from_xpanel)?,
+        Some("stop") => {
+            let res = crate::transfer_runs::stop(&state.store, &id, &Value::Object(parsed))
+                .map_err(ApiError::from_xpanel)?;
+            crate::transfer_runs::audit(
+                state.clone(),
+                caller.clone(),
+                "transfer.run.stop_requested".to_owned(),
+                format!("transfer:{id}"),
+                json!({ "session": id }),
+                true,
+            )
+            .await;
+            res
+        }
         Some("revert-preview" | "revert") => {
             crate::live_transfer::revert_cutover(&state, &caller, &id, &Value::Object(parsed))
                 .await?
@@ -12066,6 +12087,52 @@ async fn server_nodes_patch(
     let parsed = Value::Object(parse_json_object(&body)?);
     Ok(json_response(
         crate::server_nodes::patch(&state, &caller, &id, &parsed).await?,
+    ))
+}
+
+/// Lets a linked node read this server's accounts for a transfer, for a window or until revoked.
+async fn server_nodes_grant_post(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &format!("/api/server/nodes/{id}/migration-grant"),
+        "server.nodes.write",
+    )
+    .await?;
+    node_path_id(&id)?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    Ok(json_response(
+        crate::migration_grants::grant(&state, &caller, &id, &parsed).await?,
+    ))
+}
+
+/// Revokes the migration grant of a linked node.
+async fn server_nodes_grant_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        &format!("/api/server/nodes/{id}/migration-grant"),
+        "server.nodes.write",
+    )
+    .await?;
+    node_path_id(&id)?;
+    Ok(json_response(
+        crate::migration_grants::withdraw(&state, &caller, &id).await?,
     ))
 }
 

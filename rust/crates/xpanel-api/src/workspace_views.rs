@@ -1221,6 +1221,8 @@ pub(crate) fn build_transfers_credentials(store: &StateStore) -> xpanel_core::Re
                 "id": c.get("id"),
                 "label": c.get("label"),
                 "kind": c.get("kind"),
+                "nodeId": c.get("nodeId"),
+                "expiresAt": c.get("expiresAt"),
                 "fingerprint": c.get("fingerprint"),
                 "createdAt": c.get("createdAt"),
                 "createdBy": c.get("createdBy"),
