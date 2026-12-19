@@ -368,22 +368,22 @@ fn append_chained_audit_row(
 }
 
 #[test]
-fn all_eight_migrations_apply_cleanly_and_idempotently_on_fresh_db() {
-    assert_eq!(OPERATIONAL_MIGRATION_NAMES.len(), 8);
+fn all_migrations_apply_cleanly_and_idempotently_on_fresh_db() {
+    assert_eq!(OPERATIONAL_MIGRATION_NAMES.len(), 9);
     assert_eq!(OPERATIONAL_SCHEMA_VERSION, 3);
 
     let mut conn = Connection::open_in_memory().expect("open in-memory SQLite");
     let first = apply_all_canonical_migrations(&mut conn);
-    assert_eq!(first.applied.len(), 8);
+    assert_eq!(first.applied.len(), 9);
     assert!(first.already_applied.is_empty());
     assert!(first.unknown_applied.is_empty());
-    assert_eq!(first.version, 8);
+    assert_eq!(first.version, 9);
 
     // Re-running migrations is an idempotent no-op
     let second = apply_all_canonical_migrations(&mut conn);
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied.len(), 8);
-    assert_eq!(second.version, 8);
+    assert_eq!(second.already_applied.len(), 9);
+    assert_eq!(second.version, 9);
 
     // Verify all operational + derived index + FTS5 tables exist
     let tables: BTreeSet<String> = conn

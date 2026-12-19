@@ -124,6 +124,9 @@ fn project(rec: &Value) -> Value {
             }
         }
     }
+    if let Some(a) = out["plan"]["account"].as_object_mut() {
+        a.remove("authString");
+    }
     out["revision"] = json!(revision(rec));
     out["running"] = json!(rec["id"].as_str().is_some_and(running));
     out
@@ -866,11 +869,18 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     set_running(&id, true);
     let projected = project(rec);
     write_all(store, &imports)?;
+    // The account keeps its cPanel password when the archive holds its SHA-512 hash: the login
+    // checks it beside a password nobody knows, and the first login stores it as argon2id.
+    let kept = plan["account"]["authString"]
+        .as_str()
+        .filter(|h| h.starts_with("{SHA512-CRYPT}$6$"))
+        .map(str::to_owned);
     Ok(json!({
         "account": Account::from(&account),
         "cpanelImport": projected,
+        "_forcePasswordChange": kept.is_none(),
         "_initialPasswordHash": params["_initialPasswordHash"],
-        "_forcePasswordChange": true,
+        "_movedPasswordHash": kept,
     }))
 }
 

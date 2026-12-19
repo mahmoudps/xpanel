@@ -15296,6 +15296,8 @@ fn cpanel_archive() -> Vec<u8> {
         ("cpmove-bob/mysql.sql-auth.json", br#"{"bob_wpuser":{"localhost":{"pass_hash":"2a31413242314132423141324231413242314132423141324231413242314132423141324231413242","auth_plugin":"mysql_native_password"}}}"#),
         ("cpmove-bob/dnszones/bobshop.example.test.db", b"$TTL 14400\n@ 86400 IN SOA ns1.old.example. admin.old.example. 2026010101 3600 1800 1209600 86400\n@ 86400 IN NS ns1.old.example.\n@ 14400 IN A 192.0.2.5\nwww 14400 IN CNAME bobshop.example.test.\n"),
         ("cpmove-bob/cron/bob", b"*/5 * * * * php /home/bob/public_html/cron.php\n"),
+        // The account password "Moved-pass-1" as SHA-512-crypt.
+        ("cpmove-bob/shadow", b"$6$saltsalt$IPC6xBb.nw2Vwc2uej.LVVtyrWr3bRaa7VU8aGyFcWUBgHTChB5oudLkgdukwu8molqCtZP2uKVgCbiboBZO/.\n"),
         ("cpmove-bob/homedir/public_html/index.php", b"<?php echo 1;"),
         ("cpmove-bob/homedir/etc/bobshop.example.test/passwd", b"info:x:1:1::/home/bob/mail/bobshop.example.test/info:/home/bob\nsales:x:1:1::/home/bob/mail/bobshop.example.test/sales:/home/bob\n"),
         ("cpmove-bob/homedir/etc/bobshop.example.test/shadow", b"info:$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:19000::::::\nsales:$1$md5$old:19000::::::\n"),
@@ -15483,6 +15485,24 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(done["result"]["leechProtectionApplied"], json!(1));
     assert_eq!(done["result"]["dkimKept"], json!(["bobshop.example.test"]));
     assert_eq!(done["result"]["phpFallback"], json!({}), "{done}");
+
+    // The account keeps its cPanel password; the first login stores it as argon2id.
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (st, _, _, body) = login_portal(&xpanel, EntryPoint::Xpanel, "bobimp", "Moved-pass-2").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    let (st, _, _, body) = login_portal(&xpanel, EntryPoint::Xpanel, "bobimp", "Moved-pass-1").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let db = fix.base_state.db.as_ref().expect("db present");
+    let p = xpanel_db::repos::principals::find_principal_by_username(db, "bobimp")
+        .unwrap()
+        .unwrap();
+    assert!(p.password_hash.starts_with("$argon2id$"));
+    assert!(!p.force_password_change);
+    assert!(
+        xpanel_db::repos::principals::moved_password_hash(db, &p.id)
+            .unwrap()
+            .is_none()
+    );
     let (st, refused) = call(
         Method::PATCH,
         item.clone(),

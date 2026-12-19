@@ -2246,6 +2246,7 @@ impl AppState {
         if let Some(obj) = res.as_object_mut() {
             obj.remove("_initialPasswordHash");
             obj.remove("_forcePasswordChange");
+            obj.remove("_movedPasswordHash");
             obj.remove("_servicePasswordHash");
             obj.remove("_linkHash");
             obj.remove("_linkExpiresAt");
@@ -2582,8 +2583,8 @@ impl AppState {
                 }
             }
             "transfers.cpanel_imports.import" => {
-                // Nobody knows this password: the owner sets new ones for the account and its
-                // mailboxes, since cPanel passwords are never imported.
+                // Nobody knows this password: it stands in for the account and the mailboxes whose
+                // cPanel hash the archive does not hold, and the owner sets new ones for them.
                 let unknown = crate::auth::random_token_b64url(32);
                 let hashed = hash_password_argon2id(&unknown).await?;
                 if let Some(obj) = params.as_object_mut() {
@@ -2654,9 +2655,13 @@ impl AppState {
                     let aid = acc_id.to_owned();
                     let ph = pw_hash.to_owned();
                     let force = res.get("_forcePasswordChange").and_then(Value::as_bool);
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let moved = res
+                        .get("_movedPasswordHash")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let made = tokio::task::spawn_blocking(move || {
                         if find_principal_by_username(&db, &uname)?.is_none() {
-                            xpanel_db::repos::principals::create_principal(
+                            let p = xpanel_db::repos::principals::create_principal(
                                 &db,
                                 &CreatePrincipalInput {
                                     id: None,
@@ -2668,10 +2673,16 @@ impl AppState {
                                     disabled: false,
                                 },
                             )?;
+                            if let Some(h) = moved {
+                                xpanel_db::repos::principals::set_moved_password_hash(&db, &p.id, &h)?;
+                            }
                         }
                         Ok::<_, XpanelError>(())
                     })
                     .await;
+                    if let Ok(Err(e)) = made {
+                        tracing::warn!(op, error = %e.message, "the account's panel login was not saved");
+                    }
                 }
             }
             "accounts.delete" => {

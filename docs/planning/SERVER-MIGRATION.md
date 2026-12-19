@@ -198,6 +198,10 @@ sections listed in section 7 (plans and packages move with their accounts).
   with a line in the review. An FTP login that is also a mailbox becomes FTP access on that mailbox when both have the
   same password; with another password the mailbox stays mail only and the review says to grant FTP after the import.
   Hashes never reach a page.
+- The account keeps its panel password: the SHA-512-crypt hash in the archive's `shadow` is kept in
+  `moved_password_hashes` beside an argon2id password nobody knows. Sign-in checks it only when argon2id does not
+  match; the first sign-in that matches stores the password as argon2id and removes the moved hash, and any password
+  set here removes it too. Another scheme means a new password, and the review says so.
 - A domain's DKIM key moves too (`domainkeys/private/<domain>`, an RSA key of at least 2048 bits), so mail keeps
   signing under cPanel's `default` selector, which the imported zone already publishes: no DNS change before or after
   the cut-over. The key never enters the plan or the import record; the restore leaves it in

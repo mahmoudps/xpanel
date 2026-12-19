@@ -792,6 +792,8 @@ struct ReadState {
     certs: BTreeMap<String, String>,
     keys: BTreeMap<String, String>,
     quota: Option<String>,
+    /// The account password's crypt hash, from `shadow`.
+    account_shadow: Option<String>,
     cron: Option<String>,
     leech_rules: BTreeMap<String, (u32, String)>,
     leech_conf: BTreeMap<String, (Option<String>, bool)>,
@@ -1324,11 +1326,7 @@ fn on_meta_file(
         return Ok(());
     }
     if rel == "shadow" {
-        s.warn(
-            "password-not-kept",
-            "the account password is not imported; a reset is required",
-            None,
-        );
+        s.account_shadow = text_of(s, body, META_CAP, path)?;
         return Ok(());
     }
     if dir == "cron" && flat && name == s.source_user {
@@ -1696,6 +1694,14 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
         );
     }
     let ip = source_ip(s);
+    let kept = s.account_shadow.as_deref().and_then(|t| sha512_crypt(t.trim()));
+    if kept.is_none() {
+        s.warn(
+            "password-not-kept",
+            "the account password is not imported; a reset is required",
+            None,
+        );
+    }
     json!({
         "username": s.target,
         "primaryDomain": primary,
@@ -1705,7 +1711,8 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
         "diskQuotaMb": quota,
         "bandwidthMbMonth": bandwidth,
         "caps": caps,
-        "passwordResetRequired": true,
+        "passwordResetRequired": kept.is_none(),
+        "authString": kept,
     })
 }
 
@@ -3373,6 +3380,29 @@ DROP DATABASE bob_wp;\n";
         assert_eq!(plan["ftpAccounts"][0]["ftpDir"], json!(""));
         assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], json!(true));
         assert!(!codes(plan).iter().any(|c| c == "ftp-accounts-not-imported"));
+    }
+
+    #[test]
+    fn the_account_keeps_its_sha512_password_and_other_schemes_need_a_reset() {
+        let read_with = |shadow: &'static [u8]| {
+            read_archive(
+                sample(&[Item::File("cpmove-bob/shadow", shadow)]).as_slice(),
+                None,
+                Limits::default(),
+                None,
+                NOW,
+            )
+            .unwrap()
+            .plan
+        };
+        let kept = read_with(b"$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
+        assert_eq!(kept["account"]["authString"], "{SHA512-CRYPT}$6$saltsalt$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(kept["account"]["passwordResetRequired"], false);
+        assert!(!kept["warnings"].to_string().contains("account password"));
+        let md5 = read_with(b"$1$salt$abcdefghijklmnopqrstuv\n");
+        assert!(md5["account"]["authString"].is_null());
+        assert_eq!(md5["account"]["passwordResetRequired"], true);
+        assert!(md5["warnings"].to_string().contains("account password"));
     }
 
     #[test]

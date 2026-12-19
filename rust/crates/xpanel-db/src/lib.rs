@@ -40,6 +40,7 @@ pub const OPERATIONAL_MIGRATION_NAMES: &[&str] = &[
     "0006_panel_handoffs.sql",
     "0007_reseller_oversell.sql",
     "0008_identity_factors.sql",
+    "0009_moved_password_hashes.sql",
 ];
 
 pub const OPERATIONAL_TABLES: &[&str] = &[
@@ -59,6 +60,7 @@ pub const OPERATIONAL_TABLES: &[&str] = &[
     "security_questions",
     "security_verified_ips",
     "external_identities",
+    "moved_password_hashes",
     "config_generations",
     "upgrades",
     "jobs",

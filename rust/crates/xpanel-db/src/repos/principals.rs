@@ -8,7 +8,8 @@ use crate::repos::sessions::{
 };
 use crate::repos::util::must_exist;
 use crate::validation::{
-    assert_argon2_hash, assert_id, assert_id_or_null, assert_iso_date, assert_principal_username,
+    assert_argon2_hash, assert_id, assert_id_or_null, assert_iso_date, assert_moved_password_hash,
+    assert_principal_username,
     assert_sha256_hex, format_iso_ms, is_uuid, now_iso, parse_iso_ms,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -461,6 +462,12 @@ pub fn set_password_hash(
             params![pid],
         )
         .map_db()?;
+        // A password set here replaces any password kept from the panel the account moved from.
+        tx.execute(
+            "DELETE FROM moved_password_hashes WHERE principal_id = ?1",
+            params![pid],
+        )
+        .map_db()?;
         revoke_all_sessions_for_principal_tx(tx, &pid)?;
         revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
         if clear_lockout {
@@ -479,6 +486,69 @@ pub fn set_password_hash(
             append_audit_tx(tx, entry)?;
         }
         Ok(())
+    })
+}
+
+/// Keeps the SHA-512-crypt password hash an account brought from the panel it moved from.
+pub fn set_moved_password_hash(db: &Db, id: &str, password_hash: &str) -> Result<()> {
+    let pid = assert_id(id, "id")?;
+    let hash = assert_moved_password_hash(password_hash)?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO moved_password_hashes (principal_id, password_hash, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (principal_id) DO UPDATE SET password_hash = excluded.password_hash, created_at = excluded.created_at",
+            params![pid, hash, now_iso()],
+        )
+        .map_db()?;
+        Ok(())
+    })
+}
+
+/// The moved password hash a principal still has, if its owner has not signed in since.
+pub fn moved_password_hash(db: &Db, id: &str) -> Result<Option<String>> {
+    let pid = assert_id(id, "id")?;
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT password_hash FROM moved_password_hashes WHERE principal_id = ?1",
+            params![pid],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_db()
+    })
+}
+
+/// After a sign-in matched the moved hash, stores the same password as argon2id and forgets the
+/// moved hash, only while both are still the ones read. Sessions and tokens stay as they are.
+pub fn adopt_moved_password(
+    db: &Db,
+    id: &str,
+    expected_hash: &str,
+    expected_moved: &str,
+    replacement: &str,
+) -> Result<bool> {
+    let pid = assert_id(id, "id")?;
+    let expected_hash = assert_argon2_hash(expected_hash)?;
+    let expected_moved = assert_moved_password_hash(expected_moved)?;
+    let replacement = assert_argon2_hash(replacement)?;
+    db.transaction(|tx| {
+        let now = now_iso();
+        let changed = tx
+            .execute(
+                "UPDATE principals SET password_hash = ?1, password_changed_at = ?2, updated_at = ?2
+                 WHERE id = ?3 AND password_hash = ?4 AND EXISTS (
+                   SELECT 1 FROM moved_password_hashes WHERE principal_id = ?3 AND password_hash = ?5)",
+                params![replacement, now, pid, expected_hash, expected_moved],
+            )
+            .map_db()?;
+        if changed == 1 {
+            tx.execute(
+                "DELETE FROM moved_password_hashes WHERE principal_id = ?1",
+                params![pid],
+            )
+            .map_db()?;
+        }
+        Ok(changed == 1)
     })
 }
 
@@ -531,6 +601,11 @@ pub fn change_password_for_session(db: &Db, input: &PasswordChangeForSessionInpu
         }
         tx.execute(
             "DELETE FROM totp_enrollments WHERE principal_id = ?1",
+            params![pid],
+        )
+        .map_db()?;
+        tx.execute(
+            "DELETE FROM moved_password_hashes WHERE principal_id = ?1",
             params![pid],
         )
         .map_db()?;
@@ -956,4 +1031,53 @@ pub fn delete_principal(db: &Db, id: &str) -> Result<()> {
         must_exist(deleted, "principal", id)?;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ARGON_A: &str = "$argon2id$v=19$m=65536,t=3,p=4$QkJCQkJCQkJCQkJCQkJCQg$02+8XtfLLaSCZqlfA84rmzJ5VytASY+ko8Y0KCBMjk8";
+    const ARGON_B: &str = "$argon2id$v=19$m=65536,t=3,p=4$Q0NDQ0NDQ0NDQ0NDQ0NDQw$02+8XtfLLaSCZqlfA84rmzJ5VytASY+ko8Y0KCBMjk8";
+
+    fn moved_principal(db: &Db) -> (String, String) {
+        let kept = format!("{{SHA512-CRYPT}}$6$saltsalt${}", "a".repeat(86));
+        let p = create_principal(
+            db,
+            &CreatePrincipalInput {
+                id: None,
+                kind: PrincipalKind::User,
+                username: "moved".to_owned(),
+                password_hash: ARGON_A.to_owned(),
+                force_password_change: Some(false),
+                account_id: Some("11111111-1111-4111-8111-111111111111".to_owned()),
+                disabled: false,
+            },
+        )
+        .unwrap();
+        set_moved_password_hash(db, &p.id, &kept).unwrap();
+        (p.id, kept)
+    }
+
+    #[test]
+    fn a_moved_password_is_adopted_once_and_only_while_unchanged() {
+        let db = Db::open_test().unwrap();
+        let (id, kept) = moved_principal(&db);
+        assert_eq!(moved_password_hash(&db, &id).unwrap().as_deref(), Some(kept.as_str()));
+        assert!(!adopt_moved_password(&db, &id, ARGON_B, &kept, ARGON_B).unwrap());
+        assert!(moved_password_hash(&db, &id).unwrap().is_some());
+        assert!(adopt_moved_password(&db, &id, ARGON_A, &kept, ARGON_B).unwrap());
+        assert_eq!(get_principal(&db, &id).unwrap().unwrap().password_hash, ARGON_B);
+        assert!(moved_password_hash(&db, &id).unwrap().is_none());
+        assert!(!adopt_moved_password(&db, &id, ARGON_B, &kept, ARGON_A).unwrap());
+        assert!(set_moved_password_hash(&db, &id, ARGON_A).is_err());
+    }
+
+    #[test]
+    fn a_password_set_here_forgets_the_moved_one() {
+        let db = Db::open_test().unwrap();
+        let (id, _) = moved_principal(&db);
+        set_password_hash(&db, &id, ARGON_B, false, false, None).unwrap();
+        assert!(moved_password_hash(&db, &id).unwrap().is_none());
+    }
 }

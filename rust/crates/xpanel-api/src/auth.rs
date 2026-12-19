@@ -477,6 +477,43 @@ pub fn sha512_crypt_hash(password: &str) -> String {
     sha512_crypt(password, &salt, 5000)
 }
 
+/// When the argon2id hash did not match, checks the SHA-512-crypt password an account kept from the
+/// panel it moved from; on a match it stores that password as argon2id and forgets the moved hash.
+async fn adopt_moved_password(
+    state: &AppState,
+    principal: &mut PrincipalRecord,
+    password: &str,
+) -> Result<bool, ApiError> {
+    let db = state.require_db()?;
+    let id = principal.id.clone();
+    let moved = tokio::task::spawn_blocking({
+        let db = db.clone();
+        move || xpanel_db::repos::principals::moved_password_hash(&db, &id)
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
+    .map_err(ApiError::from_xpanel)?;
+    let Some(moved) = moved else {
+        return Ok(false);
+    };
+    if !verify_service_password(password, &moved).await? {
+        return Ok(false);
+    }
+    let replacement = hash_password_argon2id(password).await?;
+    let (id, expected) = (principal.id.clone(), principal.password_hash.clone());
+    let stored = replacement.clone();
+    let adopted = tokio::task::spawn_blocking(move || {
+        xpanel_db::repos::principals::adopt_moved_password(&db, &id, &expected, &moved, &stored)
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password update failed"))?
+    .map_err(ApiError::from_xpanel)?;
+    if adopted {
+        principal.password_hash = replacement;
+    }
+    Ok(adopted)
+}
+
 /// The hash of a mail, FTP or Web Disk password. SHA-512-crypt is the one scheme every supported
 /// Dovecot and Pure-FTPd reads: EL 9's Dovecot is built without libsodium, so not ARGON2ID.
 pub fn hash_service_password(password: &str) -> String {
@@ -1775,7 +1812,9 @@ async fn handle_auth_login(
         ));
     };
 
-    let pw_ok = verify_password_argon2id(password, &principal.password_hash).await?;
+    let mut principal = principal;
+    let pw_ok = verify_password_argon2id(password, &principal.password_hash).await?
+        || (!principal.disabled && adopt_moved_password(state, &mut principal, password).await?);
     if !pw_ok || principal.disabled {
         record_failed_login(
             state,
