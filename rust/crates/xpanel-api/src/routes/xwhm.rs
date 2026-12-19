@@ -1175,13 +1175,13 @@ async fn reseller_owned_account_ids(
     state: &AppState,
     caller: &CallerContext,
 ) -> Result<Vec<String>, ApiError> {
-    let raw = state.store_read("accounts.list_scoped", json!({})).await?;
+    let raw = state
+        .store_read("accounts.list_scoped", json!({ "caller": caller }))
+        .await?;
     let mut ids = Vec::new();
     if let Some(arr) = raw.get("accounts").and_then(Value::as_array) {
         for item in arr {
-            if item.get("ownerId").and_then(Value::as_str) == Some(caller.principal_id())
-                && let Some(id) = item.get("id").and_then(Value::as_str)
-            {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
                 ids.push(id.to_owned());
             }
         }

@@ -4800,11 +4800,30 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({ "domain": dom, "upstream": dom.upstream, "proxy": dom.proxy })
         }
         "accounts.list_scoped" => {
-            let filter = reseller_id.as_ref().map(|rid| xpanel_state::AccountFilter {
-                owner_id: Some(Some(rid.clone())),
-                ..Default::default()
-            });
-            let accounts = store.list_stored_accounts(filter.as_ref())?;
+            let caller = caller.as_ref().filter(|c| !c.is_mailbox).ok_or_else(|| {
+                XpanelError::new(ErrorCode::Forbidden, "hosting account access is required")
+            })?;
+            let accounts = match &caller.principal {
+                Principal::User { account_id, .. } => {
+                    let account = store
+                        .get_account_by_id(account_id)?
+                        .filter(|a| a.status == AccountStatus::Active)
+                        .ok_or_else(|| {
+                            XpanelError::new(
+                                ErrorCode::Forbidden,
+                                "active hosting account access is required",
+                            )
+                        })?;
+                    vec![account]
+                }
+                Principal::Reseller { id, .. } => {
+                    store.list_stored_accounts(Some(&xpanel_state::AccountFilter {
+                        owner_id: Some(Some(id.clone())),
+                        ..Default::default()
+                    }))?
+                }
+                Principal::Root { .. } => store.list_stored_accounts(None)?,
+            };
             json!({ "accounts": accounts, "revision": store.authority()?.revision })
         }
         "accounts.admin.get" => {

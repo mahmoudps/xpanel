@@ -56,6 +56,10 @@ A bearer request passes these checks in `AppState::resolve_caller` and `AppState
 Then the handler runs the same ownership, reseller ACL, feature and suspension checks as for a session, because the
 token's caller is its principal.
 
+`GET /api/accounts` returns the active account on xPanel, the reseller's own accounts on xWHM and the full
+list only for root. The same boundary applies to sessions and tokens. Selecting `accountId` for a domain or
+database list on xWHM requires access to the selected account before any records are returned.
+
 ## 2. Tokens carry their role
 
 A token belongs to the person who made it and acts with their role. It can only narrow that role:
