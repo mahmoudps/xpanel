@@ -403,7 +403,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     {
       id: 'source',
       header: bi(locale, 'Source', 'المصدر'),
-      cell: row => <StatusBadge tone="neutral" label={row.source} />,
+      cell: row => <StatusBadge tone="neutral" label={stateLabel(locale, row.source)} />,
       sortValue: row => row.source,
     },
     {

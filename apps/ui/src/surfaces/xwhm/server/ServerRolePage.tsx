@@ -155,7 +155,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
     }
     setDryRunPlan(res.changes.length === 0
       ? [bi(locale, 'Only the saved profile changes; no service changes.', 'يتغير الملف المحفوظ فقط؛ دون تغييرات في الخدمات.')]
-      : res.changes.map((c) => `${c.change === 'enable' ? '+' : '-'} ${c.role}`))
+      : res.changes.map((c) => `${c.change === 'enable' ? '+' : '-'} ${stateLabel(locale, c.role)}`))
     return {
       ok: true,
       message: res.changes.length === 0

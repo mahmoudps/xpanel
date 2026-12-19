@@ -116,6 +116,16 @@ interface ReleasePackagesResponse {
 
 export default function UpgradePage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
+  const tierOptions = useMemo(
+    () => [
+      { value: 'long-term', label: bi(locale, 'Long-Term Support (LTS)', 'دعم طويل الأمد (LTS)') },
+      { value: 'stable', label: bi(locale, 'Stable', 'مستقر') },
+      { value: 'release', label: bi(locale, 'Release (Recommended)', 'الإصدار القياسي (موصى به)') },
+      { value: 'current', label: bi(locale, 'Current', 'حالي') },
+      { value: 'edge', label: bi(locale, 'Edge', 'تجريبي متقدم') },
+    ],
+    [locale],
+  )
   const { pushToast } = useToast()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
@@ -442,7 +452,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
               {
                 id: 'tier',
                 label: bi(locale, 'Release tier', 'قناة الإصدار'),
-                value: tier.toUpperCase(),
+                value: tierOptions.find((o) => o.value === tier)?.label ?? tier,
                 helper: updatesMode === 'automatic'
                   ? bi(locale, 'Automatic updates', 'تحديثات تلقائية')
                   : bi(locale, 'Manual approval', 'موافقة يدوية'),
@@ -511,13 +521,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                             id={id}
                             value={tier}
                             onValueChange={(v) => setTier(v as UpdateTier)}
-                            options={[
-                              { value: 'long-term', label: bi(locale, 'Long-Term Support (LTS)', 'دعم طويل الأمد (LTS)') },
-                              { value: 'stable', label: bi(locale, 'Stable', 'مستقر') },
-                              { value: 'release', label: bi(locale, 'Release (Recommended)', 'الإصدار القياسي (موصى به)') },
-                              { value: 'current', label: bi(locale, 'Current', 'حالي') },
-                              { value: 'edge', label: bi(locale, 'Edge', 'تجريبي متقدم') },
-                            ]}
+                            options={tierOptions}
                           />
                         )}
                       </Field>

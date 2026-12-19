@@ -299,7 +299,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         id: 'role',
         header: bi(locale, 'Role', 'الدور'),
         mobileRole: 'secondary',
-        cell: (row) => <StatusBadge tone="info" label={row.role.toUpperCase()} />,
+        cell: (row) => <StatusBadge tone="info" label={roleOptions.find((o) => o.value === row.role)?.label ?? row.role} />,
       },
       {
         id: 'fingerprint',
