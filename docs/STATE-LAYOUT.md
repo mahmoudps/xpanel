@@ -354,3 +354,8 @@ Their counts and the token management tab are hidden. The web statistics page is
 AWStats and Webalizer. Disabling both hides it and denies the reports API. Disabling one
 withholds its stored results and prevents changing its selection in the Metrics Editor.
 Disabling the editor still permits reports from an enabled engine.
+
+Shared pages omit disabled actions independently. FTP sessions, anonymous access and reports
+are separate permissions. Backup archives stay available without partial restore, website
+backups or cron scheduling. Mailboxes and FTP accounts can still be listed without access
+to domain management. The mailbox page checks device setup and disk cleanup separately.

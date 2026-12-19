@@ -2,6 +2,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toast.tsx'
 import { findRouteMatch } from '../surfaces/manifests.ts'
+import { EmailAccountsPage } from '../surfaces/xpanel/email/EmailAccountsPage.tsx'
+import { BackupWizardPage } from '../surfaces/xpanel/files/BackupWizardPage.tsx'
+import { FtpAccountsPage } from '../surfaces/xpanel/files/FtpAccountsPage.tsx'
 import { WebStatisticsPage } from '../surfaces/xpanel/ops/MetricsPages.tsx'
 import { AccountSecurityPage } from '../surfaces/xpanel/ops/SecurityPages.tsx'
 import { I18nProvider } from '../lib/i18n.tsx'
@@ -76,5 +79,24 @@ describe('account plan features', () => {
     expect(html).not.toContain('Top URLs')
     expect(html).not.toContain('Metrics editor')
     expect(html).not.toContain('Unique visitors')
+  })
+
+  it('keeps only the permitted tools on shared file and mail pages', () => {
+    session.disabledFeatures = ['ftp-connections', 'anonymous-ftp', 'file-restoration', 'cron-jobs', 'website-backups', 'connect-devices', 'domains']
+    session.data = null
+    const ftp = renderAccount('/files/ftp', FtpAccountsPage)
+    expect(ftp).not.toContain('Active FTP sessions')
+    expect(ftp).not.toContain('Anonymous FTP')
+    expect(ftp).toContain('FTP report')
+    const backup = renderAccount('/files/backup', BackupWizardPage)
+    expect(backup).toContain('Account archives')
+    expect(backup).not.toContain('Partial restore wizard')
+    expect(backup).not.toContain('Website backups')
+    session.data = { users: [{ id: 'm', login: 'test@example.test', services: { email: true } }], domains: [] }
+    const mailbox = renderAccount('/email/accounts', EmailAccountsPage)
+    expect(mailbox).toContain('Open Webmail')
+    expect(mailbox).not.toContain('Devices')
+    session.disabledFeatures = []
+    expect(renderAccount('/email/accounts', EmailAccountsPage)).toContain('Devices')
   })
 })
