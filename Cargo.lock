@@ -2463,8 +2463,10 @@ dependencies = [
  "uuid",
  "xpanel-agent",
  "xpanel-cli",
+ "xpanel-contract",
  "xpanel-core",
  "xpanel-db",
+ "xpanel-mcp",
  "xpanel-os",
  "xpanel-peer-identity",
  "xpanel-state",
@@ -2481,6 +2483,17 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "xpanel-contract"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "xpanel-cli",
+ "xpanel-core",
 ]
 
 [[package]]
@@ -2559,6 +2572,17 @@ dependencies = [
  "xpanel-os",
  "xpanel-peer-identity",
  "xpanel-state",
+]
+
+[[package]]
+name = "xpanel-mcp"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tokio",
+ "xpanel-cli",
+ "xpanel-contract",
 ]
 
 [[package]]

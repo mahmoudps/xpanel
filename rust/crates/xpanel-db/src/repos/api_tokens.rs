@@ -26,6 +26,8 @@ pub struct ApiTokenRecord {
     pub token_hash: String,
     pub scopes: Vec<String>,
     pub allowed_ips: Vec<String>,
+    /// Account ids the token is limited to; empty means the issuer's whole reach.
+    pub accounts: Vec<Id>,
     pub expires_at: String,
     pub last_used_at: Option<String>,
     pub last_used_ip: Option<String>,
@@ -40,10 +42,11 @@ pub struct NewApiToken {
     pub token_hash: String,
     pub scopes: Vec<String>,
     pub allowed_ips: Vec<String>,
+    pub accounts: Vec<Id>,
     pub expires_at: String,
 }
 
-const TOKEN_COLS: &str = "id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, last_used_at, last_used_ip, created_at, revoked_at";
+const TOKEN_COLS: &str = "id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, last_used_at, last_used_ip, created_at, revoked_at, accounts";
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiTokenRecord> {
     let scopes_json: String = row.get(4)?;
@@ -60,6 +63,7 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApiTokenRecord> {
         last_used_ip: row.get(8)?,
         created_at: row.get(9)?,
         revoked_at: row.get(10)?,
+        accounts: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
     })
 }
 
@@ -83,6 +87,11 @@ pub fn create_api_token(db: &Db, input: &NewApiToken) -> Result<ApiTokenRecord> 
         ip_set.insert(normalize_cidr_or_host(ip, "allowedIps")?);
     }
     let allowed_ips: Vec<String> = ip_set.into_iter().collect();
+    let mut account_set = BTreeSet::new();
+    for account in &input.accounts {
+        account_set.insert(assert_id(account, "accounts")?);
+    }
+    let accounts: Vec<String> = account_set.into_iter().collect();
 
     let expires_at = assert_iso_date(&input.expires_at, "expiresAt")?;
     let now = now_iso();
@@ -92,13 +101,15 @@ pub fn create_api_token(db: &Db, input: &NewApiToken) -> Result<ApiTokenRecord> 
 
     let scopes_json = serde_json::to_string(&scopes).unwrap_or_else(|_| "[]".to_string());
     let ips_json = serde_json::to_string(&allowed_ips).unwrap_or_else(|_| "[]".to_string());
+    let accounts_json = serde_json::to_string(&accounts).unwrap_or_else(|_| "[]".to_string());
 
     db.transaction(|tx| {
         tx.query_row(
             &format!(
                 "INSERT INTO api_tokens (
-                   id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                   id, principal_id, name, token_hash, scopes, allowed_ips, expires_at, created_at,
+                   accounts
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  RETURNING {TOKEN_COLS}"
             ),
             params![
@@ -110,6 +121,7 @@ pub fn create_api_token(db: &Db, input: &NewApiToken) -> Result<ApiTokenRecord> 
                 ips_json,
                 expires_at,
                 now,
+                accounts_json,
             ],
             from_row,
         )

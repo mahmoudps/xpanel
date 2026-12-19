@@ -44,6 +44,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { ApiAccessPanel } from '../../ApiAccess.tsx'
 
 // ---------------------------------------------------------------------------
 // Shared Certificate & SSL types
@@ -1019,19 +1020,6 @@ interface SessionItem {
   readonly expiresAt: string
 }
 
-interface ApiTokenItem {
-  readonly id: string
-  readonly name: string
-  readonly scopes: readonly string[]
-  readonly allowedIps: readonly string[]
-  readonly createdAt: string
-  readonly expiresAt: string
-  readonly lastUsedAt: string | null
-  readonly lastUsedIp: string | null
-  readonly revokedAt: string | null
-  readonly state: 'active' | 'expired' | 'revoked'
-}
-
 interface TotpSetupReply {
   readonly secret: string
   readonly otpauthUrl: string
@@ -1040,14 +1028,6 @@ interface TotpSetupReply {
   readonly expiresAt: string
 }
 
-const TOKEN_SCOPE_OPTIONS = [
-  'files:read', 'files:write',
-  'databases:read', 'databases:write',
-  'dns:read', 'dns:write',
-  'mail:read', 'mail:write',
-  'backups:read', 'backups:write',
-  'cron:read', 'cron:write',
-] as const
 
 function parseQrSvgPaths(svg: string | undefined): { viewBox: string; path: string } | null {
   if (!svg) return null
@@ -1064,20 +1044,14 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
 
   const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
     const sum = await apiGet<AccountSecuritySummaryResponse>('/api/account/security/summary', { signal })
-    const [sessRes, tokRes] = await Promise.all([
-      sum.authPersonal.canReadSessions
-        ? apiGet<{ sessions: readonly SessionItem[] }>('/api/auth/sessions', { signal }).catch(() => ({ sessions: [] }))
-        : Promise.resolve({ sessions: [] }),
-      sum.authPersonal.canReadApiTokens
-        ? apiGet<{ tokens: readonly ApiTokenItem[] }>('/api/auth/api-tokens', { signal }).catch(() => ({ tokens: [] }))
-        : Promise.resolve({ tokens: [] }),
-    ])
-    return { summary: sum, sessions: sessRes.sessions, tokens: tokRes.tokens }
+    const sessRes = sum.authPersonal.canReadSessions
+      ? await apiGet<{ sessions: readonly SessionItem[] }>('/api/auth/sessions', { signal }).catch(() => ({ sessions: [] }))
+      : { sessions: [] }
+    return { summary: sum, sessions: sessRes.sessions }
   })
   const error = loadError ? formatApiError(loadError, t('states.errorDefaultBody')) : null
   const summary = data?.summary ?? null
   const sessions = useMemo<readonly SessionItem[]>(() => data?.sessions ?? [], [data])
-  const tokens = useMemo<readonly ApiTokenItem[]>(() => data?.tokens ?? [], [data])
 
   // 2FA state
   const [mfaPassword, setMfaPassword] = useState('')
@@ -1085,16 +1059,6 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
   const [totpCode, setTotpCode] = useState('')
   const [disableCode, setDisableCode] = useState('')
   const [mfaBusy, setMfaBusy] = useState(false)
-
-  // Token create dialog
-  const [tokenOpen, setTokenOpen] = useState(false)
-  const [tokenName, setTokenName] = useState('')
-  const [tokenDays, setTokenDays] = useState('90')
-  const [tokenIps, setTokenIps] = useState('')
-  const [tokenScopes, setTokenScopes] = useState<string[]>(['files:read', 'dns:read'])
-  const [tokenReadOnly, setTokenReadOnly] = useState(false)
-  const [createdSecret, setCreatedSecret] = useState<string | null>(null)
-  const [tokenBusy, setTokenBusy] = useState(false)
 
   // Password form
   const [currentPassword, setCurrentPassword] = useState('')
@@ -1190,63 +1154,6 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
     },
   ], [load, locale, pushToast, summary?.authPersonal.canRevokeSessions, t])
 
-  const tokenColumns = useMemo<DataTableColumn<ApiTokenItem>[]>(() => [
-    {
-      id: 'name',
-      header: tr(locale, 'Token name', 'اسم الرمز'),
-      cell: r => (
-        <div>
-          <div className="font-medium text-text"><TechnicalCode>{r.name}</TechnicalCode></div>
-          <div className="text-[12px] text-muted"><Bdi>{r.scopes.join(', ')}</Bdi></div>
-        </div>
-      ),
-      sortValue: r => r.name,
-      mobileRole: 'primary',
-    },
-    {
-      id: 'state',
-      header: t('common.status'),
-      cell: r => (
-        <StatusBadge
-          tone={r.state === 'active' ? 'ok' : r.state === 'expired' ? 'warn' : 'bad'}
-          label={stateLabel(locale, r.state)}
-        />
-      ),
-      mobileRole: 'metric',
-    },
-    {
-      id: 'expires',
-      header: tr(locale, 'Expires', 'ينتهي في'),
-      cell: r => <FormattedTime value={r.expiresAt} locale={locale} />,
-      sortValue: r => r.expiresAt,
-      mobileRole: 'secondary',
-    },
-    {
-      id: 'actions',
-      header: t('common.actions'),
-      align: 'end',
-      mobileRole: 'actions',
-      cell: r => (
-        <Button
-          variant="danger"
-          size="sm"
-          disabled={r.state !== 'active' || !summary?.authPersonal.canManageApiTokens}
-          onClick={async () => {
-            try {
-              await apiPost(`/api/auth/api-tokens/${r.id}/revoke`, {})
-              pushToast({ title: tr(locale, 'API token revoked', 'تم إلغاء رمز API'), tone: 'ok' })
-              await load()
-            } catch (err) {
-              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-            }
-          }}
-        >
-          {tr(locale, 'Revoke', 'إلغاء')}
-        </Button>
-      ),
-    },
-  ], [load, locale, pushToast, summary?.authPersonal.canManageApiTokens, t])
-
   return (
     <OpsPageShell
       surface={surface}
@@ -1259,33 +1166,6 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
       {summary && (
         <div className="space-y-6">
           <StatStrip items={stats} />
-
-          {createdSecret && (
-            <Card>
-              <CardHeader
-                title={tr(locale, 'New API token secret', 'سر رمز API الجديد')}
-                subtitle={tr(locale, 'Copy this secret now — it will not be displayed again.', 'انسخ هذا السر الآن — لن يُعرض مرة أخرى.')}
-                actions={
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    leadingIcon={<Copy className="size-3.5" />}
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(createdSecret)
-                      pushToast({ title: tr(locale, 'Copied to clipboard', 'تم النسخ'), tone: 'ok' })
-                    }}
-                  >
-                    {tr(locale, 'Copy', 'نسخ')}
-                  </Button>
-                }
-              />
-              <CardBody>
-                <div className="rounded-control bg-code text-code-text p-3 font-mono text-[13px] break-all">
-                  <Bdi>{createdSecret}</Bdi>
-                </div>
-              </CardBody>
-            </Card>
-          )}
 
           <Tabs
             defaultValue="2fa"
@@ -1475,25 +1355,11 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
               },
               {
                 value: 'tokens',
-                label: tr(locale, 'API tokens', 'رموز API'),
-                content: (
-                  <DataTable
-                    rows={tokens}
-                    columns={tokenColumns}
-                    getRowId={r => r.id}
-                    getRowLabel={r => r.name}
-                    toolbarExtra={
-                      summary.authPersonal.canManageApiTokens ? (
-                        <Button variant="primary" size="sm" leadingIcon={<Plus className="size-3.5" />} onClick={() => setTokenOpen(true)}>
-                          {tr(locale, 'Create token', 'إنشاء رمز')}
-                        </Button>
-                      ) : null
-                    }
-                    emptyTitle={tr(locale, 'No API tokens yet', 'لا توجد رموز API بعد')}
-                    emptyDescription={summary.authPersonal.canManageApiTokens
-                      ? tr(locale, 'Create a scoped API token for automation.', 'أنشئ رمز API بصلاحيات محددة للأتمتة.')
-                      : tr(locale, 'API tokens are restricted by your current plan or session.', 'رموز API مقيدة بخطتك الحالية أو جلستك.')}
-                  />
+                label: t('apiAccess.title'),
+                content: summary.authPersonal.canReadApiTokens ? (
+                  <ApiAccessPanel surface="account" canManage={summary.authPersonal.canManageApiTokens} />
+                ) : (
+                  <EmptyState title={t('apiAccess.emptyTitle')} description={t('apiAccess.unavailable')} />
                 ),
               },
               {
@@ -1557,89 +1423,6 @@ export function AccountSecurityPage({ surface, section, page }: WorkspacePagePro
         </div>
       )}
 
-      <Dialog
-        open={tokenOpen}
-        onOpenChange={setTokenOpen}
-        title={tr(locale, 'Create API token', 'إنشاء رمز API')}
-      >
-        <form
-          className="ds-form"
-          onSubmit={async (e: FormEvent) => {
-            e.preventDefault()
-            if (tokenBusy) return
-            setTokenBusy(true)
-            try {
-              const allowedIps = tokenIps.split(/[,\s]+/).map(s => s.trim()).filter(Boolean)
-              const scopes = tokenReadOnly ? tokenScopes.filter(s => s.endsWith(':read')) : tokenScopes
-              const res = await apiPost<{ secret: string }>('/api/auth/api-tokens', {
-                name: tokenName.trim(),
-                scopes,
-                expiresInDays: Number(tokenDays) || 90,
-                allowedIps,
-                readOnly: tokenReadOnly,
-              })
-              setCreatedSecret(res.secret)
-              setTokenOpen(false)
-              setTokenName('')
-              setTokenIps('')
-              pushToast({ title: tr(locale, 'API token created', 'تم إنشاء رمز API'), tone: 'ok' })
-              await load()
-            } catch (err) {
-              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-            } finally {
-              setTokenBusy(false)
-            }
-          }}
-        >
-          <Field label={tr(locale, 'Token name', 'اسم الرمز')} required>
-            {({ id }) => (
-              <Input id={id} value={tokenName} onChange={(e) => setTokenName(e.target.value)} placeholder="ci-deploy" technicalLtr required />
-            )}
-          </Field>
-          <Field label={tr(locale, 'Expiry (days, 1-365)', 'مدة الصلاحية (أيام 1-365)')} required>
-            {({ id }) => (
-              <Input id={id} type="number" min={1} max={365} value={tokenDays} onChange={(e) => setTokenDays(e.target.value)} technicalLtr required />
-            )}
-          </Field>
-          <Field label={tr(locale, 'Allowed IP/CIDRs (optional)', 'عناوين IP المسموحة (اختياري)')}>
-            {({ id }) => (
-              <Input id={id} value={tokenIps} onChange={(e) => setTokenIps(e.target.value)} placeholder="198.51.100.10/32" technicalLtr />
-            )}
-          </Field>
-          <Switch
-            checked={tokenReadOnly}
-            onCheckedChange={setTokenReadOnly}
-            label={tr(locale, 'Read-only token', 'رمز للقراءة فقط')}
-          />
-          <div className="space-y-2">
-            <div className="text-[14px] font-medium text-text">{tr(locale, 'Scopes', 'الصلاحيات')}</div>
-            <div className="grid grid-cols-2 gap-2">
-              {TOKEN_SCOPE_OPTIONS.map((scope) => {
-                const disabled = tokenReadOnly && scope.endsWith(':write')
-                const checked = !disabled && tokenScopes.includes(scope)
-                return (
-                  <label key={scope} className="inline-flex items-center gap-2 min-h-[36px] text-[13px] text-text cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={disabled}
-                      onChange={(e) => {
-                        setTokenScopes(prev => e.target.checked ? [...prev, scope] : prev.filter(s => s !== scope))
-                      }}
-                      className="size-4 accent-accent"
-                    />
-                    <Bdi>{scope}</Bdi>
-                  </label>
-                )
-              })}
-            </div>
-          </div>
-          <div className="flex justify-end gap-3 pt-2">
-            <Button variant="secondary" onClick={() => setTokenOpen(false)} disabled={tokenBusy}>{t('common.cancel')}</Button>
-            <Button type="submit" variant="primary" loading={tokenBusy}>{t('common.create')}</Button>
-          </div>
-        </form>
-      </Dialog>
     </OpsPageShell>
   )
 }

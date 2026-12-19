@@ -12,6 +12,8 @@ members = [
   "rust/crates/xpanel-api",
   "rust/crates/xpanel-host-programs",
   "rust/crates/xpanel-cli",
+  "rust/crates/xpanel-contract",
+  "rust/crates/xpanel-mcp",
   "rust/crates/xpanel-lifecycle",
 ]
 
@@ -31,6 +33,8 @@ xpanel-os = { path = "rust/crates/xpanel-os" }
 xpanel-agent = { path = "rust/crates/xpanel-agent" }
 xpanel-peer-identity = { path = "rust/crates/xpanel-peer-identity" }
 xpanel-cli = { path = "rust/crates/xpanel-cli" }
+xpanel-contract = { path = "rust/crates/xpanel-contract" }
+xpanel-mcp = { path = "rust/crates/xpanel-mcp" }
 xpanel-lifecycle = { path = "rust/crates/xpanel-lifecycle" }
 
 # Serialization & errors (MIT OR Apache-2.0)

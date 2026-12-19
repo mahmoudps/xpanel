@@ -1,0 +1,22 @@
+{
+  "name": "@xpanel/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Typed client for the xPanel account API and the xWHM server API, generated from their OpenAPI documents.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./openapi/account.json": "./openapi/account.json",
+    "./openapi/server.json": "./openapi/server.json"
+  },
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "7.0.2"
+  }
+}

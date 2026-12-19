@@ -1,0 +1,275 @@
+use super::*;
+use regex::Regex;
+use xpanel_cli::functions::{XUAPI_FUNCTIONS, XWHMAPI_FUNCTIONS};
+
+const ROUTE_SOURCES: [(&str, &str); 4] = [
+    (
+        "xpanel.rs",
+        include_str!("../../xpanel-api/src/routes/xpanel.rs"),
+    ),
+    (
+        "xwhm.rs",
+        include_str!("../../xpanel-api/src/routes/xwhm.rs"),
+    ),
+    (
+        "xmail.rs",
+        include_str!("../../xpanel-api/src/routes/xmail.rs"),
+    ),
+    (
+        "hooks.rs",
+        include_str!("../../xpanel-api/src/routes/hooks.rs"),
+    ),
+];
+
+/// `(file, METHOD, path)` of every `.route(path, method(handler)...)` the API router declares.
+fn router_routes() -> Vec<(&'static str, String, String)> {
+    let start = Regex::new(r#"\.route\(\s*"([^"]+)"\s*,"#).unwrap();
+    let verb = Regex::new(r"(?:^|[.\s])(get|post|put|patch|delete)\(").unwrap();
+    let mut out = Vec::new();
+    for (file, source) in ROUTE_SOURCES {
+        for m in start.captures_iter(source) {
+            let body_start = m.get(0).unwrap().end();
+            let mut depth = 1;
+            let mut end = body_start;
+            for (i, c) in source[body_start..].char_indices() {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                if depth == 0 {
+                    end = body_start + i;
+                    break;
+                }
+            }
+            for v in verb.captures_iter(&source[body_start..end]) {
+                out.push((file, v[1].to_ascii_uppercase(), m[1].to_owned()));
+            }
+        }
+    }
+    out
+}
+
+fn pattern(path: &str) -> Regex {
+    let mut re = String::from("^");
+    let mut rest = path;
+    while let Some(open) = rest.find('{') {
+        re.push_str(&regex::escape(&rest[..open]));
+        let close = rest[open..].find('}').unwrap();
+        re.push_str(if rest[open + 1..].starts_with('*') {
+            ".+"
+        } else {
+            "[^/]+"
+        });
+        rest = &rest[open + close + 1..];
+    }
+    re.push_str(&regex::escape(rest));
+    re.push('$');
+    Regex::new(&re).unwrap()
+}
+
+fn concrete(path: &str) -> String {
+    fill(path, &[])
+}
+
+/// Routes outside the contract: xMail webmail answers only a mailbox session, `/api/auth/*`
+/// refuses bearer credentials, the public hooks (health, branding, webhooks, DDNS, handoffs,
+/// shares) authenticate with their own secrets or none, and `/api/mcp` is the MCP endpoint
+/// that serves this contract.
+fn excluded(file: &str, path: &str) -> bool {
+    matches!(file, "xmail.rs" | "hooks.rs") || path.starts_with("/api/auth/") || path == "/api/mcp"
+}
+
+#[test]
+fn every_token_route_of_the_router_is_in_the_contract() {
+    let catalog: Vec<_> = XUAPI_FUNCTIONS.iter().chain(XWHMAPI_FUNCTIONS).collect();
+    let routes = router_routes();
+    assert!(
+        routes.len() > 900,
+        "the route parser found only {}",
+        routes.len()
+    );
+    let missing: Vec<String> = routes
+        .iter()
+        .filter(|(file, _, path)| !excluded(file, path))
+        .filter(|(_, method, path)| {
+            let re = pattern(path);
+            !catalog
+                .iter()
+                .any(|f| f.method.as_str() == method && re.is_match(&concrete(f.path)))
+        })
+        .map(|(file, method, path)| format!("{method} {path} ({file})"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add these routes to xpanel-cli/src/functions.rs:\n{}",
+        missing.join("\n")
+    );
+    let patterns: Vec<(String, Regex)> = routes
+        .iter()
+        .map(|(_, m, p)| (m.clone(), pattern(p)))
+        .collect();
+    let phantom: Vec<&str> = catalog
+        .iter()
+        .filter(|f| {
+            !patterns
+                .iter()
+                .any(|(m, re)| m == f.method.as_str() && re.is_match(&concrete(f.path)))
+        })
+        .map(|f| f.path)
+        .collect();
+    assert!(
+        phantom.is_empty(),
+        "catalog paths no route serves: {phantom:?}"
+    );
+}
+
+#[test]
+fn every_operation_has_a_policy_and_a_role_on_its_surface() {
+    for surface in Surface::ALL {
+        let unresolved: Vec<String> = operations(surface)
+            .iter()
+            .filter(|op| op.roles.is_empty() || (op.needs_no_scope() && op.path != "/api/access"))
+            .map(|op| format!("{} {} {}", op.id, op.method, op.path))
+            .collect();
+        assert!(
+            unresolved.is_empty(),
+            "{} operations without a route policy on {}:\n{}",
+            unresolved.len(),
+            surface.as_str(),
+            unresolved.join("\n")
+        );
+        let mut ids = BTreeSet::new();
+        for op in operations(surface) {
+            assert!(ids.insert(&op.id), "duplicate id {}", op.id);
+        }
+    }
+}
+
+#[test]
+fn effects_follow_the_method_and_the_verb() {
+    let ops = operations(Surface::Server);
+    assert!(
+        ops.iter()
+            .filter(|o| o.method == "GET")
+            .all(|o| o.effect == Effect::Read)
+    );
+    assert!(
+        ops.iter()
+            .filter(|o| o.method == "DELETE")
+            .all(|o| o.effect == Effect::Destructive)
+    );
+    let suspend = ops
+        .iter()
+        .find(|o| o.path == "/api/accounts/{id}/suspend" && o.method == "POST")
+        .expect("account suspend");
+    assert_eq!(suspend.effect, Effect::Destructive);
+    assert!(!suspend.idempotent);
+}
+
+#[test]
+fn a_token_reaches_only_what_its_role_and_scopes_allow() {
+    let all = ["*".to_owned()];
+    let root = Access {
+        role: Role::Root,
+        scopes: &all,
+        reseller_acl: None,
+        account_limited: false,
+    };
+    let server = operations(Surface::Server);
+    assert_eq!(
+        server.iter().filter(|o| o.permits(&root)).count(),
+        server.len()
+    );
+
+    let reseller = Access {
+        role: Role::Reseller,
+        reseller_acl: Some(&[]),
+        ..root
+    };
+    let reseller_ops = server.iter().filter(|o| o.permits(&reseller)).count();
+    assert!(reseller_ops < server.len());
+    assert!(
+        server
+            .iter()
+            .filter(|o| o.root_only)
+            .all(|o| !o.permits(&reseller))
+    );
+
+    let user = Access {
+        role: Role::User,
+        reseller_acl: None,
+        ..root
+    };
+    assert!(server.iter().all(|o| !o.permits(&user)));
+    let account = operations(Surface::Account);
+    assert!(account.iter().all(|o| o.permits(&user)));
+    assert!(account.iter().all(|o| !o.permits(&root)));
+
+    let read_only = ["domains:read".to_owned()];
+    let narrowed = Access {
+        scopes: &read_only,
+        ..user
+    };
+    let reachable: Vec<_> = account.iter().filter(|o| o.permits(&narrowed)).collect();
+    assert!(!reachable.is_empty());
+    assert!(
+        reachable
+            .iter()
+            .all(|o| o.needs_no_scope() || (o.scope == "domains:read" && o.effect == Effect::Read))
+    );
+
+    let limited = Access {
+        account_limited: true,
+        ..root
+    };
+    assert!(
+        server
+            .iter()
+            .filter(|o| o.permits(&limited))
+            .all(|o| o.needs_no_scope() || o.path.starts_with("/api/accounts/{"))
+    );
+}
+
+#[test]
+fn a_token_may_ask_only_for_scopes_of_its_role() {
+    assert!(scope_fits_role("*", Role::User));
+    assert!(scope_fits_role("domains:read", Role::User));
+    assert!(!scope_fits_role("server:write", Role::User));
+    assert!(scope_fits_role("server:write", Role::Root));
+    assert!(!scope_fits_role("domains:admin", Role::Root));
+    assert!(!scope_fits_role("nonsense", Role::Root));
+}
+
+fn published(surface: Surface) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../packages/sdk/openapi")
+        .join(format!("{}.json", surface.as_str()))
+}
+
+/// The SDK is generated from these files; `XPANEL_WRITE_OPENAPI=1` rewrites them.
+#[test]
+fn the_published_openapi_documents_are_current() {
+    for surface in Surface::ALL {
+        let doc = openapi::document(surface);
+        let text = serde_json::to_string_pretty(&doc).unwrap() + "\n";
+        let path = published(surface);
+        if std::env::var_os("XPANEL_WRITE_OPENAPI").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &text).unwrap();
+        }
+        let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            on_disk == text,
+            "{} is stale: run XPANEL_WRITE_OPENAPI=1 cargo nextest run -p xpanel-contract",
+            path.display()
+        );
+        let ops = doc["paths"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|p| p.as_object().unwrap().len())
+            .sum::<usize>();
+        assert_eq!(ops, operations(surface).len());
+    }
+}

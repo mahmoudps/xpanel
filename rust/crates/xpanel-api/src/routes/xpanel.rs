@@ -24,6 +24,14 @@ use xpanel_db::NewAuditEntry;
 pub fn router() -> Router<AppState> {
     Router::new()
         // Account Home, Security Summary & Preferences / Sessions / Tokens / Team
+        // API platform: the caller's own access and the MCP endpoint, on xPanel and xWHM
+        .route("/api/access", get(crate::api_platform::access_get))
+        .route(
+            "/api/mcp",
+            post(crate::api_platform::mcp_post)
+                .get(crate::api_platform::mcp_other)
+                .delete(crate::api_platform::mcp_other),
+        )
         .route("/api/account/home", get(account_home))
         .route(
             "/api/account/security/summary",
@@ -1449,7 +1457,7 @@ async fn owner_api_tokens_list(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
+    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
@@ -1476,7 +1484,7 @@ async fn owner_api_tokens_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
+    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
@@ -1488,11 +1496,40 @@ async fn owner_api_tokens_create(
         ));
     }
     let parsed = parse_json_object(&body)?;
+    // Named accounts are resolved and authorized here, as any account route would; the token
+    // stores their ids, so a later rename cannot widen it.
+    let mut account_ids = Vec::new();
+    if let Some(names) = parsed.get("accounts") {
+        let names = names
+            .as_array()
+            .filter(|list| list.len() <= 64)
+            .ok_or_else(|| {
+                ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "accounts must be a list of at most 64 account names",
+                )
+            })?;
+        if !names.is_empty() && caller.is_user() {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "an account owner's token already reaches one account",
+            ));
+        }
+        for name in names {
+            let name = name.as_str().ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Validation, "accounts must be account names")
+            })?;
+            let account = state
+                .assert_can_access_account(&caller, name, "api_tokens.create", false)
+                .await?;
+            account_ids.push(account.id);
+        }
+    }
     let res = state
         .db_op(
             Some(&caller),
             "owner_api_tokens.create",
-            json!({ "caller": caller, "body": parsed }),
+            json!({ "caller": caller, "body": parsed, "accountIds": account_ids }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
@@ -1504,7 +1541,7 @@ async fn owner_api_tokens_revoke_body(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
+    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
@@ -1533,7 +1570,7 @@ async fn owner_api_tokens_update(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
+    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
@@ -1567,7 +1604,7 @@ async fn owner_api_tokens_revoke_one(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
+    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
@@ -11390,10 +11427,9 @@ async fn account_developer_openapi(
     state
         .assert_account_features(&caller, &account, &["api-shell"])
         .await?;
-    let res = state
-        .store_read("developer.openapi", json!({ "surface": "xpanel" }))
-        .await?;
-    Ok(json_response(res))
+    Ok(json_response(xpanel_contract::openapi::document(
+        xpanel_contract::Surface::Account,
+    )))
 }
 
 async fn account_developer_call(

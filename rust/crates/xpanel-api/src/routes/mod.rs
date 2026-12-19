@@ -86,6 +86,9 @@ pub struct CallerContext {
     pub session_id: Option<String>,
     pub api_token_id: Option<String>,
     pub scopes: Vec<String>,
+    /// Account ids an API token is limited to; empty for every other caller.
+    #[serde(default)]
+    pub token_accounts: Vec<String>,
     pub mfa_verified: bool,
     pub force_password_change: bool,
     pub totp_enabled: bool,
@@ -665,6 +668,7 @@ mod in_person_tests {
             session_id: session.then(|| "s1".to_owned()),
             api_token_id: None,
             scopes: vec!["*".to_owned()],
+            token_accounts: Vec::new(),
             mfa_verified: true,
             force_password_change: false,
             totp_enabled: false,

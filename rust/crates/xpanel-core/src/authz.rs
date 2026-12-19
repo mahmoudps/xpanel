@@ -532,10 +532,10 @@ pub fn entry_point_allows_api_route(entry_point: EntryPoint, pathname: &str, met
         return entry_point == EntryPoint::Xpanel && method == "DELETE";
     }
     if pathname == "/api/auth/api-tokens" {
-        return entry_point == EntryPoint::Xpanel && (method == "GET" || method == "POST");
+        return entry_point != EntryPoint::Xmail && (method == "GET" || method == "POST");
     }
     if pathname == "/api/auth/api-tokens/revoke" {
-        return entry_point == EntryPoint::Xpanel && method == "POST";
+        return entry_point != EntryPoint::Xmail && method == "POST";
     }
     static AUTH_TOKENS_ID: OnceLock<Regex> = OnceLock::new();
     let auth_tokens_id = AUTH_TOKENS_ID.get_or_init(|| {
@@ -545,7 +545,7 @@ pub fn entry_point_allows_api_route(entry_point: EntryPoint, pathname: &str, met
         .expect("valid regex")
     });
     if auth_tokens_id.is_match(pathname) {
-        return entry_point == EntryPoint::Xpanel && method == "PATCH";
+        return entry_point != EntryPoint::Xmail && method == "PATCH";
     }
     static AUTH_TOKENS_REVOKE: OnceLock<Regex> = OnceLock::new();
     let auth_tokens_revoke = AUTH_TOKENS_REVOKE.get_or_init(|| {
@@ -555,7 +555,7 @@ pub fn entry_point_allows_api_route(entry_point: EntryPoint, pathname: &str, met
         .expect("valid regex")
     });
     if auth_tokens_revoke.is_match(pathname) {
-        return entry_point == EntryPoint::Xpanel && method == "POST";
+        return entry_point != EntryPoint::Xmail && method == "POST";
     }
     static AUTH_PANEL_EXT: OnceLock<Regex> = OnceLock::new();
     let auth_panel_ext = AUTH_PANEL_EXT.get_or_init(|| {
@@ -582,6 +582,12 @@ pub fn entry_point_allows_api_route(entry_point: EntryPoint, pathname: &str, met
     }
     if pathname.starts_with("/api/cluster/dns/") {
         return entry_point == EntryPoint::Xwhm;
+    }
+    if pathname == "/api/access" {
+        return entry_point != EntryPoint::Xmail && method == "GET";
+    }
+    if pathname == "/api/mcp" {
+        return entry_point != EntryPoint::Xmail;
     }
 
     if entry_point == EntryPoint::Xmail {
@@ -1336,6 +1342,12 @@ pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Routes any valid API token may call whatever its scopes: reading its own access, and the MCP
+/// endpoint, whose every tool call is authorized again as a request of its own.
+pub fn is_token_self_route(pathname: &str, method: &str) -> bool {
+    (pathname == "/api/access" && method == "GET") || (pathname == "/api/mcp" && method == "POST")
 }
 
 pub fn has_api_scope(scopes: &[String], scope: &str, is_mailbox: bool) -> bool {
@@ -3134,6 +3146,7 @@ fn webmail_policy(pathname: &str, method: &str) -> RoutePolicy {
 
 const TEAM_ROUTES_WITHOUT_TOOL: &[&str] = &[
     "GET /api/auth/me",
+    "GET /api/access",
     "POST /api/auth/logout",
     "GET /api/catalog",
     "GET /api/auth/ui-preferences",

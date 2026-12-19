@@ -409,7 +409,7 @@
         "notifications": "Notifications",
         "integrations": "Integrations",
         "whmcs": "WHMCS",
-        "api-tokens": "API tokens",
+        "api-tokens": "API & integrations",
         "developer-tools": "Developer tools",
         "my-preferences": "My preferences"
       },
@@ -534,5 +534,70 @@
   "live": {
     "changedUnderneath": "These settings changed on the server while you were editing. Saving now is refused until you load the latest values.",
     "loadLatest": "Load latest"
+  },
+  "apiAccess": {
+    "title": "API & integrations",
+    "unavailable": "Your plan does not include API tokens.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "roleNote": "A new token acts with your role, {role}. Scopes, accounts, addresses and expiry only narrow it.",
+    "create": "Create API token",
+    "createButton": "Create token",
+    "created": "API token created",
+    "createFailed": "The token could not be created",
+    "revoke": "Revoke",
+    "revoked": "API token revoked",
+    "revokeTitle": "Revoke API token",
+    "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working.",
+    "emptyTitle": "No API tokens yet",
+    "emptyBody": "Create a token for a script, a billing system or an AI agent. It never reaches more than you do.",
+    "secretTitle": "Your new API token",
+    "secretBody": "Copy the token now and keep it in a secret store. It is shown only once.",
+    "connectTitle": "Connect",
+    "connectBody": "Send the token as a bearer header. The OpenAPI document lists every function your role can call.",
+    "openapi": "OpenAPI document",
+    "role": {
+      "root": "root",
+      "reseller": "reseller",
+      "user": "account owner"
+    },
+    "state": {
+      "active": "Active",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    },
+    "column": {
+      "name": "Token",
+      "state": "State",
+      "reach": "Reach",
+      "lastUsed": "Last used",
+      "expires": "Expires"
+    },
+    "reach": {
+      "accounts": "{count} accounts"
+    },
+    "field": {
+      "name": "Name",
+      "nameHint": "Up to 50 letters, digits, - or _.",
+      "expiry": "Expires after (days)",
+      "expiryHint": "From 1 to 365 days.",
+      "ips": "Allowed addresses",
+      "ipsHint": "Optional. IP addresses or CIDR ranges, separated by commas.",
+      "accounts": "Limit to accounts",
+      "accountsHint": "Optional. Account usernames, separated by commas. Empty reaches every account you manage.",
+      "scopes": "Scopes",
+      "everything": "Everything my role ({role}) can do"
+    },
+    "grant": {
+      "none": "No access",
+      "read": "Read",
+      "write": "Read and change"
+    },
+    "snippet": {
+      "curl": "Check the token",
+      "sdk": "TypeScript SDK",
+      "mcp": "MCP client over HTTP",
+      "stdio": "MCP on this server (stdio)"
+    }
   }
 }

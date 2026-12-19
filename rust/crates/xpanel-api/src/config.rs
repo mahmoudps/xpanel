@@ -1015,7 +1015,10 @@ pub fn cli_api_allows_route(pathname: &str, method: &str) -> bool {
         return false;
     }
     if pathname.starts_with("/api/auth/") {
-        return pathname == "/api/auth/me" && method == "GET";
+        // Root's shell may issue and manage tokens; the API still requires a person in front.
+        return (pathname == "/api/auth/me" && method == "GET")
+            || pathname == "/api/auth/api-tokens"
+            || pathname.starts_with("/api/auth/api-tokens/");
     }
     !matches_first_api_segment(pathname, &["handoff", "integrations", "dav"])
 }

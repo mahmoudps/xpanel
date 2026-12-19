@@ -1423,12 +1423,13 @@ export const xwhmManifest: SurfaceRouteManifest = {
         },
         {
           "id": "api-tokens",
-          "name": "API tokens",
+          "name": "API & integrations",
           "route": "/whm/panel/api-tokens",
           "template": "list",
-          "primaryAction": "Create token",
+          "primaryAction": "Create API token",
           "roles": [
-            "root"
+            "root",
+            "reseller"
           ],
           "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.api-tokens"

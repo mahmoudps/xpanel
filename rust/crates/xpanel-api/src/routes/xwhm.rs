@@ -570,14 +570,6 @@ pub fn router() -> Router<AppState> {
             delete(panel_languages_copy_delete),
         )
         .route(
-            "/api/server/panel/api-tokens",
-            get(panel_api_tokens_list).post(panel_api_tokens_create),
-        )
-        .route(
-            "/api/server/panel/api-tokens/{id}/revoke",
-            post(panel_api_tokens_revoke),
-        )
-        .route(
             "/api/server/panel/whmcs",
             get(panel_whmcs_get).put(panel_whmcs_put),
         )
@@ -9962,87 +9954,6 @@ async fn panel_languages_copy_delete(
     Ok(json_response(res))
 }
 
-async fn panel_api_tokens_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/server/panel/api-tokens",
-        "panel.api_tokens.list",
-    )
-    .await?;
-    let res = state
-        .db_op(
-            Some(&caller),
-            "panel_api_tokens.list",
-            json!({ "caller": caller }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn panel_api_tokens_create(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/server/panel/api-tokens",
-        "panel.api_tokens.create",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .db_op(
-            Some(&caller),
-            "panel_api_tokens.create",
-            json!({ "caller": caller, "body": parsed }),
-        )
-        .await?;
-    Ok(json_status(res, StatusCode::CREATED))
-}
-
-async fn panel_api_tokens_revoke(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "API token not found",
-        ));
-    }
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/server/panel/api-tokens/{id}/revoke"),
-        "panel.api_tokens.revoke",
-    )
-    .await?;
-    let res = state
-        .db_op(
-            Some(&caller),
-            "panel_api_tokens.revoke",
-            json!({ "caller": caller, "id": id }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
 async fn panel_whmcs_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -10222,10 +10133,9 @@ async fn panel_developer_openapi(
         "panel.developer.read",
     )
     .await?;
-    let res = state
-        .store_read("developer.openapi", json!({ "surface": "xwhm" }))
-        .await?;
-    Ok(json_response(res))
+    Ok(json_response(xpanel_contract::openapi::document(
+        xpanel_contract::Surface::Server,
+    )))
 }
 
 async fn panel_developer_call(
