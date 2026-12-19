@@ -189,7 +189,9 @@ sections listed in section 7 (plans and packages move with their accounts).
   `differs`, and an error here `fails`.
 - A run keeps two accounts in flight: the next account is packaged on the source and copied while the one before it
   is built, restored, checked and cut over here. Building here stays one account at a time, so plans made for a run
-  are made once and the server restores one account at a time.
+  are made once and the server restores one account at a time. The host keeps two queues for this: one download at
+  a time, and one write at a time (restore, package, home changes), so a large next account never holds up the
+  restore of the one before it.
 
 Not built yet: cPanel packages and feature lists are not created
 here as such (a plan is made from each account's own limits instead), WHM settings are not mapped, and other panels are not supported.
