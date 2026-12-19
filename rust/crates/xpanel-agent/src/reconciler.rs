@@ -3810,6 +3810,25 @@ mod tests {
             content("/etc/nginx/conf.d/xpanel-accounts.conf")
                 .contains("\ninclude /etc/xpanel/accounts/*/nginx/*.conf;\n")
         );
+        let apache_status = "/etc/apache2/sites-enabled/000-xpanel-status.conf";
+        let status = content(apache_status);
+        assert!(status.contains("ExtendedStatus On\nScoreBoardFile /run/httpd-xpanel-status"));
+        assert!(!status.contains("SetHandler"));
+        assert!(compiled.post_actions.iter().any(|a| matches!(a,
+            HostAction::RestartOnChange { unit, inputs }
+            if unit == "apache2.service" && inputs.len() == 1 && inputs[0] == apache_status
+        )));
+        let edge_status = content("/etc/nginx/conf.d/000-xpanel-status.conf");
+        assert!(edge_status.contains("listen unix:/run/nginx-xpanel-status/status.sock;"));
+        assert!(edge_status.contains("stub_status;"));
+        assert!(compiled.pre_actions.iter().any(|a| matches!(a,
+            HostAction::EnsureDir { path, mode: 0o700, owner, group }
+            if path == "/run/nginx-xpanel-status" && owner == "root" && group == "root"
+        )));
+        assert!(
+            content(xpanel_os::web::NGINX_LIMITS_DROPIN)
+                .contains("RuntimeDirectory=nginx-xpanel-status\nRuntimeDirectoryMode=0700")
+        );
         let apache_include = content("/etc/apache2/sites-enabled/xpanel-accounts.conf");
         let includes: Vec<&str> = apache_include
             .lines()

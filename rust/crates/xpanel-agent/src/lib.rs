@@ -125,6 +125,7 @@ pub mod web_directives;
 pub mod web_engine;
 pub mod web_stack;
 pub mod web_stats;
+mod web_status;
 pub mod website_backups;
 
 use std::collections::BTreeSet;

@@ -190,7 +190,7 @@ export const WHM_GROUPS: readonly ToolGroupDef[] = [
     id: 'server-status',
     labelKey: 'toolsGrid.whm.serverStatus',
     icon: 'status',
-    tools: ['dashboard', 'server-information', 'jobs'],
+    tools: ['dashboard', 'web-status', 'server-information', 'jobs'],
   },
   {
     id: 'account-information',

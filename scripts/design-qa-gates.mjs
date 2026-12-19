@@ -380,8 +380,8 @@ export function scanStaticDesignCompliance(options = {}) {
         }
       }
     }
-    if (canonicalPageCount !== 200) {
-      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Expected 200 canonical pages, found ${canonicalPageCount}` })
+    if (canonicalPageCount !== 201) {
+      findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: `Expected 201 canonical pages, found ${canonicalPageCount}` })
     }
     if (!manifest.pageDispositions || typeof manifest.pageDispositions !== 'object' || Object.keys(manifest.pageDispositions).length === 0) {
       findings.violations.push({ gate: 'G1', file: 'rust/crates/xpanel-core/src/catalog_manifest.json', detail: 'Missing pageDispositions registry' })

@@ -307,8 +307,9 @@ media, web-application selectors) are not part of the base product and have no x
 | Backup | 4 | Restore files (`restore-files`) | `/whm/backups/files` | backups |
 | Clusters | 1 | DNS cluster (`dns-cluster`) | `/whm/dns/cluster` | domains |
 | Server status | 1 | Server dashboard (`dashboard`) | `/whm?view=overview` | home |
-| Server status | 2 | Server information (`server-information`) | `/whm/monitoring/server-info` | monitoring |
-| Server status | 3 | Jobs (`jobs`) | `/whm/jobs` | home |
+| Server status | 2 | Apache status (`web-status`) | `/whm/services/web-status` | services |
+| Server status | 3 | Server information (`server-information`) | `/whm/monitoring/server-info` | monitoring |
+| Server status | 4 | Jobs (`jobs`) | `/whm/jobs` | home |
 | Account information | 1 | Accounts (`accounts`) | `/whm/accounts` | accounts |
 | Account information | 2 | Account enhancements (`account-enhancements`) | `/whm/plans/enhancements` | accounts |
 | Account information | 3 | Account health & repair (`account-health`) | `/whm/accounts/health` | accounts |
@@ -392,7 +393,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Backup (configuration, restoration, user selection, file and directory restoration) | Server backups, Backup destinations, Restore accounts, Restore files |
 | Clusters (configuration cluster, DNS cluster, remote access key) | DNS cluster; configuration cluster and remote access key: not provided |
 | System Reboot | Not provided as a page |
-| Server Status (Apache status, daily process log, server information, service status, task queue) | Server dashboard (`/whm?view=overview`), Server information, Jobs |
+| Server Status (Apache status, daily process log, server information, service status, task queue) | Server dashboard (`/whm?view=overview`), Apache status, Server information, Jobs |
 | Account Information (list accounts, parked domains, subdomains, suspended, over quota, bandwidth, account enhancements) | Accounts, Account enhancements, Account health & repair, Bandwidth |
 | Account Functions (create, modify, suspend, terminate, quota, password, shell, IP, bandwidth limit, demo mode, web template) | Create account, Templates; the other functions are actions on Accounts |
 | Multi Account Functions | Bulk actions on Accounts |

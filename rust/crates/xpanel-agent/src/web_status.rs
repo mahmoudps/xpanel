@@ -1,0 +1,432 @@
+//! A root-only snapshot of Apache prefork/itk and the nginx edge.
+//!
+//! The HTTP status handler can also be selected by an account's distributed configuration.
+//! Read the Apache scoreboard directly instead. No request URI or credential is sent to a listener.
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::net::IpAddr;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use xpanel_core::{Engine, OsFamily};
+use xpanel_os::types::XpanelOsProfile;
+
+use crate::dns_host::HostRun;
+use crate::ports::now_iso_millis_utc;
+
+pub(crate) const SCOREBOARD: &str = "/run/httpd-xpanel-status";
+
+pub(crate) fn apache_include(profile: &XpanelOsProfile) -> String {
+    format!("{}/000-xpanel-status.conf", profile.paths.apache_vhost_dir)
+}
+
+pub(crate) async fn observe(run: &impl HostRun, engine: Option<Engine>, family: OsFamily) -> Value {
+    let (apache, nginx) = tokio::join!(
+        async {
+            if engine == Some(Engine::Apache) {
+                apache_status(run, family).await
+            } else {
+                None
+            }
+        },
+        tokio::time::timeout(Duration::from_secs(2), nginx_status())
+    );
+    snapshot(engine, apache, nginx.ok().flatten())
+}
+
+fn snapshot(engine: Option<Engine>, apache: Option<Value>, nginx: Option<Value>) -> Value {
+    let state = match (apache.is_some(), nginx.is_some()) {
+        (false, false) => "unavailable",
+        (false, true) if engine == Some(Engine::Openlitespeed) => "read",
+        (true, true) => "read",
+        _ => "partial",
+    };
+    json!({
+        "state": state,
+        "observedAt": now_iso_millis_utc(),
+        "engine": engine,
+        "apache": apache,
+        "nginx": nginx,
+    })
+}
+
+async fn nginx_status() -> Option<Value> {
+    let mut socket = UnixStream::connect(xpanel_os::web::nginx_status_socket())
+        .await
+        .ok()?;
+    if socket.peer_cred().ok()?.uid() != 0 {
+        return None;
+    }
+    socket
+        .write_all(b"GET /status HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .ok()?;
+    let mut response = String::new();
+    socket.take(4097).read_to_string(&mut response).await.ok()?;
+    parse_nginx(&response)
+}
+
+fn parse_nginx(response: &str) -> Option<Value> {
+    let (headers, body) = response.split_once("\r\n\r\n")?;
+    let mut status = headers.lines().next()?.split_ascii_whitespace();
+    if response.len() > 4096
+        || !body.ends_with('\n')
+        || !matches!(status.next()?, "HTTP/1.0" | "HTTP/1.1")
+        || status.next()? != "200"
+    {
+        return None;
+    }
+    for line in headers.lines().skip(1) {
+        let (key, value) = line.split_once(':')?;
+        if key.eq_ignore_ascii_case("Content-Length")
+            && value.trim().parse::<usize>().ok()? != body.len()
+        {
+            return None;
+        }
+    }
+    let fields = body.split_ascii_whitespace().collect::<Vec<_>>();
+    let [
+        "Active",
+        "connections:",
+        active,
+        "server",
+        "accepts",
+        "handled",
+        "requests",
+        accepted,
+        handled,
+        requests,
+        "Reading:",
+        reading,
+        "Writing:",
+        writing,
+        "Waiting:",
+        waiting,
+    ] = fields.as_slice()
+    else {
+        return None;
+    };
+    let number = |v: &str| v.parse::<u64>().ok();
+    Some(json!({
+        "active": number(active)?, "accepted": number(accepted)?, "handled": number(handled)?,
+        "requests": number(requests)?, "reading": number(reading)?, "writing": number(writing)?,
+        "waiting": number(waiting)?,
+    }))
+}
+
+// APR's named POSIX shared memory backend gives ScoreBoardFile a slash-free name.
+// See apr/shmem/unix/shm.c, make_shm_open_safe_name.
+fn apr_object() -> String {
+    let (mut h, mut r, mut a) = (0u32, 0u32, 63689u32);
+    for c in SCOREBOARD.bytes().map(u32::from) {
+        h = h.wrapping_mul(33).wrapping_add(c);
+        r = r.wrapping_mul(a).wrapping_add(c);
+        a = a.wrapping_mul(378551);
+    }
+    format!("/dev/shm/ShM.{h:x}H{r:x}")
+}
+
+async fn apache_status(run: &impl HostRun, family: OsFamily) -> Option<Value> {
+    let (unit, binary) = match family {
+        OsFamily::Debian => ("apache2.service", "/usr/sbin/apache2"),
+        OsFamily::Rhel => ("httpd.service", "/usr/sbin/httpd"),
+    };
+    let main = run
+        .run(
+            [
+                "/usr/bin/systemctl",
+                "show",
+                "--property=MainPID",
+                "--value",
+                "--",
+                unit,
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        )
+        .await;
+    let pid = main.stdout.trim().parse::<u32>().ok()?;
+    if !main.ok
+        || pid <= 1
+        || std::fs::read_link(format!("/proc/{pid}/exe")).ok()? != std::path::Path::new(binary)
+    {
+        return None;
+    }
+    let version = run.run(vec![binary.to_owned(), "-v".to_owned()]).await;
+    let number = version
+        .stdout
+        .split_ascii_whitespace()
+        .find_map(|s| s.strip_prefix("Apache/"))?;
+    if !version.ok
+        || number.len() <= 4
+        || !number.starts_with("2.4.")
+        || !number[4..].bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let data = tokio::task::spawn_blocking(move || read_scoreboard(pid))
+        .await
+        .ok()??;
+    let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1000).ok()?;
+    parse_apache(&data, now, number)
+}
+
+// APR on Linux prefixes its shared segment with its length. Apache aligns the global,
+// process and worker records at eight bytes (httpd/include/scoreboard.h and server/scoreboard.c).
+// Only the LP64 prefork layout with APR threads and times is accepted.
+const HEADER: usize = 8 + 56;
+const PROCESS: usize = 40;
+const WORKER: usize = 336;
+const MAX_SLOTS: usize = xpanel_os::validate::APACHE_SERVER_LIMIT_MAX as usize;
+const MAX_ROWS: usize = 1000;
+
+fn read_scoreboard(pid: u32) -> Option<Vec<u8>> {
+    // Reject stale files after a failed restart: the live Apache parent must map this inode.
+    let mut maps = String::new();
+    File::open(format!("/proc/{pid}/maps"))
+        .ok()?
+        .take(512 * 1024)
+        .read_to_string(&mut maps)
+        .ok()?;
+    let object = apr_object();
+    let (path, inode) = maps.lines().find_map(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        if fields.nth(1)? != "rw-s" || fields.next()? != "00000000" {
+            return None;
+        }
+        let inode = fields.nth(1)?.parse::<u64>().ok()?;
+        let path = fields.next()?;
+        ((path == object || path == SCOREBOARD) && fields.next().is_none()).then_some((path, inode))
+    })?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    let max = (HEADER + MAX_SLOTS * (PROCESS + WORKER)) as u64;
+    if !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.mode() & 0o077 != 0
+        || metadata.ino() != inode
+        || metadata.len() > max
+    {
+        return None;
+    }
+    let mut data = Vec::with_capacity(metadata.len() as usize);
+    file.take(max + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 == metadata.len()).then_some(data)
+}
+
+fn word<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
+    data.get(at..at + N)?.try_into().ok()
+}
+
+fn field(bytes: &[u8]) -> Option<&str> {
+    let end = bytes.iter().position(|c| *c == 0)?;
+    std::str::from_utf8(&bytes[..end])
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+// A secret may occur in *any* path segment. Retain the method and only public, fixed
+// resource names. Never return the raw request, query, user information or request headers.
+fn request_label(raw: &str) -> Option<String> {
+    let mut fields = raw.split_ascii_whitespace();
+    let method = fields.next()?;
+    if !matches!(
+        method,
+        "GET" | "POST" | "HEAD" | "OPTIONS" | "PUT" | "PATCH" | "DELETE" | "PROPFIND"
+    ) {
+        return None;
+    }
+    let path = fields.next()?.split(['?', '#']).next()?;
+    let target = match path {
+        "/" | "/index.php" | "/index.html" | "/robots.txt" | "/favicon.ico" | "*" => path,
+        _ => "/…",
+    };
+    Some(format!("{method} {target}"))
+}
+
+fn parse_apache(data: &[u8], now_us: u64, version: &str) -> Option<Value> {
+    let slots = u32::from_ne_bytes(word(data, 8)?) as usize;
+    if !(1..=MAX_SLOTS).contains(&slots)
+        || u32::from_ne_bytes(word(data, 12)?) != 1
+        || data.len() != HEADER + slots * (PROCESS + WORKER)
+        || u64::from_ne_bytes(word(data, 0)?) != data.len() as u64
+    {
+        return None;
+    }
+    let generation = u32::from_ne_bytes(word(data, 16)?);
+    let restart = u64::from_ne_bytes(word(data, 24)?);
+    let elapsed = now_us.checked_sub(restart)?;
+    if restart == 0 {
+        return None;
+    }
+    let mut scoreboard = String::with_capacity(slots);
+    let mut requests = Vec::new();
+    let mut active = 0usize;
+    let (mut busy, mut idle, mut count, mut bytes) = (0usize, 0usize, 0u64, 0u64);
+    let (parents, workers) = data[HEADER..].split_at(slots * PROCESS);
+    for (slot, (parent, worker)) in parents
+        .chunks_exact(PROCESS)
+        .zip(workers.chunks_exact(WORKER))
+        .enumerate()
+    {
+        let status = *b".S_RWKLDCGI ".get(worker[20] as usize)? as char;
+        scoreboard.push(status);
+        let pid = u32::from_ne_bytes(word(parent, 0)?);
+        if pid > 0 && parent[8] == 0 {
+            if status == '_' && u32::from_ne_bytes(word(parent, 4)?) == generation {
+                idle += 1;
+            } else if !matches!(status, '.' | 'S' | '_' | 'I' | ' ') {
+                busy += 1;
+            }
+        }
+        count = count.checked_add(u64::from_ne_bytes(word(worker, 32)?))?;
+        bytes = bytes.checked_add(u64::from_ne_bytes(word(worker, 40)?))?;
+        if pid == 0 || !matches!(status, 'R' | 'W' | 'L' | 'D') {
+            continue;
+        }
+        active += 1;
+        if active > MAX_ROWS {
+            continue;
+        }
+        // While reading headers Apache may still have the *previous* request in this slot.
+        let current = status != 'R';
+        let request = current
+            .then(|| field(&worker[152..216]).and_then(request_label))
+            .flatten();
+        let host = current
+            .then(|| field(&worker[216..248]))
+            .flatten()
+            .filter(|s| {
+                s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c))
+            });
+        let client = if current {
+            field(&worker[272..336]).and_then(|s| s.parse::<IpAddr>().ok())
+        } else {
+            None
+        };
+        let start = u64::from_ne_bytes(word(worker, 64)?);
+        let age = (start > 0 && current)
+            .then(|| now_us.checked_sub(start))
+            .flatten()
+            .map(|us| us / 1000);
+        requests.push(json!({
+            "slot": slot, "pid": pid, "mode": status, "elapsedMs": age, "client": client,
+            "virtualHost": host, "request": request,
+        }));
+    }
+    let rate = |total: u64| (elapsed > 0).then(|| total as f64 * 1_000_000.0 / elapsed as f64);
+    Some(json!({
+        "version": version, "uptimeSeconds": elapsed / 1_000_000,
+        "busy": busy, "idle": idle, "scoreboard": scoreboard,
+        "accesses": count, "bytes": bytes, "requestsPerSecond": rate(count),
+        "bytesPerSecond": rate(bytes), "requests": requests, "activeRequests": active,
+        "truncated": active > MAX_ROWS,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scoreboard(slots: usize) -> Vec<u8> {
+        let size = HEADER + slots * (PROCESS + WORKER);
+        let mut data = vec![0; size];
+        data[..8].copy_from_slice(&(size as u64).to_ne_bytes());
+        data[8..12].copy_from_slice(&(slots as u32).to_ne_bytes());
+        data[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        data[24..32].copy_from_slice(&1_000_000u64.to_ne_bytes());
+        data
+    }
+
+    #[test]
+    fn apache_counts_real_slots_and_omits_prior_requests_and_sensitive_paths() {
+        // Linux APR + Apache prefork, 8 process slots and one thread per process.
+        assert_eq!(apr_object(), "/dev/shm/ShM.cc64b87dH5976412d");
+        let mut data = scoreboard(8);
+        assert_eq!(data.len(), 3072);
+        for (i, mode) in [2, 4, 3].into_iter().enumerate() {
+            let at = HEADER + i * PROCESS;
+            data[at..at + 4].copy_from_slice(&(42 + i as u32).to_ne_bytes());
+            let row = &mut data[384 + i * WORKER..];
+            row[20] = mode;
+            row[32..40].copy_from_slice(&4u64.to_ne_bytes());
+            row[40..48].copy_from_slice(&200u64.to_ne_bytes());
+            row[64..72].copy_from_slice(&2_500_000u64.to_ne_bytes());
+            let line = b"POST /reset/sensitive?private=1 HTTP/1.1";
+            row[152..152 + line.len()].copy_from_slice(line);
+            row[216..228].copy_from_slice(b"example.test");
+            row[272..281].copy_from_slice(b"192.0.2.1");
+        }
+        let view = parse_apache(&data, 3_000_000, "2.4.66").unwrap();
+        assert_eq!(view["scoreboard"], "_WR.....");
+        assert_eq!(view["busy"], 2);
+        assert_eq!(view["idle"], 1);
+        assert_eq!(view["accesses"], 12);
+        assert_eq!(view["requestsPerSecond"], 6.0);
+        assert_eq!(view["bytesPerSecond"], 300.0);
+        assert_eq!(view["requests"].as_array().unwrap().len(), 2);
+        let row = &view["requests"][0];
+        assert_eq!(row["pid"], 43);
+        assert_eq!(row["elapsedMs"], 500);
+        assert_eq!(row["client"], "192.0.2.1");
+        assert_eq!(row["virtualHost"], "example.test");
+        assert_eq!(row["request"], "POST /…");
+        for name in ["request", "virtualHost", "client", "elapsedMs"] {
+            assert!(view["requests"][1][name].is_null());
+        }
+        assert!(!view.to_string().contains("sensitive"));
+        assert!(!view.to_string().contains("private"));
+        assert_eq!(
+            request_label("GET /index.php?private=1 HTTP/1.1").as_deref(),
+            Some("GET /index.php")
+        );
+        assert!(request_label("unrecognized /").is_none());
+    }
+
+    #[test]
+    fn malformed_or_unsupported_apache_layout_never_looks_idle() {
+        let mut data = scoreboard(1);
+        assert!(parse_apache(&data[..64], 2_000_000, "2.4.66").is_none());
+        assert!(parse_apache(&data, 999_999, "2.4.66").is_none());
+        assert!(parse_apache(&data, 1_000_000, "2.4.66").unwrap()["requestsPerSecond"].is_null());
+        data[12..16].copy_from_slice(&2u32.to_ne_bytes());
+        assert!(parse_apache(&data, 2_000_000, "2.4.66").is_none());
+        data[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        data[HEADER + PROCESS + 20] = 255;
+        assert!(parse_apache(&data, 2_000_000, "2.4.66").is_none());
+    }
+
+    #[test]
+    fn nginx_requires_a_complete_successful_response_and_does_not_infer_apache_data() {
+        let raw = "HTTP/1.1 200 OK\r\n\r\nActive connections: 3 \nserver accepts handled requests\n 18 17 42 \nReading: 0 Writing: 1 Waiting: 2 \n";
+        let counters = parse_nginx(raw).unwrap();
+        assert_eq!(
+            counters,
+            json!({
+                "active":3, "accepted":18, "handled":17, "requests":42, "reading":0, "writing":1, "waiting":2
+            })
+        );
+        assert!(parse_nginx(&raw.replace("200", "503")).is_none());
+        assert!(parse_nginx(&raw.replace("HTTP/1.1", "invalid")).is_none());
+        assert!(parse_nginx(&raw.replace("200 OK", "200 OK\r\nContent-Length: 175")).is_none());
+        assert!(parse_nginx(raw.trim_end()).is_none());
+        assert!(parse_nginx(&raw.replace("Waiting: 2", "")).is_none());
+        assert!(parse_nginx(&raw.replace("18", "n/a")).is_none());
+        let view = snapshot(Some(Engine::Apache), None, Some(counters.clone()));
+        assert_eq!(view["state"], "partial");
+        assert!(view["apache"].is_null());
+        let view = snapshot(Some(Engine::Openlitespeed), None, Some(counters));
+        assert_eq!(view["state"], "read");
+        assert!(view["apache"].is_null());
+        assert_eq!(snapshot(None, None, None)["state"], "unavailable");
+    }
+}

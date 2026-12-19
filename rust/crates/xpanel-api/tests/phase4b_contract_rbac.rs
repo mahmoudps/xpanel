@@ -547,6 +547,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.contains(" /host/db-profiles") {
                         // The agent's profile view: never a password, only what the page lists.
                         r#"{"active":"localhost","localProfile":"localhost","profiles":[{"name":"remote1","host":"db.example.test","port":3306,"user":"xpanel","description":"","validation":{"state":"passed","reason":null,"version":"11.4.4-MariaDB","clientHost":"198.51.100.20","at":"2026-12-16T00:00:00.000Z"},"createdAt":"2026-12-16T00:00:00.000Z","updatedAt":"2026-12-16T00:00:00.000Z"}]}"#
+                    } else if head.starts_with("GET /host/services/web-status ") {
+                        r#"{"state":"partial","apache":null,"nginx":{"active":12,"reading":1,"writing":2,"waiting":9}}"#
                     } else if head.starts_with("GET /host/services/certificates ") {
                         r#"{"kind":"certificates","observedAt":"2026-12-16T00:00:00.000Z","hostname":"panel.example.test","endpoints":[{"id":"panel","state":"read","warnings":[]}]}"#
                     } else if head.starts_with("POST /host/services/openlitespeed/action ") {
@@ -17858,6 +17860,14 @@ async fn server_service_and_database_admin_routes_reach_the_agent_for_root_only(
             "DELETE /host/db-profiles/remote1 HTTP",
             "",
             "profiles",
+        ),
+        (
+            Method::GET,
+            "/api/server/services/web-status",
+            None,
+            "GET /host/services/web-status HTTP",
+            "",
+            "nginx",
         ),
         (
             Method::GET,
