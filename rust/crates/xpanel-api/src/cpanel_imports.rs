@@ -30,7 +30,7 @@ pub(crate) const UPLOAD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_IMPORTS: usize = 100;
 /// The most accounts one SSH fetch queues.
 const MAX_BATCH: usize = 50;
-const CRON_COMMENT: &str = "Imported from cPanel; review before enabling";
+const CRON_COMMENT: &str = "Imported from the old server; review before enabling";
 
 /// Serializes every read-modify-write of the import records in this process.
 static DOC_LOCK: Mutex<()> = Mutex::new(());
@@ -219,9 +219,13 @@ pub(crate) fn create(
             (1..=255).contains(&f.len())
                 && !f.contains('/')
                 && !f.chars().any(char::is_control)
-                && (f.ends_with(".tar.gz") || f.ends_with(".tgz"))
+                && [".tar", ".tar.gz", ".tgz", ".tar.zst", ".tzst"]
+                    .iter()
+                    .any(|x| f.ends_with(x))
         })
-        .ok_or_else(|| invalid("filename must be a .tar.gz or .tgz file name"))?
+        .ok_or_else(|| {
+            invalid("filename must be a .tar, .tar.gz, .tgz, .tar.zst or .tzst file name")
+        })?
         .to_owned();
     let bytes = body["bytes"]
         .as_u64()

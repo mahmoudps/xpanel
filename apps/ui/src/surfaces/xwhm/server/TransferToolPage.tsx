@@ -59,9 +59,22 @@ interface CpanelImportRecord {
   readonly conflicts: readonly { readonly kind: 'username' | 'domain'; readonly value: string }[]
   readonly unmapped: readonly { readonly tag: string; readonly code: string; readonly message: string }[]
   readonly error: string | null
+  readonly plan?: { readonly format?: string } | null
   readonly revision: string
   readonly createdAt: string
 }
+
+// The panel that made the archive, as the agent read it from the archive itself.
+const SOURCE_PANELS: Readonly<Record<string, string>> = {
+  cpmove: 'cPanel',
+  backup: 'cPanel',
+  directadmin: 'DirectAdmin',
+  hestia: 'HestiaCP',
+  plesk: 'Plesk',
+  cyberpanel: 'CyberPanel',
+}
+
+const sourcePanel = (item: CpanelImportRecord): string | undefined => SOURCE_PANELS[item.plan?.format ?? '']
 
 interface CpanelSourceAccount {
   readonly user: string
@@ -563,22 +576,21 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const cpanelSteps = useMemo<WizardStep[]>(() => [
     {
       id: 'acquire',
-      title: bi(locale, 'Upload or fetch cPanel archive', 'رفع أو جلب أرشيف cPanel'),
-      description: (
-        <IsolatedText
-          text={bi(locale, 'Upload a cpmove-*.tar.gz archive or fetch directly over SSH.', 'ارفع أرشيف cpmove-*.tar.gz أو اجلبه مباشرة عبر SSH.')}
-          tokens={['cpmove-*.tar.gz']}
-        />
+      title: bi(locale, 'Upload or fetch an account backup', 'رفع نسخة احتياطية لحساب أو جلبها'),
+      description: bi(
+        locale,
+        'Upload an account backup from cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel; the panel is read from the archive. A cPanel account can also be fetched over SSH.',
+        'ارفع نسخة احتياطية لحساب من cPanel أو DirectAdmin أو HestiaCP أو Plesk أو CyberPanel؛ تُعرف اللوحة من الأرشيف نفسه. ويمكن أيضًا جلب حساب cPanel عبر SSH.',
       ),
       content: (
         <div className="space-y-6">
           <div className="ds-form">
-            <Field label={<IsolatedText text={bi(locale, 'Archive file (.tar.gz)', 'ملف الأرشيف (.tar.gz)')} tokens={['.tar.gz']} />}>
+            <Field label={<IsolatedText text={bi(locale, 'Archive file (.tar, .tar.gz, .tar.zst)', 'ملف الأرشيف (.tar أو .tar.gz أو .tar.zst)')} tokens={['.tar', '.tar.gz', '.tar.zst']} />}>
               {({ id }) => (
                 <input
                   id={id}
                   type="file"
-                  accept=".tar.gz,.tgz,application/gzip"
+                  accept=".tar,.tar.gz,.tgz,.tar.zst,.tzst,application/x-tar,application/gzip,application/zstd"
                   onChange={(e) => setArchiveFile(e.target.files?.[0] ?? null)}
                   className="ds-input"
                 />
@@ -792,7 +804,15 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                 <span className="font-mono text-[13px] font-semibold text-text">
                   <Bdi>{activeImport.filename}</Bdi>
                 </span>
-                <StatusBadge tone={importStateTone(activeImport.state)} label={stateLabel(locale, activeImport.state)} />
+                <div className="flex flex-wrap items-center gap-2">
+                  {sourcePanel(activeImport) && (
+                    <StatusBadge
+                      tone="neutral"
+                      label={bi(locale, `Source panel: ${sourcePanel(activeImport)}`, `لوحة المصدر: ${sourcePanel(activeImport)}`)}
+                    />
+                  )}
+                  <StatusBadge tone={importStateTone(activeImport.state)} label={stateLabel(locale, activeImport.state)} />
+                </div>
               </div>
               {activeImport.conflicts.length > 0 && (
                 <div className="space-y-1">
