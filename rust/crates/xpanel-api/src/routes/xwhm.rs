@@ -8509,9 +8509,15 @@ async fn transfers_sessions_list(
         "transfers.sessions.list",
     )
     .await?;
-    let res = state
+    let mut res = state
         .store_read("transfers.sessions.list", json!({}))
         .await?;
+    // review lines, import errors and sync errors are English messages of the catalog
+    translate_texts(
+        &mut res,
+        &["message", "error", "syncError"],
+        reader_locale(&headers),
+    );
     Ok(json_response(res))
 }
 

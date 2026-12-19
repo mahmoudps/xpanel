@@ -609,6 +609,26 @@ mod reader_language_tests {
     }
 
     #[test]
+    fn import_review_lines_are_served_in_the_reader_language() {
+        let mut ws = json!({ "cpanelImports": [{ "plan": { "warnings": [
+            { "code": "cron-paused", "message": "2 cron jobs imported and paused until the owner reviews them" },
+            { "code": "ftp-account-skipped", "message": "FTP account dev@a.example is not on a domain of this account" },
+            { "code": "x", "message": "a name the owner typed" },
+        ] } }] });
+        translate_texts(&mut ws, &["message"], Locale::Ar);
+        let w = &ws["cpanelImports"][0]["plan"]["warnings"];
+        assert_eq!(
+            w[0]["message"],
+            "استُوردت 2 من مهام cron وهي متوقفة حتى يراجعها المالك"
+        );
+        assert_eq!(
+            w[1]["message"],
+            "حساب FTP \u{200f}dev@a.example ليس على نطاق من نطاقات هذا الحساب"
+        );
+        assert_eq!(w[2]["message"], "a name the owner typed");
+    }
+
+    #[test]
     fn marked_item_text_is_served_in_the_reader_language() {
         let mut view = json!({ "components": [
             { "id": "diagnostics", "name": "Diagnostic tools" },

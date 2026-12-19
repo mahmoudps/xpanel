@@ -27,6 +27,7 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   bi,
   extractErrorInfo,
@@ -112,6 +113,16 @@ function importStateTone(state: CpanelImportRecord['state']): 'ok' | 'warn' | 'b
   if (state === 'failed') return 'bad'
   if (state === 'uploading' || state === 'queued' || state === 'fetching' || state === 'inspecting' || state === 'importing' || state === 'syncing') return 'warn'
   return 'neutral'
+}
+
+function unmappedTag(tag: string, locale: LocaleCode): string {
+  switch (tag) {
+    case 'paused': return bi(locale, 'paused', 'متوقف')
+    case 'reset': return bi(locale, 'new password', 'كلمة مرور جديدة')
+    case 'partial': return bi(locale, 'partial', 'جزئي')
+    case 'skipped': return bi(locale, 'skipped', 'لم يُنقل')
+    default: return tag
+  }
 }
 
 export default function TransferToolPage(props: WorkspacePageProps) {
@@ -798,7 +809,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   <p className="text-[13px] font-semibold text-warn">{bi(locale, 'Unmapped items', 'عناصر غير منقولة')}</p>
                   <ul className="ps-5 space-y-1 text-[12px] text-text-2">
                     {activeImport.unmapped.map((item, idx) => (
-                      <li key={idx}>[{item.tag}] {item.message}</li>
+                      <li key={idx}>[{unmappedTag(item.tag, locale)}] {item.message}</li>
                     ))}
                   </ul>
                 </div>
