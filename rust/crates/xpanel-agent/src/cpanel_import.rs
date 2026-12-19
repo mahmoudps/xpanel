@@ -782,6 +782,8 @@ struct ReadState {
     mail_shadow: BTreeMap<String, BTreeMap<String, String>>,
     /// The `proftpdpasswd` file: the account's FTP logins.
     ftp: Option<String>,
+    /// The source server's own name, from `meta/hostname`.
+    source_hostname: Option<String>,
     maildirs: BTreeSet<String>,
     valiases: BTreeMap<String, String>,
     vfilters: BTreeMap<String, usize>,
@@ -1386,6 +1388,11 @@ fn on_meta_file(
         );
         return Ok(());
     }
+    if rel == "meta/hostname" {
+        s.source_hostname =
+            text_of(s, body, META_CAP, path)?.map(|t| t.trim().to_ascii_lowercase());
+        return Ok(());
+    }
     if IGNORED_TOP.contains(&dir) {
         return Ok(());
     }
@@ -1680,10 +1687,7 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
             None,
         );
     }
-    let ip = cp
-        .get("IP")
-        .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
-        .cloned();
+    let ip = source_ip(s);
     json!({
         "username": s.target,
         "primaryDomain": primary,
@@ -2072,7 +2076,19 @@ fn build_db_users(
         if privileges.is_empty() {
             continue;
         }
-        let host = match xpanel_os::db::assert_db_host(&g.host) {
+        // cPanel grants each user the server's own name and address beside localhost; here the
+        // database is local, so they mean localhost.
+        let own = [s.source_hostname.clone(), source_ip(s)];
+        let host_name = if own
+            .iter()
+            .flatten()
+            .any(|h| h.eq_ignore_ascii_case(&g.host))
+        {
+            "localhost"
+        } else {
+            g.host.as_str()
+        };
+        let host = match xpanel_os::db::assert_db_host(host_name) {
             Ok(h) => h,
             Err(e) => {
                 s.warn(
@@ -2282,6 +2298,14 @@ fn build_mailboxes(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
         }
     }
     out
+}
+
+/// The source server's address from the `cp` file.
+fn source_ip(s: &ReadState) -> Option<String> {
+    s.cp.as_ref()?
+        .get("IP")
+        .filter(|ip| v::canonical_ipv4(ip, "IP").is_ok())
+        .cloned()
 }
 
 /// A SHA-512-crypt hash as Dovecot and Pure-FTPd read it here, when `field` is one.
@@ -3309,6 +3333,38 @@ DROP DATABASE bob_wp;\n";
         assert_eq!(plan["ftpAccounts"][0]["ftpDir"], json!(""));
         assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], json!(true));
         assert!(!codes(plan).iter().any(|c| c == "ftp-accounts-not-imported"));
+    }
+
+    #[test]
+    fn grants_on_the_source_servers_own_name_and_address_mean_localhost_here() {
+        let grants = b"GRANT USAGE ON *.* TO 'bob_ro'@'cp.old.example';\n\
+GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'cp.old.example';\n\
+GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
+        let read = read_archive(
+            sample(&[
+                Item::File("cpmove-bob/meta/hostname", b"CP.Old.Example\n"),
+                Item::File("cpmove-bob/mysql.sql", grants),
+            ])
+            .as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        let plan = &read.plan;
+        let ro = plan["dbUsers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["sourceName"] == "bob_ro")
+            .unwrap();
+        assert_eq!(ro["hosts"], json!(["localhost"]), "{ro}");
+        let warnings = plan["warnings"].to_string();
+        assert!(
+            !warnings.contains("cp.old.example") && !warnings.contains("192.0.2.5"),
+            "{warnings}"
+        );
     }
 
     #[test]
