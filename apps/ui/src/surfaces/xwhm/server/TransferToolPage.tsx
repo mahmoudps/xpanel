@@ -43,6 +43,7 @@ import {
   type TransferSessionEntry,
 } from './TransferSessionWizard.tsx'
 import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './TransferRunPanel.tsx'
+import { TransferCleanup, cleanupIndices, type CleanupRow } from './TransferCleanup.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface CpanelImportRecord {
@@ -59,7 +60,8 @@ interface CpanelImportRecord {
   readonly conflicts: readonly { readonly kind: 'username' | 'domain'; readonly value: string }[]
   readonly unmapped: readonly { readonly tag: string; readonly code: string; readonly message: string }[]
   readonly error: string | null
-  readonly plan?: { readonly format?: string } | null
+  readonly plan?: { readonly format?: string; readonly cleanup?: readonly CleanupRow[] } | null
+  readonly result?: { readonly cleanupTrashId?: string | null } | null
   readonly revision: string
   readonly createdAt: string
 }
@@ -169,8 +171,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [selectedImportId, setSelectedImportId] = useState('')
   const [planChoice, setSelectedPlanId] = useState('')
   const selectedPlanId = planChoice || plans[0]?.id || ''
+  const [cleanup, setCleanup] = useState<Readonly<Record<string, readonly number[]>>>({})
+  const [reviewed, setReviewed] = useState<Readonly<Record<string, boolean>>>({})
   // The plan the archive names, made here from its limits when no plan has that name.
-  const planBody = () => selectedPlanId === SOURCE_PLAN ? { planFromSource: true } : { planId: selectedPlanId }
+  const planBody = (item: CpanelImportRecord) => ({
+    ...(selectedPlanId === SOURCE_PLAN ? { planFromSource: true } : { planId: selectedPlanId }),
+    cleanup: cleanupIndices(item.plan?.cleanup ?? [], cleanup[item.revision]),
+  })
   const [importProgress, setImportProgress] = useState<{ status: 'running' | 'succeeded' | 'failed'; message: string; percent?: number } | null>(null)
 
   // Remote xPanel transfer state
@@ -353,7 +360,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       await apiPatch(`/api/transfers/cpanel-imports/${activeImport.id}`, {
         expectedRevision: activeImport.revision,
         action: 'import',
-        ...planBody(),
+        ...planBody(activeImport),
       })
       setImportProgress({ status: 'succeeded', message: bi(locale, 'Import queued', 'تم إدراج الاستيراد في قائمة الانتظار'), percent: 100 })
       pushToast({ title: bi(locale, 'Import started', 'بدأ الاستيراد'), tone: 'ok' })
@@ -369,14 +376,15 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   // Each ready archive is imported on its own with the chosen plan; one refusal does not stop the rest.
   const readyImports = (workspace?.cpanelImports ?? []).filter(i => i.state === 'review' && i.conflicts.length === 0)
+  const batchReviewed = readyImports.every(item => !item.plan?.cleanup?.length || reviewed[item.revision])
   const handleImportAllReady = async () => {
-    if (!selectedPlanId || readyImports.length === 0) return
+    if (!selectedPlanId || readyImports.length === 0 || !batchReviewed) return
     setSubmitting(true)
     let started = 0
     const refused: string[] = []
     for (const item of readyImports) {
       try {
-        await apiPatch(`/api/transfers/cpanel-imports/${item.id}`, { expectedRevision: item.revision, action: 'import', ...planBody() })
+        await apiPatch(`/api/transfers/cpanel-imports/${item.id}`, { expectedRevision: item.revision, action: 'import', ...planBody(item) })
         started += 1
       } catch (err) {
         refused.push(`${item.filename}: ${extractErrorInfo(err, locale).message}`)
@@ -789,11 +797,13 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
           {readyImports.length > 1 && (
             <div className="flex flex-wrap items-center gap-4">
-              <Button variant="secondary" loading={submitting} disabled={submitting || !selectedPlanId} onClick={() => void handleImportAllReady()}>
+              <Button variant="secondary" loading={submitting} disabled={submitting || !selectedPlanId || !batchReviewed} onClick={() => void handleImportAllReady()}>
                 {bi(locale, `Import every ready archive (${readyImports.length})`, `استيراد كل الأرشيفات الجاهزة (${formatCount(readyImports.length, locale)})`)}
               </Button>
               <span className="text-sm text-muted">
-                {bi(locale, 'Archives with conflicts wait for their own review.', 'تنتظر الأرشيفات ذات التعارضات مراجعتها الخاصة.')}
+                {batchReviewed
+                  ? bi(locale, 'Archives with conflicts wait for their own review.', 'تنتظر الأرشيفات ذات التعارضات مراجعتها الخاصة.')
+                  : bi(locale, 'Review each archive’s cleanup choices before importing the group.', 'راجع خيارات التنظيف لكل أرشيف قبل استيراد المجموعة.')}
               </span>
             </div>
           )}
@@ -823,6 +833,32 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     </p>
                   ))}
                 </div>
+              )}
+              {activeImport.state === 'review' && Boolean(activeImport.plan?.cleanup?.length) && (
+                <div className="grid min-w-0 gap-4">
+                  <TransferCleanup
+                    rows={activeImport.plan?.cleanup ?? []}
+                    selected={cleanup[activeImport.revision]}
+                    disabled={submitting}
+                    onChange={selection => {
+                      setCleanup(prev => ({ ...prev, [activeImport.revision]: selection }))
+                      setReviewed(prev => ({ ...prev, [activeImport.revision]: false }))
+                    }}
+                  />
+                  {readyImports.length > 1 && activeImport.conflicts.length === 0 && (
+                    <label className="flex gap-2 min-h-[44px] items-center">
+                      <input type="checkbox" disabled={submitting} checked={Boolean(reviewed[activeImport.revision])}
+                        onChange={event => {
+                          const checked = event.target.checked
+                          setReviewed(prev => ({ ...prev, [activeImport.revision]: checked }))
+                        }} />
+                      {bi(locale, 'I reviewed these choices for the group import.', 'راجعت هذه الخيارات للاستيراد الجماعي.')}
+                    </label>
+                  )}
+                </div>
+              )}
+              {activeImport.result?.cleanupTrashId && (
+                <p className="text-sm">{bi(locale, 'The originals are in the account’s Trash.', 'النسخ الأصلية محفوظة في سلة مهملات الحساب.')}</p>
               )}
               {activeImport.unmapped.length > 0 && (
                 <div className="space-y-1">
@@ -856,7 +892,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshUser, sshFingerprint, sshHostKeys, sshAccounts, sshPackages, transferKey, activeImport, plans, selectedPlanId])
+  ], [locale, archiveFile, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshUser, sshFingerprint, sshHostKeys, sshAccounts, sshPackages, transferKey, activeImport, plans, selectedPlanId, cleanup, reviewed])
 
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {

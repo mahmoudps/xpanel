@@ -3,6 +3,8 @@
 //! and, once the account is saved and applied, restores its home, databases and certificates
 //! (`/restore`). A failed import removes only the account it created.
 
+mod cleanup;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -762,7 +764,13 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let body = &params["body"];
     only_keys(
         body,
-        &["expectedRevision", "action", "planId", "planFromSource"],
+        &[
+            "expectedRevision",
+            "action",
+            "planId",
+            "planFromSource",
+            "cleanup",
+        ],
     )?;
     let from_source = body.get("planFromSource") == Some(&json!(true));
     let chosen = body["planId"].as_str();
@@ -791,6 +799,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
             "only a reviewed import that is not running can be imported",
         ));
     }
+    cleanup::select(&mut rec["plan"], body)?;
     let plan = rec["plan"].clone();
     if let Some(c) = conflicts(store, &plan)?.first() {
         return Err(unchanged(
@@ -1268,6 +1277,7 @@ pub(crate) fn import_zones(
         .map(|s| s.settings.nameservers)
         .unwrap_or_default();
     let source_ip = plan["account"]["sourceIp"].as_str();
+    let skip = cleanup::skipped_records(plan)?;
     let mut out = Vec::new();
     for zone in plan["dnsZones"].as_array().into_iter().flatten() {
         let name = zone["zone"].as_str().unwrap_or_default().to_owned();
@@ -1285,7 +1295,10 @@ pub(crate) fn import_zones(
             ));
         }
         let mut records = Vec::new();
-        for r in zone["records"].as_array().into_iter().flatten() {
+        for (index, r) in zone["records"].as_array().into_iter().flatten().enumerate() {
+            if skip.contains(&(name.as_str(), index)) {
+                continue;
+            }
             let kind = r["type"].as_str().unwrap_or_default();
             if kind == "NS" && r["name"] == "@" && !nameservers.is_empty() {
                 continue;
@@ -1373,6 +1386,7 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
         rec["state"] = json!("imported");
         rec["result"]["certificates"] = json!(bound);
         rec["result"]["home"] = restored["home"].clone();
+        rec["result"]["cleanupTrashId"] = restored["cleanupTrashId"].clone();
         rec["result"]["dkimKept"] = match &restored["dkimKept"] {
             Value::Array(a) => json!(a),
             _ => json!([]),
@@ -1451,14 +1465,32 @@ async fn restore_steps(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(json!({
-                "username": username,
-                "sha256": rec["sha256"],
-                "databases": databases,
-                "certificates": certificate_choices(plan),
-            })),
+            Some(cleanup::restore(
+                plan,
+                json!({
+                    "username": username,
+                    "sha256": rec["sha256"],
+                    "databases": databases,
+                    "certificates": certificate_choices(plan),
+                }),
+                false,
+            )),
         )
         .await?;
+    if plan["cleanup"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["selected"] == true)
+        && !restored["cleanupTrashId"]
+            .as_str()
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "the account trash receipt is missing",
+        ));
+    }
     let mut applied = 0;
     for folder in plan["leechProtection"].as_array().into_iter().flatten() {
         state
@@ -1587,18 +1619,23 @@ async fn sync_steps(
             Some(caller),
             Method::POST,
             &format!("/transfers/cpanel-imports/{id}/restore"),
-            Some(json!({
-                "username": plan["account"]["username"],
-                "sha256": got["sha256"],
-                "databases": databases,
-                "certificates": [],
-            })),
+            Some(cleanup::restore(
+                plan,
+                json!({
+                    "username": plan["account"]["username"],
+                    "sha256": got["sha256"],
+                    "databases": databases,
+                    "certificates": [],
+                }),
+                true,
+            )),
         )
         .await?;
     Ok(json!({
         "at": crate::session::now_iso_utc(),
         "changedSince": rec["sourceFetchedAt"],
         "home": restored["home"],
+        "cleanupTrashId": restored["cleanupTrashId"],
         "databases": restored["databases"],
     }))
 }

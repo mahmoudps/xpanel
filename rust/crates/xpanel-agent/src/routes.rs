@@ -10651,6 +10651,18 @@ async fn transfers_cpanel_restore_handler(
         .store
         .list_databases(&acc.account.id)
         .map_err(|e| RouteError::from_err(e, &uri))?;
+    let plan = state
+        .store
+        .get_plan(&acc.account.plan_id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let files = plan
+        .as_ref()
+        .zip(state.file_runner.as_ref())
+        .map(|(plan, runner)| crate::staging::ConfinedStagingFiles {
+            runner,
+            account: &acc,
+            disk_quota_mb: acc.effective_resources(plan).disk_mb,
+        });
     let out = crate::cpanel_import::restore(
         &state.executor,
         state.store.root_dir(),
@@ -10658,6 +10670,7 @@ async fn transfers_cpanel_restore_handler(
         &acc,
         &databases,
         &parsed,
+        files.as_ref(),
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
