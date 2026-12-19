@@ -95,6 +95,40 @@ function inspectViewport() {
     return r.width > 0 && r.height > 0 && !el.closest('[inert],[hidden]') && getComputedStyle(el).visibility !== 'hidden'
   }
   const visible = selector => [...area.querySelectorAll(selector)].filter(isVisible)
+  // Measure adjacent rendered boxes. Hidden panels, portaled controls, and a
+  // page header with its own spacing are not siblings in these groups.
+  const spaces = { label: [], fields: [], groups: [], sections: [], padding: [] }
+  for (const [selector, name] of [
+    ['.ds-field', 'label'], ['.ds-form', 'fields'], ['.space-y-6', 'groups'], ['.space-y-8', 'sections'],
+  ]) {
+    for (const container of visible(selector)) {
+      const children = [...container.children].filter(isVisible)
+      for (let i = 1; i < children.length; i++) {
+        const previous = children[i - 1]
+        const current = children[i]
+        if (previous.matches('.ds-page-head') || current.matches('.ds-page-head')) continue
+        if (name === 'label' && !previous.matches('label')) continue
+        if (name === 'fields' && !(previous.matches('.ds-field') && current.matches('.ds-field'))) continue
+        const rect = previous.getBoundingClientRect()
+        const next = current.getBoundingClientRect()
+        spaces[name].push(Math.round(next.top - rect.bottom))
+      }
+    }
+  }
+  for (const panel of visible('.ds-card:not(.ds-card--flush)')) {
+    const box = panel.getBoundingClientRect()
+    const style = getComputedStyle(panel)
+    const children = [...panel.children].filter(isVisible).filter(child => {
+      const childStyle = getComputedStyle(child)
+      return !['absolute', 'fixed'].includes(childStyle.position) && childStyle.width !== '1px'
+    })
+    if (!children.length) continue
+    const rectangles = children.map(child => child.getBoundingClientRect())
+    const edge = doc.dir === 'rtl'
+      ? box.right - Math.max(...rectangles.map(r => r.right))
+      : Math.min(...rectangles.map(r => r.left)) - box.left
+    spaces.padding.push(Math.round(edge - parseFloat(style.borderInlineStartWidth)))
+  }
   const controls = visible('button, a[href], [role="button"], input:not([type="hidden"]), select, textarea')
   const compact = controls.filter(el => {
     const box = (el.labels?.[0] ?? el).getBoundingClientRect()
@@ -117,7 +151,7 @@ function inspectViewport() {
     outside, headings: headings.length, content: Boolean(area.innerText.trim()),
     busy: visible('[aria-busy="true"]').length, notices: visible('[role="alert"]').length,
     controls: controls.length, compact: compact.length,
-    primaryTop, tableTop: row ? Math.round(row.getBoundingClientRect().top + scrollY) : null,
+    spaces, primaryTop, tableTop: row ? Math.round(row.getBoundingClientRect().top + scrollY) : null,
     rowTop: first ? Math.round(first.getBoundingClientRect().top + scrollY) : null,
     lang: doc.lang, dir: doc.dir, theme: doc.dataset.theme, ui: doc.dataset.uiTheme ?? 'standard',
   }
@@ -186,6 +220,9 @@ async function exercise(browser, base, storage, surface, settings, paths) {
         }
         const failures = []
         if (!metrics.content) failures.push('blank')
+        if (width >= 1200 && (metrics.primaryTop
+          ? metrics.primaryTop > 260
+          : metrics.tableTop > 290 || metrics.rowTop > 340)) failures.push('first-screen')
         if (!settled) failures.push('loading')
         if (metrics.headings !== 1) failures.push('heading')
         if (new URL(page.url()).pathname !== new URL(url).pathname) failures.push('redirect')

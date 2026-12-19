@@ -51,10 +51,18 @@ Review measurements.json in the output directory. Each row records a route,
 language, layout, color scheme and width. A blank page, unresolved loading,
 incorrect heading count, unexpected route, language or theme, horizontal
 document overflow, page exception or serious or critical axe violation fails
-the run. Axe checks the first selected width and the 1280 light views.
+the run. At desktop widths of 1200 and up the audit enforces the first-screen
+limits in the [design system](../DESIGN-SYSTEM.md). It checks the primary
+workspace when present, otherwise the table header and first row. Both layouts
+use the compact page header above navigation tabs. Axe checks the first selected width and the 1280 light views.
 A null violations field means axe did not run at that width. The optional
 screenshots cover Arabic light views at 390 and 1280. Content heights,
 control sizes, table positions and HTTP errors support further inspection.
+The spaces field reports the measured edge distances between visible labels
+and controls, consecutive form fields, groups and sections. It also records
+the inline start inset of content in padded cards. Inspect distances against
+8, 16, 24 and 32 pixels and the 16 or 24 pixel card inset respectively. Empty
+arrays mean the corresponding layout was not present in the view.
 A compact control can have a larger label or adequate separation. Tables below
 a primary workflow need to be reviewed in the context of that workflow.
 

@@ -146,7 +146,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
   ], [locale, t])
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <PageHeader
         title={title}
         breadcrumbs={breadcrumbs}
@@ -174,7 +174,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
       )}
 
       {healthResource.loading && !report ? (
-        <div className="space-y-6" aria-busy="true">
+        <div className="space-y-8" aria-busy="true">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <Skeleton heightClass="h-28" />
             <Skeleton heightClass="h-28" />

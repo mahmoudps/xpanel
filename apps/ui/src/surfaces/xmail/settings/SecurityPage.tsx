@@ -1,7 +1,7 @@
 import { KeyRound, ShieldCheck, ShieldOff } from 'lucide-react'
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
-import { Bdi } from '../../../components/Bdi.tsx'
+import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -9,7 +9,6 @@ import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
-import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
@@ -207,43 +206,6 @@ export function SecurityPage(props: WorkspacePageProps) {
     }
   }
 
-  const stats = useMemo<StatItem[]>(() => {
-    if (!view) return []
-    return [
-      {
-        id: 'mailbox',
-        label: bi(locale, 'Mailbox identity', 'هوية صندوق البريد'),
-        value: <Bdi className="text-[18px] font-mono">{view.mailbox}</Bdi>,
-      },
-      {
-        id: 'mfa',
-        label: bi(locale, 'Webmail 2FA', 'التحقق بخطوتين للويب'),
-        value: view.totpEnabled ? t('common.enabled') : t('common.disabled'),
-        badge: {
-          tone: mfaDisabledByMode ? 'neutral' : view.totpEnabled ? 'ok' : 'warn',
-          label: mfaDisabledByMode
-            ? bi(locale, 'Disabled in dev', 'معطّل في التطوير')
-            : view.totpEnabled
-              ? t('common.active')
-              : bi(locale, 'Optional', 'اختياري'),
-        },
-      },
-      {
-        id: 'protocols',
-        label: bi(locale, 'IMAP & SMTP auth', 'مصادقة IMAP وSMTP'),
-        value: bi(locale, 'Mailbox password', 'كلمة مرور الصندوق'),
-        helper: bi(locale, '2FA protects webmail sign-in only', 'التحقق بخطوتين يحمي دخول الويب فقط'),
-      },
-      {
-        id: 'session',
-        label: bi(locale, 'Current session', 'الجلسة الحالية'),
-        value: isImpersonating
-          ? bi(locale, 'Handoff session', 'جلسة تمرير')
-          : bi(locale, 'Interactive sign-in', 'دخول مباشر'),
-      },
-    ]
-  }, [view, locale, t, mfaDisabledByMode, isImpersonating])
-
   return (
     <div className="space-y-6">
       <PageHeader
@@ -260,7 +222,7 @@ export function SecurityPage(props: WorkspacePageProps) {
         primaryAction={{
           label: t('shell.changePassword'),
           icon: <KeyRound className="size-4" />,
-          disabled: loading || Boolean(loadError) || isImpersonating,
+          disabled: !view || loading || Boolean(loadError) || isImpersonating || changingPassword,
           onClick: () => currentPasswordRef.current?.focus(),
         }}
       />
@@ -270,9 +232,7 @@ export function SecurityPage(props: WorkspacePageProps) {
       ) : loadError ? (
         <SettingsLoadError error={loadError} onRetry={() => { void loadSecurity() }} />
       ) : view ? (
-        <div className="space-y-6">
-          <StatStrip items={stats} />
-
+        <div className={isImpersonating ? 'space-y-6' : 'grid min-w-0 items-start gap-6 min-[75rem]:grid-cols-[minmax(19rem,1fr)_minmax(0,2fr)]'}>
           {isImpersonating && (
             <ErrorState
               title={bi(locale, 'Credential changes disabled in handoff session', 'تغيير بيانات الدخول معطّل في جلسة التمرير')}
@@ -284,18 +244,21 @@ export function SecurityPage(props: WorkspacePageProps) {
             />
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,21rem),1fr))] items-start gap-6">
             <Card>
               <CardHeader
                 title={t('shell.changePassword')}
-                subtitle={bi(
-                  locale,
-                  'Updating the mailbox password applies to webmail, IMAP, and SMTP and ends active sessions.',
-                  'ينطبق تحديث كلمة المرور على الويب وIMAP وSMTP وينهي الجلسات النشطة.',
-                )}
+                subtitle={
+                  <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+                    <Bdi className="min-w-0 font-mono wrap-anywhere">{view.mailbox}</Bdi>
+                    <span>{isImpersonating
+                      ? bi(locale, 'Handoff session', 'دخول عبر لوحة التحكم')
+                      : bi(locale, 'Direct sign-in', 'دخول مباشر')}</span>
+                  </div>
+                }
               />
               <CardBody>
-                <form className="ds-form" onSubmit={(e) => { void handlePasswordChange(e) }} noValidate>
+                <form aria-label={t('shell.changePassword')} className="ds-form" onSubmit={(e) => { void handlePasswordChange(e) }} noValidate>
                   {passwordError && <ErrorState message={passwordError.message} unknownOutcome={passwordError.unknownOutcome} />}
 
                   <Field label={t('auth.currentPasswordLabel')} required>
@@ -341,6 +304,16 @@ export function SecurityPage(props: WorkspacePageProps) {
                     )}
                   </Field>
 
+                  <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
+                    <IsolatedText
+                      text={bi(
+                        locale,
+                        'Changing this password ends all webmail sessions. Use the new password for webmail, IMAP and SMTP.',
+                        'يُنهي تغيير كلمة المرور كل جلسات بريد الويب. استخدم كلمة المرور الجديدة لبريد الويب وIMAP وSMTP.',
+                      )}
+                      tokens={['IMAP', 'SMTP']}
+                    />
+                  </p>
                   <div className="flex justify-end">
                     <Button type="submit" variant="primary" loading={changingPassword} disabled={changingPassword || isImpersonating}>
                       {t('auth.updatePasswordButton')}
@@ -353,11 +326,25 @@ export function SecurityPage(props: WorkspacePageProps) {
             <Card>
               <CardHeader
                 title={bi(locale, 'Two-factor authentication', 'التحقق بخطوتين')}
-                subtitle={bi(
-                  locale,
-                  'Protects xMail web sign-in with an authenticator app (TOTP).',
-                  'يحمي تسجيل الدخول عبر الويب باستخدام تطبيق مصادقة (TOTP).',
-                )}
+                subtitle={
+                  <IsolatedText
+                    text={bi(
+                      locale,
+                      'Authenticator codes (TOTP) protect webmail sign-in only.',
+                      'تحمي رموز تطبيق المصادقة (TOTP) تسجيل الدخول إلى بريد الويب فقط.',
+                    )}
+                    tokens={['TOTP']}
+                  />
+                }
+                actions={
+                  <StatusBadge
+                    tone={mfaDisabledByMode ? 'neutral' : view.totpEnabled ? 'ok' : 'warn'}
+                    label={mfaDisabledByMode
+                      ? t('common.disabled')
+                      : view.totpEnabled ? t('common.active')
+                      : view.mfaMode === 'optional' ? bi(locale, 'Optional', 'اختياري') : t('common.disabled')}
+                  />
+                }
               />
               <CardBody>
                 <div className="space-y-4">
@@ -371,8 +358,8 @@ export function SecurityPage(props: WorkspacePageProps) {
                       : view.totpEnabled
                         ? bi(
                             locale,
-                            'Two-factor authentication is active for webmail sign-in.',
-                            'التحقق بخطوتين نشط لتسجيل الدخول إلى البريد.',
+                            'Use the code from your authenticator app when you sign in.',
+                            'استخدم رمز تطبيق المصادقة عند تسجيل الدخول.',
                           )
                         : bi(
                             locale,
@@ -419,9 +406,8 @@ export function SecurityPage(props: WorkspacePageProps) {
             </Card>
           </div>
           {!isImpersonating && (
-            <section aria-labelledby="mailbox-api-access" className="space-y-4">
-              <h2 id="mailbox-api-access" className="text-[18px] font-medium">{t('apiAccess.title')}</h2>
-              <ApiAccessPanel surface="mailbox" />
+            <section aria-label={t('apiAccess.title')} className="min-w-0">
+              <ApiAccessPanel surface="mailbox" sectionTitle={t('apiAccess.title')} />
             </section>
           )}
         </div>
