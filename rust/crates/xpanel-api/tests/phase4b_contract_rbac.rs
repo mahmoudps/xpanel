@@ -2272,6 +2272,37 @@ async fn suspended_account_mutation_denial_enforced() {
 }
 
 #[tokio::test]
+async fn feature_lists_refuse_malformed_or_unenforced_keys_without_enabling_access() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let (status, body) = root(
+        Method::POST,
+        "/api/feature-lists".into(),
+        Some(json!({"name":"Restricted", "disabled":["file-manager","mysql-databases"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["featureList"]["id"].as_str().unwrap();
+    for malformed in [
+        json!("mysql"),
+        json!(["mysql"]),
+        json!([true]),
+        json!(["Forwarder Manager"]),
+        json!(["does-not-exist"]),
+    ] {
+        let (status, _) = root(
+            Method::PATCH,
+            format!("/api/feature-lists/{id}"),
+            Some(json!({"disabled":malformed})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let saved = test_store(&fix).get_feature_list(id).unwrap().unwrap();
+    assert_eq!(saved.disabled, ["file-manager", "mysql-databases"]);
+}
+
+#[tokio::test]
 async fn disabled_feature_list_tool_denial_is_server_enforced() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
@@ -2288,7 +2319,8 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         .clone();
 
     let mbx_hash = format!("{{ARGON2ID}}{}", fix.root_pw_hash);
-    fix.base_state
+    let mailbox = fix
+        .base_state
         .store
         .create_service_user(
             &NewServiceUser {
@@ -2319,6 +2351,10 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                 owner_id: None,
                 disabled: vec![
                     "mysql-databases".into(),
+                    "git-version-control".into(),
+                    "plugin:store".into(),
+                    "api-tokens".into(),
+                    "file-manager".into(),
                     "cron-jobs".into(),
                     "domains".into(),
                     "site-staging".into(),
@@ -2367,10 +2403,104 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         )
         .unwrap();
 
+    fix.base_state
+        .store
+        .server_settings()
+        .write_json(
+            "plugins/installed.json",
+            &json!({
+                "plugins": [{"name": "links", "items": [
+                    {"name":"Editor", "feature":"file-text-editor"},
+                    {"name":"Store", "feature":"plugin:store"},
+                    {"name":"Help", "feature":null}
+                ]}]
+            }),
+        )
+        .unwrap();
+
     let (al_st, al_cookie_opt, al_csrf_opt, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     assert_eq!(al_st, StatusCode::OK);
     let al_cookie = al_cookie_opt.unwrap();
     let al_csrf = al_csrf_opt.unwrap();
+
+    let (status, me) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/auth/me",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hidden = me["disabledPages"].as_array().unwrap();
+    assert!(
+        me["disabledFeatures"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("api-tokens"))
+    );
+    for page in [
+        "mariadb",
+        "cron",
+        "git",
+        "file-manager",
+        "trash",
+        "domains",
+        "site-settings",
+        "email-accounts",
+        "staging",
+    ] {
+        assert!(hidden.contains(&json!(page)), "missing hidden page {page}");
+    }
+    assert!(!hidden.contains(&json!("postgresql")));
+    let (status, users) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/service-users",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        data(users)["serviceUsers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|u| u["id"] != mailbox.id)
+    );
+
+    let (status, links) = authed_request(
+        &xpanel_router,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/account/plugins",
+        &al_cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        data(links)["items"],
+        json!([{"name":"Help", "feature":null}])
+    );
+    let root = whm_root(&fix).await;
+    let (status, features) = root(
+        Method::GET,
+        "/api/server/plan-features/plugins".into(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        features["pluginFeatures"],
+        json!([{"key":"plugin:store","label":"Store"}])
+    );
 
     // Catalog omits disabled tools
     let (cat_st, cat_body) = authed_request(
@@ -2392,6 +2522,12 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         .collect();
     for disabled_id in [
         "mysql-databases",
+        "mysql-users",
+        "database-wizard",
+        "file-manager",
+        "file-text-editor",
+        "file-trash",
+        "git-deployments",
         "cron-jobs",
         "domains",
         "site-staging",
@@ -2406,6 +2542,13 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
     // Server enforces 403 directly on corresponding API endpoints (including GETs)
     for (method, path, body) in [
         (Method::GET, "/api/databases".to_owned(), None),
+        (Method::GET, "/api/account/git".to_owned(), None),
+        (Method::GET, "/api/auth/api-tokens".to_owned(), None),
+        (
+            Method::PATCH,
+            format!("/api/service-users/{}", mailbox.id),
+            Some(json!({"mailboxQuotaMb": 320})),
+        ),
         (Method::GET, "/api/domains".to_owned(), None),
         (
             Method::POST,
@@ -27194,13 +27337,7 @@ async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
     assert_eq!(mail_only["notMapped"], json!(["cpanelpro_images"]));
     assert_eq!(
         mail_only["value"],
-        json!([
-            "anonymous-ftp",
-            "database-wizard",
-            "ftp-accounts",
-            "mysql-databases",
-            "mysql-users"
-        ])
+        json!(["anonymous-ftp", "ftp-accounts", "mysql-databases"])
     );
     for (id, reason) in [
         (
@@ -27284,12 +27421,9 @@ async fn cpanel_server_settings_are_reviewed_then_taken_by_item() {
     assert!(
         list("Mail Only")
             .disabled
-            .contains(&"mysql-users".to_owned())
+            .contains(&"mysql-databases".to_owned())
     );
-    assert_eq!(
-        list("default").disabled,
-        ["file-manager", "file-text-editor"]
-    );
+    assert_eq!(list("default").disabled, ["file-manager"]);
 
     // The same review now finds what was taken already the same here.
     let (_, again) = root(Method::POST, path.into(), Some(source.clone())).await;

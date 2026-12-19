@@ -814,6 +814,109 @@ fn accounts_dir_ignores_non_dirs_and_enforces_username_match() {
 }
 
 #[test]
+fn feature_list_cutover_keeps_originals_and_changes_each_scope_once() {
+    let tmp = TempStateDir::new();
+    let store = StateStore::from_root(tmp.path());
+    let opts = MutationOptions::default();
+    let reseller = store
+        .create_reseller(
+            &NewReseller {
+                id: None,
+                username: "res1".to_owned(),
+                acl: Vec::new(),
+                max_accounts: Limit::Unlimited,
+                total_disk_mb: Limit::Unlimited,
+                total_bandwidth_mb: Limit::Unlimited,
+                oversell: ResellerOversell {
+                    disk: false,
+                    bandwidth: false,
+                },
+                nameservers: Vec::new(),
+                delegated_ips: Vec::new(),
+                package_limits: None,
+                shared_ip: None,
+                contact_email: None,
+                suspended: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    let mut ids = Vec::new();
+    for (scope, owner_id) in [
+        (Scope::Server, None),
+        (Scope::Reseller("res1"), Some(reseller.id)),
+    ] {
+        let mut list = store
+            .create_feature_list(
+                &NewFeatureList {
+                    name: "Restricted".into(),
+                    owner_id,
+                    disabled: Vec::new(),
+                },
+                &opts,
+            )
+            .unwrap();
+        list.disabled = [
+            "filemanager",
+            "mysql",
+            "mysql-users",
+            "SSH Access & Terminal",
+            "email_accounts",
+            "Forwarder Manager",
+            "plugin:store",
+            "gitweb",
+            "setlang",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        ids.push((paths::feature_list(scope, &list.id), list));
+    }
+    for (rel, list) in &ids {
+        store.write_json(rel, list, 0o600, &opts).unwrap();
+    }
+    assert_eq!(store.migrate_feature_lists().unwrap(), 2);
+    let revision = store.authority().unwrap().revision;
+    assert_eq!(store.migrate_feature_lists().unwrap(), 0);
+    assert_eq!(store.authority().unwrap().revision, revision);
+    for (_, list) in ids {
+        assert_eq!(
+            store.get_feature_list(&list.id).unwrap().unwrap().disabled,
+            [
+                "email-accounts",
+                "file-manager",
+                "forwarders",
+                "gitweb",
+                "mysql-databases",
+                "plugin:store",
+                "ssh-access",
+                "terminal"
+            ]
+        );
+    }
+    let backups = fs::read_dir(tmp.path().join(paths::feature_list_backups_dir()))
+        .unwrap()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(backups.len(), 1);
+    let prior: Vec<xpanel_state::FeatureList> =
+        serde_json::from_slice(&fs::read(backups[0].path()).unwrap()).unwrap();
+    assert_eq!(prior.len(), 2);
+    assert!(
+        prior
+            .iter()
+            .all(|l| l.disabled.contains(&"setlang".to_owned()))
+    );
+    for key in [
+        "filemanager",
+        "Forwarder Manager",
+        "unknown-control",
+        "plugin:",
+    ] {
+        assert!(xpanel_state::validate::validate_feature_keys(&[key.to_owned()]).is_err());
+    }
+}
+
+#[test]
 fn reads_stage_json_shapes_directly() {
     let tmp = TempStateDir::new();
     let root = tmp.path();

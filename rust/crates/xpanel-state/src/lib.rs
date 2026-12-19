@@ -100,6 +100,7 @@ pub mod backup_cron;
 pub mod backup_target;
 pub mod domain_forwards;
 pub mod dynamic_dns;
+mod feature_list_move;
 pub mod generation;
 pub mod integrations;
 pub mod layout_move;

@@ -5,6 +5,7 @@ import { ErrorState } from '../../components/ErrorState.tsx'
 import { Skeleton } from '../../components/Skeleton.tsx'
 import { apiGet, ApiError } from '../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../lib/formatters.ts'
+import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { AccountHomePayload, LimitValue } from '../../surfaces/xpanel/general/shared.tsx'
 import { OVERVIEW_VIEW } from './catalog.ts'
@@ -50,6 +51,7 @@ function buildStats(data: AccountHomePayload, t: (key: string) => string, bytes:
 // The account panel's right-hand column: General Information, then Statistics.
 export function AccountInfo() {
   const { locale, t } = useI18n()
+  const { me } = useAuth()
   const [data, setData] = useState<AccountHomePayload | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -139,7 +141,9 @@ export function AccountInfo() {
         </dl>
         <ul className="tg-panel__links">
           <li><Link to={`/home?view=${OVERVIEW_VIEW}`}>{t('toolsGrid.info.accountOverview')}</Link></li>
-          <li><Link to="/server-information">{t('toolsGrid.info.serverInformation')}</Link></li>
+          {!me?.disabledPages?.includes('server-information') && (
+            <li><Link to="/server-information">{t('toolsGrid.info.serverInformation')}</Link></li>
+          )}
         </ul>
       </section>
 
