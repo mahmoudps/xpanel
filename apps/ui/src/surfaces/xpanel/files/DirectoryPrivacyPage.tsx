@@ -532,7 +532,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                 id={id}
                 value={addAuthName}
                 onChange={e => setAddAuthName(e.target.value)}
-                placeholder="Protected Area"
+                placeholder={bi(locale, 'Protected Area', 'منطقة محمية')}
               />
             )}
           </Field>

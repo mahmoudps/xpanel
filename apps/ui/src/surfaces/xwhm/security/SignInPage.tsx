@@ -913,7 +913,7 @@ export function SignInPage(props: WorkspacePageProps) {
                 id={id}
                 value={provLabel}
                 onChange={(e) => setProvLabel(e.target.value)}
-                placeholder="Corporate SSO"
+                placeholder={text('Corporate SSO', 'الدخول الموحد للشركة (SSO)')}
               />
             )}
           </Field>
@@ -948,8 +948,8 @@ export function SignInPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Switch checked={provXwhm} onCheckedChange={setProvXwhm} label="Offer on xWHM (:2087)" />
-          <Switch checked={provXpanel} onCheckedChange={setProvXpanel} label="Offer on xPanel (:2083)" />
+          <Switch checked={provXwhm} onCheckedChange={setProvXwhm} label={text('Offer on xWHM (:2087)', 'إتاحته في xWHM (:2087)')} />
+          <Switch checked={provXpanel} onCheckedChange={setProvXpanel} label={text('Offer on xPanel (:2083)', 'إتاحته في xPanel (:2083)')} />
         </div>
       </Drawer>
     </SecurityPageShell>

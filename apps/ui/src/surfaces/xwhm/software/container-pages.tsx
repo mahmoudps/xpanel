@@ -1111,8 +1111,8 @@ export function ContainersPage(props: WorkspacePageProps) {
                   value={installBind}
                   onValueChange={v => setInstallBind(v === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1')}
                   options={[
-                    { value: '127.0.0.1', label: '127.0.0.1 (Loopback)' },
-                    { value: '0.0.0.0', label: '0.0.0.0 (Public)' },
+                    { value: '127.0.0.1', label: bi(locale, '127.0.0.1 (Loopback)', '127.0.0.1 (محلي فقط)') },
+                    { value: '0.0.0.0', label: bi(locale, '0.0.0.0 (Public)', '0.0.0.0 (عام)') },
                   ]}
                 />
               )}

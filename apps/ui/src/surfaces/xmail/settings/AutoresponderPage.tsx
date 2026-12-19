@@ -73,19 +73,19 @@ export function AutoresponderPage(props: WorkspacePageProps) {
     const vac = view.vacation
     return {
       enabled: vac ? vac.enabled : false,
-      subject: vac ? vac.subject : 'Out of Office',
-      body: vac ? vac.body : 'I am currently away from my email.',
+      subject: vac ? vac.subject : bi(locale, 'Out of Office', 'خارج المكتب'),
+      body: vac ? vac.body : bi(locale, 'I am currently away from my email.', 'أنا خارج المكتب حاليًا ولا أتابع بريدي الإلكتروني.'),
       htmlBody: vac ? vac.htmlBody : '',
       startLocal: vac ? isoToLocalInput(vac.startDate) : '',
       endLocal: vac ? isoToLocalInput(vac.endDate) : '',
       replyIntervalHours: vac ? String(vac.replyIntervalHours) : '24',
       revision: view.revision,
     }
-  }, [view])
+  }, [view, locale])
   const vacationForm = useLiveForm(savedVacation, {
     enabled: false,
-    subject: 'Out of Office',
-    body: 'I am currently away from my email.',
+    subject: bi(locale, 'Out of Office', 'خارج المكتب'),
+    body: bi(locale, 'I am currently away from my email.', 'أنا خارج المكتب حاليًا ولا أتابع بريدي الإلكتروني.'),
     htmlBody: '',
     startLocal: '',
     endLocal: '',

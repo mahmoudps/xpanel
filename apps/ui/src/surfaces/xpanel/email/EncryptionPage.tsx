@@ -372,7 +372,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
                 id={id}
                 value={genName}
                 onChange={e => setGenName(e.target.value)}
-                placeholder="Security Team"
+                placeholder={tx('Security Team', 'فريق الأمان')}
                 required
               />
             )}

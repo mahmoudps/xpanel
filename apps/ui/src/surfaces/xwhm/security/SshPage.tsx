@@ -494,8 +494,8 @@ export function SshPage(props: WorkspacePageProps) {
                               value={rootLogin}
                               onValueChange={(v) => setRootLogin(v as SshRootLogin)}
                               options={[
-                                { value: 'prohibit-password', label: 'prohibit-password (keys only)' },
-                                { value: 'no', label: 'no (disable root SSH)' },
+                                { value: 'prohibit-password', label: text('prohibit-password (keys only)', 'prohibit-password (بالمفاتيح فقط)') },
+                                { value: 'no', label: text('no (disable root SSH)', 'no (تعطيل دخول root عبر SSH)') },
                                 { value: 'forced-commands-only', label: 'forced-commands-only' },
                                 { value: 'yes', label: 'yes' },
                               ]}

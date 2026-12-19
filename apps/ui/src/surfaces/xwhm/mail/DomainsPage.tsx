@@ -440,7 +440,7 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
     },
     {
       id: 'php',
-      header: 'PHP / Runtime',
+      header: bi(locale, 'PHP / Runtime', 'PHP / بيئة التشغيل'),
       cell: row => (
         <span className="font-mono text-[13px] text-text-2">
           <Bdi>{row.siteType === 'php' ? `${row.php.version} (${row.php.handler})` : row.siteType}</Bdi>

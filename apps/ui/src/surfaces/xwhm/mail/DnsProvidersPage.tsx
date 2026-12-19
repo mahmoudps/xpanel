@@ -526,7 +526,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     { value: 'links', label: bi(locale, 'Linked domains', 'النطاقات المرتبطة'), content: linksTab },
     { value: 'accounts', label: bi(locale, 'Provider accounts', 'حسابات المزود'), content: accountsTab },
     { value: 'inspect', label: bi(locale, 'Zone inspector', 'فاحص المنطقة'), content: inspectTab },
-    { value: 'autodns', label: 'Auto-DNS', content: autoDnsTab },
+    { value: 'autodns', label: bi(locale, 'Auto-DNS', 'DNS التلقائي (Auto-DNS)'), content: autoDnsTab },
   ]
 
   return (
@@ -576,7 +576,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         <div className="ds-form">
           <Field label={bi(locale, 'Account label', 'اسم الحساب')} required>
             {({ id, describedBy, invalid }) => (
-              <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={label} onChange={e => setLabel(e.target.value)} placeholder="Production Cloudflare" />
+              <Input id={id} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={label} onChange={e => setLabel(e.target.value)} placeholder={bi(locale, 'Production Cloudflare', 'Cloudflare الإنتاج')} />
             )}
           </Field>
           <Field label={bi(locale, 'Cloudflare API token', 'رمز Cloudflare API')} required>

@@ -379,7 +379,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           </Bdi>
           <div className="flex flex-wrap gap-1">
             {row.services.email && <StatusBadge tone="neutral" label={bi(locale, 'Email', 'بريد')} />}
-            {row.services.webdisk && <StatusBadge tone="neutral" label="Web Disk" />}
+            {row.services.webdisk && <StatusBadge tone="neutral" label={bi(locale, 'Web Disk', 'قرص الويب (Web Disk)')} />}
           </div>
         </div>
       ),

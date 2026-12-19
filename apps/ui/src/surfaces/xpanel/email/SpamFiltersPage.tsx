@@ -300,7 +300,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
           <div className="flex flex-wrap gap-1.5">
             {row.effects.allowlist && <StatusBadge tone="ok" label={tx('Allowlist', 'السماح')} />}
             {row.effects.blocklist && <StatusBadge tone="bad" label={tx('Blocklist', 'الحظر')} />}
-            {row.effects.spamBox && <StatusBadge tone="info" label="Spam Box" />}
+            {row.effects.spamBox && <StatusBadge tone="info" label={tx('Spam Box', 'صندوق الرسائل المزعجة')} />}
             {row.effects.autoDelete && <StatusBadge tone="warn" label={tx('Auto-delete', 'حذف تلقائي')} />}
           </div>
         ) : (

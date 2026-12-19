@@ -188,7 +188,8 @@
     "sampleItemColumn": "Resource",
     "sampleScopeColumn": "Scope",
     "sampleStatusColumn": "Status",
-    "sampleUpdatedColumn": "Observed"
+    "sampleUpdatedColumn": "Observed",
+    "viewMissing": "Registered workspace view \"{view}\" is missing from the surface registry."
   },
   "nav": {
     "sections": {

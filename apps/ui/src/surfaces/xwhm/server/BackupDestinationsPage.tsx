@@ -594,7 +594,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                 {({ id }) => <Input id={id} technicalLtr value={keyRef} onChange={(e) => setKeyRef(e.target.value)} placeholder="sftp-primary" />}
               </Field>
               <Field label={bi(locale, 'Label', 'التسمية')}>
-                {({ id }) => <Input id={id} value={keyLabel} onChange={(e) => setKeyLabel(e.target.value)} placeholder="Primary offsite" />}
+                {({ id }) => <Input id={id} value={keyLabel} onChange={(e) => setKeyLabel(e.target.value)} placeholder={bi(locale, 'Primary offsite', 'النسخ الخارجي الرئيسي')} />}
               </Field>
             </div>
             <Button variant="primary" loading={submitting} disabled={!keyRef.trim() || !keyLabel.trim()} onClick={() => void handleCreateSshKey()}>
@@ -620,7 +620,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                 {({ id }) => <Input id={id} technicalLtr value={ftpRef} onChange={(e) => setFtpRef(e.target.value)} placeholder="ftp-offsite" />}
               </Field>
               <Field label={bi(locale, 'Label', 'التسمية')}>
-                {({ id }) => <Input id={id} value={ftpLabel} onChange={(e) => setFtpLabel(e.target.value)} placeholder="Offsite FTP" />}
+                {({ id }) => <Input id={id} value={ftpLabel} onChange={(e) => setFtpLabel(e.target.value)} placeholder={bi(locale, 'Offsite FTP', 'خادم FTP خارجي')} />}
               </Field>
               <Field label={bi(locale, 'Password', 'كلمة المرور')}>
                 {({ id }) => <Input id={id} type="password" autoComplete="new-password" technicalLtr value={ftpPassword} onChange={(e) => setFtpPassword(e.target.value)} />}

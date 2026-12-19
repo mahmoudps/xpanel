@@ -434,7 +434,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           <div className="flex flex-wrap items-center gap-1.5">
             {row.services.email && <StatusBadge tone="info" label={tx('Email', 'البريد')} />}
             {row.services.ftp && <StatusBadge tone="neutral" label="FTP" />}
-            {row.services.webdisk && <StatusBadge tone="neutral" label="Web Disk" />}
+            {row.services.webdisk && <StatusBadge tone="neutral" label={tx('Web Disk', 'قرص الويب (Web Disk)')} />}
           </div>
         </div>
       ),

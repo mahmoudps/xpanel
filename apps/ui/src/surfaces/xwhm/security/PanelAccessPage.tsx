@@ -607,8 +607,8 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                             value={responseKind}
                             onValueChange={(v) => setResponseKind(v as typeof responseKind)}
                             options={[
-                              { value: 'not-found', label: '404 Not Found' },
-                              { value: 'forbidden', label: '403 Forbidden' },
+                              { value: 'not-found', label: text('404 Not Found', '404 Not Found (غير موجود)') },
+                              { value: 'forbidden', label: text('403 Forbidden', '403 Forbidden (وصول ممنوع)') },
                               { value: 'blank', label: text('Blank page', 'صفحة فارغة') },
                               { value: 'redirect', label: text('Redirect to HTTPS URL', 'إعادة توجيه إلى HTTPS') },
                             ]}

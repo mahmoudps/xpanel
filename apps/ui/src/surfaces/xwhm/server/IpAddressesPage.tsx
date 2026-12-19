@@ -423,7 +423,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                       overview?.aclLists.map(acl => (
                         <div key={acl.name} className="rounded-control border border-line p-3 flex items-center justify-between gap-2">
                           <span className="font-semibold text-text">{acl.name}</span>
-                          <StatusBadge tone="info" label={`${formatCount(acl.permissions?.length ?? 0, locale)} perms`} />
+                          <StatusBadge tone="info" label={bi(locale, `${formatCount(acl.permissions?.length ?? 0, locale)} perms`, `الصلاحيات: ${formatCount(acl.permissions?.length ?? 0, locale)}`)} />
                         </div>
                       ))
                     )}

@@ -587,7 +587,7 @@ export function ForwardersPage(props: WorkspacePageProps) {
                   maxLength={200}
                   value={fwdRejectMsg}
                   onChange={e => setFwdRejectMsg(e.target.value)}
-                  placeholder="This address is no longer monitored"
+                  placeholder={tx('This address is no longer monitored', 'لم يعد هذا العنوان قيد المتابعة')}
                   required
                 />
               )}

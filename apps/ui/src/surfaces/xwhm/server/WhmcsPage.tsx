@@ -344,9 +344,9 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                               value={ssoTarget}
                               onValueChange={(v) => setSsoTarget(v as 'xpanel' | 'xwhm' | 'xmail')}
                               options={[
-                                { value: 'xpanel', label: 'xPanel (User Panel)' },
-                                { value: 'xwhm', label: 'xWHM (Reseller / Admin)' },
-                                { value: 'xmail', label: 'xMail (Webmail)' },
+                                { value: 'xpanel', label: bi(locale, 'xPanel (User Panel)', 'xPanel (لوحة المستخدم)') },
+                                { value: 'xwhm', label: bi(locale, 'xWHM (Reseller / Admin)', 'xWHM (الموزع / المدير)') },
+                                { value: 'xmail', label: bi(locale, 'xMail (Webmail)', 'xMail (بريد الويب)') },
                               ]}
                             />
                           )}

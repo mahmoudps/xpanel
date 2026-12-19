@@ -265,7 +265,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           {row.services.webdisk && (
             <StatusBadge
               tone="neutral"
-              label={row.webdiskReadOnly ? bi(locale, 'Web Disk (RO)', 'Web Disk (قراءة)') : 'Web Disk'}
+              label={row.webdiskReadOnly ? bi(locale, 'Web Disk (RO)', 'Web Disk (قراءة)') : bi(locale, 'Web Disk', 'قرص الويب (Web Disk)')}
             />
           )}
         </div>
@@ -483,7 +483,7 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
               checked={svcWebdisk}
               onCheckedChange={setSvcWebdisk}
               disabled={formSaving}
-              label="Web Disk"
+              label={bi(locale, 'Web Disk', 'قرص الويب (Web Disk)')}
             />
             {svcWebdisk && (
               <Switch

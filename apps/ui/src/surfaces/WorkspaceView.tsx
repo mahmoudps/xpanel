@@ -1,5 +1,6 @@
 import { createElement, lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import { ErrorState } from '../components/ErrorState.tsx'
+import { useI18n } from '../lib/i18n.tsx'
 import type { RoutePageDef, RouteSectionDef, Surface } from '../lib/types.ts'
 
 export interface WorkspaceViewProps {
@@ -291,11 +292,12 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
 }
 
 export default function WorkspaceView({ surface, section, page }: WorkspaceViewProps) {
+  const { t } = useI18n()
   const Component = PAGE_COMPONENTS[`${surface}:${page.id}`]
   if (!Component) {
     return (
       <ErrorState
-        message={`Registered workspace view "${surface}:${page.id}" is missing from the surface registry.`}
+        message={t('workspace.viewMissing', { view: `${surface}:${page.id}` })}
       />
     )
   }

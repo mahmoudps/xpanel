@@ -188,7 +188,8 @@
     "sampleItemColumn": "المورد",
     "sampleScopeColumn": "النطاق",
     "sampleStatusColumn": "الحالة",
-    "sampleUpdatedColumn": "آخر رصد"
+    "sampleUpdatedColumn": "آخر رصد",
+    "viewMissing": "الصفحة المسجلة \"{view}\" غير موجودة في سجل واجهات اللوحة."
   },
   "nav": {
     "sections": {

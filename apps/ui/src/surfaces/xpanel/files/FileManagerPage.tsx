@@ -1710,7 +1710,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                       {' · '}
                       <Bdi>{formatBytes(editorDraftBytes, locale)} / 1.0 MiB</Bdi>
                       {' · '}
-                      <Bdi>Ln {formatNumber(cursorLineCol.line, locale)}, Col {formatNumber(cursorLineCol.col, locale)}</Bdi>
+                      {bi(locale, `Ln ${formatNumber(cursorLineCol.line, locale)}, Col ${formatNumber(cursorLineCol.col, locale)}`, `السطر ${formatNumber(cursorLineCol.line, locale)}، العمود ${formatNumber(cursorLineCol.col, locale)}`)}
                     </>
                   ) : (
                     t('common.loading')

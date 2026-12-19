@@ -581,8 +581,8 @@ export function WafPage(props: WorkspacePageProps) {
                                 value={deniedResponse}
                                 onValueChange={(v) => setDeniedResponse(v as '403' | '444')}
                                 options={[
-                                  { value: '403', label: '403 Forbidden' },
-                                  { value: '444', label: '444 Drop connection' },
+                                  { value: '403', label: text('403 Forbidden', '403 Forbidden (وصول ممنوع)') },
+                                  { value: '444', label: text('444 Drop connection', '444 (قطع الاتصال)') },
                                 ]}
                               />
                             )}
@@ -644,8 +644,8 @@ export function WafPage(props: WorkspacePageProps) {
                       ariaLabel={text('Rule engine mode', 'وضع محرك القواعد')}
                       options={[
                         { value: 'inherit', label: text('Inherit global', 'وراثة العام') },
-                        { value: 'On', label: 'On (Blocking)' },
-                        { value: 'DetectionOnly', label: 'DetectionOnly' },
+                        { value: 'On', label: text('On (Blocking)', 'On (حظر)') },
+                        { value: 'DetectionOnly', label: text('DetectionOnly', 'DetectionOnly (رصد فقط)') },
                       ]}
                     />
                     <Button

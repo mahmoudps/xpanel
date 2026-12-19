@@ -589,8 +589,8 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                           )
                         }}
                         options={[
-                          { value: 'from', label: 'From' },
-                          { value: 'to', label: 'To' },
+                          { value: 'from', label: tx('From', 'من') },
+                          { value: 'to', label: tx('To', 'إلى') },
                           { value: 'subject', label: tx('Subject', 'الموضوع') },
                           { value: 'header', label: tx('Header', 'ترويسة مخصصة') },
                           { value: 'body', label: tx('Body', 'محتوى الرسالة') },
