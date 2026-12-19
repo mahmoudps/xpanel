@@ -1009,7 +1009,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
         ) : (
           <StatusBadge
             tone={stateTone(row.validation.state)}
-            label={row.validation.version ? `${row.validation.state} (${row.validation.version})` : row.validation.state}
+            label={row.validation.version ? `${stateLabel(locale, row.validation.state)} (${row.validation.version})` : stateLabel(locale, row.validation.state)}
           />
         ),
     },
@@ -1314,7 +1314,7 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                         rootPwdState ? (
                           <StatusBadge
                             tone={stateTone(rootPwdState.clientFile.state)}
-                            label={`${rootPwdState.clientFile.path}: ${rootPwdState.clientFile.state}`}
+                            label={`${rootPwdState.clientFile.path}: ${stateLabel(locale, rootPwdState.clientFile.state)}`}
                           />
                         ) : null
                       }

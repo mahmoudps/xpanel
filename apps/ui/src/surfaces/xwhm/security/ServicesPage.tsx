@@ -18,6 +18,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import { stateLabel as sharedStateLabel } from '../../../lib/state-labels.ts'
 
 interface HostServiceRow {
   readonly id: string
@@ -256,7 +257,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         cell: (row) => (
           <StatusBadge
             tone={unitTone(row.active)}
-            label={row.active ? `${row.active}${row.sub ? ` (${row.sub})` : ''}` : text('Unloaded', 'غير محمّل')}
+            label={row.active ? `${sharedStateLabel(locale, row.active)}${row.sub ? ` (${sharedStateLabel(locale, row.sub)})` : ''}` : text('Unloaded', 'غير محمّل')}
           />
         ),
       },
@@ -268,7 +269,7 @@ export function ServicesPage(props: WorkspacePageProps) {
         cell: (row) => (
           <StatusBadge
             tone={row.boot === 'enabled' ? 'ok' : row.boot === 'disabled' ? 'neutral' : 'info'}
-            label={row.boot ?? '—'}
+            label={row.boot ? sharedStateLabel(locale, row.boot) : '—'}
           />
         ),
       },

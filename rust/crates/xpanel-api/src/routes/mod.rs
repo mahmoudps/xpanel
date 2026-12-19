@@ -328,6 +328,34 @@ pub fn translate_items(view: &mut Value, list: &str, field: &str, locale: Locale
     }
 }
 
+/// Puts each `keys` text of `view`, at any depth, into the reader's language where the catalog
+/// has it; text it does not know, such as a name a user typed, stays as written.
+pub fn translate_texts(view: &mut Value, keys: &[&str], locale: Locale) {
+    if locale == Locale::En {
+        return;
+    }
+    let t = xpanel_core::translator(locale);
+    fn walk(v: &mut Value, keys: &[&str], t: &xpanel_core::Translator<'_>) {
+        match v {
+            Value::Object(map) => {
+                for (key, value) in map.iter_mut() {
+                    match value {
+                        Value::String(text) if keys.contains(&key.as_str()) => {
+                            if let Some(translated) = t.translation(text) {
+                                *text = translated;
+                            }
+                        }
+                        _ => walk(value, keys, t),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, keys, t)),
+            _ => {}
+        }
+    }
+    walk(view, keys, &t);
+}
+
 pub fn json_response(body: Value) -> Response {
     json_status(body, StatusCode::OK)
 }
@@ -543,6 +571,24 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod reader_language_tests {
     use super::*;
+
+    #[test]
+    fn a_known_text_is_put_in_the_reader_language_and_a_typed_one_stays() {
+        let mut view = json!({
+            "accounts": { "reason": "filesystem quota reporting is not enabled on /home" },
+            "vendors": [{ "description": "my own rules", "name": "filesystem quota reporting is not enabled on /home" }],
+        });
+        translate_texts(&mut view, &["reason", "description"], Locale::Ar);
+        assert_eq!(
+            view["accounts"]["reason"],
+            json!("تقارير حصص نظام الملفات غير مفعّلة على /home")
+        );
+        assert_eq!(view["vendors"][0]["description"], json!("my own rules"));
+        assert_eq!(
+            view["vendors"][0]["name"],
+            json!("filesystem quota reporting is not enabled on /home")
+        );
+    }
 
     #[test]
     fn the_reader_language_comes_from_accept_language() {

@@ -7,7 +7,7 @@ use crate::routes::{
     ApiError, CallerContext, ensure_allowed_single_query, ensure_no_query,
     forbid_mailbox_principal, is_canonical_uuid, is_valid_username, json_response, json_status,
     normalize_domain_name, parse_json_object, reader_locale, reject_unknown_keys,
-    require_any_entry_point, require_entry_point, translate_items,
+    require_any_entry_point, require_entry_point, translate_items, translate_texts,
 };
 use crate::session::RequestMeta;
 use axum::Extension;
@@ -10785,9 +10785,14 @@ async fn server_sec_get(
     } else {
         format!("/host/security-tools/{rest}{suffix}")
     };
-    let res = state
+    let mut res = state
         .forward_agent_json(Some(&caller), Method::GET, &agent_path, None)
         .await?;
+    translate_texts(
+        &mut res,
+        &["reason", "description"],
+        reader_locale(&headers),
+    );
     Ok(json_response(res))
 }
 
@@ -11803,7 +11808,7 @@ async fn server_monitoring_get(
         .filter(|s| !s.is_empty())
         .map(|s| format!("?{s}"))
         .unwrap_or_default();
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -11811,6 +11816,11 @@ async fn server_monitoring_get(
             None,
         )
         .await?;
+    translate_texts(
+        &mut res,
+        &["reason", "description"],
+        reader_locale(&headers),
+    );
     Ok(json_response(res))
 }
 

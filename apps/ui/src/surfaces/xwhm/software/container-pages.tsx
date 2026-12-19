@@ -1767,7 +1767,7 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
                       <FactGrid
                         columns={3}
                         items={[
-                          { id: 'src', label: bi(locale, 'Catalog Source', 'مصدر الدليل'), value: policyData.catalog.source },
+                          { id: 'src', label: bi(locale, 'Catalog Source', 'مصدر الدليل'), value: stateLabel(locale, policyData.catalog.source) },
                           {
                             id: 'seq',
                             label: bi(locale, 'Sequence', 'التسلسل'),
