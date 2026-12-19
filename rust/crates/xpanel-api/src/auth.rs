@@ -1235,6 +1235,20 @@ async fn caller_to_me_json(
         "activeGeneration": active_generation,
     });
     if let Some(obj) = out.as_object_mut() {
+        if caller_surface == EntryPoint::Xpanel
+            && let Some(aid) = caller.account_id()
+        {
+            // A missing plan must not prevent a required password change. Hide all gated
+            // pages until the account policy can be read; each operation rechecks it.
+            let disabled = state.account_policy(aid).await.ok();
+            let pages = xpanel_core::catalog::ACCOUNT_FEATURES
+                .iter()
+                .filter(|f| disabled.as_ref().is_none_or(|keys| keys.contains(&f.key)))
+                .flat_map(|f| &f.pages)
+                .collect::<std::collections::BTreeSet<_>>();
+            obj.insert("disabledPages".to_owned(), json!(pages));
+            obj.insert("disabledFeatures".to_owned(), json!(disabled));
+        }
         if let Some(ep_val) = ep {
             obj.insert(
                 "entryPoint".to_owned(),

@@ -2074,7 +2074,7 @@ fn cert_covers_host(cert: &Certificate, host: &str) -> bool {
 fn dav_enabled(disabled_features: &[String]) -> bool {
     !disabled_features
         .iter()
-        .any(|k| k == "calendars-contacts-config" || k == "Calendars and Contacts")
+        .any(|k| k == "calendars-contacts-config")
 }
 
 /// The account's active domains grouped by the certificate that covers them; a domain no

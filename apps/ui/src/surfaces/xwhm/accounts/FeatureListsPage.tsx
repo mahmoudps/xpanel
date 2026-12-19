@@ -55,7 +55,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
   const { data, loading, error: loadError, reload: load } = useLiveResource(async (signal) => {
     const [flRes, plugRes, planRes] = await Promise.all([
       apiGet<{ featureLists: readonly FeatureListRecord[] }>('/api/feature-lists', { signal }),
-      apiGet<{ pluginFeatures: readonly PluginFeatureEntry[] }>('/api/server/plan-features/plugins', { signal }).catch(() => ({ pluginFeatures: [] as PluginFeatureEntry[] })),
+      apiGet<{ pluginFeatures: readonly PluginFeatureEntry[] }>('/api/server/plan-features/plugins', { signal }),
       apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }).catch(() => ({ plans: [] as PlanRecord[] })),
     ])
     return { lists: flRes.featureLists ?? [], pluginFeatures: plugRes.pluginFeatures ?? [], plans: planRes.plans ?? [] }

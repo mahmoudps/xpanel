@@ -242,6 +242,11 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             "desired state moved into the scoped layout"
         );
     }
+    let changed =
+        xpanel_state::StateStore::from_root(&config.state_root).migrate_feature_lists()?;
+    if changed > 0 {
+        tracing::info!(changed, "feature lists migrated to account feature ids");
+    }
     let sqlite_db = SqliteAgentDb::open(&config.db_path, &config.state_root)?;
     let db: Arc<dyn AgentDbPort> = Arc::new(sqlite_db);
     let store = Arc::new(FileDesiredStateStore::new(&config.state_root));

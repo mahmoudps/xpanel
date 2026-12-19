@@ -39,7 +39,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
     setDensity,
     setLanguage,
     logout,
-    canAccessRoles,
+    canAccessPage,
   } = useAuth()
   const groups = useToolGroups()
   const [navOpen, setNavOpen] = useState(false)
@@ -47,9 +47,9 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
 
   const authorizedSections = useMemo<RouteSectionDef[]>(() => (
     getSurfaceManifest(surface).sections
-      .map(section => ({ ...section, pages: section.pages.filter(page => canAccessRoles(page.roles)) }))
+      .map(section => ({ ...section, pages: section.pages.filter(page => canAccessPage(page)) }))
       .filter(section => section.pages.length > 0)
-  ), [surface, canAccessRoles])
+  ), [surface, canAccessPage])
 
   // A link to a group on the tools page changes only the hash; it closes the drawer too.
   useEffect(() => {

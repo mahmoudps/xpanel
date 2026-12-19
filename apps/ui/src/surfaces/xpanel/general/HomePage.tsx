@@ -30,6 +30,8 @@ import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
+import { useAuth } from '../../../lib/auth-context.tsx'
+import { findRouteMatch } from '../../manifests.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
@@ -66,6 +68,11 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
   const navigate = useNavigate()
+  const { me, canAccessPage } = useAuth()
+  const domainsVisible = !me?.disabledPages?.includes('domains')
+  const mailVisible = !me?.disabledPages?.includes('email-accounts')
+  const resourcesVisible = !me?.disabledPages?.includes('resources')
+  const canCreateDomain = domainsVisible && !me?.disabledFeatures?.includes('create-domain')
 
   const { data, loading, error: loadError, reload: loadHome } = useLiveResource((signal) =>
     apiGet<AccountHomePayload>('/api/account/home', { signal }),
@@ -366,7 +373,10 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     { to: '/domains', icon: <Globe className="size-4 text-accent" aria-hidden="true" />, label: bi(locale, 'Domains', 'النطاقات') },
     { to: '/security/ssl', icon: <Lock className="size-4 text-accent" aria-hidden="true" />, label: 'SSL/TLS' },
     { to: '/resources', icon: <HardDrive className="size-4 text-accent" aria-hidden="true" />, label: bi(locale, 'Resources & quotas', 'الموارد والحصص') },
-  ], [locale])
+  ].filter(item => {
+    const target = findRouteMatch(surface, item.to)
+    return target && canAccessPage(target.page)
+  }), [locale, surface, canAccessPage])
 
   const headerStatus = data
     ? <LiveReadState state={data.usage ? 'verified' : 'host-gated'} />
@@ -380,14 +390,14 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
         title={pageTitle}
         breadcrumbs={breadcrumbs}
         statusPill={headerStatus}
-        primaryAction={{
+        primaryAction={canCreateDomain ? {
           label: bi(locale, 'Add domain', 'إضافة نطاق'),
           icon: <Plus className="size-4" aria-hidden="true" />,
           onClick: () => {
             setDomainError(null)
             setAddDomainOpen(true)
           },
-        }}
+        } : undefined}
         secondaryActions={[
           {
             id: 'refresh',
@@ -402,12 +412,12 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             onSelect: () => navigate('/resources'),
           },
           {
-            id: 'health',
+            id: 'site-health',
             label: bi(locale, 'Check site health', 'فحص صحة المواقع'),
             icon: <ShieldCheck className="size-4" aria-hidden="true" />,
             onSelect: () => navigate('/health'),
           },
-        ]}
+        ].filter(item => !me?.disabledPages?.includes(item.id))}
       />
 
       {loading && !data ? (
@@ -475,7 +485,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-start">
             <div className="lg:col-span-8 space-y-4 lg:space-y-6 min-w-0">
-              <DataTable
+              {domainsVisible && <DataTable
                 rows={data.domains}
                 columns={domainColumns}
                 getRowId={row => row.id}
@@ -491,7 +501,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                 }
                 emptyTitle={bi(locale, 'No domains configured', 'لا توجد نطاقات مضافة')}
                 emptyDescription={bi(locale, 'Add a domain to start hosting files and mail.', 'أضف نطاقاً لبدء استضافة الملفات والبريد.')}
-              />
+              />}
 
               <Card>
                 <CardHeader
@@ -546,11 +556,11 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                 <CardHeader
                   title={bi(locale, 'Resource quotas', 'حصص الموارد')}
                   subtitle={data.plan.name}
-                  actions={
+                  actions={resourcesVisible && (
                     <Link to="/resources" className="ds-btn ds-btn--ghost ds-btn--sm">
                       {bi(locale, 'Details', 'التفاصيل')}
                     </Link>
-                  }
+                  )}
                 />
                 <CardBody className="space-y-3">
                   <QuotaMeter
@@ -598,7 +608,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                 </CardBody>
               </Card>
 
-              <Card>
+              {quickLinks.length > 0 && <Card>
                 <CardHeader title={bi(locale, 'Quick actions', 'إجراءات سريعة')} />
                 <CardBody>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -614,9 +624,9 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                     ))}
                   </div>
                 </CardBody>
-              </Card>
+              </Card>}
 
-              <Card>
+              {mailVisible && <Card>
                 <CardHeader
                   title={bi(locale, 'Webmail handoff', 'فتح البريد الإلكتروني (xMail)')}
                   subtitle={bi(locale, 'Open a mailbox directly in xMail without re-entering credentials.', 'افتح صندوق البريد مباشرة في xMail دون إعادة إدخال كلمة المرور.')}
@@ -671,7 +681,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
                     </>
                   )}
                 </CardBody>
-              </Card>
+              </Card>}
 
               <Card>
                 <CardHeader

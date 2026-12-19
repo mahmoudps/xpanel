@@ -57,7 +57,7 @@ function ForbiddenView({ title }: { readonly title: string }) {
 
 export function AppRouter() {
   const { pathname, search } = useLocation()
-  const { loading, offline, authenticated, me, surface, canAccessRoles } = useAuth()
+  const { loading, offline, authenticated, me, surface, canAccessPage } = useAuth()
   const { tPage } = useI18n()
 
   if (loading) {
@@ -113,7 +113,7 @@ export function AppRouter() {
 
             {manifest.sections.flatMap(section =>
               section.pages.map((page) => {
-                const allowed = canAccessRoles(page.roles)
+                const allowed = canAccessPage(page)
                 const pageTitle = tPage(surface, page.id, page.name)
                 return (
                   <Route
@@ -135,7 +135,7 @@ export function AppRouter() {
               const parentSection = manifest.sections.find(sec => sec.pages.some(p => p.route === alias.parentRoute))
               const parentPage = parentSection?.pages.find(p => p.route === alias.parentRoute)
               if (!parentSection || !parentPage) return null
-              const allowed = canAccessRoles(parentPage.roles)
+              const allowed = canAccessPage(parentPage)
               const pageTitle = tPage(surface, parentPage.id, parentPage.name)
               return (
                 <Route
