@@ -169,6 +169,12 @@ settings sections listed in section 7 remain open. The next batch added overlapp
 
 ## 11. Delivered in batch 2, first part (2026-12-19)
 
+- During a browser upload, the Transfer tool displays the bytes acknowledged by each chunk response and the
+  corresponding percentage of the selected file. The last response starts inspection. An unexpected archive ID,
+  byte offset or phase stops the upload. Refresh the archive list before retrying an unconfirmed request.
+- SSH fetches can be queued. Inspection, import and sync show their recorded states without a percentage.
+  HTTP `202` accepts a request for background processing. Batch counts cover accepted requests. Check for
+  `imported` to confirm restoration and use the last sync time or sync error to check a later sync.
 - Root enters the source host and SSH port in the Transfer tool. Compare a scanned fingerprint with the source
   before trusting it. The transfer key must already be authorized there. `POST /api/transfers/cpanel-imports/ssh`
   without a fingerprint only scans keys. `POST .../ssh/accounts` with `host`, `port` and `hostKeyFingerprint` reads
