@@ -49,6 +49,22 @@ journalctl -u xpanel-agent.service -n 100 --no-pager
 
 Local CLI API operations run through `xwhmapi` / `xuapi` over `AF_UNIX` sockets (for example `xwhmapi server reconcile`, `xwhmapi server upgrade_preflight`, `xwhmapi server upgrade_start`, `xwhmapi server settings_update`).
 
+Everyday server commands read `xwhmapi <noun> <verb> [<target>] [key=value ...]`; `xwhmapi --help` lists them. Each is one API call with the same authorization, validation and audit as the web, and values given after the target replace its defaults.
+
+| Command | Does |
+|---|---|
+| `server status` | Health, load and counts (`GET /api/server/overview`) |
+| `config check`, `config apply` | Compare the services with the saved configuration; write it again (`/api/server/drift`, `/api/server/reconcile`) |
+| `service list`, `service restart <id>` | The services and their state; restart one |
+| `account list`, `account show <id>`, `account suspend <id>`, `account unsuspend <id>` | Hosting accounts, by id or user name |
+| `account check`, `account repair <name>` | Check the accounts' saved state and host files; repair one account (`fixes` defaults to `["ownership","rerender"]`) |
+| `ssl renew` | Issue and renew the certificates that are due |
+| `login create`, `login list`, `login revoke <id>` | A one-time root sign-in link (15 minutes unless `lifetimeMinutes:=` 5 to 1440); the reply carries the link once |
+| `token create <name>`, `token list`, `token revoke <id>` | API tokens; `scopes:=[..]`, `readOnly:=true`, `expiresInDays:=`, `allowedIps:=[..]` |
+| `node list`, `node invite`, `node link <code> hostname=<host>` | Linked servers: make a link code here, link with it there |
+
+Sign-in links, link codes and API tokens are issued only by a signed-in session or by root on the server's own command line, which the kernel proves over the local socket; an API token or a borrowed session never issues them. Treat a printed link or token as a password: it is shown once and the server keeps only its hash.
+
 ## Upgrades
 
 An upgrade installs the new release (`rust/bin/*` + `apps/ui/dist/` + `deploy/systemd/`) beside the running one and switches over only after its checks pass. The release must be signed by a key in `/etc/xpanel/release-keys.json` and authenticated with the archive key in `/etc/xpanel/release-hmac.key`.

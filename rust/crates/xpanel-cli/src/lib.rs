@@ -1,5 +1,6 @@
 //! Native CLI client library for `xuapi` and `xwhmapi` over the `xpanel-api` AF_UNIX socket.
 
+pub mod commands;
 pub mod functions;
 
 use bytes::{Buf, Bytes};
@@ -17,6 +18,7 @@ use std::task::{Context, Poll};
 use thiserror::Error;
 use tokio::net::UnixStream;
 
+pub use commands::{CliCommand, XWHMAPI_COMMANDS, commands_for, find_command};
 pub use functions::{
     CliApiCommand, CliApiFunction, CliApiMethod, XUAPI_FUNCTIONS, XWHMAPI_FUNCTIONS, find_function,
     functions_for,
@@ -173,17 +175,44 @@ pub fn help_text(command: CliApiCommand) -> String {
             "Runs a server API function as root. Root may act as a reseller with --reseller."
         }
     };
-    [
+    let mut lines = vec![
         usage_line.to_string(),
         format!("       {cmd} [options] <METHOD> <path> [params]"),
         format!("       {cmd} [options] list [<Module>]"),
-        String::new(),
-        description.to_string(),
+    ];
+    if !commands_for(command).is_empty() {
+        lines.push(format!(
+            "       {cmd} [options] <noun> <verb> [<target>] [params]"
+        ));
+    }
+    lines.extend([String::new(), description.to_string(), String::new()]);
+    lines.extend(commands_help(command));
+    lines.extend([
         "key=value sends a string, key:=<json> a JSON value, key=@- one value read from standard input.".to_string(),
         "Passwords, passphrases, secrets and tokens are accepted only through key=@-.".to_string(),
         "Output is one JSON document. Exit status: 0 done, 1 usage error, 2 refused by the API, 3 API failure or unreachable.".to_string(),
-    ]
-    .join("\n")
+    ]);
+    lines.join("\n")
+}
+
+fn commands_help(command: CliApiCommand) -> Vec<String> {
+    let commands = commands_for(command);
+    if commands.is_empty() {
+        return Vec::new();
+    }
+    let usage = |c: &CliCommand| match c.target {
+        Some(t) => format!("{} {} <{}>", c.noun, c.verb, t.trim_end_matches("[]")),
+        None => format!("{} {}", c.noun, c.verb),
+    };
+    let width = commands.iter().map(|c| usage(c).len()).max().unwrap_or(0);
+    let mut lines = vec!["Commands:".to_string()];
+    lines.extend(
+        commands
+            .iter()
+            .map(|c| format!("  {:width$}  {}", usage(c), c.summary)),
+    );
+    lines.push(String::new());
+    lines
 }
 
 pub fn list_functions(
@@ -475,9 +504,16 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
         )));
     }
 
+    // A command's bare word after the verb is its target; key=value pairs follow.
+    let shortcut = find_command(command, rest[0], rest[1]);
+    let target = shortcut
+        .and_then(|cmd| cmd.target)
+        .zip(rest.get(2).copied().filter(|word| !word.contains('=')));
+    let first_param = if target.is_some() { 3 } else { 2 };
+
     let mut stdin_used = false;
     let mut params = OrderedParams::new();
-    for arg in &rest[2..] {
+    for arg in &rest[first_param..] {
         let mut read_once = || -> Result<String, CliUsageError> {
             if stdin_used {
                 return Err(CliUsageError::new(
@@ -500,7 +536,24 @@ pub fn parse_cli_args<I: CliIo + ?Sized>(
         params.insert(k, v);
     }
 
-    let (method, template) = if let Some(m) = CliApiMethod::parse(rest[0]) {
+    if let Some(cmd) = shortcut {
+        if let Some((key, word)) = target {
+            match key.strip_suffix("[]") {
+                Some(list) => params.insert(list.to_string(), Value::Array(vec![word.into()])),
+                None => params.insert(key.to_string(), word.into()),
+            }
+        }
+        for (key, json) in cmd.defaults {
+            if !params.entries.iter().any(|(k, _)| k == key) {
+                let value = serde_json::from_str(json).expect("command defaults are JSON");
+                params.insert((*key).to_string(), value);
+            }
+        }
+    }
+
+    let (method, template) = if let Some(cmd) = shortcut {
+        (cmd.method, cmd.path.to_string())
+    } else if let Some(m) = CliApiMethod::parse(rest[0]) {
         let raw_path = rest[1];
         let templ = if raw_path.starts_with("/api/") {
             raw_path.to_string()
@@ -878,6 +931,57 @@ mod tests {
             CliInvocation::Call(c) => Ok(c),
             other => panic!("expected call, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_command_fills_its_target_defaults_and_given_values() {
+        let restart = parse_call(
+            CliApiCommand::Xwhmapi,
+            &["service", "restart", "nginx"],
+            None,
+        )
+        .unwrap();
+        assert_eq!(restart.method, CliApiMethod::Post);
+        assert_eq!(restart.path, "/api/server/services/nginx/restart");
+        assert!(restart.body.is_none());
+
+        let repair = parse_call(
+            CliApiCommand::Xwhmapi,
+            &["account", "repair", "alice", "fixes:=[\"ownership\"]"],
+            None,
+        )
+        .unwrap();
+        let body = Value::Object(repair.body.unwrap());
+        assert_eq!(
+            body,
+            serde_json::json!({ "fixes": ["ownership"], "accounts": ["alice"] })
+        );
+
+        let login = parse_call(
+            CliApiCommand::Xwhmapi,
+            &["login", "create", "lifetimeMinutes:=30"],
+            None,
+        )
+        .unwrap();
+        let body = Value::Object(login.body.unwrap());
+        assert_eq!(
+            body,
+            serde_json::json!({ "lifetimeMinutes": 30, "note": "command line" })
+        );
+
+        let status = parse_call(CliApiCommand::Xwhmapi, &["server", "status"], None).unwrap();
+        assert_eq!(
+            (status.method, status.path.as_str()),
+            (CliApiMethod::Get, "/api/server/overview")
+        );
+
+        let missing = parse_call(CliApiCommand::Xwhmapi, &["service", "restart"], None);
+        assert!(missing.is_err(), "a command without its target is refused");
+        assert!(parse_call(CliApiCommand::Xuapi, &["service", "restart", "nginx"], None).is_err());
+
+        let help = help_text(CliApiCommand::Xwhmapi);
+        assert!(help.contains("service restart <id>") && help.contains("Restart one service"));
+        assert!(!help_text(CliApiCommand::Xuapi).contains("Commands:"));
     }
 
     #[test]
