@@ -93,7 +93,7 @@ interface SoftwareCenterView {
   readonly revision: string | null
   readonly phpVersions: readonly string[]
   readonly components: readonly SoftwareComponentRow[]
-  readonly actions: { readonly manage: boolean }
+  readonly actions: { readonly manage: boolean; readonly cancel: boolean }
 }
 
 interface SoftwarePreviewPayload {
@@ -177,7 +177,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
 
   const applyPreview = useCallback(
     async () => {
-      if (!preview || preview.state !== 'ready' || stale) return
+      if (!preview || preview.state !== 'ready' || !view?.actions.manage || stale) return
       setPendingId(preview.componentIds[0] ?? null)
       setBusy(true)
       setError(null)
@@ -200,13 +200,13 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
         setBusy(false)
       }
     },
-    [reload, locale, preview, stale],
+    [reload, locale, preview, stale, view],
   )
 
   return {
     loading,
     busy,
-    stale,
+    stale: stale || !view?.actions.manage,
     setBusy,
     error,
     setError,
@@ -221,6 +221,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
       busy,
       pendingId,
       canManage: view?.actions.manage === true && !stale,
+      canCancel: view?.actions.cancel === true && !stale,
       onAction: openPreview,
       onLog: setLogId,
       reload,
@@ -243,6 +244,7 @@ function ComponentTable({
   locale,
   busy,
   canManage,
+  canCancel,
   onAction,
   pendingId,
   onLog,
@@ -253,6 +255,7 @@ function ComponentTable({
   readonly locale: 'en' | 'ar'
   readonly busy: boolean
   readonly canManage: boolean
+  readonly canCancel: boolean
   readonly pendingId: string | null
   readonly onAction: ReviewChange
   readonly onLog: (jobId: string) => void
@@ -312,7 +315,7 @@ function ComponentTable({
       mobileRole: 'actions',
       cell: r => {
         if (r.activeJob) return (
-          <PackageControls key={r.activeJob.id} job={r.activeJob} name={r.name} disabled={!canManage} onLog={onLog} reload={reload} />
+          <PackageControls key={r.activeJob.id} job={r.activeJob} name={r.name} disabled={!canCancel} onLog={onLog} reload={reload} />
         )
         if (r.state === 'partial') return (
           <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
@@ -345,7 +348,7 @@ function ComponentTable({
         )
       },
     },
-  ], [busy, canManage, locale, onAction, pendingId, onLog, reload, t])
+  ], [busy, canManage, canCancel, locale, onAction, pendingId, onLog, reload, t])
 
   return (
     <DataTable

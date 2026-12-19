@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { I18nProvider } from '../lib/i18n.tsx'
-import { BundlePackages, PackageProgress, type PackageJob } from '../surfaces/xwhm/software/package-jobs.tsx'
+import { BundlePackages, PackageControls, PackageProgress, type PackageJob } from '../surfaces/xwhm/software/package-jobs.tsx'
 
 const job: PackageJob = { id: 'a', action: 'install', phase: 'queued', progress: null, cancelRequested: false }
 const progress = (changes: Partial<PackageJob>) => renderToStaticMarkup(
@@ -19,6 +19,22 @@ describe('software center', () => {
     expect(download).toContain('<bdi dir="ltr" class="tabular-nums">47%</bdi>')
     expect(progress({ phase: 'transaction', action: 'remove' })).toContain('Removing')
     expect(progress({ cancelRequested: true })).toContain('Cancellation requested')
+  })
+
+  it('keeps logs accessible and allows cancellation only for a current, cancellable job', () => {
+    const controls = (changes: Partial<PackageJob>, disabled = false) => renderToStaticMarkup(
+      <I18nProvider>
+        <PackageControls job={{ ...job, ...changes }} name="Archive tools" disabled={disabled} onLog={() => {}} reload={async () => {}} />
+      </I18nProvider>,
+    )
+    expect(controls({})).toContain('Logs')
+    expect(controls({})).toContain('Cancel')
+    expect(controls({})).not.toContain('disabled=""')
+    expect(controls({}, true)).toMatch(/<button[^>]+disabled=""[^>]*>Cancel/)
+    for (const html of [controls({ phase: 'verifying' }), controls({ cancelRequested: true })]) {
+      expect(html).toContain('Logs')
+      expect(html).not.toContain('Cancel')
+    }
   })
 
   it('shows installed versions and preselects only missing packages for a partial component', () => {

@@ -125,7 +125,10 @@ ones. Review the requested names, changes and additional removals before confirm
 estimates describe the whole component.
 
 `GET /api/server/software-center` returns the installed package revision and each component's
-`activeJob` or null. Both `POST /api/server/software-center/preview` and `/apply` accept `action`,
+`activeJob` or null. When inventory is unreadable, only active components are returned with
+state `unavailable`. The catalog disables package changes (`actions.manage`), while a fresh job
+snapshot keeps progress, logs and cancellation (`actions.cancel`) available.
+Both `POST /api/server/software-center/preview` and `/apply` accept `action`,
 `componentIds`, `expectedRevision` and optionally `packageNames` (distinct names from exactly
 one selected component). Apply rechecks the revision, catalog, package protections and any
 `acceptExtraRemovals` fingerprint. An overlapping queued or running change returns a conflict.
