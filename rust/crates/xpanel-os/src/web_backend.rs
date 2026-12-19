@@ -2065,8 +2065,15 @@ mod ols_tests {
         let mut s = settings(Engine::Apache);
         s.nginx.worker_rlimit_nofile = 16384;
         let f = crate::web::nginx_limits_dropin(&s).unwrap();
-        assert_eq!(f.path, "/etc/systemd/system/nginx.service.d/90-xpanel-limits.conf");
-        assert!(f.content.contains("[Service]\nLimitNOFILE=16384\n"), "{}", f.content);
+        assert_eq!(
+            f.path,
+            "/etc/systemd/system/nginx.service.d/90-xpanel-limits.conf"
+        );
+        assert!(
+            f.content.contains("[Service]\nLimitNOFILE=16384\n"),
+            "{}",
+            f.content
+        );
     }
 
     #[test]
@@ -2080,14 +2087,25 @@ mod ols_tests {
         })
         .unwrap();
         for (profile, paths) in [
-            (debian(), ["/etc/cron.d/awstats", "/etc/logrotate.d/httpd-prerotate/awstats"]),
-            (rocky, ["/etc/httpd/conf.d/awstats.conf", "/etc/cron.hourly/awstats"]),
+            (
+                debian(),
+                [
+                    "/etc/cron.d/awstats",
+                    "/etc/logrotate.d/httpd-prerotate/awstats",
+                ],
+            ),
+            (
+                rocky,
+                ["/etc/httpd/conf.d/awstats.conf", "/etc/cron.hourly/awstats"],
+            ),
         ] {
             let files = crate::profiles::stock_awstats_files(&profile).unwrap();
             let got: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
             assert_eq!(got, paths);
             for f in &files {
-                assert!(!f.content.contains("update.sh") && !f.content.contains("awstats_updateall"));
+                assert!(
+                    !f.content.contains("update.sh") && !f.content.contains("awstats_updateall")
+                );
                 if f.content.starts_with("#!") {
                     assert_eq!(f.mode, 0o755);
                     assert!(f.content.ends_with("exit 0\n"));

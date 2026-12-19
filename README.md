@@ -8,7 +8,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 | **xWHM** | The server administrator (root) and resellers | `2087` |
 | **xMail** | Mailbox users: webmail, calendars and contacts | `2096` |
 
-> **Project status: prelaunch.** Production readiness is not claimed. The `0.1.69` five-profile qualification baseline in `rust/crates/xpanel-core/src/catalog_manifest.json` covers `516/536` in-scope single-server tools (`20` multi-server and external-provider tools remain `researched`), and Stage runs the Pure-Rust release, upgraded with `xpanel-ctl upgrade`. See [Project status](#project-status).
+> **Project status: prelaunch.** Production readiness is not claimed. The `0.1.69` five-profile qualification baseline in `rust/crates/xpanel-core/src/catalog_manifest.json` covers `516/537` in-scope single-server tools (`21` multi-server and external-provider tools remain `researched`), and Stage runs the Pure-Rust release, upgraded with `xpanel-ctl upgrade`. See [Project status](#project-status).
 
 ## Contents
 
@@ -36,7 +36,7 @@ xPanel is an open-source web hosting control panel for Linux servers, in the cla
 
 ## Capabilities by area
 
-The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `600` tools: `536` in-scope tools across `202` canonical pages (`68` in xPanel, `115` in xWHM, and `19` in xMail) plus `18` registered route aliases (`220` total routes), and `64` out-of-scope entries. `516` single-server tools carry the `0.1.69` five-profile qualification baseline, while `20` multi-server or external-provider tools remain `researched`; see [Project status](#project-status).
+The catalog (`rust/crates/xpanel-core/src/catalog_manifest.json`) declares `601` tools: `537` in-scope tools across `203` canonical pages (`68` in xPanel, `116` in xWHM, and `19` in xMail) plus `18` registered route aliases (`221` total routes), and `64` out-of-scope entries. `516` single-server tools carry the `0.1.69` five-profile qualification baseline, while `21` multi-server or external-provider tools remain `researched`; see [Project status](#project-status).
 
 | Area | Implemented in source |
 |---|---|
@@ -74,13 +74,14 @@ flowchart LR
   agent --> host
 ```
 
-The workspace consists of 12 Rust crates under `rust/crates/` and the prebuilt SPA under `apps/ui/`:
+The workspace consists of 15 Rust crates under `rust/crates/` and the prebuilt SPA under `apps/ui/`:
 
 - **API daemon** (`xpanel-api`): unprivileged Rust process (`rust/bin/xpanel-api`) with three immutable HTTP/WS listeners on loopback ports `12083`, `12087`, and `12096` behind nginx, plus `SO_PEERCRED` CLI sockets under `/run/xpanel-api/{xuapi,xwhmapi}.sock`. It enforces authentication and authorization and never runs host commands.
 - **Privileged agent** (`xpanel-agent`): root Rust daemon (`rust/bin/xpanel-agent` on `/run/xpanel/agent.sock`). It revalidates every request, reconciles desired state into host configuration, runs allowlisted commands as argv arrays, and dispatches confined Rust host helpers.
 - **Lifecycle & control CLI** (`xpanel-lifecycle`, `xpanel-ctl`): socket-activated root lifecycle coordinator (`rust/bin/xpanel-lifecycle`, `LISTEN_FDS=2` on `/run/xpanel-lifecycle/{upgrade,operator}.sock`, `0 MB` idle RSS) and operator CLI (`rust/bin/xpanel-ctl`) for installation, release verification, management TLS, kernel quotas, DB migrations, retention pruning, upgrades and release rollback.
 - **Native CLI & confined helpers** (`xpanel-cli`, `xpanel-host-programs`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-peer-identity`): `xuapi`/`xwhmapi` socket clients, `xpanel-boxtrapper`/`xpanel-list-gate`/`xpanel-host-task`, confined tenant file and PTY helpers, and Linux `SO_PEERCRED` identity verification.
 - **Core, OS, state & SQLite** (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`): domain rules, catalog manifest, OS profiles and service config renderers, atomic desired-state files (`/var/lib/xpanel/state`) with `flock(2)` writer fencing and generation snapshots, and bundled SQLite (`/var/lib/xpanel/control.db`) for identity, sessions, MFA, API tokens, jobs, audit, and derived indexes.
+- **Programmatic access** uses the [role-bound contract, SDK and MCP tools](docs/API-PLATFORM.md) from `xpanel-contract` and `xpanel-mcp`. The [optional server assistant](docs/decisions/ai-server-assistant.md) uses `xpanel-assistant` and the same API.
 - **Static frontend** (`apps/ui/`): React + TypeScript + Tailwind CSS v4 SPA compiled at build time into `apps/ui/dist/` and served directly by nginx behind `auth_request /_xpanel_gate`.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design and [docs/STANDARDS.md](docs/STANDARDS.md) for the engineering rules.
@@ -161,7 +162,7 @@ node tests/ui/playwright-spa-smoke.mjs --rust
 
 xPanel is **prelaunch**. Production readiness is not claimed.
 
-- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` qualification baseline (**516** single-server tools across `ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, and `centos-stream-9`), while **20** multi-server and external-provider tools remain `researched` and gated controls stay disabled without matching host admission.
+- **Activation gate.** A tool goes live only with native evidence on all five profiles: unit, HTTP, browser, Linux host and external observation. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` qualification baseline (**516** single-server tools across `ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, and `centos-stream-9`), while **21** multi-server and external-provider tools remain `researched` and gated controls stay disabled without matching host admission.
 - **Stage is not production.** Stage runs each release through `xpanel-ctl upgrade`; prelaunch host/production readiness remain gated on release-specific deployment, recovery, and pilot acceptance.
 - **What tests prove.** Unit, loopback HTTP, and Playwright browser smoke/acceptance suites use disposable fixtures where marked; they do not by themselves prove live hosting, mail delivery, recovery, or capacity on a target host.
 

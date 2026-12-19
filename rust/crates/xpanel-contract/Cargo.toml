@@ -1,0 +1,20 @@
+[package]
+name = "xpanel-contract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "The xPanel API contract: every function API tokens may call, its authority and effect, and its OpenAPI 3.1 description."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+xpanel-cli.workspace = true
+xpanel-core.workspace = true
+
+[dev-dependencies]
+regex.workspace = true

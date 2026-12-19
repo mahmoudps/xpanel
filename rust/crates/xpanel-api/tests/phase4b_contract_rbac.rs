@@ -199,6 +199,24 @@ fn drift_answer(head: &str) -> Option<(u16, String)> {
     })
 }
 
+fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
+    if !head.starts_with("POST /host/assistant/complete ") {
+        return None;
+    }
+    let content = if head.contains("tool_result") {
+        json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Review the proposed change."}]})
+    } else {
+        json!({"stop_reason":"tool_use","content":[{"type":"tool_use","id":"index","name":"change",
+            "input":{"operation":"server.search_index_rebuild_create","body":{},"reason":"Refresh the index."}}]})
+    };
+    let mut reply = content;
+    reply["usage"] = json!({"input_tokens":120,"output_tokens":30});
+    Some((
+        200,
+        json!({"status":200,"text":reply.to_string()}).to_string(),
+    ))
+}
+
 fn spawn_state_apply_stub(sock: PathBuf) {
     let listener = tokio::net::UnixListener::bind(&sock).expect("bind stub agent socket");
     let drop_log = sock.with_file_name("agent-drops.log");
@@ -216,6 +234,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         .or_else(|| applications_agent_answer(&drop_log, &head))
                         .or_else(|| taken_mongodb_database_answer(&head))
                         .or_else(|| drift_answer(&head))
+                        .or_else(|| assistant_agent_answer(&head))
                         .or_else(|| quota_answer(&head)),
                 };
                 if let Some((status, body)) = answer {
@@ -2351,10 +2370,10 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                 name: "RestrictedFeatures".into(),
                 owner_id: None,
                 disabled: vec![
+                    "api-tokens".into(),
                     "mysql-databases".into(),
                     "git-version-control".into(),
                     "plugin:store".into(),
-                    "api-tokens".into(),
                     "file-manager".into(),
                     "cron-jobs".into(),
                     "domains".into(),
@@ -2522,6 +2541,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
         .filter_map(|t| t.get("id").and_then(Value::as_str))
         .collect();
     for disabled_id in [
+        "api-tokens",
         "mysql-databases",
         "mysql-users",
         "database-wizard",
@@ -2542,9 +2562,19 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
 
     // Server enforces 403 directly on corresponding API endpoints (including GETs)
     for (method, path, body) in [
+        (Method::GET, "/api/auth/api-tokens".to_owned(), None),
+        (
+            Method::POST,
+            "/api/auth/api-tokens".to_owned(),
+            Some(json!({"name":"restricted", "scopes":["domains:read"],"expiresInDays":1})),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/auth/api-tokens/{}", Uuid::new_v4()),
+            Some(json!({"name":"restricted"})),
+        ),
         (Method::GET, "/api/databases".to_owned(), None),
         (Method::GET, "/api/account/git".to_owned(), None),
-        (Method::GET, "/api/auth/api-tokens".to_owned(), None),
         (
             Method::PATCH,
             format!("/api/service-users/{}", mailbox.id),
@@ -17533,12 +17563,12 @@ async fn developer_diagnostics_read_as_the_session_and_project_only_safe_fields(
             .as_array()
             .unwrap()
             .iter()
-            .any(|o| o["operation"] == "tokens" && o["path"] == "/api/server/panel/api-tokens"),
+            .any(|o| o["operation"] == "tokens" && o["path"] == "/api/auth/api-tokens"),
         "{overview}"
     );
     let (st, token) = root(
         Method::POST,
-        "/api/server/panel/api-tokens",
+        "/api/auth/api-tokens",
         Some(json!({ "name": "ci-deploy", "scopes": ["*"], "expiresInDays": 30 })),
     )
     .await;
@@ -20482,7 +20512,7 @@ async fn fresh_panel_settings_show_defaults_and_role_review_names_no_changes() {
 }
 
 #[tokio::test]
-async fn panel_api_tokens_need_an_explicit_expiry_of_at_most_a_year() {
+async fn api_tokens_need_an_explicit_expiry_of_at_most_a_year() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let (router, cookie, csrf) = root_session(&fix).await;
     for (days, ok) in [
@@ -20499,7 +20529,7 @@ async fn panel_api_tokens_need_an_explicit_expiry_of_at_most_a_year() {
             &router,
             EntryPoint::Xwhm,
             Method::POST,
-            "/api/server/panel/api-tokens",
+            "/api/auth/api-tokens",
             &cookie,
             Some(&csrf),
             Some(body),
@@ -23803,7 +23833,7 @@ async fn transfer_source_packages_need_a_scoped_root_token_and_sign_their_manife
     ] {
         let (st, made) = root(
             Method::POST,
-            "/api/server/panel/api-tokens".into(),
+            "/api/auth/api-tokens".into(),
             Some(json!({ "name": name, "scopes": scopes, "expiresInDays": 1 })),
         )
         .await;
@@ -26870,7 +26900,7 @@ async fn live_transfer_source_steps_freeze_cut_over_and_revert_for_the_linked_no
     for (name, scopes) in [("other", json!(["backups:read"])), ("all", json!(["*"]))] {
         let (st, made) = root(
             Method::POST,
-            "/api/server/panel/api-tokens".into(),
+            "/api/auth/api-tokens".into(),
             Some(json!({ "name": name, "scopes": scopes, "expiresInDays": 1 })),
         )
         .await;
@@ -27766,4 +27796,414 @@ async fn server_tuning_is_root_only() {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+async fn token_request(
+    router: &Router,
+    ep: EntryPoint,
+    method: Method,
+    path: &str,
+    token: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let host = origin_for(ep).strip_prefix("https://").unwrap();
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, host)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+        .header("x-forwarded-proto", "https");
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    let request = builder
+        .body(body.map_or_else(Body::empty, |v| Body::from(v.to_string())))
+        .unwrap();
+    let resp = router.clone().oneshot(request).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 4 * 1024 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Signs `username` in on `ep` and makes an API token with `body`; answers the status and reply.
+async fn make_token(
+    fix: &TestFixture,
+    ep: EntryPoint,
+    username: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = sign_in(fix, ep, username);
+    let (st, res) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        "/api/auth/api-tokens",
+        &cookie.unwrap(),
+        csrf.as_deref(),
+        Some(body),
+    )
+    .await;
+    (st, data(res))
+}
+
+#[tokio::test]
+async fn api_tokens_reject_invalid_restrictions() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    // Invalid restrictions must never produce a less restricted token.
+    for bad in [
+        json!({ "readOnly": true, "scopes": ["*"] }),
+        json!({ "readOnly": true, "scopes": ["accounts:*"] }),
+        json!({ "allowedIps": "bad", "scopes": ["accounts:read"] }),
+        json!({ "accountIds": ["alice"], "scopes": ["accounts:read"] }),
+    ] {
+        let mut body = bad;
+        body["name"] = json!("invalid");
+        body["expiresInDays"] = json!(1);
+        let (st, _) = make_token(&fix, EntryPoint::Xwhm, "root", body).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
+async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
+    use xpanel_contract::{Role, Surface, role_resources};
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let panel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+
+    // Root: a full token answers its own access as root on the server surface.
+    let (st, made) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({ "name": "ops", "scopes": ["*"], "expiresInDays": 30 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let root_token = made["secret"].as_str().unwrap().to_owned();
+    let (st, access) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/access",
+        &root_token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{access}");
+    let access = data(access);
+    assert_eq!(access["role"], "root", "{access}");
+    assert_eq!(access["surface"], "server", "{access}");
+    assert_eq!(access["via"], "token", "{access}");
+    assert_eq!(access["tokenId"], made["token"]["id"], "{access}");
+
+    // Every change a token asks for is audited with the token, even one the handler refuses.
+    let (st, res) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/accounts",
+        &root_token,
+        Some(json!({})),
+    )
+    .await;
+    assert!(st.is_client_error(), "{st} {res}");
+    let db = fix.base_state.db.clone().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap();
+    for target in ["GET /api/access", "POST /api/accounts"] {
+        assert!(
+            audit.iter().any(|entry| entry.action == "api.token_call"
+                && entry.target == target
+                && entry.detail.get("grantId") == Some(&made["token"]["id"])),
+            "missing grant audit for {target}"
+        );
+    }
+    assert!(!serde_json::to_string(&audit).unwrap().contains(&root_token));
+
+    // A token's scope reaches only its resource.
+    let (st, made) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({ "name": "reader", "scopes": ["accounts:read"], "expiresInDays": 1 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let reader = made["secret"].as_str().unwrap().to_owned();
+    let (st, res) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts",
+        &reader,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let (st, res) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/accounts",
+        &reader,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{res}");
+
+    // An account-limited token reaches its account and nothing else.
+    let (st, made) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({ "name": "alice-only", "scopes": ["*"], "accounts": ["alice"], "expiresInDays": 1 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    assert_eq!(
+        made["token"]["accounts"].as_array().map(Vec::len),
+        Some(1),
+        "{made}"
+    );
+    let limited = made["secret"].as_str().unwrap().to_owned();
+    let (st, res) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts/alice",
+        &limited,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    for path in ["/api/accounts/bob", "/api/accounts"] {
+        let (st, res) =
+            token_request(&whm, EntryPoint::Xwhm, Method::GET, path, &limited, None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{path}: {res}");
+    }
+
+    // A reseller cannot ask for a scope its role does not hold, and cannot name another's account.
+    let root_only = role_resources(Role::Root)
+        .into_iter()
+        .find(|r| !role_resources(Role::Reseller).contains(r))
+        .expect("a resource only root holds");
+    let (st, res) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "resellera",
+        json!({ "name": "wide", "scopes": [format!("{root_only}:read")], "expiresInDays": 1 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+    let (st, res) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "resellera",
+        json!({ "name": "theirs", "scopes": ["*"], "accounts": ["alice"], "expiresInDays": 1 }),
+    )
+    .await;
+    assert!(st.is_client_error(), "{st} {res}");
+    let (st, made) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "resellera",
+        json!({ "name": "mine", "scopes": ["*"], "expiresInDays": 1 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let reseller_token = made["secret"].as_str().unwrap().to_owned();
+    let (st, access) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/access",
+        &reseller_token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{access}");
+    assert_eq!(data(access)["role"], "reseller");
+
+    // An account owner's token is an account token: it sees the account surface only.
+    let (st, made) = make_token(
+        &fix,
+        EntryPoint::Xpanel,
+        "alice",
+        json!({ "name": "site", "scopes": ["*"], "expiresInDays": 1 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let user_token = made["secret"].as_str().unwrap().to_owned();
+    let (st, access) = token_request(
+        &panel,
+        EntryPoint::Xpanel,
+        Method::GET,
+        "/api/access",
+        &user_token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{access}");
+    let access = data(access);
+    assert_eq!(
+        (access["role"].as_str(), access["surface"].as_str()),
+        (Some("user"), Some("account")),
+        "{access}"
+    );
+    let (st, _) = token_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/access",
+        &user_token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, res) = make_token(
+        &fix,
+        EntryPoint::Xpanel,
+        "alice",
+        json!({ "name": "wide", "scopes": [format!("{root_only}:read")], "expiresInDays": 1 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+
+    // MCP lists each role's own operations, through a token only.
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } });
+    for (router, ep, token, surface) in [
+        (&whm, EntryPoint::Xwhm, &root_token, Surface::Server),
+        (&whm, EntryPoint::Xwhm, &reseller_token, Surface::Server),
+        (&panel, EntryPoint::Xpanel, &user_token, Surface::Account),
+    ] {
+        let (st, res) = token_request(
+            router,
+            ep,
+            Method::POST,
+            "/api/mcp?tools=operations",
+            token,
+            Some(list.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        let tools = res["result"]["tools"].as_array().expect("tools");
+        assert!(!tools.is_empty(), "{res}");
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            assert!(
+                xpanel_contract::find(surface, name).is_some(),
+                "{name} is not a {surface:?} operation"
+            );
+        }
+    }
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (st, _) = authed_request(
+        &whm,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/mcp",
+        &cookie.unwrap(),
+        csrf.as_deref(),
+        Some(list),
+    )
+    .await;
+    assert!(st.is_client_error(), "a session cannot speak MCP: {st}");
+}
+
+#[tokio::test]
+async fn server_assistant_is_opt_in_scoped_and_waits_for_a_single_decision() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let path = "/api/server/assistant";
+    let (_, reseller, _, _) = sign_in(&fix, ep, "resellera");
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::GET,
+        path,
+        &reseller.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let call = |method: Method, url: &'static str, body: Option<Value>| {
+        let (r, c, t) = (&router, &cookie, &csrf);
+        async move {
+            let csrf = (method != Method::GET).then_some(t.as_str());
+            authed_request(r, ep, method, url, c, csrf, body).await
+        }
+    };
+    let (status, initial) = call(Method::GET, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["keyConfigured"], false);
+    assert_eq!(initial["settings"]["enabled"], false);
+    let setup = "/api/server/assistant/settings";
+    let run_path = "/api/server/assistant/run";
+    let decision = "/api/server/assistant/decision";
+    let task = json!({"mode":"fix","task":"Check the search index"});
+    let (status, _) = call(Method::POST, run_path, Some(task.clone())).await;
+    assert!(status.is_client_error() || status == StatusCode::SERVICE_UNAVAILABLE);
+    let mut settings = initial["settings"].clone();
+    settings["enabled"] = json!(true);
+    settings["scopes"] = json!(["*"]);
+    let key = random_token_b64url(32);
+    let configure = |settings: Value| json!({"expectedRevision":initial["revision"],"settings":settings,"key":key});
+    let (status, _) = call(Method::POST, setup, Some(configure(settings.clone()))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    settings["scopes"] = json!(["server:read", "server:write"]);
+    let (status, _) = call(Method::POST, setup, Some(configure(settings.clone()))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(Method::POST, setup, Some(configure(settings))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, started) = call(Method::POST, run_path, Some(task)).await;
+    assert_eq!(status, StatusCode::OK);
+    let view = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let (st, d) = call(Method::GET, path, None).await;
+            assert_eq!(st, StatusCode::OK);
+            if d["history"][0]["run"]["status"] != "running" {
+                break d;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!view.to_string().contains(&key));
+    assert!(view["settings"].get("keySealed").is_none());
+    assert_eq!(view["history"][0]["id"], started["id"]);
+    let run = &view["history"][0]["run"];
+    assert_eq!(run["status"], "done");
+    assert_eq!(run["proposals"][0]["state"], "pending");
+    assert!(run.get("messages").is_none());
+    assert_eq!(view["spend"]["tokens"], 300);
+    let req = json!({"runId":started["id"],"proposalId":"P1","approve":false,"expectedRevision":view["revision"]});
+    let (status, result) = call(Method::POST, decision, Some(req.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["state"], "rejected");
+    let (status, _) = call(Method::POST, decision, Some(req)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let db = fix.base_state.db.as_ref().unwrap();
+    let principal = find_principal_by_username(db, "root").unwrap().unwrap();
+    let issued =
+        xpanel_db::repos::api_tokens::list_api_tokens_for_principal(db, &principal.id).unwrap();
+    assert!(issued.iter().all(|t| t.revoked_at.is_some()));
+    let audit = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "server.assistant.decision")
+    );
+    assert!(!audit.iter().any(|entry| entry.action == "api.token_call"
+        && entry.target == "POST /api/server/search-index/rebuild"));
+    assert!(!serde_json::to_string(&audit).unwrap().contains(&key));
 }

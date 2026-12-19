@@ -156,7 +156,7 @@ fn assert_shell_session(state: &AppState, caller: &CallerContext) -> Result<(), 
 }
 
 /// Sends one request through the normal router with the caller's own headers and metadata.
-async fn send(
+pub(crate) async fn send(
     state: &AppState,
     method: &Method,
     uri: &str,
@@ -525,7 +525,7 @@ pub(crate) fn read_descriptors(surface: DeveloperSurface) -> Vec<Value> {
     };
     let mut out = vec![("identity", "/api/auth/me"), ("preferences", preferences)];
     if surface == DeveloperSurface::Administrator {
-        out.push(("tokens", "/api/server/panel/api-tokens"));
+        out.push(("tokens", "/api/auth/api-tokens"));
     }
     out.into_iter()
         .map(|(operation, path)| json!({ "operation": operation, "method": "GET", "path": path }))

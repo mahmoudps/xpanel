@@ -1,0 +1,193 @@
+# API platform: contract, tokens, SDK and MCP
+
+This document describes how programs reach xPanel: the HTTP API, the API tokens that authenticate them, the
+OpenAPI contract that describes the API, the TypeScript SDK generated from it, and the Model Context Protocol (MCP)
+server that offers the same functions to AI agents. All four come from one source, the route catalog, and all four
+go through the same authorization path as the web interface.
+
+## 1. What exists
+
+### Surfaces
+
+| Surface | Port | Who | Contract | Command line |
+|---|---|---|---|---|
+| xPanel, the account API | 2083 | account owners (and root or a reseller acting on an account) | `/api/account/developer/openapi` | `xuapi` |
+| xWHM, the server API | 2087 | root and resellers | `/api/server/panel/developer/openapi` | `xwhmapi` |
+| xMail | 2096 | mailbox logins | none: API tokens are refused | none |
+
+One router serves every listener. `xpanel_core::authz::entry_point_allows_api_route` confines each route to its
+listeners, so a route that is not on a surface answers 404 there.
+
+### The canonical sources
+
+- **Route catalog** (`rust/crates/xpanel-cli/src/functions.rs`): every route a token may call, as
+  `module`, `function`, method and path. `xuapi` and `xwhmapi` read it; so do the contract, the SDK and MCP.
+- **Route policy** (`xpanel_core::authz::policy_for_request`): for a path and method, the resource, the scope
+  (`resource:read` or `resource:write`), the reseller ACL, whether only root may call it and the tool features it
+  needs. A route without a policy is refused to every token (fail closed).
+- **Contract** (`rust/crates/xpanel-contract`): joins the two. Each operation gets its scope, roles, reseller
+  ACL, effect (`read`, `write`, `destructive`) and idempotency. Operations without a policy are left out.
+
+`xpanel-contract`'s tests keep the three in step: every token route of the router is in the catalog, no catalog
+path is a phantom, every operation has a policy and a role, and the published OpenAPI files are current.
+
+### Authentication and authorization
+
+| Credential | Where | Notes |
+|---|---|---|
+| Session cookie + CSRF | browser | Origin and `Sec-Fetch-Site` checked on every change |
+| API token (`Authorization: Bearer xp_...`) | xPanel and xWHM listeners | refused on xMail, with a cookie, and on `/api/auth/*`, `/api/handoff/*`, `/api/security/*` |
+| Local socket (`SO_PEERCRED`) | `/run/xpanel-api/{xuapi,xwhmapi}.sock` | the OS user is the caller; root may act as an account or reseller |
+
+A bearer request is checked in this order (`AppState::resolve_caller`):
+
+1. the token hash exists, is active and is not expired;
+2. the client address is in the token's allow-list, when it has one;
+3. the route's scope is one of the token's scopes (`/api/access` and `/api/mcp` need none);
+4. an account-limited token may only call `/api/accounts/<one of its accounts>/...`;
+5. the token's principal exists, is enabled and may use this listener;
+6. successful authentication appends an `api.token_call` audit entry with the grant UUID
+   (`grantId`), method and path before the handler runs. A failed audit write blocks the call.
+   Credential text and user-supplied names are excluded. Invalid stored scope, IP and account lists fail closed.
+
+Then the handler runs the same ownership, reseller ACL, feature and suspension checks as for a session, because the
+token's caller is its principal.
+
+## 2. Tokens carry their role
+
+A token belongs to the person who made it and acts with their role. It can only narrow that role:
+
+| Narrowing | How | Checked |
+|---|---|---|
+| Scopes | `resource:read`, `resource:write`, `resource:*` or `*` | at creation (only the role's resources) and on every call |
+| Accounts | up to 64 accounts the issuer may manage (root and resellers) | at creation (ordinary account authorization) and on every call; stored as account ids, so a rename cannot widen it |
+| Addresses | up to 16 IP addresses or CIDR ranges | on every call |
+| Expiry | 1 to 365 days, required | on every call |
+
+Roles: `root` (server surface, everything), `reseller` (server surface, its own accounts, limited by its ACL),
+`user` (account owner, account surface, its own account). The contract computes which resources each role holds
+(`xpanel_contract::role_resources`); a reseller cannot ask for a root-only resource, an account owner cannot ask for
+a server resource.
+
+Tokens are made, listed, renamed and revoked by a signed-in person through `/api/auth/api-tokens` on xPanel and
+xWHM, or by root's shell (`xwhmapi token create name=ci scopes:='["accounts:read"]' expiresInDays=30`). A token can
+never make another token: `/api/auth/*` refuses bearer credentials.
+On xPanel the account plan must permit `api-tokens` to list, create or rename tokens. If that permission is
+removed, a signed-in owner can still revoke a known token with `POST /api/auth/api-tokens/{id}/revoke`.
+
+`GET /api/access` answers who a credential is and how far it reaches: role, username, surface, `via`
+(`token`, `session` or `shell`), token id, scopes, accounts and a reseller's ACL. Any token may call it.
+
+## 3. The OpenAPI contract
+
+- Format: OpenAPI 3.1, generated by `xpanel_contract::openapi::document`.
+- Served live at the two contract paths above, and published in the repository as
+  `packages/sdk/openapi/account.json` and `packages/sdk/openapi/server.json`.
+- Each operation has `operationId` (`module_function`), the path parameters, a JSON body for changes and the
+  RFC 9457 problem as its error. Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
+  `x-xpanel-effect`, `x-xpanel-idempotent`, `x-xpanel-reseller-acl`, `x-xpanel-root-only`, `x-xpanel-features`.
+- After a route change: `XPANEL_WRITE_OPENAPI=1 cargo test -p xpanel-contract`, then
+  `pnpm --filter @xpanel/sdk generate`. Both tests fail while either file is stale.
+
+The API keeps no version numbers before launch: a change is a clean cutover of the contract, the SDK and the UI
+together. Errors are RFC 9457 problems with a stable `code`, `detail`, `fields` for validation, `stateChanged: false`
+when nothing changed and `unknownOutcome: true` when a change may or may not have happened.
+
+## 4. TypeScript SDK (`packages/sdk`)
+
+```ts
+import { createClient, XpanelApiError } from '@xpanel/sdk'
+
+const api = createClient({ surface: 'server', baseUrl: 'https://panel.example.com:2087', token: process.env.XPANEL_TOKEN! })
+const accounts = await api.call('accounts.list')
+const one = await api.call('accounts.get', { path: { id: 'alice' } })
+for await (const page of api.pages('audit.get', { query: { limit: 100 } })) console.log(page)
+```
+
+- Operation ids and path parameters are checked by the compiler (`src/operations.ts`, generated from the OpenAPI
+  files by `scripts/generate.mjs`).
+- Errors are `XpanelApiError` (`status`, `code`, `fields`, `stateChanged`, `unknownOutcome`).
+- Only idempotent calls (`GET`, `PUT`, `DELETE`) are retried, after 429, 502, 503, 504 or a network failure,
+  honouring `Retry-After`. A `POST` or `PATCH` is never repeated: after an unknown outcome, read the state first.
+- `pages()` follows `nextCursor`. Bodies are typed `unknown`: the contract has no field schemas yet.
+- `pnpm --filter @xpanel/sdk typecheck` and `pnpm --filter @xpanel/sdk test` run in the fast lane.
+
+## 5. MCP server (`rust/crates/xpanel-mcp`)
+
+The signed release includes `xpanel-mcp`. Installation and upgrade both expose it at `/usr/local/bin/xpanel-mcp`.
+
+### Transports
+
+| Transport | Entry | Credential |
+|---|---|---|
+| Streamable HTTP | `POST https://<host>:2087/api/mcp` (server) or `:2083/api/mcp` (account) | API token only; a session cookie is refused |
+| stdio | `xpanel-mcp [account [--user=<name>] \| server [--reseller=<name>]]` on the server | the OS user, through the command-line socket |
+
+The HTTP endpoint keeps no session: `GET` and `DELETE` answer 405, a notification answers 202, an `Origin` header
+must be the panel's own (403 otherwise), and an `Mcp-Method` header must match the body's method.
+
+### Protocol
+
+Both eras are answered: the stateless **2026-07-28** protocol (version in each request's
+`_meta["io.modelcontextprotocol/protocolVersion"]`, `server/discover`, `resultType`, `ttlMs` and `cacheScope` on
+list results; an unsupported version is -32022) and the `initialize` handshake of 2025-11-25, 2025-06-18 and
+2025-03-26 (with `ping`).
+
+### Tools
+
+The tools are the caller's operations from the contract, filtered by role, scopes, reseller ACL and account limit:
+a mailbox never reaches MCP, an account token never sees server operations. Two shapes:
+
+- `?tools=catalog` (default, for any client): `find_operations`, `describe_operation`, `read` (read-only) and
+  `change` (destructive). The agent searches, reads the description, then calls. This keeps the tool list small
+  on each surface.
+- `?tools=operations` (or `--tools=operations`): one tool per operation, named by its id (`accounts.list`), with
+  `readOnlyHint`, `destructiveHint`, `idempotentHint` and an input schema of its path parameters, query and body.
+
+A destructive operation (`DELETE`, or a change whose name or path says delete, suspend, restore, restart, revoke and
+so on) runs only when the call carries `confirm` set to the operation id; otherwise the result is an error naming
+`confirmation-required` and nothing is sent. Clients should show that to the person before they confirm. Path
+parameters are percent-encoded and may not hold `/` (except a trailing wildcard), `.` or `..`.
+
+Each tool call is one ordinary API request as the caller, so authorization, validation, rate limits and audit are
+exactly those of the API.
+
+### Resources
+
+`xpanel://access` (the caller's access), `xpanel://op/<id>` for parameterless read operations, and templates
+`xpanel://op/<id>/{param}` for the rest. Logs and state are read through these read operations.
+
+### Client configuration
+
+```json
+{ "mcpServers": { "xpanel": { "type": "http", "url": "https://panel.example.com:2087/api/mcp",
+  "headers": { "Authorization": "Bearer ${XPANEL_TOKEN}" } } } }
+```
+
+## 6. The interface
+
+xWHM → Panel & integrations → **API & integrations** (root and resellers) and xPanel → Account security → **API &
+integrations** (account owners) show the same panel (`apps/ui/src/surfaces/ApiAccess.tsx`): the role a new token
+carries, the token list (scopes, reach, last use, expiry), creation (name, expiry, addresses, accounts for root and
+resellers, scopes per resource or the whole role), revocation, the OpenAPI link and snippets for curl, the SDK, MCP
+over HTTP and MCP over stdio. The secret is shown once.
+
+## 7. How others do it, and what was taken
+
+| System | Shape | Taken / left |
+|---|---|---|
+| cPanel UAPI and WHM API 1 | `Module::function` catalogs; tokens per user; WHM tokens with ACL subsets, expiry and IP lists | the module/function catalog, role-bound tokens with ACL subsets, expiry and IP lists |
+| Plesk | REST and XML APIs, API keys bound to an administrator and an address | keys bound to a person, address limits |
+| DirectAdmin | login keys with a command allow-list, expiry and address limits | narrowing by allow-list (here: scopes and accounts) |
+| Stripe | idempotency keys, cursor pagination, typed errors, a published OpenAPI, signed webhooks | cursor pagination, typed errors, published OpenAPI; idempotency keys and webhooks left (below) |
+| GitHub | fine-grained tokens scoped to resources with required expiry; OpenAPI published; HMAC webhooks | required expiry, resource scopes, published OpenAPI |
+| Hosting MCP servers | most expose dozens of hand-written tools, a few expose search-then-call | both shapes, generated from the contract; confirmation for destructive tools |
+
+## 8. Left for later
+
+- Tokens for team members and mailbox logins (a team member's tools and an xMail surface would need their own
+  narrowing rules); a domain restriction beside the account restriction.
+- Field schemas for request and response bodies, so the SDK and MCP can type bodies.
+- `Idempotency-Key` for `POST` and signed outbound webhooks.
+- Per-token rate limits (the command-line socket and sign-in have limits; bearer calls use the route's own).
+- A Python SDK, and a published npm package of the SDK (it is a workspace package today).

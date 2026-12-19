@@ -9,8 +9,7 @@ use crate::repos::sessions::{
 use crate::repos::util::must_exist;
 use crate::validation::{
     assert_argon2_hash, assert_id, assert_id_or_null, assert_iso_date, assert_moved_password_hash,
-    assert_principal_username,
-    assert_sha256_hex, format_iso_ms, is_uuid, now_iso, parse_iso_ms,
+    assert_principal_username, assert_sha256_hex, format_iso_ms, is_uuid, now_iso, parse_iso_ms,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -1063,11 +1062,17 @@ mod tests {
     fn a_moved_password_is_adopted_once_and_only_while_unchanged() {
         let db = Db::open_test().unwrap();
         let (id, kept) = moved_principal(&db);
-        assert_eq!(moved_password_hash(&db, &id).unwrap().as_deref(), Some(kept.as_str()));
+        assert_eq!(
+            moved_password_hash(&db, &id).unwrap().as_deref(),
+            Some(kept.as_str())
+        );
         assert!(!adopt_moved_password(&db, &id, ARGON_B, &kept, ARGON_B).unwrap());
         assert!(moved_password_hash(&db, &id).unwrap().is_some());
         assert!(adopt_moved_password(&db, &id, ARGON_A, &kept, ARGON_B).unwrap());
-        assert_eq!(get_principal(&db, &id).unwrap().unwrap().password_hash, ARGON_B);
+        assert_eq!(
+            get_principal(&db, &id).unwrap().unwrap().password_hash,
+            ARGON_B
+        );
         assert!(moved_password_hash(&db, &id).unwrap().is_none());
         assert!(!adopt_moved_password(&db, &id, ARGON_B, &kept, ARGON_A).unwrap());
         assert!(set_moved_password_hash(&db, &id, ARGON_A).is_err());

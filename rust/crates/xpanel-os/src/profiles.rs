@@ -1090,7 +1090,8 @@ pub fn stock_awstats_files(p: &XpanelOsProfile) -> Result<Vec<RenderedFile>> {
     {
         return Ok(Vec::new());
     }
-    const KEPT: &str = "# Kept in place so that awstats package updates do not restore the stock file.";
+    const KEPT: &str =
+        "# Kept in place so that awstats package updates do not restore the stock file.";
     let script = |path: &str| -> Result<RenderedFile> {
         Ok(RenderedFile {
             path: assert_absolute_path(path)?.to_string(),
@@ -1117,7 +1118,10 @@ pub fn stock_awstats_files(p: &XpanelOsProfile) -> Result<Vec<RenderedFile>> {
         OsFamily::Debian => Ok(vec![
             root_file(
                 "/etc/cron.d/awstats",
-                &["# Managed by xPanel: awstats reports are generated per account.", KEPT],
+                &[
+                    "# Managed by xPanel: awstats reports are generated per account.",
+                    KEPT,
+                ],
             )?,
             script("/etc/logrotate.d/httpd-prerotate/awstats")?,
         ]),

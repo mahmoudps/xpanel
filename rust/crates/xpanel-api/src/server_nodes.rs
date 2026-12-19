@@ -773,6 +773,7 @@ pub(crate) async fn mint(
         token_hash: crate::session::sha256_hex(&secret),
         scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
         allowed_ips: Vec::new(),
+        accounts: Vec::new(),
         expires_at: format_ms_iso(now_ms() + ttl_ms),
     };
     let db = state.require_db()?;

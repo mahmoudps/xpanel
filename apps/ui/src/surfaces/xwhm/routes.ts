@@ -1331,6 +1331,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.server-role"
         },
         {
+          "id": "server-assistant",
+          "name": "Server assistant",
+          "route": "/whm/server/assistant",
+          "template": "settings",
+          "primaryAction": null,
+          "roles": [
+            "root"
+          ],
+          "disposition": "host-gated",
+          "summaryKey": "nav.pages.xwhm.server-assistant"
+        },
+        {
           "id": "server-tuning",
           "name": "Server tuning",
           "route": "/whm/server/tuning",
@@ -1447,12 +1459,13 @@ export const xwhmManifest: SurfaceRouteManifest = {
         },
         {
           "id": "api-tokens",
-          "name": "API tokens",
+          "name": "API & integrations",
           "route": "/whm/panel/api-tokens",
           "template": "list",
-          "primaryAction": "Create token",
+          "primaryAction": "Create API token",
           "roles": [
-            "root"
+            "root",
+            "reseller"
           ],
           "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.api-tokens"

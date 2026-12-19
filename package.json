@@ -19,15 +19,16 @@
   },
   "scripts": {
     "build:ui": "pnpm --filter @xpanel/ui build",
-    "typecheck": "pnpm --filter @xpanel/ui typecheck",
+    "typecheck": "pnpm --filter @xpanel/ui --filter @xpanel/sdk typecheck",
     "test:ui": "pnpm --filter @xpanel/ui test",
     "test:scripts": "node --test scripts/test-*.test.mjs",
+    "test:sdk": "pnpm --filter @xpanel/sdk test",
     "test:rust": "cargo test --workspace",
     "test:rust:full": "cargo test --workspace -- --include-ignored",
     "test:browser": "node scripts/test-browser.mjs",
     "test:spa-smoke": "node tests/ui/playwright-spa-smoke.mjs --surface=xpanel --dist=apps/ui/dist && node tests/ui/playwright-spa-smoke.mjs --surface=xwhm --dist=apps/ui/dist && node tests/ui/playwright-spa-smoke.mjs --surface=xmail --dist=apps/ui/dist",
     "test:static": "node scripts/design-qa-gates.mjs --static",
-    "test:fast": "pnpm check:public-outputs && pnpm check:i18n && pnpm test:static && pnpm typecheck && pnpm test:ui && pnpm test:scripts && pnpm test:rust",
+    "test:fast": "pnpm check:public-outputs && pnpm check:i18n && pnpm test:static && pnpm typecheck && pnpm test:ui && pnpm test:sdk && pnpm test:scripts && pnpm test:rust",
     "check:bundle": "pnpm --filter @xpanel/ui check:bundle",
     "check:i18n": "node scripts/i18n-catalog.mjs check",
     "check:public-outputs": "node scripts/check-public-outputs.mjs"

@@ -4,14 +4,14 @@ xPanel has three user surfaces: xPanel for account owners, xWHM for root and res
 
 ## Workspace and process boundaries
 
-The architecture is a single Pure-Rust workspace (`Cargo.toml`, 12 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
+The architecture is a single Pure-Rust workspace (`Cargo.toml`, 15 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
 
 | Crate / Module | Responsibility |
 |---|---|
 | `xpanel-core` | Pure domain types, validation rules, limits, errors, authorization policy, bilingual backend i18n, audit labels, telemetry types, and embedded `catalog_manifest.json` |
 | `xpanel-os` | Distribution profiles (`ubuntu-22.04`, `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`, EL10 plans), pure service configuration renderers, and validators |
 | `xpanel-state` | Desired-state JSON files (`/var/lib/xpanel/state`), atomic file operations, `flock(2)` writer fencing, write-intent journals, generation snapshots, and lifecycle admission |
-| `xpanel-db` | Bundled SQLite (`rusqlite`) identity, security, operational repositories, hash-chained audit log, expand-only migrations (`0001..0008`), and derived indexes |
+| `xpanel-db` | Bundled SQLite (`rusqlite`) identity, security, operational repositories, hash-chained audit log, expand-only migrations (`0001..0009`), and derived indexes |
 | `xpanel-peer-identity` | Linux `SO_PEERCRED` kernel peer-credential verification over `AF_UNIX` sockets |
 | `xpanel-account-files` | Confined tenant account file operations binary (`rust/bin/xpanel-account-files`) |
 | `xpanel-terminal-pty` | Confined terminal PTY helper binary (`rust/bin/xpanel-terminal-pty`) |
@@ -19,6 +19,9 @@ The architecture is a single Pure-Rust workspace (`Cargo.toml`, 12 crates under 
 | `xpanel-api` | Unprivileged HTTP/WS/CLI-socket daemon (`rust/bin/xpanel-api`): validation, authentication, authorization, orchestration, ingress gate, and WebSocket transport |
 | `xpanel-agent` | Privileged root daemon (`rust/bin/xpanel-agent`): reconciliation, executors, service adapters, and confined helper dispatch |
 | `xpanel-cli` | Local socket API client (`rust/bin/xpanel-cli`, installed as `xuapi` and `xwhmapi`) over `/run/xpanel-api/{xuapi,xwhmapi}.sock` |
+| `xpanel-contract` | The API contract: the route catalog joined with the route policy (scope, roles, reseller ACL, effect), and the OpenAPI 3.1 documents of both surfaces; see [API platform](API-PLATFORM.md) |
+| `xpanel-assistant` | Provider adapters, approval policy, cost accounting and the server investigation loop. See [server assistant](decisions/ai-server-assistant.md). |
+| `xpanel-mcp` | Model Context Protocol server over the contract: `/api/mcp` (streamable HTTP, API tokens) and the `xpanel-mcp` stdio binary (local socket) |
 | `xpanel-lifecycle` | Socket-activated lifecycle coordinator (`rust/bin/xpanel-lifecycle` on `xpanel-lifecycle.socket`, `0 MB` idle RSS) and `xpanel-ctl` CLI (`rust/bin/xpanel-ctl`): release packaging/verification, unit rendering, management TLS, kernel quotas and upgrades |
 | `apps/ui/` | React + TypeScript + Tailwind CSS v4 frontend compiled at build time into static `apps/ui/dist/` and served directly by nginx |
 

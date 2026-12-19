@@ -4,14 +4,14 @@ Status: **prelaunch; NO-GO for production**. No accepted completion percentage i
 
 ## Implemented architecture
 
-- **Pure-Rust workspace (`Cargo.toml`):** 12 crates under `rust/crates/` (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-host-programs`, `xpanel-api`, `xpanel-agent`, `xpanel-cli`, `xpanel-lifecycle`), built with Rust `1.100.1` (Edition `2024`). Production hosts run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
+- **Pure-Rust workspace (`Cargo.toml`):** 15 crates under `rust/crates/` (`xpanel-core`, `xpanel-os`, `xpanel-state`, `xpanel-db`, `xpanel-peer-identity`, `xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-host-programs`, `xpanel-api`, `xpanel-agent`, `xpanel-cli`, `xpanel-contract`, `xpanel-mcp`, `xpanel-assistant`, `xpanel-lifecycle`), built with Rust `1.100.1` (Edition `2024`). Production hosts run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
 - **Static SPA frontend (`apps/ui/`):** React + TypeScript + Tailwind CSS v4 SPA compiled at build time into `apps/ui/dist/` and served directly by nginx behind `auth_request /_xpanel_gate`, following [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md).
 - **Socket-activated lifecycle coordinator (`xpanel-lifecycle`):** Listens on `xpanel-lifecycle.socket` (`LISTEN_FDS=2` for `/run/xpanel-lifecycle/{upgrade,operator}.sock`), validates `SO_PEERCRED` (`uid == 0, gid == 0`) and Ed25519-signed IPC, and exits cleanly (`0`) after `15s` idle grace (`0 MB` idle RSS).
 - **Storage & authority:** File-based desired hosting state (`xpanel-state` under `/var/lib/xpanel/state`, cross-process `flock(2)` locks, fencing tokens, generation snapshots) paired with bundled SQLite (`xpanel-db` / `rusqlite` at `/var/lib/xpanel/control.db`) for principals, Argon2id password hashes, sessions, optional TOTP MFA, scoped API tokens, jobs, hash-chained audit logs, and derived indexes.
 - **Three immutable application profiles in `xpanel-api`:** Public HTTPS ports `2083` (`xPanel`), `2087` (`xWHM`), and `2096` (`xMail`) mapped via nginx to private loopback listeners `127.0.0.1:12083`, `127.0.0.1:12087`, and `127.0.0.1:12096`, plus `SO_PEERCRED` CLI sockets `/run/xpanel-api/{xuapi,xwhmapi}.sock` for `xuapi`/`xwhmapi`.
 - **Privileged host boundary (`xpanel-agent`):** Root daemon on `/run/xpanel/agent.sock` enforcing `SO_PEERCRED`, service credentials, config validation before reload, generation rollback, and confined Rust helpers (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`).
 
-These foundations do not imply that every hosting workflow is connected or qualified for production on the Pure-Rust `0.1.83` target. The catalog manifest (`rust/crates/xpanel-core/src/catalog_manifest.json`) carries the `0.1.69` qualification baseline for **516** single-server tools (with **20** multi-server and external-provider tools `researched`), while live host admission remains separated per release artifact and runtime health checks.
+These foundations do not imply that every hosting workflow is connected or qualified for production on the Pure-Rust `0.1.83` target. The catalog manifest (`rust/crates/xpanel-core/src/catalog_manifest.json`) carries the `0.1.69` qualification baseline for **516** single-server tools (with **21** multi-server and external-provider tools `researched`), while live host admission remains separated per release artifact and runtime health checks.
 
 ## Source & catalog inventory
 
@@ -19,11 +19,11 @@ Counted from the current Pure-Rust + `apps/ui/` source, without treating a rende
 
 | Source | Count | Notes / Admission consequence |
 |---|---:|---|
-| Rust workspace crates (`rust/crates/*`) | 12 | Pure-Rust backend, CLI, lifecycle, and confined host helpers |
-| Production Rust executables (`rust/bin/*`) | 11 | 9 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`) |
-| Catalog tool definitions (`catalog_manifest.json`) | 600 | 536 in-scope (516 `0.1.69`-sealed single-server + 20 `researched` multi-server/external), 64 `out-of-scope` |
-| Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 202 | 68 xPanel, 115 xWHM, 19 xMail |
-| Registered route aliases | 18 | 7 xPanel, 7 xWHM, 4 xMail (`220` total registered SPA routes) |
+| Rust workspace crates (`rust/crates/*`) | 15 | Pure-Rust backend, CLI, lifecycle, and confined host helpers |
+| Production Rust executables (`rust/bin/*`) | 12 | 10 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-mcp`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`) |
+| Catalog tool definitions (`catalog_manifest.json`) | 601 | 537 in-scope (516 `0.1.69`-sealed single-server + 21 `researched` multi-server/external), 64 `out-of-scope` |
+| Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 203 | 68 xPanel, 116 xWHM, 19 xMail |
+| Registered route aliases | 18 | 7 xPanel, 7 xWHM, 4 xMail (`221` total registered SPA routes) |
 
 In `rust/crates/xpanel-core/src/catalog.rs`, unverified or host-gated tools stay closed/disabled unless host admission and prerequisites agree (`qualify_host_tools` is demotion-only: a probe cannot promote `researched`, `implemented`, or `integrated` to `verified`).
 

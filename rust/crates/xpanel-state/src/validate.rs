@@ -1055,8 +1055,7 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
         return Err(validation("database name suffix is invalid"));
     }
     let sb = suffix.as_bytes();
-    if !sb[0].is_ascii_alphanumeric()
-        || !sb.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    if !sb[0].is_ascii_alphanumeric() || !sb.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
     {
         return Err(validation(
             "database name suffix may contain only letters, digits and _, starting with a letter or digit",
@@ -4190,11 +4189,17 @@ mod tests {
 
     #[test]
     fn database_names_keep_capitals_except_in_postgresql() {
-        assert_eq!(assert_db_name_owned("alice", "alice_ShopDB").unwrap(), "alice_ShopDB");
+        assert_eq!(
+            assert_db_name_owned("alice", "alice_ShopDB").unwrap(),
+            "alice_ShopDB"
+        );
         assert!(assert_db_name_owned("alice", "alice__x").is_err());
         assert!(assert_db_name_owned("alice", "alice_-x").is_err());
         assert!(assert_postgresql_name("alice", "alice_ShopDB").is_err());
-        assert_eq!(assert_postgresql_role_name("alice", "alice_shop").unwrap(), "alice_shop");
+        assert_eq!(
+            assert_postgresql_role_name("alice", "alice_shop").unwrap(),
+            "alice_shop"
+        );
     }
 
     #[test]

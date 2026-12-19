@@ -67,6 +67,7 @@ jobs:
             xpanel-lifecycle \
             xpanel-ctl \
             xpanel-cli \
+            xpanel-mcp \
             xpanel-boxtrapper \
             xpanel-list-gate \
             xpanel-host-task \

@@ -1298,7 +1298,12 @@ pub fn install_release_binaries(
     let mut installed = Vec::new();
 
     // Direct /opt/xpanel/bin binaries
-    for name in ["xpanel-ctl", "xpanel-account-files", "xpanel-terminal-pty"] {
+    for name in [
+        "xpanel-ctl",
+        "xpanel-mcp",
+        "xpanel-account-files",
+        "xpanel-terminal-pty",
+    ] {
         let src = rust_bin.join(name);
         if !src.is_file() {
             return Err(LifecycleError::prerequisite(
@@ -1311,7 +1316,7 @@ pub fn install_release_binaries(
         let dst = paths.bin_dir().join(name);
         trust::write_atomic_file(&dst, &bytes, 0o755)?;
         let digest = sha256_bytes(&bytes);
-        if name != "xpanel-ctl" {
+        if matches!(name, "xpanel-account-files" | "xpanel-terminal-pty") {
             let sha_path = paths.bin_dir().join(format!("{name}.sha256"));
             trust::write_atomic_file(&sha_path, format!("{digest}\n").as_bytes(), 0o644)?;
         }
@@ -1343,7 +1348,7 @@ pub fn install_release_binaries(
     }
 
     // /usr/local/bin symlinks
-    for link_name in ["xpanel-ctl", "xuapi", "xwhmapi"] {
+    for link_name in ["xpanel-ctl", "xpanel-mcp", "xuapi", "xwhmapi"] {
         let target = paths.bin_dir().join(link_name);
         let link = paths.usr_local_bin.join(link_name);
         replace_symlink_atomic(&link, &target)?;
@@ -1607,6 +1612,7 @@ pub fn doctor(paths: &LifecyclePaths) -> Result<LifecycleOutcome> {
     }
     let binaries_ok = [
         "xpanel-ctl",
+        "xpanel-mcp",
         "xuapi",
         "xwhmapi",
         "xpanel-account-files",

@@ -22,7 +22,6 @@ use uuid::Uuid;
 use xpanel_core::{AccountStatus, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
-    api_tokens::{NewApiToken, create_api_token, list_api_tokens_for_principal, revoke_api_token},
     identity_factors::{
         ExternalIdentityFilter, SecurityQuestionInput, VerifiedIpSource, add_verified_ip,
         find_external_identity, link_external_identity, list_external_identities,
@@ -1451,9 +1450,6 @@ pub async fn handle_auth_op(
         "sessions-list" => handle_sessions_list(state, headers).await,
         "sessions-revoke" => handle_sessions_revoke(state, headers, query, &body).await,
         "sessions-revoke-others" => handle_sessions_revoke_others(state, headers).await,
-        "api-tokens-list" => handle_api_tokens_list(state, headers).await,
-        "api-tokens-create" => handle_api_tokens_create(state, headers, &body).await,
-        "api-tokens-revoke" => handle_api_tokens_revoke(state, headers, query, &body).await,
         "personal-preferences-get" => {
             handle_preferences_get(state, headers, Preference::Personal).await
         }
@@ -3796,151 +3792,6 @@ async fn handle_sessions_revoke_others(
             })?
             .map_err(ApiError::from_xpanel)?;
     Ok(json_response(json!({ "ok": true, "revoked": count })))
-}
-
-async fn handle_api_tokens_list(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(headers, &axum::http::Method::GET, "/api/auth/api-tokens")
-        .await?;
-    if caller.team.is_some() || caller.impersonator.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let tokens = tokio::task::spawn_blocking(move || list_api_tokens_for_principal(&db, &pid))
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "token list failed"))?
-        .map_err(ApiError::from_xpanel)?;
-    Ok(json_response(json!({ "tokens": tokens })))
-}
-
-async fn handle_api_tokens_create(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(headers, &axum::http::Method::POST, "/api/auth/api-tokens")
-        .await?;
-    if caller.team.is_some() || caller.impersonator.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let obj = require_obj(body)?;
-    let name = req_str(obj, "name")?.to_owned();
-    let scopes: Vec<String> = obj
-        .get("scopes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "scopes array is required"))?
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    if scopes.is_empty() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "at least one explicit API token scope is required",
-        ));
-    }
-    let allowed_ips: Vec<String> = obj
-        .get("allowedIps")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let expires_days = obj
-        .get("expiresInDays")
-        .and_then(Value::as_i64)
-        .unwrap_or(90)
-        .clamp(1, 365);
-    let expires_at = format_ms_iso(now_ms() + expires_days * 86_400_000);
-    let raw_secret = format!("xp_{}", random_token_b64url(32));
-    let token_hash = sha256_hex(&raw_secret);
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let rec = tokio::task::spawn_blocking(move || {
-        create_api_token(
-            &db,
-            &NewApiToken {
-                principal_id: pid,
-                name,
-                token_hash,
-                scopes,
-                allowed_ips,
-                expires_at,
-            },
-        )
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "token creation failed"))?
-    .map_err(ApiError::from_xpanel)?;
-
-    let _ = state
-        .emit_audit(
-            NewAuditEntry {
-                actor: caller.username().to_owned(),
-                action: "auth.api_token_created".to_owned(),
-                target: format!("api-token:{}", rec.id),
-                detail: BTreeMap::from([("name".to_owned(), Value::String(rec.name.clone()))]),
-                outcome: xpanel_core::AuditOutcome::Ok,
-                principal_id: Some(caller.principal_id().to_owned()),
-                ip: Some(client_ip_or_loopback(state, headers)),
-            },
-            None,
-        )
-        .await;
-
-    Ok(json_status(
-        json!({ "token": raw_secret, "record": rec }),
-        StatusCode::CREATED,
-    ))
-}
-
-async fn handle_api_tokens_revoke(
-    state: &AppState,
-    headers: &HeaderMap,
-    query: &str,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(headers, &axum::http::Method::DELETE, "/api/auth/api-tokens")
-        .await?;
-    if caller.team.is_some() || caller.impersonator.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let q = query_map(query);
-    let id = q
-        .get("id")
-        .map(String::as_str)
-        .or_else(|| {
-            body.as_ref()
-                .and_then(|v| v.get("id"))
-                .and_then(Value::as_str)
-        })
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "token id is required"))?;
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let id_c = id.to_owned();
-    tokio::task::spawn_blocking(move || revoke_api_token(&db, &id_c, Some(&pid)))
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "token revoke failed"))?
-        .map_err(ApiError::from_xpanel)?;
-    Ok(json_response(json!({ "ok": true })))
 }
 
 async fn handle_preferences_get(

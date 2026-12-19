@@ -23,6 +23,8 @@ use xpanel_core::{Account, EntryPoint, ErrorCode, Principal};
 pub fn router() -> Router<AppState> {
     Router::new()
         // xWHM Overview, Summaries, Admin Preferences, Notifications, Search & Metrics
+        .route("/api/server/assistant", get(assistant_get))
+        .route("/api/server/assistant/{action}", post(assistant_post))
         .route("/api/server/overview", get(server_overview))
         .route("/api/resellers/usage", get(resellers_usage))
         .route(
@@ -580,14 +582,6 @@ pub fn router() -> Router<AppState> {
             delete(panel_languages_copy_delete),
         )
         .route(
-            "/api/server/panel/api-tokens",
-            get(panel_api_tokens_list).post(panel_api_tokens_create),
-        )
-        .route(
-            "/api/server/panel/api-tokens/{id}/revoke",
-            post(panel_api_tokens_revoke),
-        )
-        .route(
             "/api/server/panel/whmcs",
             get(panel_whmcs_get).put(panel_whmcs_put),
         )
@@ -1072,6 +1066,62 @@ pub fn router() -> Router<AppState> {
             "/api/server/update-preferences",
             get(server_update_preferences_get).put(server_update_preferences_put),
         )
+}
+
+async fn assistant_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/assistant",
+        "server.assistant.read",
+    )
+    .await?;
+    if !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "interactive root access is required",
+        ));
+    }
+    Ok(json_response(crate::assistant::view(&state).await?))
+}
+
+async fn assistant_post(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/server/assistant/{action}");
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &path,
+        "server.assistant.write",
+    )
+    .await?;
+    if !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "interactive root access is required",
+        ));
+    }
+    let result = crate::assistant::post(
+        &state,
+        &caller,
+        &action,
+        Value::Object(parse_json_object(&body)?),
+    )
+    .await?;
+    Ok(json_response(result))
 }
 
 async fn require_root_admin(
@@ -2003,7 +2053,9 @@ async fn server_tuning_get(
         "server.tuning.read",
     )
     .await?;
-    Ok(json_response(crate::server_tuning::view(&state, &caller).await?))
+    Ok(json_response(
+        crate::server_tuning::view(&state, &caller).await?,
+    ))
 }
 
 /// `POST /api/server/tuning/{plan|apply|revert}`.
@@ -2018,10 +2070,22 @@ async fn server_tuning_post(
     let label = match action.as_str() {
         "plan" => "server.tuning.read",
         "apply" | "revert" => "server.tuning.write",
-        _ => return Err(ApiError::unchanged(ErrorCode::NotFound, "unknown tuning action")),
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::NotFound,
+                "unknown tuning action",
+            ));
+        }
     };
-    let caller =
-        require_root_admin(&state, &headers, meta.as_deref(), &Method::POST, &path, label).await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        &path,
+        label,
+    )
+    .await?;
     let parsed = parse_json_object(&body)?;
     let res = match action.as_str() {
         "plan" => crate::server_tuning::plan_for(&state, &caller, &parsed).await?,
@@ -10130,87 +10194,6 @@ async fn panel_languages_copy_delete(
     Ok(json_response(res))
 }
 
-async fn panel_api_tokens_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/server/panel/api-tokens",
-        "panel.api_tokens.list",
-    )
-    .await?;
-    let res = state
-        .db_op(
-            Some(&caller),
-            "panel_api_tokens.list",
-            json!({ "caller": caller }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn panel_api_tokens_create(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/server/panel/api-tokens",
-        "panel.api_tokens.create",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .db_op(
-            Some(&caller),
-            "panel_api_tokens.create",
-            json!({ "caller": caller, "body": parsed }),
-        )
-        .await?;
-    Ok(json_status(res, StatusCode::CREATED))
-}
-
-async fn panel_api_tokens_revoke(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "API token not found",
-        ));
-    }
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/server/panel/api-tokens/{id}/revoke"),
-        "panel.api_tokens.revoke",
-    )
-    .await?;
-    let res = state
-        .db_op(
-            Some(&caller),
-            "panel_api_tokens.revoke",
-            json!({ "caller": caller, "id": id }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
 async fn panel_whmcs_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -10390,10 +10373,9 @@ async fn panel_developer_openapi(
         "panel.developer.read",
     )
     .await?;
-    let res = state
-        .store_read("developer.openapi", json!({ "surface": "xwhm" }))
-        .await?;
-    Ok(json_response(res))
+    Ok(json_response(xpanel_contract::openapi::document(
+        xpanel_contract::Surface::Server,
+    )))
 }
 
 async fn panel_developer_call(

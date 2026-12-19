@@ -435,10 +435,11 @@
         "notifications": "Notifications",
         "integrations": "Integrations",
         "whmcs": "WHMCS",
-        "api-tokens": "API tokens",
+        "api-tokens": "API & integrations",
         "developer-tools": "Developer tools",
         "my-preferences": "My preferences",
-        "web-status": "Apache status"
+        "web-status": "Apache status",
+        "server-assistant": "Server assistant"
       },
       "xmail": {
         "inbox": "Inbox",
@@ -824,5 +825,220 @@
       "handled": "Connections handled",
       "requests": "Total requests"
     }
+  },
+  "apiAccess": {
+    "title": "API & integrations",
+    "unavailable": "Your plan does not include API tokens.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "roleNote": "A new token acts with your role, {role}. Scopes, accounts, addresses and expiry only narrow it.",
+    "create": "Create API token",
+    "createButton": "Create token",
+    "created": "API token created",
+    "createFailed": "The token could not be created",
+    "revoke": "Revoke",
+    "revoked": "API token revoked",
+    "revokeTitle": "Revoke API token",
+    "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working.",
+    "emptyTitle": "No API tokens yet",
+    "emptyBody": "Create a token for a script, a billing system or an AI agent. It never reaches more than you do.",
+    "secretTitle": "Your new API token",
+    "secretBody": "Copy the token now and keep it in a secret store. It is shown only once.",
+    "connectTitle": "Connect",
+    "connectBody": "Send the token as a bearer header. The OpenAPI document lists every function your role can call.",
+    "openapi": "OpenAPI document",
+    "role": {
+      "root": "root",
+      "reseller": "reseller",
+      "user": "account owner"
+    },
+    "state": {
+      "active": "Active",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    },
+    "column": {
+      "name": "Token",
+      "state": "State",
+      "reach": "Reach",
+      "lastUsed": "Last used",
+      "expires": "Expires"
+    },
+    "reach": {
+      "accounts": "{count} accounts"
+    },
+    "field": {
+      "name": "Name",
+      "nameHint": "Up to 50 letters, digits, - or _.",
+      "expiry": "Expires after (days)",
+      "expiryHint": "From 1 to 365 days.",
+      "ips": "Allowed addresses",
+      "ipsHint": "Optional. IP addresses or CIDR ranges, separated by commas.",
+      "accounts": "Limit to accounts",
+      "accountsHint": "Optional. Account usernames, separated by commas. Empty reaches every account you manage.",
+      "scopes": "Scopes",
+      "everything": "Everything my role ({role}) can do"
+    },
+    "grant": {
+      "none": "No access",
+      "read": "Read",
+      "write": "Read and change"
+    },
+    "snippet": {
+      "curl": "Check the token",
+      "sdk": "TypeScript SDK",
+      "mcp": "MCP client over HTTP",
+      "stdio": "MCP on this server (stdio)"
+    }
+  },
+  "serverAssistant": {
+    "taskTab": "Task",
+    "settings": "Settings",
+    "history": "History",
+    "review": "Pending changes ({count})",
+    "tokens": "Tokens used today",
+    "cost": "Estimated cost today (USD)",
+    "requests": "Model requests today",
+    "limit": "Daily limit {value}",
+    "failed": "The server could not complete the request. Review the current settings and history.",
+    "cannotLoad": "Could not refresh the server assistant. Try again.",
+    "denied": "You need server administrator access.",
+    "conflict": "Another change was saved. Review the latest data before trying again.",
+    "newTask": "New task",
+    "disclosure": "Your task and relevant server data go to the selected external provider. Keep secrets out of task descriptions.",
+    "blocked": {
+      "off": "Turn on the assistant in settings to start a task.",
+      "missingKey": "Add the provider key in settings to start a task.",
+      "spent": "The daily token or cost limit has been reached. Usage resets at midnight UTC.",
+      "running": "A task is running. Follow its progress in the history."
+    },
+    "mode": {
+      "chat": "Chat",
+      "investigate": "Investigate",
+      "fix": "Fix",
+      "autorun": "Scheduled check"
+    },
+    "hint": {
+      "chat": "Ask a question. The assistant can read permitted data.",
+      "investigate": "Check for issues and collect evidence without changing the server.",
+      "fix": "Review proposed fixes. Operations you approved for automatic execution can run immediately."
+    },
+    "action": {
+      "chat": "Send question",
+      "investigate": "Start investigation",
+      "fix": "Start repair task"
+    },
+    "chooseMode": "Task type",
+    "task": "What should the assistant do?",
+    "taskHint": "Up to 4000 characters. Include the service name and when the problem began.",
+    "unsaved": "Save or discard your settings changes before starting a task.",
+    "starting": "Starting…",
+    "connection": "Provider and access key",
+    "enable": "Enable the server assistant",
+    "stopHint": "Turning this off and saving stops new tasks and interrupts active tasks at the next step.",
+    "provider": "Provider",
+    "model": "Model",
+    "price": "USD per million tokens, input {input} and output {output}.",
+    "key": "Provider API key",
+    "keepKey": "A key is saved. Leave this blank to keep it. Switching providers clears the saved key.",
+    "newKey": "Enter a key for this provider, 16 to 512 characters without spaces.",
+    "language": "Reply language",
+    "languages": {
+      "en": "English",
+      "ar": "Arabic"
+    },
+    "areas": "Focus areas",
+    "area": {
+      "server": "Server administration",
+      "system": "Operating system",
+      "devops": "Deployment and automation",
+      "database": "Databases",
+      "security": "Security",
+      "web": "Web hosting",
+      "mail": "Mail",
+      "dns": "DNS",
+      "performance": "Performance"
+    },
+    "needArea": "Choose at least one focus area.",
+    "limits": "Usage limits",
+    "reset": "Usage resets daily at midnight UTC. Estimated costs use the model’s listed prices.",
+    "dailyTokens": "Daily token limit",
+    "dailyUsd": "Daily cost limit (USD)",
+    "maxSteps": "Model requests per task",
+    "maxOutputTokens": "Output tokens per request",
+    "everyHours": "Interval in hours",
+    "range": "From {min} to {max}",
+    "access": "Permissions",
+    "accessHint": "Grant only the access needed for the task. Focus areas grant no permissions.",
+    "scopes": "Allowed scopes",
+    "noScopes": "No scopes are available.",
+    "allow": "Run without approval",
+    "allowHint": "Selected operations can change the server during repairs and scheduled checks. Removing a required scope also removes its automatic permission.",
+    "requiredScope": "Required scope",
+    "noOps": "No operations are eligible for automatic execution.",
+    "schedule": "Scheduled checks",
+    "scheduleHint": "Checks use the permissions of the administrator who last saved this schedule.",
+    "autoCheck": "Run scheduled checks",
+    "lastCheck": "Last check",
+    "autoTask": "Scheduled task",
+    "autoHint": "Leave blank for a general check. Up to 2000 characters.",
+    "autoAreas": "Focus areas for scheduled checks",
+    "discard": "Discard edits",
+    "unknown": "The change could not be verified. Check the current server state before repeating it.",
+    "result": "Operation result",
+    "recheck": "State after the change",
+    "approve": "Approve and apply",
+    "reject": "Reject",
+    "noPending": "No changes await approval",
+    "enableApproval": "Enable the assistant before approving a change. You can still reject proposals.",
+    "confirmApply": "This runs the proposed operation on the server now. Check the target and arguments before confirming.",
+    "confirmReject": "Reject this proposal without running the operation?",
+    "proposal": {
+      "pending": "Awaiting approval",
+      "rejected": "Rejected",
+      "applied": "Applied",
+      "failed": "Failed",
+      "unknown": "Unverified outcome"
+    },
+    "risk": {
+      "read": "Read only",
+      "write": "Change",
+      "sensitive": "Sensitive",
+      "destructive": "Destructive"
+    },
+    "status": {
+      "running": "Running",
+      "done": "Finished",
+      "stopped": "Stopped",
+      "failed": "Failed"
+    },
+    "steps": "Model requests {count}",
+    "usage": "Input tokens {input} · Output tokens {output}",
+    "severity": {
+      "info": "Information",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "recommendation": "Recommendation",
+    "evidence": "Evidence from calls",
+    "event": {
+      "operator": "Administrator",
+      "assistant": "Assistant",
+      "tool": "Tool",
+      "note": "Note",
+      "error": "Error"
+    },
+    "outcome": {
+      "ran": "Executed",
+      "auto-applied": "Applied automatically",
+      "proposed": "Proposed",
+      "refused": "Refused",
+      "failed": "Failed"
+    },
+    "noHistory": "No tasks yet",
+    "firstTask": "Start a task to see its replies, evidence and proposed changes here.",
+    "pickRun": "Task history"
   }
 }

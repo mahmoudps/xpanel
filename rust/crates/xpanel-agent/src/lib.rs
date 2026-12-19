@@ -13,6 +13,7 @@ pub mod account_views;
 pub mod addon_files;
 pub mod alerts;
 pub mod antivirus;
+mod assistant;
 pub mod autossl;
 pub mod backup_restore;
 pub mod backup_transport;

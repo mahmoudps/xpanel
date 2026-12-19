@@ -269,9 +269,10 @@ media, web-application selectors) are not part of the base product and have no x
 | Server configuration | 4 | Scheduled tasks (`scheduled-tasks`) | `/whm/server/cron` | server |
 | Server configuration | 5 | Server nodes (`server-nodes`) | `/whm/server/nodes` | server |
 | Server configuration | 6 | Server role (`server-role`) | `/whm/server/role` | server |
-| Server configuration | 7 | Terminal (`terminal`) | `/whm/server/terminal` | server |
-| Server configuration | 8 | File sharing links (`file-sharing`) | `/whm/server/file-sharing` | server |
-| Server configuration | 9 | Panel data & recovery (`panel-data`) | `/whm/panel/data` | panel |
+| Server configuration | 7 | Server assistant (`server-assistant`) | `/whm/server/assistant` | server |
+| Server configuration | 8 | Terminal (`terminal`) | `/whm/server/terminal` | server |
+| Server configuration | 9 | File sharing links (`file-sharing`) | `/whm/server/file-sharing` | server |
+| Server configuration | 10 | Panel data & recovery (`panel-data`) | `/whm/panel/data` | panel |
 | Support | 1 | Support (`support`) | `/whm/support` | home |
 | Networking setup | 1 | Networking (`networking`) | `/whm/server/networking` | server |
 | Networking setup | 2 | Trusted proxies (`trusted-proxies`) | `/whm/server/trusted-proxies` | server |
@@ -373,7 +374,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Panel | 2 | Announcements (`announcements`) | `/whm/accounts/announcements` | accounts |
 | SSL/TLS | 1 | SSL/TLS (`ssl-certificates`) | `/whm/ssl` | domains |
 | SSL/TLS | 2 | Install a certificate (`install-ssl`) | `/whm/ssl/install` | domains |
-| Development | 1 | API tokens (`api-tokens`) | `/whm/panel/api-tokens` | panel |
+| Development | 1 | API & integrations (`api-tokens`) | `/whm/panel/api-tokens` | panel |
 | Development | 2 | Developer tools (`developer-tools`) | `/whm/panel/developer` | panel |
 | Plugins | 1 | Integrations (`integrations`) | `/whm/panel/integrations` | panel |
 | Plugins | 2 | WHMCS (`whmcs`) | `/whm/panel/whmcs` | panel |
@@ -383,7 +384,7 @@ media, web-application selectors) are not part of the base product and have no x
 
 | Reference section (in order) | xWHM pages |
 |---|---|
-| Server Configuration (basic setup, root password, tweak settings, cron, server profile, time, terminal, update preferences, link server nodes) | Server configuration: Set up this server, Server tuning, Panel settings, Scheduled tasks, Server nodes, Server role, Terminal, File sharing links, Panel data & recovery. Root password: Security center → Password and authenticator. Analytics, quotas setup and marketplace: not provided. |
+| Server Configuration (basic setup, root password, tweak settings, cron, server profile, time, terminal, update preferences, link server nodes) | Server configuration: Set up this server, Server tuning, Panel settings, Scheduled tasks, Server nodes, Server role, Server assistant, Terminal, File sharing links, Panel data & recovery. Root password: Security center → Password and authenticator. Analytics, quotas setup and marketplace: not provided. |
 | Support | Support |
 | Networking Setup (hostname, resolvers) | Networking, Trusted proxies |
 | Security Center (brute-force protection, host access, root SSH keys, ModSecurity, password strength, security advisor, two-factor, compiler and traceroute access) | Security advisor, Password and authenticator, SSH, Panel access, Firewall, Intrusion detection, Flood protection, Web application firewall, Account isolation, Antivirus, Audit log |
@@ -411,7 +412,7 @@ media, web-application selectors) are not part of the base product and have no x
 | SSL/TLS (CSR, install, AutoSSL, SSL hosts, storage, configuration) | SSL/TLS, Install a certificate |
 | Market | Not provided |
 | Restart Services | Services (restart actions) |
-| Development (API documentation, API tokens, hooks, plugin generator) | API tokens, Developer tools |
+| Development (API documentation, API tokens, hooks, plugin generator) | API & integrations, Developer tools |
 | Plugins | Integrations, WHMCS, Add-on services |
 
 ## Placement of every xMail page (webmail, `:2096`)

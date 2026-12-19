@@ -24,6 +24,14 @@ use xpanel_db::NewAuditEntry;
 pub fn router() -> Router<AppState> {
     Router::new()
         // Account Home, Security Summary & Preferences / Sessions / Tokens / Team
+        // API platform: the caller's own access and the MCP endpoint, on xPanel and xWHM
+        .route("/api/access", get(crate::api_platform::access_get))
+        .route(
+            "/api/mcp",
+            post(crate::api_platform::mcp_post)
+                .get(crate::api_platform::mcp_other)
+                .delete(crate::api_platform::mcp_other),
+        )
         .route("/api/account/home", get(account_home))
         .route(
             "/api/account/security/summary",
@@ -1448,26 +1456,22 @@ async fn token_owner(
     state: &AppState,
     headers: &HeaderMap,
     meta: Option<&RequestMeta>,
+    revoking: bool,
 ) -> Result<CallerContext, ApiError> {
+    require_any_entry_point(state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     let caller = state.authenticate_request(headers, meta).await?;
-    let Some(aid) = caller.account_id().filter(|_| {
-        caller.is_user()
-            && caller.team.is_none()
-            && caller.impersonator.is_none()
-            && caller.session_id.is_some()
-            && caller.api_token_id.is_none()
-    }) else {
+    forbid_mailbox_principal(&caller, "principal owner session required")?;
+    if !caller.in_person() {
         return Err(ApiError::unchanged(
             ErrorCode::Forbidden,
             "principal owner session required",
         ));
-    };
-    let account = state
-        .assert_can_access_account(&caller, aid, "account.security.summary", true)
-        .await?;
-    state
-        .assert_account_features(&caller, &account, &["api-tokens"])
-        .await?;
+    }
+    // A plan change must not prevent a principal from revoking their own credentials.
+    if caller.is_user() && !revoking {
+        resolve_scoped_account_for_body(state, &caller, None, "api_tokens.manage", &["api-tokens"])
+            .await?;
+    }
     Ok(caller)
 }
 
@@ -1476,8 +1480,7 @@ async fn owner_api_tokens_list(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    let caller = token_owner(&state, &headers, meta.as_deref()).await?;
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let res = state
         .db_op(
             Some(&caller),
@@ -1494,14 +1497,54 @@ async fn owner_api_tokens_create(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    let caller = token_owner(&state, &headers, meta.as_deref()).await?;
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &[
+            "name",
+            "scopes",
+            "accounts",
+            "expiresInDays",
+            "allowedIps",
+            "readOnly",
+        ],
+        "API token",
+    )?;
+    // Named accounts are resolved and authorized here, as any account route would; the token
+    // stores their ids, so a later rename cannot widen it.
+    let mut account_ids = Vec::new();
+    if let Some(names) = parsed.get("accounts") {
+        let names = names
+            .as_array()
+            .filter(|list| list.len() <= 64)
+            .ok_or_else(|| {
+                ApiError::unchanged(
+                    ErrorCode::Validation,
+                    "accounts must be a list of at most 64 account names",
+                )
+            })?;
+        if !names.is_empty() && caller.is_user() {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "an account owner's token already reaches one account",
+            ));
+        }
+        for name in names {
+            let name = name.as_str().ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Validation, "accounts must be account names")
+            })?;
+            let account = state
+                .assert_can_access_account(&caller, name, "api_tokens.create", false)
+                .await?;
+            account_ids.push(account.id);
+        }
+    }
     let res = state
         .db_op(
             Some(&caller),
             "owner_api_tokens.create",
-            json!({ "caller": caller, "body": parsed }),
+            json!({ "caller": caller, "body": parsed, "accountIds": account_ids }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
@@ -1513,8 +1556,7 @@ async fn owner_api_tokens_revoke_body(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    let caller = token_owner(&state, &headers, meta.as_deref()).await?;
+    let caller = token_owner(&state, &headers, meta.as_deref(), true).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .db_op(
@@ -1533,14 +1575,13 @@ async fn owner_api_tokens_update(
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "API token not found",
         ));
     }
-    let caller = token_owner(&state, &headers, meta.as_deref()).await?;
+    let caller = token_owner(&state, &headers, meta.as_deref(), false).await?;
     let parsed = parse_json_object(&body)?;
     let res = state
         .db_op(
@@ -1558,14 +1599,13 @@ async fn owner_api_tokens_revoke_one(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
     if !is_canonical_uuid(&id) {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
             "API token not found",
         ));
     }
-    let caller = token_owner(&state, &headers, meta.as_deref()).await?;
+    let caller = token_owner(&state, &headers, meta.as_deref(), true).await?;
     let res = state
         .db_op(
             Some(&caller),
@@ -5012,7 +5052,7 @@ fn website_backup_query(
     let query = ensure_allowed_single_query(q, keys, "unsupported website backup selectors")?;
     if query
         .get("domainId")
-        .is_some_and(|d| !crate::config::is_uuid_lower_or_mixed(d))
+        .is_some_and(|d| !xpanel_core::validation::is_uuid(d))
     {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
@@ -11414,10 +11454,9 @@ async fn account_developer_openapi(
     state
         .assert_account_features(&caller, &account, &["api-shell"])
         .await?;
-    let res = state
-        .store_read("developer.openapi", json!({ "surface": "xpanel" }))
-        .await?;
-    Ok(json_response(res))
+    Ok(json_response(xpanel_contract::openapi::document(
+        xpanel_contract::Surface::Account,
+    )))
 }
 
 async fn account_developer_call(

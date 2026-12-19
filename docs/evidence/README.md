@@ -1,6 +1,6 @@
 # Evidence surfaces and qualification boundaries
 
-Status: tooling and governance documentation. Prelaunch; NO-GO. Nothing in this directory establishes product acceptance by itself. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` five-profile single-server catalog baseline (`516/536` in-scope tools, `20` `researched`), while live host admission and Pure-Rust `0.1.83` target qualification remain separated per release artifact.
+Status: tooling and governance documentation. Prelaunch; NO-GO. Nothing in this directory establishes product acceptance by itself. `rust/crates/xpanel-core/src/catalog_manifest.json` carries the `0.1.69` five-profile single-server catalog baseline (`516/537` in-scope tools, `21` `researched`), while live host admission and Pure-Rust `0.1.83` target qualification remain separated per release artifact.
 
 ## Trust model
 

@@ -52,9 +52,9 @@ pub fn parse_journal_max_use(merged: &str) -> Option<String> {
     merged
         .lines()
         .filter_map(|l| l.trim().strip_prefix("SystemMaxUse="))
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-        .last()
+        .map(str::trim)
+        .rfind(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 
 /// `1` from lsblk means a spinning disk, `0` a solid-state one.
@@ -86,7 +86,13 @@ async fn disk(state: &AgentAppState, mount: &str) -> Value {
     };
     let source = state
         .executor
-        .run_command(&argv(&["/usr/bin/findmnt", "-nro", "SOURCE", "--target", mount]))
+        .run_command(&argv(&[
+            "/usr/bin/findmnt",
+            "-nro",
+            "SOURCE",
+            "--target",
+            mount,
+        ]))
         .await
         .ok()
         .filter(|r| r.ok)
@@ -136,7 +142,11 @@ pub async fn profile(state: &AgentAppState) -> Result<Value> {
     let ex = &state.executor;
     let uname = argv(&["/usr/bin/uname", "-r"]);
     let detect_virt = argv(&["/usr/bin/systemd-detect-virt"]);
-    let journald = argv(&["/usr/bin/systemd-analyze", "cat-config", "systemd/journald.conf"]);
+    let journald = argv(&[
+        "/usr/bin/systemd-analyze",
+        "cat-config",
+        "systemd/journald.conf",
+    ]);
     let (cpuinfo, meminfo, os_release, kernel, virt, journal) = tokio::join!(
         ex.read_file("/proc/cpuinfo"),
         ex.read_file("/proc/meminfo"),
@@ -167,7 +177,12 @@ pub async fn profile(state: &AgentAppState) -> Result<Value> {
 
     let mut sysctl = serde_json::Map::new();
     for (name, path) in SYSCTLS {
-        let v = ex.read_file(path).await.ok().flatten().and_then(|t| whole(&t));
+        let v = ex
+            .read_file(path)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|t| whole(&t));
         sysctl.insert(name.to_owned(), json!(v));
     }
 
