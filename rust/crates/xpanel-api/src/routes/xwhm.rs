@@ -482,6 +482,10 @@ pub fn router() -> Router<AppState> {
             post(transfers_cpanel_imports_ssh),
         )
         .route(
+            "/api/transfers/cpanel-imports/ssh/accounts",
+            post(transfers_cpanel_ssh_accounts),
+        )
+        .route(
             "/api/transfers/cpanel-imports/{id}",
             put(transfers_cpanel_imports_put).patch(transfers_cpanel_imports_patch),
         )
@@ -8783,6 +8787,7 @@ async fn transfers_cpanel_imports_ssh(
                 "host",
                 "port",
                 "cpanelUser",
+                "cpanelUsers",
                 "targetUsername",
                 "hostKeyFingerprint",
             ],
@@ -8808,23 +8813,60 @@ async fn transfers_cpanel_imports_ssh(
             json!({ "body": parsed }),
         )
         .await?;
-    let id = res["cpanelImport"]["id"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    let source = res.as_object_mut().and_then(|o| o.remove("source"));
-    match source {
-        Some(source) if !id.is_empty() => {
-            tokio::spawn(crate::cpanel_imports::fetch(
+    let sources = res.as_object_mut().and_then(|o| o.remove("sources"));
+    let ids: Vec<String> = res["cpanelImports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned))
+        .collect();
+    match sources {
+        Some(Value::Array(sources)) if sources.len() == ids.len() && !ids.is_empty() => {
+            tokio::spawn(crate::cpanel_imports::fetch_queue(
                 state.clone(),
                 caller,
-                id,
-                source,
+                ids.into_iter().zip(sources).collect(),
             ));
         }
-        _ => crate::cpanel_imports::stop(&id),
+        _ => ids.iter().for_each(|id| crate::cpanel_imports::stop(id)),
     }
     Ok(json_status(res, StatusCode::CREATED))
+}
+
+/// The accounts of a cPanel source, read over the pinned SSH connection root confirmed.
+async fn transfers_cpanel_ssh_accounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/transfers/cpanel-imports/ssh/accounts",
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["host", "port", "hostKeyFingerprint"],
+        "listing cPanel accounts",
+    )?;
+    let listed = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/transfers/cpanel-accounts",
+            Some(Value::Object(parsed)),
+        )
+        .await?;
+    Ok(json_response(json!({
+        "accounts": listed.get("accounts").cloned().unwrap_or_else(|| json!([])),
+        "stateChanged": false,
+    })))
 }
 
 async fn transfers_cpanel_imports_put(

@@ -348,6 +348,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.starts_with("POST /host/mail/maintenance/repair ")
                     || head.starts_with("POST /accounts/alice/network-tools/")
                     || head.starts_with("POST /transfers/ssh-host-keys ")
+                    || head.starts_with("POST /transfers/cpanel-accounts ")
                     || head.starts_with("GET /host/monitoring/disk ")
                     || head.contains(" /accounts/alice/database-engines/phpmyadmin")
                     || head.starts_with("GET /accounts/alice/runtime/log?")
@@ -612,6 +613,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"context":{"accountId":"a","tool":"port"},"query":{"host":"10.0.0.5","port":22},"outcome":"refused","target":null,"result":null,"observedAt":"2026-12-16T00:00:00.000Z"}"#
                     } else if head.starts_with("POST /accounts/alice/network-tools/") {
                         r#"{"context":{"accountId":"a","tool":"dns"},"query":{"name":"example.com","type":"A"},"outcome":"completed","target":null,"result":{"status":"answer","records":["93.184.215.14"],"truncated":false},"observedAt":"2026-12-16T00:00:00.000Z"}"#
+                    } else if head.starts_with("POST /transfers/cpanel-accounts ") {
+                        r#"{"accounts":[{"user":"bob","domain":"bob.example.test","plan":"gold","diskBytes":1048576,"suspended":false},{"user":"dave","domain":"dave.example.test","plan":"gold","diskBytes":null,"suspended":true}]}"#
                     } else if head.starts_with("POST /transfers/ssh-host-keys ") {
                         r#"{"host":"cp.example.test","port":22,"hostKeys":[{"type":"ssh-ed25519","fingerprint":"SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc"}]}"#
                     } else if head.starts_with("GET /host/monitoring/disk ") {
@@ -20967,9 +20970,12 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{created}");
-    assert_eq!(created["cpanelImport"]["state"], json!("fetching"));
-    assert!(created.get("source").is_none(), "{created}");
-    let id = created["cpanelImport"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["cpanelImports"][0]["state"], json!("fetching"));
+    assert!(created.get("sources").is_none(), "{created}");
+    let id = created["cpanelImports"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let mut review = Value::Null;
     for _ in 0..200 {
         let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
@@ -20995,6 +21001,110 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
             r#"POST /transfers/cpanel-imports/{id}/inspect HTTP/1.1 {{"targetUsername":"bobimp"}}"#
         )),
         "{log}"
+    );
+}
+
+#[tokio::test]
+async fn cpanel_accounts_are_listed_over_ssh_and_fetched_one_after_another() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let pinned = "SHA256:11/Y0rGkg3DxIaiSvr2vuLO+y2rprJXAIs7ZJ7qC3hc";
+    let source = json!({ "host": "cp.example.test", "port": 22, "hostKeyFingerprint": pinned });
+
+    let (st, listed) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/ssh/accounts".into(),
+        Some(source.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["stateChanged"], json!(false));
+    let mut extra = source.clone();
+    extra["cpanelUser"] = json!("bob");
+    let (st, _) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/ssh/accounts".into(),
+        Some(extra),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // A list is fetched as a queue; names stay as they are, so a target name is refused with it.
+    let batch = |users: Value, more: Option<(&str, Value)>| {
+        let mut b = source.clone();
+        b["cpanelUsers"] = users;
+        if let Some((k, v)) = more {
+            b[k] = v;
+        }
+        b
+    };
+    for bad in [
+        batch(json!([]), None),
+        batch(json!(["bob", "bob"]), None),
+        batch(json!(["bob"]), Some(("targetUsername", json!("other")))),
+        batch(json!(["Bad"]), None),
+    ] {
+        let (st, body) = root(
+            Method::POST,
+            "/api/transfers/cpanel-imports/ssh".into(),
+            Some(bad),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(!agent_log(&fix).contains("/fetch "));
+    let (st, created) = root(
+        Method::POST,
+        "/api/transfers/cpanel-imports/ssh".into(),
+        Some(batch(json!(["bob", "dave"]), None)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{created}");
+    let states: Vec<&str> = created["cpanelImports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["fetching", "queued"]);
+    let ids: Vec<String> = created["cpanelImports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    let mut settled = Vec::new();
+    for _ in 0..400 {
+        let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
+        settled = ws["cpanelImports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["state"].as_str().unwrap().to_owned())
+            .collect();
+        if settled.iter().all(|s| s == "review" || s == "failed") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(settled, ["review", "review"]);
+    let log = agent_log(&fix);
+    let at = |needle: String| {
+        log.find(&needle)
+            .unwrap_or_else(|| panic!("{needle} not in {log}"))
+    };
+    let first_read = at(format!(
+        "POST /transfers/cpanel-imports/{}/inspect ",
+        ids[0]
+    ));
+    let second_fetch = at(format!(
+        "POST /transfers/cpanel-imports/{}/fetch HTTP/1.1 {{\"cpanelUser\":\"dave\"",
+        ids[1]
+    ));
+    assert!(
+        first_read < second_fetch,
+        "the second fetch waits for the first to be read"
     );
 }
 
@@ -25832,6 +25942,25 @@ async fn a_node_that_granted_migration_is_a_transfer_source_until_it_withdraws()
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+
+    // A renewed grant replaces the token under the same credential, so the session keeps it.
+    let renewed = "2999-06-01T00:00:00.000Z";
+    let (st, res, _) = bearer_request(
+        &whm,
+        Method::POST,
+        received,
+        &link_token,
+        Some(json!({ "token": format!("xp_{}", "C".repeat(43)), "expiresAt": renewed })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let (_, creds) = root(Method::GET, "/api/transfers/credentials".into(), None).await;
+    assert_eq!(creds["credentials"].as_array().unwrap().len(), 1, "{creds}");
+    assert_eq!(
+        creds["credentials"][0]["id"],
+        session["session"]["auth"]["tokenId"]
+    );
+    assert_eq!(creds["credentials"][0]["expiresAt"], renewed);
 
     // The node withdraws: the credential goes, and a new session from it is refused.
     let (st, res, _) = bearer_request(

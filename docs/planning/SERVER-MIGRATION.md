@@ -145,3 +145,16 @@ Not built yet (the design above stands): the two-stage pipeline and its parallel
 restart (an account cut off mid-move needs review before a retry), bytes and ETA per account, the per-account log,
 DNS and dedicated-IP pre-flight checks, the source-versus-destination title comparison, and the further settings
 sections listed in section 7 (plans and packages move with their accounts).
+
+## 11. Delivered in batch 2, first part (2026-12-19)
+
+- The Transfer tool lists the accounts of a cPanel server over the pinned SSH connection (`whmapi1 listaccts` run by
+  the source's root through the transfer key) with domain, plan, disk and suspension, searchable and selectable.
+- Up to 50 selected accounts are fetched as one queue: the first is fetched now, the others wait as `queued` and each
+  starts when the one before it was read, so the source runs one `pkgacct` at a time. A queue cut off by a panel
+  restart is recorded as failed with the step it stopped at.
+- Every archive that is ready and has no conflict can be imported with one plan in one action; each import is its own
+  request, and a refusal is reported without stopping the others.
+
+Not built yet: a queued fetch cannot be cancelled before its turn, cPanel packages and feature lists are not created
+here (the plan is chosen at import), WHM settings are not mapped, and other panels are not supported.

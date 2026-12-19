@@ -28,6 +28,10 @@ const SSH: &str = "/usr/bin/ssh";
 const KEYSCAN: &str = "/usr/bin/ssh-keyscan";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";
 const PKGACCT: &str = "/usr/local/cpanel/scripts/pkgacct";
+const WHMAPI1: &str = "/usr/local/cpanel/bin/whmapi1";
+const LIST_TIMEOUT_MS: u64 = 120_000;
+/// The most accounts a listing returns; a transfer session holds at most this many.
+const MAX_LISTED_ACCOUNTS: usize = 5000;
 /// pkgacct of a large account and its copy may take long; each SSH command has this bound.
 const STEP_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 const KEYSCAN_TIMEOUT_MS: u64 = 30_000;
@@ -269,6 +273,128 @@ pub async fn transfer_key(executor: &LinuxHostExecutor) -> Result<Value> {
     Ok(json!({ "publicKey": key.canonical_line, "fingerprint": key.fingerprint }))
 }
 
+/// A 0600 known-hosts file holding only the host key root confirmed, removed when the guard
+/// drops. Fails when the transfer key is missing or the source now presents another key.
+async fn pin(
+    executor: &LinuxHostExecutor,
+    source: &Source,
+    pinned: &str,
+    name: &str,
+) -> Result<(PathBuf, Removed)> {
+    if !Path::new(TRANSFER_SSH_KEY).exists() {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "the transfer key does not exist yet; open the transfer key, add it to the source and try again",
+        ));
+    }
+    let keys = scan(source).await?;
+    let lines: Vec<&str> = keys
+        .iter()
+        .filter(|k| k.fingerprint == pinned)
+        .map(|k| k.line.as_str())
+        .collect();
+    if lines.is_empty() {
+        return Err(xpanel_err(
+            ErrorCode::Forbidden,
+            "the source SSH host key does not match the confirmed fingerprint",
+        ));
+    }
+    executor
+        .run_action(&HostAction::EnsureDir {
+            path: IMPORT_STAGING_DIR.to_owned(),
+            mode: 0o711,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        })
+        .await?;
+    let known_hosts = PathBuf::from(IMPORT_STAGING_DIR).join(format!("{name}.known_hosts"));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&known_hosts)
+        .map_err(io_err)?;
+    let guard = Removed(known_hosts.clone());
+    f.write_all(format!("{}\n", lines.join("\n")).as_bytes())
+        .map_err(io_err)?;
+    Ok((known_hosts, guard))
+}
+
+/// One account of a cPanel source as `whmapi1 listaccts` reports it.
+pub fn parse_accounts(stdout: &str) -> Result<Vec<Value>> {
+    let doc: Value = serde_json::from_str(stdout)
+        .map_err(|_| fetch_failed("listing the accounts", "the answer is not whmapi1 JSON"))?;
+    if doc["metadata"]["result"] != 1 {
+        let reason = doc["metadata"]["reason"].as_str().unwrap_or("refused");
+        return Err(fetch_failed("listing the accounts", reason));
+    }
+    let accounts = doc["data"]["acct"].as_array().cloned().unwrap_or_default();
+    Ok(accounts
+        .iter()
+        .filter_map(|a| {
+            let user = a["user"].as_str().filter(|u| is_cpanel_user(u))?;
+            Some(json!({
+                "user": user,
+                "domain": a["domain"].as_str().unwrap_or_default(),
+                "plan": a["plan"].as_str().unwrap_or_default(),
+                "diskBytes": disk_bytes(a["diskused"].as_str().unwrap_or_default()),
+                "suspended": a["suspended"] == 1 || a["suspended"] == "1",
+            }))
+        })
+        .take(MAX_LISTED_ACCOUNTS)
+        .collect())
+}
+
+/// `512M`, `1.5G` or `none` as bytes; anything else is unknown.
+fn disk_bytes(text: &str) -> Option<u64> {
+    let t = text.trim();
+    if t.eq_ignore_ascii_case("none") {
+        return Some(0);
+    }
+    let (num, unit) = t.split_at(t.find(|c: char| c.is_ascii_alphabetic())?);
+    let n: f64 = num
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite() && *n >= 0.0)?;
+    let scale: u64 = match unit.to_ascii_uppercase().as_str() {
+        "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        "T" => 1 << 40,
+        _ => return None,
+    };
+    Some((n * scale as f64) as u64)
+}
+
+/// The accounts of a cPanel source, read over the pinned connection with its own `whmapi1`.
+pub async fn accounts(body: &Value) -> Result<Value> {
+    let source = parse_source(body)?;
+    let pinned = body["hostKeyFingerprint"]
+        .as_str()
+        .filter(|f| is_host_key_fingerprint(f))
+        .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
+    let executor = LinuxHostExecutor::with_limits(LIST_TIMEOUT_MS, 16 * 1024 * 1024);
+    let name = format!("list-{}", uuid::Uuid::new_v4());
+    let (known_hosts, _known) = pin(&executor, &source, pinned, &name).await?;
+    let out = executor
+        .run_command(&ssh_argv(
+            &source,
+            &known_hosts,
+            &[
+                WHMAPI1,
+                "--output=json",
+                "listaccts",
+                "want=user,domain,plan,diskused,suspended",
+            ],
+        ))
+        .await?;
+    if !out.ok {
+        return Err(fetch_failed("listing the accounts", &out.stderr));
+    }
+    Ok(json!({ "accounts": parse_accounts(&out.stdout)? }))
+}
+
 /// Removes a file when dropped, so a temporary known-hosts file never outlives the fetch.
 struct Removed(PathBuf);
 
@@ -357,45 +483,8 @@ pub async fn fetch(state_root: &Path, id: &str, body: &Value) -> Result<Value> {
         .as_str()
         .filter(|f| is_host_key_fingerprint(f))
         .ok_or_else(|| invalid("a confirmed SHA256 host key fingerprint is required"))?;
-    if !Path::new(TRANSFER_SSH_KEY).exists() {
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            "the transfer key does not exist yet; open the transfer key, add it to the source and try again",
-        ));
-    }
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
-    let keys = scan(&source).await?;
-    let lines: Vec<&str> = keys
-        .iter()
-        .filter(|k| k.fingerprint == pinned)
-        .map(|k| k.line.as_str())
-        .collect();
-    if lines.is_empty() {
-        return Err(xpanel_err(
-            ErrorCode::Forbidden,
-            "the source SSH host key does not match the confirmed fingerprint",
-        ));
-    }
-    executor
-        .run_action(&HostAction::EnsureDir {
-            path: IMPORT_STAGING_DIR.to_owned(),
-            mode: 0o711,
-            owner: "root".to_owned(),
-            group: "root".to_owned(),
-        })
-        .await?;
-    let known_hosts = PathBuf::from(IMPORT_STAGING_DIR).join(format!("{id}.known_hosts"));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&known_hosts)
-        .map_err(io_err)?;
-    let _known = Removed(known_hosts.clone());
-    f.write_all(format!("{}\n", lines.join("\n")).as_bytes())
-        .map_err(io_err)?;
-    drop(f);
+    let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
 
     let remote_dir = format!("/root/xpanel-transfer-{id}");
     let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
@@ -602,6 +691,31 @@ mod tests {
             keyscan_argv(&source).join(" "),
             "/usr/bin/ssh-keyscan -T 10 -p 2222 -t ed25519,ecdsa,rsa -- cp.example.com"
         );
+    }
+
+    #[test]
+    fn a_listing_keeps_valid_accounts_with_their_disk_in_bytes() {
+        let out = r#"{"metadata":{"result":1,"reason":"OK"},"data":{"acct":[
+            {"user":"alice","domain":"alice.test","plan":"gold","diskused":"1.5G","suspended":0},
+            {"user":"Bad User","domain":"x.test","plan":"p","diskused":"1M","suspended":0},
+            {"user":"bob","domain":"bob.test","plan":"default","diskused":"none","suspended":1},
+            {"user":"carol","domain":"carol.test","plan":"p","diskused":"lots","suspended":"0"}]}}"#;
+        let got = parse_accounts(out).unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0]["diskBytes"], 1_610_612_736u64);
+        assert_eq!(
+            (got[1]["diskBytes"].clone(), got[1]["suspended"].clone()),
+            (json!(0), json!(true))
+        );
+        assert_eq!(got[2]["diskBytes"], Value::Null);
+        let refused = parse_accounts(r#"{"metadata":{"result":0,"reason":"Permission denied"}}"#);
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("Permission denied")
+        );
+        assert!(parse_accounts("not json").is_err());
     }
 
     #[test]

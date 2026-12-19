@@ -28,6 +28,8 @@ const UPLOAD_DIR: &str = "transfers/cpanel";
 pub(crate) const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const UPLOAD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_IMPORTS: usize = 100;
+/// The most accounts one SSH fetch queues.
+const MAX_BATCH: usize = 50;
 const CRON_COMMENT: &str = "Imported from cPanel; review before enabling";
 
 /// Serializes every read-modify-write of the import records in this process.
@@ -130,14 +132,14 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     for rec in &mut imports {
         let pending = matches!(
             rec["state"].as_str(),
-            Some("fetching" | "inspecting" | "importing")
+            Some("queued" | "fetching" | "inspecting" | "importing")
         );
         if pending && !rec["id"].as_str().is_some_and(running) {
-            let imported = rec["state"] == "importing";
+            let was = rec["state"].as_str().unwrap_or_default().to_owned();
             rec["state"] = json!("failed");
-            rec["error"] = json!(if imported {
+            rec["error"] = json!(if was == "importing" {
                 "the import stopped when the panel restarted; the account it created needs review before it is used or removed"
-            } else if rec["state"] == "fetching" {
+            } else if was == "fetching" || was == "queued" {
                 "fetching the archive stopped when the panel restarted; discard it and fetch it again"
             } else {
                 "reading the archive stopped when the panel restarted; discard it and upload it again"
@@ -261,6 +263,7 @@ fn ssh_source(body: &Value) -> xpanel_core::Result<Value> {
             "port",
             "hostKeyFingerprint",
             "cpanelUser",
+            "cpanelUsers",
             "targetUsername",
         ],
     )?;
@@ -303,29 +306,71 @@ fn ssh_source(body: &Value) -> xpanel_core::Result<Value> {
     Ok(json!({ "host": host, "port": port, "cpanelUser": user, "hostKeyFingerprint": fingerprint }))
 }
 
-/// `transfers.cpanel_imports.fetch`: a record for the archive the host fetches over SSH.
+/// The cPanel users one SSH fetch takes: `cpanelUser` with an optional `targetUsername`, or a
+/// list `cpanelUsers` whose accounts keep their names here.
+fn fetch_users(body: &Value) -> xpanel_core::Result<Vec<Value>> {
+    let Some(list) = body.get("cpanelUsers") else {
+        return Ok(vec![body["cpanelUser"].clone()]);
+    };
+    let list = list
+        .as_array()
+        .filter(|l| (1..=MAX_BATCH).contains(&l.len()))
+        .filter(|_| body.get("cpanelUser").is_none() && body.get("targetUsername").is_none())
+        .ok_or_else(|| {
+            invalid(format!(
+                "cpanelUsers is a list of 1 to {MAX_BATCH} cPanel users, sent without cpanelUser or targetUsername"
+            ))
+        })?;
+    if list
+        .iter()
+        .map(Value::to_string)
+        .collect::<BTreeSet<_>>()
+        .len()
+        != list.len()
+    {
+        return Err(invalid("each cPanel user is listed once"));
+    }
+    Ok(list.clone())
+}
+
+/// `transfers.cpanel_imports.fetch`: a record for each archive the host fetches over SSH. The
+/// first is fetched now, the others wait their turn as `queued`, one source command at a time.
 pub(crate) fn fetch_create(
     store: &StateStore,
     caller: &CallerContext,
     body: &Value,
 ) -> xpanel_core::Result<Value> {
-    let source = ssh_source(body)?;
+    let mut sources = Vec::new();
+    for user in fetch_users(body)? {
+        let mut one = body.clone();
+        if let Some(o) = one.as_object_mut() {
+            o.remove("cpanelUsers");
+            o.insert("cpanelUser".to_owned(), user);
+        }
+        sources.push(ssh_source(&one)?);
+    }
     let target = target_username(body)?;
-    let id = Uuid::new_v4().to_string();
     let now = crate::session::now_iso_utc();
-    let rec = json!({
-        "id": id, "origin": "ssh",
-        "filename": format!("cpmove-{}.tar.gz", source["cpanelUser"].as_str().unwrap_or_default()),
-        "source": source["host"], "hostKeyFingerprint": source["hostKeyFingerprint"],
-        "actor": caller.username(), "createdAt": now, "updatedAt": now, "state": "fetching",
-        "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
-        "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
-    });
+    let records: Vec<Value> = sources
+        .iter()
+        .enumerate()
+        .map(|(n, source)| {
+            json!({
+                "id": Uuid::new_v4().to_string(), "origin": "ssh",
+                "filename": format!("cpmove-{}.tar.gz", source["cpanelUser"].as_str().unwrap_or_default()),
+                "source": source["host"], "hostKeyFingerprint": source["hostKeyFingerprint"],
+                "actor": caller.username(), "createdAt": now, "updatedAt": now,
+                "state": if n == 0 { "fetching" } else { "queued" },
+                "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
+                "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
+            })
+        })
+        .collect();
     let _guard = DOC_LOCK.lock().map_err(|_| {
         XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
     })?;
     let mut imports = read_all(store)?;
-    if imports.len() >= MAX_IMPORTS {
+    if imports.len() + records.len() > MAX_IMPORTS {
         return Err(XpanelError::new(
             ErrorCode::LimitExceeded,
             format!("at most {MAX_IMPORTS} cPanel imports are kept; discard old ones first"),
@@ -333,12 +378,42 @@ pub(crate) fn fetch_create(
     }
     let dir = store.server_settings().resolve_rel(UPLOAD_DIR)?;
     xpanel_state::atomic::ensure_state_dir(&dir, store.state_gid())?;
-    imports.push(rec.clone());
+    imports.extend(records.iter().cloned());
     write_all(store, &imports)?;
-    set_running(&id, true);
-    Ok(
-        json!({ "cpanelImport": project(&rec), "source": source, "capabilities": crate::transfer_sessions::capabilities() }),
-    )
+    for rec in &records {
+        set_running(rec["id"].as_str().unwrap_or_default(), true);
+    }
+    Ok(json!({
+        "cpanelImports": records.iter().map(project).collect::<Vec<_>>(),
+        "sources": sources,
+        "capabilities": crate::transfer_sessions::capabilities(),
+    }))
+}
+
+/// Fetches the queued archives in order; each starts only when the one before it settled.
+pub(crate) async fn fetch_queue(
+    state: AppState,
+    caller: CallerContext,
+    queue: Vec<(String, Value)>,
+) {
+    for (n, (id, source)) in queue.into_iter().enumerate() {
+        if n > 0 {
+            let store = state.store.clone();
+            let id_c = id.clone();
+            let turn = tokio::task::spawn_blocking(move || {
+                update(&store, &id_c, |rec| {
+                    rec["state"] = json!("fetching");
+                    Ok(())
+                })
+            })
+            .await;
+            if !matches!(turn, Ok(Ok(()))) {
+                set_running(&id, false);
+                continue;
+            }
+        }
+        fetch(state.clone(), caller.clone(), id, source).await;
+    }
 }
 
 /// Has the host fetch the archive over the pinned SSH connection, then reads it exactly like an
