@@ -321,6 +321,8 @@ fn execute_upgrade_binding(paths: &LifecyclePaths, binding: &UpgradeBinding) {
             })
         });
 
+        // A failed migration can atomically replace control.db during recovery.
+        drop(db);
         let outcome = upgrade(
             paths,
             artifact.as_ref(),
@@ -329,6 +331,7 @@ fn execute_upgrade_binding(paths: &LifecyclePaths, binding: &UpgradeBinding) {
             true,
         )?;
 
+        let db = Db::open_pre_migration(&paths.control_db)?;
         let _ = db.transaction(|tx| {
             tx.execute(
                 "UPDATE jobs SET status = ?1, summary = ?2, updated_at = ?3 WHERE id = ?4",

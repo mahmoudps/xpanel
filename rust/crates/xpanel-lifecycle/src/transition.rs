@@ -325,6 +325,17 @@ pub struct LifecycleHead {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RecoveryReceipts {
+    pub bootstrap: BootstrapReceipt,
+    pub installation: InstallationReceipt,
+    pub coordinator: CoordinatorReceipt,
+    pub head: LifecycleHead,
+    pub state_backup: Option<PathBuf>,
+    pub target_mcp_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TransitionJournal {
     pub schema_version: u32,
     pub kind: String,
@@ -339,6 +350,8 @@ pub struct TransitionJournal {
     pub target_manifest_sha256: String,
     pub db_backup_path: String,
     pub db_backup_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryReceipts>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1282,11 +1295,71 @@ pub fn verify_cgroups_empty(paths: &LifecyclePaths, unit_names: &[&str]) -> Resu
     Ok(())
 }
 
-/// Install compiled Rust host binaries from `release_root/rust/bin/` to host paths.
+const MCP: &str = "xpanel-mcp";
+const CLI_LINKS: [&str; 4] = ["xpanel-ctl", MCP, "xuapi", "xwhmapi"];
+
+fn check_binaries(root: &Path, with_mcp: bool) -> Result<()> {
+    for name in release::REQUIRED_RUST_BINARIES {
+        let path = root.join(name);
+        if !with_mcp && path.ends_with(MCP) {
+            continue;
+        }
+        if !fs::symlink_metadata(&path)
+            .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.mode() & 0o7777 == 0o755)
+        {
+            return Err(LifecycleError::prerequisite(
+                "LIFECYCLE_BINARY_MISSING",
+                format!("missing or unsafe compiled binary {}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn installed_release(paths: &LifecyclePaths, version: &str) -> Result<release::ReleaseManifest> {
+    if !is_valid_semver(version) || version.contains('/') {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_CURRENT_INVALID",
+            "invalid installed release version",
+        ));
+    }
+    let root = paths.releases_dir().join(version);
+    let manifest = release::verify_release_tree(&root, None, &paths.release_hmac_key_path())?;
+    if manifest.version != version {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_CURRENT_INVALID",
+            "installed manifest version does not match release directory",
+        ));
+    }
+    Ok(manifest)
+}
+
+fn prepare_release(
+    paths: &LifecyclePaths,
+    report: &release::VerifiedArchive,
+    root: &Path,
+) -> Result<()> {
+    if !root.try_exists()? {
+        release::extract_authenticated_release(report, root)?;
+    }
+    release::verify_release_tree(root, Some(&report.manifest), &paths.release_hmac_key_path())?;
+    Ok(())
+}
+
+/// Install the full inventory. Recovery uses the signed inventory of the previous release.
 pub fn install_release_binaries(
     paths: &LifecyclePaths,
     release_root: &Path,
 ) -> Result<Vec<OwnedFileEntry>> {
+    write_release_binaries(paths, release_root, true)
+}
+
+fn write_release_binaries(
+    paths: &LifecyclePaths,
+    release_root: &Path,
+    with_mcp: bool,
+) -> Result<Vec<OwnedFileEntry>> {
+    check_binaries(release_root, with_mcp)?;
     let rust_bin = release_root.join("rust/bin");
     ensure_dir_mode(&paths.bin_dir(), 0o755)?;
     ensure_dir_mode(&paths.usr_local_bin, 0o755)?;
@@ -1296,95 +1369,74 @@ pub fn install_release_binaries(
     }
 
     let mut installed = Vec::new();
-
-    // Direct /opt/xpanel/bin binaries
     for name in [
         "xpanel-ctl",
-        "xpanel-mcp",
+        MCP,
         "xpanel-account-files",
         "xpanel-terminal-pty",
+        "xuapi",
+        "xwhmapi",
+        "xpanel-boxtrapper",
+        "xpanel-list-gate",
+        "xpanel-host-task",
     ] {
-        let src = rust_bin.join(name);
-        if !src.is_file() {
-            return Err(LifecycleError::prerequisite(
-                "LIFECYCLE_BINARY_MISSING",
-                format!("missing compiled binary {}", src.display()),
-            ));
+        if name == MCP && !with_mcp {
+            continue;
         }
-        let bytes =
-            fs::read(&src).map_err(|e| LifecycleError::io(format!("read {}", src.display()), e))?;
-        let dst = paths.bin_dir().join(name);
-        trust::write_atomic_file(&dst, &bytes, 0o755)?;
-        let digest = sha256_bytes(&bytes);
-        if matches!(name, "xpanel-account-files" | "xpanel-terminal-pty") {
-            let sha_path = paths.bin_dir().join(format!("{name}.sha256"));
-            trust::write_atomic_file(&sha_path, format!("{digest}\n").as_bytes(), 0o644)?;
-        }
-        installed.push(capture_owned_entry(&dst)?);
-    }
-
-    // CLI wrappers (xuapi, xwhmapi) backed by xpanel-cli (or direct binaries if present)
-    let cli_fallback = rust_bin.join("xpanel-cli");
-    for cli in ["xuapi", "xwhmapi"] {
-        let src = if rust_bin.join(cli).is_file() {
-            rust_bin.join(cli)
-        } else if cli_fallback.is_file() {
-            cli_fallback.clone()
-        } else {
-            return Err(LifecycleError::prerequisite(
-                "LIFECYCLE_BINARY_MISSING",
-                format!(
-                    "missing compiled CLI binary {} or {}",
-                    rust_bin.join(cli).display(),
-                    cli_fallback.display()
-                ),
-            ));
+        let src = rust_bin.join(match name {
+            "xuapi" | "xwhmapi" => "xpanel-cli",
+            _ => name,
+        });
+        let dst = match name {
+            "xpanel-boxtrapper" | "xpanel-list-gate" => paths.sieve_exec_dir.join(name),
+            "xpanel-host-task" => paths.host_task_bin.clone(),
+            _ => paths.bin_dir().join(name),
         };
         let bytes =
             fs::read(&src).map_err(|e| LifecycleError::io(format!("read {}", src.display()), e))?;
-        let dst = paths.bin_dir().join(cli);
         trust::write_atomic_file(&dst, &bytes, 0o755)?;
         installed.push(capture_owned_entry(&dst)?);
+        if matches!(name, "xpanel-account-files" | "xpanel-terminal-pty") {
+            let sha_path = paths.bin_dir().join(format!("{name}.sha256"));
+            trust::write_atomic_file(
+                &sha_path,
+                format!("{}\n", sha256_bytes(&bytes)).as_bytes(),
+                0o644,
+            )?;
+        }
     }
-
-    // /usr/local/bin symlinks
-    for link_name in ["xpanel-ctl", "xpanel-mcp", "xuapi", "xwhmapi"] {
-        let target = paths.bin_dir().join(link_name);
-        let link = paths.usr_local_bin.join(link_name);
-        replace_symlink_atomic(&link, &target)?;
+    for name in CLI_LINKS {
+        if name == MCP && !with_mcp {
+            continue;
+        }
+        let link = paths.usr_local_bin.join(name);
+        replace_symlink_atomic(&link, &paths.bin_dir().join(name))?;
         installed.push(capture_owned_entry(&link)?);
     }
-
-    // Sieve execute helpers (/usr/local/sbin/xpanel-sieve-execute/{xpanel-boxtrapper,xpanel-list-gate})
-    for sieve_bin in ["xpanel-boxtrapper", "xpanel-list-gate"] {
-        let src = rust_bin.join(sieve_bin);
-        if !src.is_file() {
-            return Err(LifecycleError::prerequisite(
-                "LIFECYCLE_BINARY_MISSING",
-                format!("missing compiled sieve binary {}", src.display()),
-            ));
-        }
-        let bytes =
-            fs::read(&src).map_err(|e| LifecycleError::io(format!("read {}", src.display()), e))?;
-        let dst = paths.sieve_exec_dir.join(sieve_bin);
-        trust::write_atomic_file(&dst, &bytes, 0o755)?;
-        installed.push(capture_owned_entry(&dst)?);
-    }
-
-    // Host task runner (/usr/local/sbin/xpanel-host-task)
-    let task_src = rust_bin.join("xpanel-host-task");
-    if !task_src.is_file() {
-        return Err(LifecycleError::prerequisite(
-            "LIFECYCLE_BINARY_MISSING",
-            format!("missing compiled host task binary {}", task_src.display()),
-        ));
-    }
-    let task_bytes = fs::read(&task_src)
-        .map_err(|e| LifecycleError::io(format!("read {}", task_src.display()), e))?;
-    trust::write_atomic_file(&paths.host_task_bin, &task_bytes, 0o755)?;
-    installed.push(capture_owned_entry(&paths.host_task_bin)?);
-
     Ok(installed)
+}
+
+fn installed_binaries_ok(paths: &LifecyclePaths, root: &Path, with_mcp: bool) -> bool {
+    CLI_LINKS
+        .into_iter()
+        .chain(["xpanel-account-files", "xpanel-terminal-pty"])
+        .filter(|name| with_mcp || *name != MCP)
+        .all(|name| {
+            let bin = paths.bin_dir().join(name);
+            let source = if matches!(name, "xuapi" | "xwhmapi") {
+                "xpanel-cli"
+            } else {
+                name
+            };
+            fs::symlink_metadata(&bin)
+                .is_ok_and(|m| m.is_file() && m.mode() & 0o7777 == 0o755 && m.nlink() == 1)
+                && (!CLI_LINKS.contains(&name)
+                    || fs::read_link(paths.usr_local_bin.join(name)).is_ok_and(|link| link == bin))
+                && sha256_file(&bin).is_ok_and(|digest| {
+                    sha256_file(&root.join("rust/bin").join(source))
+                        .is_ok_and(|expected| expected == digest)
+                })
+        })
 }
 
 pub fn write_managed_units(
@@ -1610,18 +1662,14 @@ pub fn doctor(paths: &LifecyclePaths) -> Result<LifecycleOutcome> {
     if !tls_ok {
         issues.push("management TLS readiness not verified".to_string());
     }
-    let binaries_ok = [
-        "xpanel-ctl",
-        "xpanel-mcp",
-        "xuapi",
-        "xwhmapi",
-        "xpanel-account-files",
-        "xpanel-terminal-pty",
-    ]
-    .iter()
-    .all(|b| paths.bin_dir().join(b).is_file());
+    let binaries_ok = fs::read_link(paths.current_link()).is_ok_and(|root| {
+        check_binaries(&root, true).is_ok() && installed_binaries_ok(paths, &root, true)
+    });
     if !binaries_ok {
-        issues.push("one or more /opt/xpanel/bin executables missing".to_string());
+        issues.push(
+            "installed executables or links are missing, unsafe or differ from the active release"
+                .to_string(),
+        );
     }
     if issues.is_empty() {
         Ok(LifecycleOutcome::ok(
@@ -1649,12 +1697,12 @@ pub fn verify_install_source(
     artifact_dir: &Path,
 ) -> Result<LifecycleOutcome> {
     let report = verify_artifact(paths, artifact)?;
-    if !artifact_dir.is_dir() {
-        return Err(LifecycleError::prerequisite(
-            "LIFECYCLE_ARTIFACT_DIR_INVALID",
-            format!("{} is not a directory", artifact_dir.display()),
-        ));
-    }
+    check_controller_schema(&report.manifest)?;
+    release::verify_release_tree(
+        artifact_dir,
+        Some(&report.manifest),
+        &paths.release_hmac_key_path(),
+    )?;
     Ok(LifecycleOutcome::ok(
         "INSTALL_SOURCE_VERIFIED",
         "read",
@@ -1695,10 +1743,8 @@ pub fn verify_install_ready(
 pub fn acquire(paths: &LifecyclePaths, artifact: &ArtifactInput) -> Result<LifecycleOutcome> {
     let report = verify_artifact(paths, artifact)?;
     let release_root = paths.releases_dir().join(&report.manifest.version);
-    if !release_root.exists() {
-        ensure_dir_mode(&paths.releases_dir(), 0o755)?;
-        release::extract_authenticated_release(&report, &release_root)?;
-    }
+    ensure_dir_mode(&paths.releases_dir(), 0o755)?;
+    prepare_release(paths, &report, &release_root)?;
     let prepared_entry_dir = paths.prepared_dir().join(&report.archive_sha256);
     ensure_dir_mode(&paths.prepared_dir(), 0o700)?;
     ensure_dir_mode(&prepared_entry_dir, 0o700)?;
@@ -1922,6 +1968,7 @@ pub fn install(paths: &LifecyclePaths, opts: &InstallCommandOptions) -> Result<L
         )
     })?;
     let report = verify_artifact(paths, artifact)?;
+    check_controller_schema(&report.manifest)?;
 
     ensure_dir_mode(&paths.opt_root, 0o755)?;
     ensure_dir_mode(&paths.releases_dir(), 0o755)?;
@@ -1931,9 +1978,7 @@ pub fn install(paths: &LifecyclePaths, opts: &InstallCommandOptions) -> Result<L
     ensure_dir_mode(&paths.etc_dir, 0o751)?;
 
     let release_root = paths.releases_dir().join(&report.manifest.version);
-    if !release_root.exists() {
-        release::extract_authenticated_release(&report, &release_root)?;
-    }
+    prepare_release(paths, &report, &release_root)?;
 
     let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
     let release_root_str = release_root.to_string_lossy().to_string();
@@ -2091,6 +2136,233 @@ pub fn adopt(
     install(paths, &opts)
 }
 
+fn read_receipt<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 1024 * 1024 {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_RECEIPT_INVALID",
+            "unsafe lifecycle record",
+        ));
+    }
+    serde_json::from_slice(&fs::read(path)?)
+        .map_err(|e| LifecycleError::json("read lifecycle record", e))
+}
+
+fn database_schema(path: &Path) -> Result<usize> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|e| {
+        LifecycleError::prerequisite(
+            "LIFECYCLE_DATABASE_UNAVAILABLE",
+            format!("cannot read database schema: {e}"),
+        )
+    })?;
+    Ok(xpanel_db::current_schema_version_conn(&conn)?)
+}
+
+fn check_schema(expected: u32, actual: usize) -> Result<()> {
+    if expected as usize != actual {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_SCHEMA_MISMATCH",
+            format!("release needs database schema {expected}, found {actual}"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_controller_schema(manifest: &release::ReleaseManifest) -> Result<()> {
+    let migrations = xpanel_db::embedded_migrations()?;
+    check_schema(
+        manifest.control_db_schema_version,
+        xpanel_db::latest_schema_version(&migrations),
+    )?;
+    if manifest.migrations.len() != migrations.len()
+        || manifest
+            .migrations
+            .iter()
+            .zip(&migrations)
+            .any(|(file, embedded)| {
+                file.version as usize != embedded.version
+                    || file.name != embedded.name
+                    || file.sha256 != embedded.checksum
+            })
+    {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_SCHEMA_MISMATCH",
+            "signed release migrations differ from this controller",
+        ));
+    }
+    Ok(())
+}
+
+fn stop_participants(paths: &LifecyclePaths) -> Result<()> {
+    run_systemctl(
+        paths,
+        &[
+            "stop",
+            "xpanel-management-tls.timer",
+            "xpanel-api.service",
+            "xpanel-agent.service",
+        ],
+    )?;
+    verify_cgroups_empty(paths, &["xpanel-api.service", "xpanel-agent.service"])
+}
+
+fn start_participants(paths: &LifecyclePaths, root: &Path, with_mcp: bool) -> Result<()> {
+    if !installed_binaries_ok(paths, root, with_mcp) {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_BINARY_DRIFT",
+            "installed tools differ from the selected release",
+        ));
+    }
+    for unit in [
+        "xpanel-agent.service",
+        "xpanel-api.service",
+        "xpanel-management-tls.timer",
+    ] {
+        run_systemctl(paths, &["start", unit])?;
+    }
+    for unit in ["xpanel-agent.service", "xpanel-api.service"] {
+        run_systemctl(paths, &["is-active", "--quiet", unit])?;
+    }
+    db_quick_check(&paths.control_db)?;
+    Ok(())
+}
+
+fn has_mcp(manifest: &release::ReleaseManifest) -> bool {
+    manifest
+        .files
+        .iter()
+        .any(|file| file.path == "rust/bin/xpanel-mcp")
+}
+
+/// Only undo a tool introduced by this operation. Never unlink an existing local command.
+fn check_new_tool(paths: &LifecyclePaths, installed_digest: Option<&str>) -> Result<()> {
+    let bin = paths.bin_dir().join(MCP);
+    let link = paths.usr_local_bin.join(MCP);
+    for path in [&link, &bin] {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let owned = if let Some(digest) = installed_digest {
+            if path == &link {
+                meta.is_symlink() && fs::read_link(path)? == bin
+            } else {
+                meta.is_file() && meta.nlink() == 1 && sha256_file(path)? == digest
+            }
+        } else {
+            false
+        };
+        if !owned {
+            return Err(LifecycleError::attention(
+                "LIFECYCLE_TOOL_CONFLICT",
+                format!("unmanaged tool at {}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verified_backup(backup: &Path, expected_digest: &str) -> Result<Vec<u8>> {
+    db_quick_check(backup)?;
+    let bytes = fs::read(backup)?;
+    if sha256_bytes(&bytes) != expected_digest {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_BACKUP_MISMATCH",
+            "control database backup digest mismatch",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn restore_previous(
+    paths: &LifecyclePaths,
+    journal_path: &Path,
+    journal: &mut TransitionJournal,
+) -> Result<()> {
+    let previous = installed_release(paths, &journal.previous_version)?;
+    let root = paths.releases_dir().join(&journal.previous_version);
+    let backup = Path::new(&journal.db_backup_path);
+    if root != Path::new(&journal.previous_target)
+        || backup.parent() != Some(paths.backups_dir().as_path())
+    {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_RECOVERY_INVALID",
+            "unexpected recovery paths",
+        ));
+    }
+    let receipts = journal.recovery.as_ref().ok_or_else(|| {
+        LifecycleError::attention(
+            "LIFECYCLE_RECOVERY_INVALID",
+            "missing previous installation receipts",
+        )
+    })?;
+    let with_mcp = has_mcp(&previous);
+    check_binaries(&root, with_mcp)?;
+    if !with_mcp {
+        check_new_tool(paths, Some(&receipts.target_mcp_sha256))?;
+    }
+    let bytes = verified_backup(backup, &journal.db_backup_sha256)?;
+    check_schema(previous.control_db_schema_version, database_schema(backup)?)?;
+    stop_participants(paths)?;
+    restore_control_db_bytes(&paths.control_db, &bytes)?;
+    check_schema(
+        previous.control_db_schema_version,
+        database_schema(&paths.control_db)?,
+    )?;
+    if let Some(state) = &receipts.state_backup {
+        if state.parent() != paths.state_dir.parent() || !fs::symlink_metadata(state)?.is_dir() {
+            return Err(LifecycleError::attention(
+                "UPGRADE_STATE_LAYOUT_RESTORE_FAILED",
+                "invalid state backup directory",
+            ));
+        }
+        restore_backup(&paths.state_dir, state).map_err(|e| {
+            LifecycleError::attention("UPGRADE_STATE_LAYOUT_RESTORE_FAILED", e.message)
+        })?;
+        journal.recovery.as_mut().unwrap().state_backup = None;
+        write_atomic_json(journal_path, journal, 0o600)?;
+    }
+    let receipts = journal.recovery.as_ref().unwrap();
+    let mut installation = receipts.installation.clone();
+    let mut coordinator = receipts.coordinator.clone();
+    installation.files = write_release_binaries(paths, &root, with_mcp)?;
+    if !with_mcp {
+        for path in [paths.usr_local_bin.join(MCP), paths.bin_dir().join(MCP)] {
+            trust::remove_atomic_if_exists(&path)?;
+        }
+    }
+    let (panel, coord) = write_managed_units(paths, &journal.previous_target)?;
+    installation.files.extend(panel);
+    coordinator.files = coord;
+    coordinator
+        .files
+        .push(capture_owned_entry(&paths.launcher_key_path())?);
+    coordinator
+        .files
+        .push(capture_owned_entry(&paths.launcher_pub_path())?);
+    replace_symlink_atomic(&paths.current_link(), &root)?;
+    if paths.management_tls_path().exists() && paths.execute_host_commands {
+        sync_management_nginx(paths, &journal.previous_target)?;
+        run_systemctl(paths, &["reload", "nginx.service"])?;
+    }
+    run_systemctl(paths, &["daemon-reload"])?;
+    write_atomic_json(&paths.bootstrap_path(), &receipts.bootstrap, 0o600)?;
+    write_atomic_json(&paths.installation_path(), &installation, 0o600)?;
+    write_atomic_json(&paths.coordinator_path(), &coordinator, 0o600)?;
+    write_lifecycle_head(paths, &receipts.head)?;
+    start_participants(paths, &root, with_mcp)?;
+    journal.phase = "published".to_string();
+    journal.selected = Some("previous".to_string());
+    journal.updated_at = now_iso_utc();
+    write_atomic_json(journal_path, journal, 0o600)?;
+    Ok(())
+}
+
 pub fn upgrade(
     paths: &LifecyclePaths,
     artifact: Option<&ArtifactInput>,
@@ -2130,8 +2402,15 @@ pub fn upgrade(
     let resolved = if let Some(art) = artifact {
         let rep = verify_artifact(paths, art)?;
         let root = paths.releases_dir().join(&rep.manifest.version);
-        if apply && !root.exists() {
-            release::extract_authenticated_release(&rep, &root)?;
+        check_controller_schema(&rep.manifest)?;
+        if apply {
+            prepare_release(paths, &rep, &root)?;
+        } else if root.try_exists()? {
+            release::verify_release_tree(
+                &root,
+                Some(&rep.manifest),
+                &paths.release_hmac_key_path(),
+            )?;
         }
         (
             rep.manifest.version,
@@ -2154,6 +2433,9 @@ pub fn upgrade(
                 format!("staged release {} not found", root.display()),
             ));
         }
+        let manifest = installed_release(paths, ver)?;
+        check_controller_schema(&manifest)?;
+        check_binaries(&root, true)?;
         (
             ver.to_string(),
             root,
@@ -2175,6 +2457,22 @@ pub fn upgrade(
             format!("target version {to_version} is already active"),
         ));
     }
+    let previous = installed_release(paths, &previous_version)?;
+    if previous_target != paths.releases_dir().join(&previous_version) {
+        return Err(LifecycleError::prerequisite(
+            "LIFECYCLE_CURRENT_INVALID",
+            "current does not select an installed release",
+        ));
+    }
+    let with_mcp = has_mcp(&previous);
+    check_binaries(&previous_target, with_mcp)?;
+    if !with_mcp {
+        check_new_tool(paths, None)?;
+    }
+    check_schema(
+        previous.control_db_schema_version,
+        database_schema(&paths.control_db)?,
+    )?;
     db_quick_check(&paths.control_db)?;
 
     if !apply {
@@ -2201,10 +2499,25 @@ pub fn upgrade(
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
     let writer_lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
+    if fs::read_link(paths.current_link())? != previous_target
+        || read_lifecycle_head(paths)? != head
+    {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_CURRENT_CHANGED",
+            "active release changed during verification",
+        ));
+    }
+    let recovery = RecoveryReceipts {
+        bootstrap: read_receipt(&paths.bootstrap_path())?,
+        installation: read_receipt(&paths.installation_path())?,
+        coordinator: read_receipt(&paths.coordinator_path())?,
+        head: read_receipt(&paths.head_path())?,
+        state_backup: None,
+        target_mcp_sha256: sha256_file(&target_root.join("rust/bin").join(MCP))?,
+    };
+    let journal_path = paths.transitions_dir().join(format!("{op_id}.json"));
+    let mut pending = None;
     write_writer_barrier(paths, &op_id, None, "upgrade", &req_fp, next_seq)?;
-
-    // The copy of the desired state taken by the layout move, put back if a later step fails.
-    let mut state_backup: Option<PathBuf> = None;
     let result = (|| -> Result<LifecycleOutcome> {
         let _fenced = fence_participant_sockets(paths, &op_id)?;
 
@@ -2217,8 +2530,7 @@ pub fn upgrade(
 
         // Journal transition before mutating units or current link
         ensure_dir_mode(&paths.transitions_dir(), 0o700)?;
-        let journal_path = paths.transitions_dir().join(format!("{op_id}.json"));
-        let mut journal = TransitionJournal {
+        let journal = TransitionJournal {
             schema_version: 2,
             kind: "xpanel-installation-transition".to_string(),
             operation_id: op_id.clone(),
@@ -2232,16 +2544,14 @@ pub fn upgrade(
             target_manifest_sha256: manifest_sha.clone(),
             db_backup_path: backup_path.to_string_lossy().to_string(),
             db_backup_sha256: backup_sha.clone(),
+            recovery: Some(recovery),
             created_at: now_iso_utc(),
             updated_at: now_iso_utc(),
         };
         write_atomic_json(&journal_path, &journal, 0o600)?;
 
-        // Quiesce control-plane services
-        let _ = run_systemctl(paths, &["stop", "xpanel-api.service"]);
-        let _ = run_systemctl(paths, &["stop", "xpanel-agent.service"]);
-        let _ = run_systemctl(paths, &["stop", "xpanel-management-tls.timer"]);
-        verify_cgroups_empty(paths, &["xpanel-api.service", "xpanel-agent.service"])?;
+        let journal = pending.insert(journal);
+        stop_participants(paths)?;
 
         // Migrate DB
         let migrate_out = db_migrate(&paths.control_db, false)?;
@@ -2249,14 +2559,22 @@ pub fn upgrade(
             .details
             .get("schemaVersion")
             .and_then(|v| v.as_u64())
-            .unwrap_or(8) as usize;
+            .ok_or_else(|| {
+                LifecycleError::attention(
+                    "LIFECYCLE_SCHEMA_MISSING",
+                    "migration returned no schema version",
+                )
+            })? as usize;
 
         // Move desired state into the scoped tree before the new release reads it. The move
         // puts the old tree back itself when one of its steps fails.
         let layout = xpanel_db::repos::principals::user_principal_accounts(&paths.control_db)
             .and_then(|principals| move_state_layout(&paths.state_dir, &principals))
             .map_err(|e| LifecycleError::attention("UPGRADE_STATE_LAYOUT_FAILED", e.message))?;
-        state_backup = layout.as_ref().map(|m| m.backup.clone());
+        if let Some(moved) = &layout {
+            journal.recovery.as_mut().unwrap().state_backup = Some(moved.backup.clone());
+            write_atomic_json(&journal_path, journal, 0o600)?;
+        }
 
         // Install binaries, units, NGINX, and flip current link
         let mut owned_files = install_release_binaries(paths, &target_root)?;
@@ -2266,7 +2584,7 @@ pub fn upgrade(
 
         if paths.management_tls_path().exists() && paths.execute_host_commands {
             sync_management_nginx(paths, &target_root_str)?;
-            let _ = run_systemctl(paths, &["reload", "nginx.service"]);
+            run_systemctl(paths, &["reload", "nginx.service"])?;
         }
 
         replace_symlink_atomic(&paths.current_link(), &target_root)?;
@@ -2274,7 +2592,7 @@ pub fn upgrade(
 
         journal.phase = "publishing".to_string();
         journal.updated_at = now_iso_utc();
-        write_atomic_json(&journal_path, &journal, 0o600)?;
+        write_atomic_json(&journal_path, journal, 0o600)?;
 
         let (priv_key, pub_key) = ensure_launcher_keypair(paths)?;
         let mut coord_files = coord_units;
@@ -2354,14 +2672,10 @@ pub fn upgrade(
         };
         write_lifecycle_head(paths, &retired_head)?;
 
+        start_participants(paths, &target_root, true)?;
         journal.phase = "published".to_string();
-        journal.updated_at = now;
-        write_atomic_json(&journal_path, &journal, 0o600)?;
-
-        run_systemctl(paths, &["start", "xpanel-agent.service"])?;
-        run_systemctl(paths, &["start", "xpanel-api.service"])?;
-        run_systemctl(paths, &["start", "xpanel-management-tls.timer"])?;
-        db_quick_check(&paths.control_db)?;
+        journal.updated_at = now_iso_utc();
+        write_atomic_json(&journal_path, journal, 0o600)?;
 
         Ok(LifecycleOutcome::ok(
             "LIFECYCLE_NATIVE_COMMITTED",
@@ -2384,9 +2698,9 @@ pub fn upgrade(
         ))
     })();
 
-    let _ = clear_writer_barrier(paths);
     match result {
         Ok(mut outcome) => {
+            clear_writer_barrier(paths)?;
             // Retention takes the writer lock itself: holding it here made every run RELEASE_RETENTION_BUSY.
             drop(writer_lock);
             if paths.execute_host_commands {
@@ -2404,25 +2718,16 @@ pub fn upgrade(
             Ok(outcome)
         }
         Err(err) => {
-            let state_restore = state_backup
-                .as_deref()
-                .map(|backup| restore_backup(&paths.state_dir, backup).map_err(|e| (backup, e)));
-            let _ = replace_symlink_atomic(&paths.current_link(), &previous_target);
-            let _ = write_managed_units(paths, &previous_target.to_string_lossy());
-            let _ = run_systemctl(paths, &["daemon-reload"]);
-            let _ = run_systemctl(paths, &["start", "xpanel-agent.service"]);
-            let _ = run_systemctl(paths, &["start", "xpanel-api.service"]);
-            match state_restore {
-                Some(Err((backup, e))) => Err(LifecycleError::attention(
-                    "UPGRADE_STATE_LAYOUT_RESTORE_FAILED",
-                    format!(
-                        "{err}; restoring the desired state from {} failed: {}",
-                        backup.display(),
-                        e.message
-                    ),
-                )),
-                _ => Err(err),
+            if let Some(mut journal) = pending {
+                restore_previous(paths, &journal_path, &mut journal).map_err(|restore| {
+                    LifecycleError::attention(
+                        "UPGRADE_RECOVERY_REQUIRED",
+                        format!("{err}; restoring previous release failed: {restore}"),
+                    )
+                })?;
             }
+            clear_writer_barrier(paths)?;
+            Err(err)
         }
     }
 }
@@ -2445,6 +2750,11 @@ pub fn rollback(
             format!("release {} does not exist", target_root.display()),
         ));
     }
+    let manifest = installed_release(paths, target_release)?;
+    db_quick_check(&paths.control_db)?;
+    let schema_ver = database_schema(&paths.control_db)?;
+    check_schema(manifest.control_db_schema_version, schema_ver)?;
+    check_binaries(&target_root, true)?;
     if !apply {
         return Ok(LifecycleOutcome::ok(
             "ROLLBACK_PLANNED",
@@ -2489,9 +2799,6 @@ pub fn rollback(
         };
         let mut all_files = owned;
         all_files.extend(panel_units);
-        let schema_ver = Db::open_pre_migration(&paths.control_db)
-            .and_then(|d| d.current_schema_version())
-            .unwrap_or(8);
 
         let installation = InstallationReceipt {
             schema_version: 2,
@@ -2551,20 +2858,22 @@ pub fn rollback(
 }
 
 pub fn recover(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome> {
-    let barrier_present = paths.barrier_path().exists();
+    let _lock = if apply {
+        Some(acquire_exclusive_writer_lock(&paths.writer_lock_path())?)
+    } else {
+        None
+    };
+    let barrier_present = paths.barrier_path().try_exists()?;
     let mut pending_journals = Vec::new();
-    if paths.transitions_dir().is_dir() {
-        for entry in fs::read_dir(paths.transitions_dir())
-            .map_err(|e| LifecycleError::io("readdir transitions", e))?
-            .flatten()
-        {
-            let p = entry.path();
-            if p.extension().and_then(|s| s.to_str()) == Some("json")
-                && let Ok(raw) = fs::read(&p)
-                && let Ok(j) = serde_json::from_slice::<TransitionJournal>(&raw)
-                && j.phase != "published"
-            {
-                pending_journals.push((p, j));
+    if paths.transitions_dir().try_exists()? {
+        for entry in fs::read_dir(paths.transitions_dir())? {
+            let path = entry?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let journal: TransitionJournal = read_receipt(&path)?;
+            if journal.phase != "published" {
+                pending_journals.push((path, journal));
             }
         }
     }
@@ -2581,30 +2890,30 @@ pub fn recover(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome> 
         ));
     }
 
-    let _lock = acquire_exclusive_writer_lock(&paths.writer_lock_path())?;
     let mut recovered_ids = Vec::new();
-    for (j_path, mut j) in pending_journals {
-        let _ = run_systemctl(paths, &["stop", "xpanel-api.service"]);
-        let _ = run_systemctl(paths, &["stop", "xpanel-agent.service"]);
-        let prev_root = PathBuf::from(&j.previous_target);
-        if prev_root.is_dir() {
-            let _ = install_release_binaries(paths, &prev_root);
-            let _ = write_managed_units(paths, &j.previous_target);
-            replace_symlink_atomic(&paths.current_link(), &prev_root)?;
+    if pending_journals.len() > 1 {
+        return Err(LifecycleError::attention(
+            "LIFECYCLE_RECOVERY_INVALID",
+            "multiple unfinished upgrade journals",
+        ));
+    }
+    for (path, mut journal) in pending_journals {
+        let barrier: LifecycleBarrier = read_receipt(&paths.barrier_path())?;
+        if journal.operation_id != barrier.operation_id
+            || barrier.kind != "upgrade"
+            || journal.schema_version != 2
+            || path
+                != paths
+                    .transitions_dir()
+                    .join(format!("{}.json", journal.operation_id))
+        {
+            return Err(LifecycleError::attention(
+                "LIFECYCLE_RECOVERY_INVALID",
+                "unfinished upgrade does not match the active writer barrier",
+            ));
         }
-        let backup = PathBuf::from(&j.db_backup_path);
-        if backup.is_file() && db_quick_check(&backup).is_ok() {
-            let bytes = fs::read(&backup).map_err(|e| LifecycleError::io("read backup db", e))?;
-            restore_control_db_bytes(&paths.control_db, &bytes)?;
-        }
-        j.phase = "published".to_string();
-        j.selected = Some("previous".to_string());
-        j.updated_at = now_iso_utc();
-        write_atomic_json(&j_path, &j, 0o600)?;
-        recovered_ids.push(j.operation_id);
-        let _ = run_systemctl(paths, &["daemon-reload"]);
-        let _ = run_systemctl(paths, &["start", "xpanel-agent.service"]);
-        let _ = run_systemctl(paths, &["start", "xpanel-api.service"]);
+        restore_previous(paths, &path, &mut journal)?;
+        recovered_ids.push(journal.operation_id);
     }
 
     clear_writer_barrier(paths)?;
@@ -2629,12 +2938,6 @@ pub fn recover(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome> 
 
 pub fn uninstall(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome> {
     let mut removal = vec![
-        paths.usr_local_bin.join("xpanel-ctl"),
-        paths.usr_local_bin.join("xuapi"),
-        paths.usr_local_bin.join("xwhmapi"),
-        paths.bin_dir().join("xpanel-ctl"),
-        paths.bin_dir().join("xuapi"),
-        paths.bin_dir().join("xwhmapi"),
         paths.nginx_conf_dir.join("xpanel-management.conf"),
         paths
             .nginx_conf_dir
@@ -2642,6 +2945,10 @@ pub fn uninstall(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome
         paths.nginx_mgmt_dir.join("ingress-secret.conf"),
         paths.nginx_mgmt_dir.join("tls-policy.conf"),
     ];
+    for name in CLI_LINKS {
+        removal.push(paths.usr_local_bin.join(name));
+        removal.push(paths.bin_dir().join(name));
+    }
     for unit in units::MANAGED_UNIT_NAMES {
         removal.push(paths.systemd_dir.join(unit));
     }
@@ -2728,6 +3035,72 @@ mod tests {
     }
 
     #[test]
+    fn tools_are_preflighted_before_install_and_checked_against_their_source() {
+        let (_root, paths) = temp_paths();
+        let release = paths.releases_dir().join("1.0.0");
+        let bin = release.join("rust/bin");
+        fs::create_dir_all(&bin).unwrap();
+        for name in release::REQUIRED_RUST_BINARIES {
+            if name.ends_with(MCP) {
+                continue;
+            }
+            let file = release.join(name);
+            fs::write(&file, name.as_bytes()).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        check_binaries(&release, false).unwrap();
+        assert!(install_release_binaries(&paths, &release).is_err());
+        assert!(!paths.bin_dir().exists());
+        write_release_binaries(&paths, &release, false).unwrap();
+        assert!(installed_binaries_ok(&paths, &release, false));
+        check_new_tool(&paths, None).unwrap();
+        fs::write(bin.join(MCP), b"new tool").unwrap();
+        fs::set_permissions(bin.join(MCP), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            bin.join("xpanel-host-task"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        fs::write(bin.join("xpanel-ctl"), b"new controller").unwrap();
+        assert!(install_release_binaries(&paths, &release).is_err());
+        assert_eq!(
+            fs::read(paths.bin_dir().join("xpanel-ctl")).unwrap(),
+            b"rust/bin/xpanel-ctl"
+        );
+        fs::set_permissions(
+            bin.join("xpanel-host-task"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        install_release_binaries(&paths, &release).unwrap();
+        assert!(installed_binaries_ok(&paths, &release, true));
+        let digest = sha256_bytes(b"new tool");
+        check_new_tool(&paths, Some(&digest)).unwrap();
+        assert!(check_new_tool(&paths, None).is_err());
+        let plan = uninstall(&paths, false).unwrap();
+        let removal = plan.details["removal"].as_array().unwrap();
+        for path in [paths.bin_dir().join(MCP), paths.usr_local_bin.join(MCP)] {
+            assert!(removal.contains(&serde_json::json!(path)));
+        }
+        fs::write(paths.bin_dir().join(MCP), b"local modification").unwrap();
+        assert!(!installed_binaries_ok(&paths, &release, true));
+        assert!(check_new_tool(&paths, Some(&digest)).is_err());
+        replace_symlink_atomic(&paths.usr_local_bin.join(MCP), &bin.join(MCP)).unwrap();
+        assert!(check_new_tool(&paths, Some(&digest)).is_err());
+    }
+
+    #[test]
+    fn recovery_preserves_the_barrier_on_an_unreadable_journal() {
+        let (_root, paths) = temp_paths();
+        fs::create_dir_all(paths.transitions_dir()).unwrap();
+        let id = Uuid::new_v4().to_string();
+        write_writer_barrier(&paths, &id, None, "upgrade", &"a".repeat(64), 1).unwrap();
+        fs::write(paths.transitions_dir().join(format!("{id}.json")), b"{").unwrap();
+        assert!(recover(&paths, true).is_err());
+        assert!(paths.barrier_path().exists());
+    }
+
+    #[test]
     fn db_vacuum_into_and_quick_check_work() {
         let (_root, paths) = temp_paths();
         fs::create_dir_all(paths.control_db.parent().unwrap()).unwrap();
@@ -2737,6 +3110,16 @@ mod tests {
         let sha = db_vacuum_into(&paths.control_db, &backup).unwrap();
         assert!(is_lower_hex_64(&sha));
         assert_eq!(db_quick_check(&backup).unwrap(), "ok");
+        let bytes = verified_backup(&backup, &sha).unwrap();
+        assert!(verified_backup(&backup, &"0".repeat(64)).is_err());
+        drop(db);
+        restore_control_db_bytes(&paths.control_db, &bytes).unwrap();
+        assert_eq!(db_quick_check(&paths.control_db).unwrap(), "ok");
+        let version = Db::open_pre_migration(&paths.control_db)
+            .unwrap()
+            .current_schema_version()
+            .unwrap();
+        assert!(check_schema((version - 1) as u32, version).is_err());
     }
 
     #[test]

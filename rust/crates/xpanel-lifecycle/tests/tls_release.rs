@@ -153,16 +153,13 @@ fn populate_clean_rust_source(root: &Path) {
         0o644,
     );
 
-    write_file(
-        &root.join("rust/crates/xpanel-db/src/migrations/0001_init.sql"),
-        b"CREATE TABLE IF NOT EXISTS xpanel_schema_migrations (version INTEGER PRIMARY KEY);\n",
-        0o644,
-    );
-    write_file(
-        &root.join("rust/crates/xpanel-db/src/migrations/0002_mailbox_sessions.sql"),
-        b"CREATE TABLE IF NOT EXISTS mailbox_sessions (id TEXT PRIMARY KEY);\n",
-        0o644,
-    );
+    for (name, sql) in xpanel_db::EMBEDDED_MIGRATION_SQLS {
+        write_file(
+            &root.join("rust/crates/xpanel-db/src/migrations").join(name),
+            sql.as_bytes(),
+            0o644,
+        );
+    }
 }
 
 #[test]
@@ -205,7 +202,11 @@ fn package_verify_and_extract_rust_native_release() {
     .expect("verify_release_archive succeeds");
 
     assert_eq!(verified.manifest.schema_version, 2);
-    assert_eq!(verified.manifest.control_db_schema_version, 2);
+    let embedded = xpanel_db::embedded_migrations().unwrap();
+    assert_eq!(
+        verified.manifest.control_db_schema_version as usize,
+        xpanel_db::latest_schema_version(&embedded)
+    );
     assert_eq!(verified.manifest.runtime.execution_mode, "rust-native");
     let socket_unit = verified
         .manifest
@@ -235,6 +236,35 @@ fn package_verify_and_extract_rust_native_release() {
         .mode()
         & 0o777;
     assert_eq!(api_mode, 0o755);
+
+    let paths = xpanel_lifecycle::transition::LifecyclePaths {
+        etc_dir: keys_dir,
+        execute_host_commands: false,
+        ..Default::default()
+    };
+    let artifact = xpanel_lifecycle::transition::ArtifactInput {
+        path: receipt.archive_path.clone(),
+        expected_archive_sha256: receipt.archive_sha256.clone(),
+        signing_key_path: hmac_key.clone(),
+        key_id: DEFAULT_HMAC_KEY_ID.to_string(),
+    };
+    let verify = || xpanel_lifecycle::transition::verify_install_source(&paths, &artifact, &dest);
+    verify().expect("signed extracted tree matches embedded migrations");
+    let tool = dest.join("rust/bin/xpanel-mcp");
+    let original = fs::read(&tool).unwrap();
+    write_file(&tool, &original, 0o644);
+    assert!(verify().is_err());
+    write_file(&tool, &vec![0; original.len()], 0o755);
+    assert!(verify().is_err());
+    write_file(&tool, &original, 0o755);
+    let extra = dest.join("rust/bin/.unexpected");
+    write_file(&extra, b"extra", 0o644);
+    assert!(verify().is_err());
+    fs::remove_file(extra).unwrap();
+    fs::remove_file(&tool).unwrap();
+    assert!(verify().is_err());
+    std::os::unix::fs::symlink(dest.join("rust/bin/xpanel-api"), &tool).unwrap();
+    assert!(verify().is_err());
 
     // Wrong expected SHA-256 fails closed.
     let bad_sha = "f".repeat(64);
@@ -701,6 +731,7 @@ fn release_retention_keep_set_and_host_pruning() {
             target_manifest_sha256: "b".repeat(64),
             db_backup_path: "/var/lib/xpanel-lifecycle/backups/control.db".to_owned(),
             db_backup_sha256: "c".repeat(64),
+            recovery: None,
             created_at: "2026-12-18T00:00:00.000Z".to_owned(),
             updated_at: "2026-12-18T00:00:00.000Z".to_owned(),
         })
