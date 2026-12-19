@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { applyAccountFeatures, watchAccountFeatures } from '../lib/account-features.ts'
+import type { AuthMeResponse } from '../lib/types.ts'
 import { LiveRefreshController, matchesLiveTopics, type LiveEventSource, type VisibilitySource } from '../lib/live-refresh.ts'
 import { formSyncDecision } from '../lib/live-resource.ts'
 import type { LiveEventMessage, WsConnectionStatus } from '../lib/ws-client.ts'
@@ -70,6 +72,62 @@ describe('LiveRefreshController', () => {
   })
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('refreshes only the hosting account that received a policy hint and never polls the session', async () => {
+    const source = new FakeSource()
+    source.setStatus('offline')
+    const visibility = new FakeVisibility()
+    const hint = { type: 'state.changed', scope: 'account', accountId: 'owner', payload: { op: 'account.features.changed' } }
+    const refresh = vi.fn(async () => {})
+    const stop = watchAccountFeatures('owner', source, refresh, visibility)
+    source.setStatus('connected')
+    source.emit({ ...hint, accountId: 'other' })
+    source.emit({ ...hint, scope: 'mailbox' })
+    source.emit({ ...hint, payload: { op: 'account.domains.create' } })
+    source.emit({ ...hint, type: 'job.changed' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(refresh).not.toHaveBeenCalled()
+    source.emit(hint)
+    source.emit(hint)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    visibility.set(false)
+    source.emit(hint)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    visibility.set(true)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    source.setStatus('reconnecting')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    source.setStatus('connected')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(3)
+    stop()
+    source.emit(hint)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
+  it('applies only the same xPanel principal’s feature changes, including revocation and restoration', () => {
+    const active: AuthMeResponse = {
+      principal: { kind: 'user', id: 'first', username: 'owner', accountId: 'owner' }, surface: 'xpanel',
+      passwordChangeRequired: false, mfaMode: 'disabled', mfaEnrollmentRequired: false, totpEnabled: false,
+      csrfToken: null, disabledPages: [], disabledFeatures: [],
+    }
+    const changed = { ...active, disabledPages: ['domains'], disabledFeatures: ['domains'] }
+    expect(applyAccountFeatures(active, { ...changed, totpEnabled: true })).toEqual(changed)
+    expect(applyAccountFeatures(changed, active)).toEqual(active)
+    const missing = { ...changed, disabledFeatures: null }
+    expect(applyAccountFeatures(active, missing)).toEqual(missing)
+    for (const other of [
+      { ...active, principal: { ...active.principal, accountId: 'other' } },
+      { ...active, principal: { ...active.principal, id: 'second' } },
+      { ...active, surface: 'xmail' as const }, { ...active, mailbox: 'other' },
+      { ...active, disabledPages: undefined }, { ...active, disabledFeatures: undefined },
+    ]) expect(applyAccountFeatures(changed, other)).toBe(changed)
   })
 
   it('refetches once per burst of matching events, after the debounce', async () => {
