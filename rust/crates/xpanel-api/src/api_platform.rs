@@ -12,7 +12,7 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
-use xpanel_contract::{AccessView, Role, Surface};
+use xpanel_contract::{AccessView, Surface};
 use xpanel_core::{EntryPoint, ErrorCode, Principal};
 use xpanel_mcp::{Dispatch, Reply, Server, ToolMode};
 
@@ -27,13 +27,12 @@ pub(crate) async fn access_view(
     state: &AppState,
     caller: &CallerContext,
 ) -> Result<AccessView, ApiError> {
-    let role = Role::parse(caller.kind_str())
-        .filter(|_| !caller.is_mailbox)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Forbidden, "no API access for mailboxes"))?;
+    let role = caller.token_role();
     let surface = match state.entry_point() {
         Some(EntryPoint::Xpanel) => Surface::Account,
         Some(EntryPoint::Xwhm) => Surface::Server,
-        _ => Surface::for_role(role),
+        Some(EntryPoint::Xmail) => Surface::Mailbox,
+        None => Surface::for_role(role),
     };
     let reseller_acl = match &caller.principal {
         Principal::Reseller { id, .. } => {
@@ -62,12 +61,14 @@ pub(crate) async fn access_view(
     };
     Ok(AccessView {
         role,
-        username: caller.username().to_owned(),
+        username: caller.token_username().to_owned(),
         surface,
         via: via.to_owned(),
         token_id: caller.api_token_id.clone(),
         scopes: caller.scopes.clone(),
         accounts: caller.token_accounts.clone(),
+        domains: caller.token_domains.clone(),
+        team_roles: caller.token_team_roles().to_vec(),
         reseller_acl,
     })
 }

@@ -415,6 +415,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const canAccessRoles = useCallback((roles: readonly NavRole[]): boolean => {
     if (!me) return false
     const kind = me.principal.kind
+    if (kind === 'team') return roles.includes('team')
     if (kind === 'user') return roles.includes('owner')
     if (kind === 'root') {
       return roles.some(role => role === 'root' || role === 'reseller' || role.startsWith('reseller:'))

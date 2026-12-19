@@ -24,7 +24,7 @@ use xpanel_db::NewAuditEntry;
 pub fn router() -> Router<AppState> {
     Router::new()
         // Account Home, Security Summary & Preferences / Sessions / Tokens / Team
-        // API platform: the caller's own access and the MCP endpoint, on xPanel and xWHM
+        // The caller’s own access and the MCP endpoint on each listener.
         .route("/api/access", get(crate::api_platform::access_get))
         .route(
             "/api/mcp",
@@ -1458,19 +1458,28 @@ async fn token_owner(
     meta: Option<&RequestMeta>,
     revoking: bool,
 ) -> Result<CallerContext, ApiError> {
-    require_any_entry_point(state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
+    require_any_entry_point(
+        state,
+        &[EntryPoint::Xpanel, EntryPoint::Xwhm, EntryPoint::Xmail],
+    )?;
     let caller = state.authenticate_request(headers, meta).await?;
-    forbid_mailbox_principal(&caller, "principal owner session required")?;
-    if !caller.in_person() {
+    if !caller.manages_own_tokens() {
         return Err(ApiError::unchanged(
             ErrorCode::Forbidden,
-            "principal owner session required",
+            "a direct sign-in is required to manage API tokens",
         ));
     }
     // A plan change must not prevent a principal from revoking their own credentials.
-    if caller.is_user() && !revoking {
-        resolve_scoped_account_for_body(state, &caller, None, "api_tokens.manage", &["api-tokens"])
-            .await?;
+    if caller.is_mailbox {
+        let tools: &[&str] = if revoking { &[] } else { &["api-tokens"] };
+        state.authorize_mailbox(&caller, tools).await?;
+    } else if caller.is_user() && !revoking {
+        let tools: &[&str] = if caller.team.is_some() {
+            &["api-tokens", "manage-team"]
+        } else {
+            &["api-tokens"]
+        };
+        resolve_scoped_account_for_body(state, &caller, None, "api_tokens.manage", tools).await?;
     }
     Ok(caller)
 }
@@ -1505,6 +1514,7 @@ async fn owner_api_tokens_create(
             "name",
             "scopes",
             "accounts",
+            "domains",
             "expiresInDays",
             "allowedIps",
             "readOnly",
@@ -1524,7 +1534,7 @@ async fn owner_api_tokens_create(
                     "accounts must be a list of at most 64 account names",
                 )
             })?;
-        if !names.is_empty() && caller.is_user() {
+        if !names.is_empty() && (caller.is_user() || caller.is_mailbox) {
             return Err(ApiError::unchanged(
                 ErrorCode::Validation,
                 "an account owner's token already reaches one account",
@@ -1540,11 +1550,41 @@ async fn owner_api_tokens_create(
             account_ids.push(account.id);
         }
     }
+    let mut domains = Vec::new();
+    if let Some(raw) = parsed.get("domains") {
+        let invalid = || {
+            ApiError::unchanged(
+                ErrorCode::Validation,
+                "domains must be a list of 1 to 64 domain names or ids",
+            )
+        };
+        let names = raw
+            .as_array()
+            .filter(|v| !v.is_empty() && v.len() <= 64 && !caller.is_mailbox)
+            .ok_or_else(invalid)?;
+        for name in names {
+            let target = name
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(invalid)?;
+            let domain = state.token_domain(&caller, target).await?;
+            if !account_ids.is_empty() && !account_ids.contains(&domain.account_id) {
+                return Err(ApiError::unchanged(
+                    ErrorCode::Forbidden,
+                    "this API token is limited to other accounts",
+                ));
+            }
+            if !domains.contains(&domain) {
+                domains.push(domain);
+            }
+        }
+    }
+    let subject = state.issuance_subject(&caller).await?;
     let res = state
         .db_op(
             Some(&caller),
             "owner_api_tokens.create",
-            json!({ "caller": caller, "body": parsed, "accountIds": account_ids }),
+            json!({ "body": parsed, "accountIds": account_ids, "domains": domains, "subject": subject }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))

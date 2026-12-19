@@ -2855,7 +2855,7 @@ async fn team_user_role_boundaries_enforced() {
     .await;
     assert_eq!(db_post_st, StatusCode::CREATED);
 
-    // Database role denied on domains, email, team, api-tokens, htaccess, cross-account
+    // Database role denied on domains, email, team, owner sessions, htaccess, cross-account
     for (method, path, body) in [
         (Method::GET, "/api/domains".to_owned(), None),
         (
@@ -2866,11 +2866,7 @@ async fn team_user_role_boundaries_enforced() {
         (Method::GET, "/api/mail/forwarders".to_owned(), None),
         (Method::GET, "/api/account/team".to_owned(), None),
         (Method::GET, "/api/account/team-audit".to_owned(), None),
-        (
-            Method::POST,
-            "/api/auth/api-tokens".to_owned(),
-            Some(json!({ "name": "rogue", "scopes": ["*"] })),
-        ),
+        (Method::GET, "/api/auth/sessions".to_owned(), None),
         (
             Method::POST,
             format!("/api/domains/{alice_dom_id}/htaccess"),
@@ -2929,11 +2925,7 @@ async fn team_user_role_boundaries_enforced() {
             format!("/api/domains/{alice_dom_id}/htaccess"),
             Some(json!({ "content": "# owner-only" })),
         ),
-        (
-            Method::POST,
-            "/api/auth/api-tokens".to_owned(),
-            Some(json!({ "name": "rogue", "scopes": ["*"] })),
-        ),
+        (Method::GET, "/api/auth/sessions".to_owned(), None),
     ] {
         let (st, resp) = authed_request(
             &xpanel_router,
@@ -2949,6 +2941,170 @@ async fn team_user_role_boundaries_enforced() {
             st,
             StatusCode::FORBIDDEN,
             "administrator team member must get 403 on {method} {path}, got {st}: {resp}"
+        );
+    }
+
+    let ep = EntryPoint::Xpanel;
+    let tokens = "/api/auth/api-tokens";
+    let narrow = json!({ "name": "database", "scopes": ["databases:read"], "expiresInDays": 1 });
+    for invalid in [
+        json!({ "name": "wide", "scopes": ["domains:read"], "expiresInDays": 1 }),
+        json!({ "name": "owner", "scopes": ["*"], "role": "user", "expiresInDays": 1 }),
+    ] {
+        let (st, _) = authed_request(
+            &xpanel_router,
+            ep,
+            Method::POST,
+            tokens,
+            &db_cookie,
+            Some(&db_csrf),
+            Some(invalid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, made) = authed_request(
+        &xpanel_router,
+        ep,
+        Method::POST,
+        tokens,
+        &db_cookie,
+        Some(&db_csrf),
+        Some(narrow),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let made = data(made);
+    let bearer = made["secret"].as_str().unwrap();
+    let id = made["token"]["id"].as_str().unwrap();
+    let (st, access) =
+        token_request(&xpanel_router, ep, Method::GET, "/api/access", bearer, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let access = data(access);
+    assert_eq!(access["role"], "team");
+    assert_eq!(access["teamRoles"], json!(["database"]));
+    assert_eq!(access["username"], "dbops@alice.example.test");
+    assert_eq!(
+        token_request(
+            &xpanel_router,
+            ep,
+            Method::GET,
+            "/api/databases",
+            bearer,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    for (method, path) in [
+        (Method::POST, "/api/databases"),
+        (Method::GET, "/api/domains"),
+        (Method::POST, tokens),
+    ] {
+        assert!(
+            token_request(&xpanel_router, ep, method, path, bearer, Some(json!({})))
+                .await
+                .0
+                .is_client_error()
+        );
+    }
+    // A team grant and an owner's token share the principal id. No sibling can list, rename or revoke it.
+    for (cookie, csrf) in [(&al_cookie, &al_csrf), (&adm_cookie, &adm_csrf)] {
+        let (st, view) =
+            authed_request(&xpanel_router, ep, Method::GET, tokens, cookie, None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(data(view)["tokens"].as_array().unwrap().is_empty());
+        for (method, path, body) in [
+            (
+                Method::PATCH,
+                format!("{tokens}/{id}"),
+                json!({"name":"other"}),
+            ),
+            (Method::POST, format!("{tokens}/{id}/revoke"), json!({})),
+            (
+                Method::POST,
+                format!("{tokens}/revoke"),
+                json!({"ids":[id]}),
+            ),
+        ] {
+            let (st, _) = authed_request(
+                &xpanel_router,
+                ep,
+                method,
+                &path,
+                cookie,
+                Some(csrf),
+                Some(body),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND);
+        }
+    }
+    let (st, _) = authed_request(
+        &xpanel_router,
+        ep,
+        Method::POST,
+        &format!("{tokens}/{id}/revoke"),
+        &db_cookie,
+        Some(&db_csrf),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        token_request(&xpanel_router, ep, Method::GET, "/api/access", bearer, None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let (st, made) = authed_request(
+        &xpanel_router,
+        ep,
+        Method::POST,
+        tokens,
+        &db_cookie,
+        Some(&db_csrf),
+        Some(json!({"name":"member","scopes":["*"],"expiresInDays":1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let made = data(made);
+    let bearer = made["secret"].as_str().unwrap();
+    assert_eq!(
+        token_request(
+            &xpanel_router,
+            ep,
+            Method::GET,
+            "/api/domains",
+            bearer,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut team = fix
+        .base_state
+        .store
+        .get_account_team(&alice_acct.id)
+        .unwrap();
+    team.members
+        .iter_mut()
+        .find(|m| m.id == dbops_id)
+        .unwrap()
+        .roles = vec![xpanel_core::TeamRole::Web];
+    fix.base_state
+        .store
+        .save_account_team(&alice_acct.id, &team)
+        .unwrap();
+    for path in ["/api/access", "/api/databases", "/api/domains"] {
+        assert_eq!(
+            token_request(&xpanel_router, ep, Method::GET, path, bearer, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
         );
     }
 }
@@ -21429,6 +21585,78 @@ async fn mailbox_password_change_checks_the_current_password_and_strength_then_a
         format!("{{ARGON2ID}}{}", fix.root_pw_hash)
     );
 
+    let (st, made) = call(
+        Method::POST,
+        "/api/auth/api-tokens",
+        Some(json!({"name":"mail","scopes":["webmail:read"],"expiresInDays":1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let bearer = made["secret"].as_str().unwrap();
+    let ep = EntryPoint::Xmail;
+    let (st, who) = token_request(&router, ep, Method::GET, "/api/access", bearer, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let who = data(who);
+    assert_eq!(who["role"], "mailbox");
+    assert_eq!(who["surface"], "mailbox");
+    assert_eq!(who["username"], MAILBOX);
+    assert_eq!(
+        token_request(
+            &router,
+            ep,
+            Method::GET,
+            "/api/webmail/developer/openapi",
+            bearer,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    for (method, path) in [
+        (Method::GET, "/api/webmail/security"),
+        (Method::POST, "/api/auth/api-tokens"),
+        (Method::PUT, "/api/webmail/preferences"),
+        (
+            Method::GET,
+            "/api/webmail/context?mailbox=other%40example.test",
+        ),
+    ] {
+        assert!(
+            token_request(&router, ep, method, path, bearer, Some(json!({})))
+                .await
+                .0
+                .is_client_error()
+        );
+    }
+    for other in [EntryPoint::Xpanel, EntryPoint::Xwhm] {
+        let foreign = build_router(fix.base_state.with_entry_point(other));
+        assert_eq!(
+            token_request(&foreign, other, Method::GET, "/api/access", bearer, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let (st, tools) = token_request(
+        &router,
+        ep,
+        Method::POST,
+        "/api/mcp?tools=operations",
+        bearer,
+        Some(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] == "access.get"
+                || t["name"].as_str().unwrap().starts_with("webmail."))
+    );
+
     let (st, changed) = call(
         Method::POST,
         "/api/webmail/security/password",
@@ -21457,6 +21685,12 @@ async fn mailbox_password_change_checks_the_current_password_and_strength_then_a
     let log = agent_log(&fix);
     assert!(log.contains("POST /state/apply "), "{log}");
     assert!(!log.contains(NEW_PASSWORD) && !log.contains(TEST_PASSWORD));
+    assert!(
+        token_request(&router, ep, Method::GET, "/api/access", bearer, None)
+            .await
+            .0
+            .is_client_error()
+    );
     // Every mailbox session ended with the old password.
     let (st, _) = call(Method::GET, "/api/webmail/security", None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
@@ -27149,4 +27383,72 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     )
     .await;
     assert!(st.is_client_error(), "a session cannot speak MCP: {st}");
+}
+
+#[tokio::test]
+async fn api_domain_tokens_require_an_explicit_authorized_target() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xpanel;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let store = &fix.base_state.store;
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let bob = store.get_account("bob").unwrap().unwrap();
+    let own = store.list_domains(Some(&alice.id)).unwrap().remove(0);
+    let foreign = store.list_domains(Some(&bob.id)).unwrap().remove(0);
+    for domains in [
+        json!([]),
+        json!([foreign.id]),
+        json!(own.name),
+        json!([null]),
+    ] {
+        let (st, _) = make_token(
+            &fix,
+            ep,
+            "alice",
+            json!({
+                "name":"invalid","scopes":["*"],"domains":domains,"expiresInDays":1,
+            }),
+        )
+        .await;
+        assert!(st.is_client_error());
+    }
+    let (st, _) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({
+            "name":"mix","scopes":["*"],"accounts":["bob"],"domains":[own.id],"expiresInDays":1,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, issued) = make_token(
+        &fix,
+        ep,
+        "alice",
+        json!({
+            "name":"site","scopes":["*"],"domains":[own.name],"expiresInDays":1,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(issued["token"]["domains"], json!([own.id]));
+    let bearer = issued["secret"].as_str().unwrap();
+    let own_path = format!("/api/domains/{}/site-settings", own.id);
+    let (st, view) = token_request(&router, ep, Method::GET, &own_path, bearer, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(data(view)["domain"]["id"], own.id);
+    for path in [
+        format!("/api/domains/{}/site-settings", foreign.id),
+        format!("/api/domains?domainId={}", own.id),
+        "/api/databases".to_owned(),
+        "/api/account/domains/proxy-rules".to_owned(),
+    ] {
+        assert_eq!(
+            token_request(&router, ep, Method::GET, &path, bearer, None)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
 }

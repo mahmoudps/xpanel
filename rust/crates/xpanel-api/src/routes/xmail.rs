@@ -37,6 +37,7 @@ use xpanel_db::NewAuditEntry;
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/webmail/developer/openapi", get(mailbox_openapi))
         // Context & compose draft
         .route("/api/webmail/context", get(webmail_context))
         .route("/api/webmail/compose-draft", get(webmail_compose_draft))
@@ -442,6 +443,25 @@ async fn emit_mailbox_audit(
 // ============================================================================
 // Context & Compose Draft (`apps/api/src/mail/context-routes.ts`)
 // ============================================================================
+
+async fn mailbox_openapi(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/webmail/developer/openapi",
+        &["api-tokens"],
+    )
+    .await?;
+    Ok(json_response(xpanel_contract::openapi::document(
+        xpanel_contract::Surface::Mailbox,
+    )))
+}
 
 async fn webmail_context(
     State(state): State<AppState>,

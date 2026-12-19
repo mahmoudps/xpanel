@@ -15,6 +15,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { ApiAccessPanel } from '../../ApiAccess.tsx'
 import {
   bi,
   formatApiError,
@@ -417,6 +418,12 @@ export function SecurityPage(props: WorkspacePageProps) {
               </CardBody>
             </Card>
           </div>
+          {!isImpersonating && (
+            <section aria-labelledby="mailbox-api-access" className="space-y-4">
+              <h2 id="mailbox-api-access" className="text-[18px] font-medium">{t('apiAccess.title')}</h2>
+              <ApiAccessPanel surface="mailbox" />
+            </section>
+          )}
         </div>
       ) : null}
 

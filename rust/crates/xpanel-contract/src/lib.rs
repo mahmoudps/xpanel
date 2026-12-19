@@ -14,9 +14,9 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use xpanel_cli::commands::XWHMAPI_COMMANDS;
-use xpanel_cli::functions::{CliApiCommand, CliApiFunction, functions_for};
-use xpanel_core::EntryPoint;
+use xpanel_cli::functions::{CliApiCommand, CliApiFunction, XMAIL_FUNCTIONS, functions_for};
 use xpanel_core::authz::{self, RoutePolicy};
+use xpanel_core::{EntryPoint, TeamRole};
 
 /// The listener an operation is served on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -26,15 +26,18 @@ pub enum Surface {
     Account,
     /// xWHM, port 2087: the server, for root and resellers.
     Server,
+    /// xMail, port 2096: one mailbox.
+    Mailbox,
 }
 
 impl Surface {
-    pub const ALL: [Self; 2] = [Self::Account, Self::Server];
+    pub const ALL: [Self; 3] = [Self::Account, Self::Server, Self::Mailbox];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Account => "account",
             Self::Server => "server",
+            Self::Mailbox => "mailbox",
         }
     }
 
@@ -46,6 +49,7 @@ impl Surface {
         match self {
             Self::Account => EntryPoint::Xpanel,
             Self::Server => EntryPoint::Xwhm,
+            Self::Mailbox => EntryPoint::Xmail,
         }
     }
 
@@ -53,17 +57,19 @@ impl Surface {
         self.entry_point().meta().port
     }
 
-    pub const fn command(self) -> CliApiCommand {
+    fn functions(self) -> &'static [CliApiFunction] {
         match self {
-            Self::Account => CliApiCommand::Xuapi,
-            Self::Server => CliApiCommand::Xwhmapi,
+            Self::Account => functions_for(CliApiCommand::Xuapi),
+            Self::Server => functions_for(CliApiCommand::Xwhmapi),
+            Self::Mailbox => XMAIL_FUNCTIONS,
         }
     }
 
     pub const fn for_role(role: Role) -> Self {
         match role {
             Role::Root | Role::Reseller => Self::Server,
-            Role::User => Self::Account,
+            Role::User | Role::Team => Self::Account,
+            Role::Mailbox => Self::Mailbox,
         }
     }
 }
@@ -76,16 +82,26 @@ pub enum Role {
     Reseller,
     /// An account owner.
     User,
+    Team,
+    Mailbox,
 }
 
 impl Role {
-    pub const ALL: [Self; 3] = [Self::Root, Self::Reseller, Self::User];
+    pub const ALL: [Self; 5] = [
+        Self::Root,
+        Self::Reseller,
+        Self::User,
+        Self::Team,
+        Self::Mailbox,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Root => "root",
             Self::Reseller => "reseller",
             Self::User => "user",
+            Self::Team => "team",
+            Self::Mailbox => "mailbox",
         }
     }
 
@@ -138,6 +154,8 @@ pub struct Access<'a> {
     pub reseller_acl: Option<&'a [String]>,
     /// The token reaches only `/api/accounts/{account}/...` routes of its named accounts.
     pub account_limited: bool,
+    pub domain_limited: bool,
+    pub team_roles: &'a [TeamRole],
 }
 
 /// `GET /api/access`: who the caller is and how far its credential reaches.
@@ -155,6 +173,10 @@ pub struct AccessView {
     /// Account ids a token is limited to; empty means the role's whole reach.
     #[serde(default)]
     pub accounts: Vec<String>,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub team_roles: Vec<TeamRole>,
     /// A reseller's ACL names.
     #[serde(default)]
     pub reseller_acl: Option<Vec<String>>,
@@ -167,6 +189,8 @@ impl AccessView {
             scopes: &self.scopes,
             reseller_acl: self.reseller_acl.as_deref(),
             account_limited: !self.accounts.is_empty(),
+            domain_limited: !self.domains.is_empty(),
+            team_roles: &self.team_roles,
         }
     }
 
@@ -190,7 +214,14 @@ impl Operation {
                 (Role::Reseller, Some(_), None) => false,
                 _ => true,
             }
-            && (!access.account_limited || self.is_account_route() || self.needs_no_scope())
+            && (access.role != Role::Team
+                || authz::team_route_allowed(access.team_roles, self.path, self.method))
+            && (self.needs_no_scope()
+                || if access.domain_limited {
+                    authz::token_domain_target(self.path, self.method).is_some()
+                } else {
+                    !access.account_limited || self.is_account_route()
+                })
     }
 
     /// A token's own route, such as `/api/access`: every token of the role may call it.
@@ -353,7 +384,8 @@ fn summary_of(f: &CliApiFunction) -> String {
 }
 
 fn build(surface: Surface) -> Vec<Operation> {
-    functions_for(surface.command())
+    surface
+        .functions()
         .iter()
         .filter(|f| token_callable(f))
         // A route with no declared policy refuses every token; it is not part of the contract. A
@@ -377,7 +409,13 @@ fn build(surface: Surface) -> Vec<Operation> {
         })
         .map(|(f, policy)| {
             let roles = match surface {
+                Surface::Account
+                    if authz::team_route_allowed(&authz::TEAM_ROLES, f.path, f.method.as_str()) =>
+                {
+                    vec![Role::User, Role::Team]
+                }
                 Surface::Account => vec![Role::User],
+                Surface::Mailbox => vec![Role::Mailbox],
                 Surface::Server if policy.root_only => vec![Role::Root],
                 Surface::Server => vec![Role::Root, Role::Reseller],
             };
@@ -411,9 +449,11 @@ fn build(surface: Surface) -> Vec<Operation> {
 pub fn operations(surface: Surface) -> &'static [Operation] {
     static ACCOUNT: OnceLock<Vec<Operation>> = OnceLock::new();
     static SERVER: OnceLock<Vec<Operation>> = OnceLock::new();
+    static MAILBOX: OnceLock<Vec<Operation>> = OnceLock::new();
     match surface {
         Surface::Account => ACCOUNT.get_or_init(|| build(surface)),
         Surface::Server => SERVER.get_or_init(|| build(surface)),
+        Surface::Mailbox => MAILBOX.get_or_init(|| build(surface)),
     }
 }
 
@@ -423,9 +463,16 @@ pub fn find(surface: Surface, id: &str) -> Option<&'static Operation> {
 
 /// The scope resources a role can use, sorted; a token may ask only for these.
 pub fn role_resources(role: Role) -> Vec<&'static str> {
+    issuer_resources(role, &authz::TEAM_ROLES)
+}
+
+pub fn issuer_resources(role: Role, team_roles: &[TeamRole]) -> Vec<&'static str> {
     let set: BTreeSet<&str> = operations(Surface::for_role(role))
         .iter()
         .filter(|op| op.roles.contains(&role) && !op.needs_no_scope())
+        .filter(|op| {
+            role != Role::Team || authz::team_route_allowed(team_roles, op.path, op.method)
+        })
         .map(Operation::resource)
         .collect();
     set.into_iter().collect()
@@ -434,13 +481,17 @@ pub fn role_resources(role: Role) -> Vec<&'static str> {
 /// Whether `scope` is one a token of `role` may hold: `*`, or `resource:read|write|*` for a
 /// resource the role can use.
 pub fn scope_fits_role(scope: &str, role: Role) -> bool {
+    scope_fits_resources(scope, &role_resources(role))
+}
+
+pub fn scope_fits_resources(scope: &str, resources: &[&str]) -> bool {
     if scope == "*" {
         return true;
     }
     let Some((resource, access)) = scope.split_once(':') else {
         return false;
     };
-    matches!(access, "read" | "write" | "*") && role_resources(role).contains(&resource)
+    matches!(access, "read" | "write" | "*") && resources.contains(&resource)
 }
 
 #[cfg(test)]

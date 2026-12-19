@@ -1,7 +1,7 @@
 //! Session cookies, bearer API tokens, TOTP/mailbox AES-256-GCM sealing,
 //! team-member role enforcement, and per-request caller authentication.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use xpanel_core::authz::is_ui_theme_stylesheet;
 
@@ -13,9 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use xpanel_core::{
-    Account, AccountStatus, EntryPoint, ErrorCode, Principal, TeamPrincipal, TeamRole,
-};
+use xpanel_core::{Account, AccountStatus, EntryPoint, ErrorCode, Principal, TeamRole};
 
 use crate::cli_socket::CliPeer;
 use crate::config::{
@@ -457,6 +455,11 @@ pub fn session_expired(
 }
 
 pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
+    if xpanel_core::authz::is_token_self_route(pathname, method)
+        || xpanel_core::authz::token_management_route(pathname, method)
+    {
+        return true;
+    }
     if pathname == "/api/webmail" || pathname.starts_with("/api/webmail/") {
         return true;
     }
@@ -520,156 +523,14 @@ pub fn impersonation_forbids_route(caller: &CallerContext, method: &Method, path
     false
 }
 
-const ADMINISTRATOR_EXCLUDED_TOOLS: &[&str] = &[
-    "team-audit-log",
-    "user-manager",
-    "calendars-contacts-management",
-    "calendars-contacts-sharing",
-    "calendars-contacts-config",
-];
-
-const OWNER_ONLY_TOOLS: &[&str] = &["api-tokens", "two-factor-auth", "domain-htaccess"];
-
 pub fn team_roles_allow_tool(roles: &[TeamRole], tool_id: &str, group_id: Option<&str>) -> bool {
-    if OWNER_ONLY_TOOLS.contains(&tool_id) || group_id == Some("preferences") {
-        return false;
-    }
-    if roles.contains(&TeamRole::Administrator) && !ADMINISTRATOR_EXCLUDED_TOOLS.contains(&tool_id)
-    {
-        return true;
-    }
-    let Some(group) = group_id else {
-        return false;
-    };
-    roles.iter().any(|role| match role {
-        TeamRole::Administrator => false,
-        TeamRole::Database => group == "databases",
-        TeamRole::Email => group == "email",
-        TeamRole::Web => matches!(group, "files" | "domains" | "software"),
-    })
-}
-
-pub fn assert_team_request_allowed(
-    team: &TeamPrincipal,
-    pathname: &str,
-    method: &str,
-) -> Result<(), ApiError> {
-    if method == "GET" && is_ui_theme_stylesheet(pathname) {
-        return Ok(());
-    }
-    let key = format!("{method} {pathname}");
-    if matches!(
-        key.as_str(),
-        "GET /api/auth/me"
-            | "POST /api/auth/logout"
-            | "GET /api/catalog"
-            | "GET /api/auth/ui-preferences"
-            | "PUT /api/auth/ui-preferences"
-            | "GET /api/auth/personal-preferences"
-            | "PUT /api/auth/personal-preferences"
-    ) {
-        return Ok(());
-    }
-    let deny = || {
-        let mut detail = BTreeMap::new();
-        detail.insert("stateChanged".to_owned(), serde_json::Value::Bool(false));
-        detail.insert("team".to_owned(), serde_json::Value::Bool(true));
-        ApiError::with_detail(
-            ErrorCode::Forbidden,
-            "the team member roles do not include this operation",
-            detail,
-        )
-    };
-    if !pathname.starts_with("/api/") || pathname.starts_with("/api/auth/") {
-        return Err(deny());
-    }
-    if team.roles.is_empty() {
-        return Err(deny());
-    }
-    if pathname.starts_with("/api/server/")
-        || pathname.starts_with("/api/setup")
-        || pathname.starts_with("/api/resellers")
-        || pathname.starts_with("/api/plans")
-        || pathname.starts_with("/api/feature-lists")
-        || pathname.starts_with("/api/jobs")
-        || pathname.starts_with("/api/firewall")
-        || pathname.starts_with("/api/generations")
-        || pathname.starts_with("/api/reconcile")
-        || pathname.starts_with("/api/lifecycle")
-        || pathname.starts_with("/api/transfers")
-        || pathname.starts_with("/api/security")
-        || pathname.starts_with("/api/account/team")
-        || pathname.starts_with("/api/ips")
-        || pathname == "/api/metrics"
-    {
-        return Err(deny());
-    }
-
-    if team.roles.contains(&TeamRole::Administrator) {
-        if pathname == "/api/account/team-audit"
-            || pathname.starts_with("/api/account/collaboration")
-            || pathname == "/api/account/calendars-contacts/connection"
-            || pathname.starts_with("/api/account/mailx/collections")
-            || pathname.contains("/htaccess")
-        {
-            return Err(deny());
-        }
-        return Ok(());
-    }
-
-    if pathname == "/api/service-users" || pathname.starts_with("/api/service-users/") {
-        if team.roles.contains(&TeamRole::Email) || team.roles.contains(&TeamRole::Web) {
-            return Ok(());
-        }
-        return Err(deny());
-    }
-
-    let route_group = if pathname.starts_with("/api/databases")
-        || pathname.starts_with("/api/account/database")
-    {
-        Some(("mysql-databases", "databases"))
-    } else if pathname.starts_with("/api/mail")
-        || pathname.starts_with("/api/account/mailx")
-        || pathname.starts_with("/api/account/email")
-        || pathname.starts_with("/api/account/pgp")
-        || pathname == "/api/handoff/xmail"
-    {
-        Some(("email-accounts", "email"))
-    } else if pathname.starts_with("/api/domains")
-        || pathname.starts_with("/api/accounts/")
-        || pathname.starts_with("/api/account/domains")
-        || pathname.starts_with("/api/account/proxy-projects")
-        || pathname.starts_with("/api/account/php")
-        || pathname.starts_with("/api/account/runtime")
-        || pathname.starts_with("/api/account/applications")
-        || pathname.starts_with("/api/account/git")
-        || pathname.starts_with("/api/account/staging")
-        || pathname.starts_with("/api/account/ftp")
-        || pathname.starts_with("/api/account/web-disk")
-        || pathname.starts_with("/api/web-features")
-        || pathname.starts_with("/api/dns")
-    {
-        if pathname.contains("/htaccess") {
-            return Err(deny());
-        }
-        Some(("domains", "files"))
-    } else {
-        None
-    };
-
-    if let Some((tool_id, group_id)) = route_group {
-        if team_roles_allow_tool(&team.roles, tool_id, Some(group_id)) {
-            return Ok(());
-        }
-        // Web role also owns domains & software groups.
-        if team.roles.contains(&TeamRole::Web)
-            && matches!(group_id, "files" | "domains" | "software")
-        {
-            return Ok(());
-        }
-    }
-
-    Err(deny())
+    xpanel_core::authz::team_roles_allow_tool(
+        roles,
+        tool_id,
+        "xpanel",
+        group_id.unwrap_or_default(),
+        false,
+    )
 }
 
 pub fn principal_from_parts(

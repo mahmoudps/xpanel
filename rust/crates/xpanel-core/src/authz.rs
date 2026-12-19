@@ -536,27 +536,14 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     {
         return ep == EntryPoint::Xpanel && method == "DELETE";
     }
-    // A token's own routes: who it is, and MCP. Both refuse anything but an API token or a session.
     if pathname == "/api/access" {
-        return ep != EntryPoint::Xmail && method == "GET";
+        return method == "GET";
     }
     if pathname == "/api/mcp" {
-        return ep != EntryPoint::Xmail;
+        return true;
     }
-    if pathname == "/api/auth/api-tokens" {
-        return ep != EntryPoint::Xmail && (method == "GET" || method == "POST");
-    }
-    if pathname == "/api/auth/api-tokens/revoke" {
-        return ep != EntryPoint::Xmail && method == "POST";
-    }
-    if let Some(rest) = pathname.strip_prefix("/api/auth/api-tokens/") {
-        if let Some(id) = rest.strip_suffix("/revoke") {
-            if !id.contains('/') && is_uuid(id) {
-                return ep != EntryPoint::Xmail && method == "POST";
-            }
-        } else if !rest.contains('/') && is_uuid(rest) {
-            return ep != EntryPoint::Xmail && method == "PATCH";
-        }
+    if token_management_route(pathname, method) {
+        return true;
     }
     if pathname == "/api/auth/security-questions"
         || pathname == "/api/auth/security-questions/addresses"
@@ -1126,6 +1113,49 @@ pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
         return true;
     }
     false
+}
+
+/// A token may never manage tokens. Only an authenticated person reaches these handlers.
+pub fn token_management_route(pathname: &str, method: &str) -> bool {
+    match pathname {
+        "/api/auth/api-tokens" => matches!(method, "GET" | "POST"),
+        "/api/auth/api-tokens/revoke" => method == "POST",
+        _ => pathname
+            .strip_prefix("/api/auth/api-tokens/")
+            .is_some_and(|rest| {
+                (method == "PATCH" && is_uuid(rest))
+                    || (method == "POST" && rest.strip_suffix("/revoke").is_some_and(is_uuid))
+            }),
+    }
+}
+
+/// A mailbox grant has no interactive session and cannot delegate credentials or download links.
+pub fn mailbox_token_route(pathname: &str) -> bool {
+    pathname.starts_with("/api/webmail/")
+        && !pathname.starts_with("/api/webmail/security")
+        && !pathname.starts_with("/api/webmail/attachment-download/")
+        && pathname != "/api/webmail/mailing-lists/admin"
+}
+
+/// Only paths whose handler takes a single domain from the path can carry a domain grant.
+/// The same shapes are used to filter contract templates and authorize actual requests.
+pub fn token_domain_target<'a>(pathname: &'a str, method: &str) -> Option<&'a str> {
+    let parts: Vec<_> = pathname.split('/').collect();
+    match (method, parts.as_slice()) {
+        ("GET", ["", "api", "domains", id, "custom-config" | "site-settings"])
+        | ("PUT", ["", "api", "domains", id, "site-settings"])
+        | ("POST", ["", "api", "account", "domains", id, "force-https"])
+        | ("PUT", ["", "api", "account", "domains", id, "redirect"])
+        | ("GET", ["", "api", "account", "logs", id, "access" | "error"])
+        | ("GET", ["", "api", "account", "logs", id, "access", "download"])
+        | ("GET", ["", "api", "analytics", "websites", id])
+        | ("GET", ["", "api", "dns", "zones", id, "dnssec" | "zone-file"])
+            if !id.is_empty() =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    }
 }
 
 /// Routes any valid API token may call whatever its scopes: reading its own access, and the MCP
@@ -2931,6 +2961,7 @@ fn webmail_policy(pathname: &str, method: &str) -> RoutePolicy {
 const TEAM_ROUTES_WITHOUT_TOOL: &[&str] = &[
     "GET /api/auth/me",
     "GET /api/access",
+    "GET /api/account/developer/openapi",
     "POST /api/auth/logout",
     "GET /api/catalog",
     "GET /api/auth/ui-preferences",
@@ -2939,50 +2970,110 @@ const TEAM_ROUTES_WITHOUT_TOOL: &[&str] = &[
     "PUT /api/auth/personal-preferences",
 ];
 
+/// One team grant policy for interactive sessions, API tokens and MCP tool discovery.
+pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> bool {
+    if is_token_self_route(pathname, method)
+        || token_management_route(pathname, method)
+        || (method == "GET" && is_ui_theme_stylesheet(pathname))
+        || TEAM_ROUTES_WITHOUT_TOOL.contains(&format!("{method} {pathname}").as_str())
+    {
+        return true;
+    }
+    if !pathname.starts_with("/api/") || pathname.starts_with("/api/auth/") {
+        return false;
+    }
+    if roles.is_empty() {
+        return false;
+    }
+    if pathname.starts_with("/api/server/")
+        || pathname.starts_with("/api/setup")
+        || pathname.starts_with("/api/resellers")
+        || pathname.starts_with("/api/plans")
+        || pathname.starts_with("/api/feature-lists")
+        || pathname.starts_with("/api/jobs")
+        || pathname.starts_with("/api/firewall")
+        || pathname.starts_with("/api/generations")
+        || pathname.starts_with("/api/reconcile")
+        || pathname.starts_with("/api/lifecycle")
+        || pathname.starts_with("/api/transfers")
+        || pathname.starts_with("/api/security")
+        || pathname.starts_with("/api/account/team")
+        || pathname.starts_with("/api/ips")
+        || pathname == "/api/metrics"
+    {
+        return false;
+    }
+
+    if roles.contains(&TeamRole::Administrator) {
+        if pathname == "/api/account/team-audit"
+            || pathname.starts_with("/api/account/collaboration")
+            || pathname == "/api/account/calendars-contacts/connection"
+            || pathname.starts_with("/api/account/mailx/collections")
+            || pathname.contains("/htaccess")
+        {
+            return false;
+        }
+        return true;
+    }
+
+    if pathname == "/api/service-users" || pathname.starts_with("/api/service-users/") {
+        return roles.contains(&TeamRole::Email) || roles.contains(&TeamRole::Web);
+    }
+
+    let route_group = if pathname.starts_with("/api/databases")
+        || pathname.starts_with("/api/account/database")
+    {
+        Some(("mysql-databases", "databases"))
+    } else if pathname.starts_with("/api/mail")
+        || pathname.starts_with("/api/account/mailx")
+        || pathname.starts_with("/api/account/email")
+        || pathname.starts_with("/api/account/pgp")
+        || pathname == "/api/handoff/xmail"
+    {
+        Some(("email-accounts", "email"))
+    } else if pathname.starts_with("/api/domains")
+        || pathname.starts_with("/api/accounts/")
+        || pathname.starts_with("/api/account/domains")
+        || pathname.starts_with("/api/account/proxy-projects")
+        || pathname.starts_with("/api/account/php")
+        || pathname.starts_with("/api/account/runtime")
+        || pathname.starts_with("/api/account/applications")
+        || pathname.starts_with("/api/account/git")
+        || pathname.starts_with("/api/account/staging")
+        || pathname.starts_with("/api/account/ftp")
+        || pathname.starts_with("/api/account/web-disk")
+        || pathname.starts_with("/api/web-features")
+        || pathname.starts_with("/api/dns")
+    {
+        if pathname.contains("/htaccess") {
+            return false;
+        }
+        Some(("domains", "files"))
+    } else {
+        None
+    };
+
+    route_group.is_some_and(|(tool_id, group_id)| {
+        team_roles_allow_tool(roles, tool_id, "xpanel", group_id, false)
+    })
+}
+
 pub fn assert_team_request_allowed(
     team: &TeamPrincipal,
     pathname: &str,
     method: &str,
-    catalog: &Catalog,
 ) -> Result<()> {
-    let route_key = format!("{method} {pathname}");
-    if TEAM_ROUTES_WITHOUT_TOOL.contains(&route_key.as_str()) {
+    if team_route_allowed(&team.roles, pathname, method) {
         return Ok(());
     }
-    let refuse = || {
-        let mut detail = BTreeMap::new();
-        detail.insert("stateChanged".to_string(), serde_json::Value::Bool(false));
-        detail.insert("team".to_string(), serde_json::Value::Bool(true));
-        XpanelError::with_detail(
-            ErrorCode::Forbidden,
-            "the team member roles do not include this operation",
-            detail,
-        )
-    };
-    if !pathname.starts_with("/api/") || pathname.starts_with("/api/auth/") {
-        return Err(refuse());
-    }
-    let Ok(policy) = policy_for_request(pathname, method) else {
-        return Err(refuse());
-    };
-    if policy.root_only || policy.tool_ids.is_empty() {
-        return Err(refuse());
-    }
-    for id in &policy.tool_ids {
-        let Some(tool) = catalog.tool_by_id(id) else {
-            return Err(refuse());
-        };
-        if !team_roles_allow_tool(
-            &team.roles,
-            &tool.id,
-            tool.surface.as_str(),
-            &tool.group_id,
-            tool.root_only,
-        ) {
-            return Err(refuse());
-        }
-    }
-    Ok(())
+    Err(XpanelError::with_detail(
+        ErrorCode::Forbidden,
+        "the team member roles do not include this operation",
+        BTreeMap::from([
+            ("stateChanged".to_string(), serde_json::Value::Bool(false)),
+            ("team".to_string(), serde_json::Value::Bool(true)),
+        ]),
+    ))
 }
 
 // ---- MFA Runtime Policy ---------------------------------------------------------------------

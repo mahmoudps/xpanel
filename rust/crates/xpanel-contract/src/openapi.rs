@@ -15,12 +15,13 @@ fn title(surface: Surface) -> &'static str {
     match surface {
         Surface::Account => "xPanel account API",
         Surface::Server => "xWHM server API",
+        Surface::Mailbox => "xMail mailbox API",
     }
 }
 
 const DESCRIPTION: &str = "Every function an API token may call on this listener. A token \
-carries the role of the person who issued it (root, reseller or account owner) and can only \
-narrow it: scopes, named accounts, client addresses and an expiry. The server checks the same \
+carries the role of the person who issued it (root, reseller, account owner, team member or mailbox) and can only \
+narrow it: scopes, named accounts or domains, client addresses and an expiry. The server checks the same \
 authorization for a token as for the signed-in interface and records each change with the \
 token id. Send the token as `Authorization: Bearer xp_...`. Errors are RFC 9457 problems; \
 `stateChanged: false` means nothing changed and the call may be retried, `unknownOutcome: \

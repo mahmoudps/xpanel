@@ -1037,7 +1037,19 @@ function parseQrSvgPaths(svg: string | undefined): { viewBox: string; path: stri
   return { viewBox: vb, path: d }
 }
 
-export function AccountSecurityPage({ surface, section, page }: WorkspacePageProps) {
+export function AccountSecurityPage(props: WorkspacePageProps) {
+  const { principal } = useAuth()
+  if (principal?.kind === 'team') {
+    return (
+      <OpsPageShell {...props}>
+        <ApiAccessPanel surface="account" />
+      </OpsPageShell>
+    )
+  }
+  return <OwnerSecurity {...props} />
+}
+
+function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
   const { me, logout, refreshSession } = useAuth()
   const { locale, t } = useI18n()
   const { pushToast } = useToast()

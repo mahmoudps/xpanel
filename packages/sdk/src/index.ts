@@ -1,4 +1,4 @@
-export { accountOperations, serverOperations } from './operations.ts';
+export { accountOperations, serverOperations, mailboxOperations } from './operations.ts';
 export {
   createClient,
   fillPath,

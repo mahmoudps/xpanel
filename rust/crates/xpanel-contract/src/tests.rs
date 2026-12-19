@@ -24,7 +24,7 @@ const ROUTE_SOURCES: [(&str, &str); 4] = [
 /// `(file, METHOD, path)` of every `.route(path, method(handler)...)` the API router declares.
 fn router_routes() -> Vec<(&'static str, String, String)> {
     let start = Regex::new(r#"\.route\(\s*"([^"]+)"\s*,"#).unwrap();
-    let verb = Regex::new(r"(?:^|[.\s])(get|post|put|patch|delete)\(").unwrap();
+    let verb = Regex::new(r"(?:^|[.:\s])(get|post|put|patch|delete)\(").unwrap();
     let mut out = Vec::new();
     for (file, source) in ROUTE_SOURCES {
         for m in start.captures_iter(source) {
@@ -72,17 +72,24 @@ fn concrete(path: &str) -> String {
     fill(path, &[])
 }
 
-/// Routes outside the contract: xMail webmail answers only a mailbox session, `/api/auth/*`
+/// Routes outside the contract: mailbox credentials and interactive security, `/api/auth/*`
 /// refuses bearer credentials, the public hooks (health, branding, webhooks, DDNS, handoffs,
 /// shares) authenticate with their own secrets or none, and `/api/mcp` is the MCP endpoint
 /// that serves this contract.
 fn excluded(file: &str, path: &str) -> bool {
-    matches!(file, "xmail.rs" | "hooks.rs") || path.starts_with("/api/auth/") || path == "/api/mcp"
+    file == "hooks.rs"
+        || (file == "xmail.rs" && !authz::mailbox_token_route(path))
+        || path.starts_with("/api/auth/")
+        || path == "/api/mcp"
 }
 
 #[test]
 fn every_token_route_of_the_router_is_in_the_contract() {
-    let catalog: Vec<_> = XUAPI_FUNCTIONS.iter().chain(XWHMAPI_FUNCTIONS).collect();
+    let catalog: Vec<_> = XUAPI_FUNCTIONS
+        .iter()
+        .chain(XWHMAPI_FUNCTIONS)
+        .chain(XMAIL_FUNCTIONS)
+        .collect();
     let routes = router_routes();
     assert!(
         routes.len() > 900,
@@ -175,6 +182,8 @@ fn a_token_reaches_only_what_its_role_and_scopes_allow() {
         scopes: &all,
         reseller_acl: None,
         account_limited: false,
+        domain_limited: false,
+        team_roles: &[],
     };
     let server = operations(Surface::Server);
     assert_eq!(
@@ -271,5 +280,64 @@ fn the_published_openapi_documents_are_current() {
             .map(|p| p.as_object().unwrap().len())
             .sum::<usize>();
         assert_eq!(ops, operations(surface).len());
+    }
+}
+
+#[test]
+fn team_mailbox_and_domain_access_are_narrowed_before_discovery() {
+    let scopes = ["*".to_owned()];
+    let member = Access {
+        role: Role::Team,
+        scopes: &scopes,
+        reseller_acl: None,
+        account_limited: false,
+        domain_limited: false,
+        team_roles: &[TeamRole::Database],
+    };
+    let allowed = |path, access: &Access<'_>| {
+        operations(Surface::Account)
+            .iter()
+            .any(|o| o.path == path && o.permits(access))
+    };
+    assert!(allowed("/api/databases", &member));
+    assert!(!allowed("/api/domains", &member));
+    assert!(!allowed("/api/account/team", &member));
+    assert!(issuer_resources(Role::Team, member.team_roles).contains(&"databases"));
+    assert!(!issuer_resources(Role::Team, member.team_roles).contains(&"domains"));
+
+    let domain = Access {
+        role: Role::User,
+        domain_limited: true,
+        ..member
+    };
+    assert!(allowed("/api/domains/{id}/site-settings", &domain));
+    assert!(!allowed("/api/domains", &domain));
+    assert!(!allowed("/api/account/domains/proxy-rules", &domain));
+    assert!(!allowed("/api/databases", &domain));
+
+    let mailbox = Access {
+        role: Role::Mailbox,
+        ..member
+    };
+    assert!(
+        operations(Surface::Account)
+            .iter()
+            .all(|op| !op.permits(&mailbox))
+    );
+    assert!(
+        operations(Surface::Server)
+            .iter()
+            .all(|op| !op.permits(&mailbox))
+    );
+    assert!(
+        operations(Surface::Mailbox)
+            .iter()
+            .all(|op| op.permits(&mailbox)
+                && (op.path == "/api/access" || authz::mailbox_token_route(op.path)))
+    );
+    for surface in Surface::ALL {
+        let own = find(surface, "access.get").expect("access is on every token listener");
+        assert_eq!(own.path, "/api/access");
+        assert!(own.needs_no_scope());
     }
 }

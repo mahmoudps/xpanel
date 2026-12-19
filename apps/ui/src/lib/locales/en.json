@@ -540,7 +540,7 @@
     "unavailable": "Your plan does not include API tokens.",
     "copy": "Copy",
     "copied": "Copied",
-    "roleNote": "A new token acts with your role, {role}. Scopes, accounts, addresses and expiry only narrow it.",
+    "roleNote": "A new token inherits your role ({role}). You can limit what it can do, where it works and when it expires.",
     "create": "Create API token",
     "createButton": "Create token",
     "created": "API token created",
@@ -559,7 +559,9 @@
     "role": {
       "root": "root",
       "reseller": "reseller",
-      "user": "account owner"
+      "user": "account owner",
+      "team": "team member",
+      "mailbox": "mailbox"
     },
     "state": {
       "active": "Active",
@@ -574,7 +576,8 @@
       "expires": "Expires"
     },
     "reach": {
-      "accounts": "{count} accounts"
+      "accounts": "{count} accounts",
+      "domains": "Domains: {count}"
     },
     "field": {
       "name": "Name",
@@ -586,7 +589,9 @@
       "accounts": "Limit to accounts",
       "accountsHint": "Optional. Account usernames, separated by commas. Empty reaches every account you manage.",
       "scopes": "Scopes",
-      "everything": "Everything my role ({role}) can do"
+      "everything": "Everything my role ({role}) can do",
+      "domains": "Limit to domains",
+      "domainsHint": "Optional. Separate names with commas. Only operations targeting one of these domains remain available. Account-wide lists are blocked."
     },
     "grant": {
       "none": "No access",

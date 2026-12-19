@@ -1,6 +1,6 @@
 # @xpanel/sdk
 
-Typed client for the xPanel account API (port 2083) and the xWHM server API (port 2087). The operations are
+Typed client for the xPanel account API (port 2083), xWHM server API (port 2087) and xMail mailbox API (port 2096). The operations are
 generated from the OpenAPI documents in `openapi/`, which the Rust contract crate (`xpanel-contract`) keeps
 current. See [docs/API-PLATFORM.md](../../docs/API-PLATFORM.md) for tokens, roles and scopes.
 
@@ -8,7 +8,7 @@ current. See [docs/API-PLATFORM.md](../../docs/API-PLATFORM.md) for tokens, role
 import { createClient, XpanelApiError } from '@xpanel/sdk'
 
 const api = createClient({
-  surface: 'server', // 'account' for xPanel
+  surface: 'server', // 'account' for xPanel or 'mailbox' for xMail
   baseUrl: 'https://panel.example.com:2087',
   token: process.env.XPANEL_TOKEN!, // an API token: your role, narrowed by its scopes
 })
@@ -35,3 +35,7 @@ try {
 
 Commands: `pnpm --filter @xpanel/sdk generate` (after the OpenAPI files change), `typecheck`, `test`.
 The package runs from its TypeScript sources on Node 26 and in any bundler.
+
+Call `access.get` on any surface to check the token role and restrictions. Account tokens may be limited to
+a team member and to particular domain ids. Mailbox clients use the xMail host with a mailbox-issued token.
+For example, `mail.call('webmail.context_get')` requires `webmail:read` and always addresses the caller's mailbox.

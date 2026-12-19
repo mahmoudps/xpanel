@@ -41,6 +41,7 @@ pub const OPERATIONAL_MIGRATION_NAMES: &[&str] = &[
     "0007_reseller_oversell.sql",
     "0008_identity_factors.sql",
     "0009_api_token_accounts.sql",
+    "0011_api_token_subject.sql",
 ];
 
 pub const OPERATIONAL_TABLES: &[&str] = &[

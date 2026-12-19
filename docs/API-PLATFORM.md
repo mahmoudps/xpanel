@@ -11,9 +11,9 @@ go through the same authorization path as the web interface.
 
 | Surface | Port | Who | Contract | Command line |
 |---|---|---|---|---|
-| xPanel, the account API | 2083 | account owners (and root or a reseller acting on an account) | `/api/account/developer/openapi` | `xuapi` |
+| xPanel, the account API | 2083 | account owners and team members within their grants | `/api/account/developer/openapi` | `xuapi` |
 | xWHM, the server API | 2087 | root and resellers | `/api/server/panel/developer/openapi` | `xwhmapi` |
-| xMail | 2096 | mailbox logins | none: API tokens are refused | none |
+| xMail | 2096 | mailbox logins | `/api/webmail/developer/openapi` | none |
 
 One router serves every listener. `xpanel_core::authz::entry_point_allows_api_route` confines each route to its
 listeners, so a route that is not on a surface answers 404 there.
@@ -36,7 +36,7 @@ path is a phantom, every operation has a policy and a role, and the published Op
 | Credential | Where | Notes |
 |---|---|---|
 | Session cookie + CSRF | browser | Origin and `Sec-Fetch-Site` checked on every change |
-| API token (`Authorization: Bearer xp_...`) | xPanel and xWHM listeners | refused on xMail, with a cookie, and on `/api/auth/*`, `/api/handoff/*`, `/api/security/*` |
+| API token (`Authorization: Bearer xp_...`) | the issuing listener | refused with a cookie, and on `/api/auth/*`, `/api/handoff/*`, `/api/security/*` |
 | Local socket (`SO_PEERCRED`) | `/run/xpanel-api/{xuapi,xwhmapi}.sock` | the OS user is the caller; root may act as an account or reseller |
 
 A bearer request is checked in this order (`AppState::resolve_caller`):
@@ -44,11 +44,13 @@ A bearer request is checked in this order (`AppState::resolve_caller`):
 1. the token hash exists, is active and is not expired;
 2. the client address is in the token's allow-list, when it has one;
 3. the route's scope is one of the token's scopes (`/api/access` and `/api/mcp` need none);
-4. an account-limited token may only call `/api/accounts/<one of its accounts>/...`;
-5. the token's principal exists, is enabled and may use this listener;
+4. an account-limited token must name an authorized account in the path. A domain-limited token must target one authorized domain within the account limit;
+5. the principal must still be enabled on this listener. Account tokens require an active account with API tokens
+   enabled. Team membership, expiry, grants, the team feature and the member credential are checked again.
+   A mailbox grant requires the same email service user, account, login and password revision;
 6. successful authentication appends an `api.token_call` audit entry with the grant UUID
    (`grantId`), method and path before the handler runs. A failed audit write blocks the call.
-   Credential text and user-supplied names are excluded. Invalid stored scope, IP and account lists fail closed.
+   Credential text and user-supplied names are excluded. Malformed stored grant identities and restrictions fail closed.
 
 Then the handler runs the same ownership, reseller ACL, feature and suspension checks as for a session, because the
 token's caller is its principal.
@@ -61,26 +63,45 @@ A token belongs to the person who made it and acts with their role. It can only 
 |---|---|---|
 | Scopes | `resource:read`, `resource:write`, `resource:*` or `*` | at creation (only the role's resources) and on every call |
 | Accounts | up to 64 accounts the issuer may manage (root and resellers) | at creation (ordinary account authorization) and on every call; stored as account ids, so a rename cannot widen it |
+| Domains | 1 to 64 hosted names or domain ids, optional for all roles except mailbox | the grant records domain and owning account ids. Authorization checks both again for each domain operation |
 | Addresses | up to 16 IP addresses or CIDR ranges | on every call |
 | Expiry | 1 to 365 days, required | on every call |
 
 Roles: `root` (server surface, everything), `reseller` (server surface, its own accounts, limited by its ACL),
 `user` (account owner, account surface, its own account). The contract computes which resources each role holds
 (`xpanel_contract::role_resources`); a reseller cannot ask for a root-only resource, an account owner cannot ask for
-a server resource.
+a server resource. A `team` token inherits the member's live roles. Even with `*` it cannot administer the
+team or obtain an owner credential. The member, other members and the owner have distinct token lists and
+cannot change each other's tokens. Editing membership or changing the team password invalidates the grant.
 
-Tokens are made, listed, renamed and revoked by a signed-in person through `/api/auth/api-tokens` on xPanel and
-xWHM, or by root's shell (`xwhmapi token create name=ci scopes:='["accounts:read"]' expiresInDays=30`). A token can
+A `mailbox` token can be issued only after a direct sign-in to xMail. The server verifies the sealed session
+binding and checks the current mailbox password at issuance. It stores a keyed revision of the credential
+and the service user id. Neither the password nor a usable session credential enters the grant. Resetting the
+password, removing the mailbox, disabling email or suspending the hosting account blocks subsequent requests.
+Mailbox grants serve their own xMail operations, excluding credential settings, list administration requiring
+a separate password and attachment links carrying a separate secret. A mailbox grant cannot reach the local
+CLI, xPanel or xWHM.
+
+A domain grant accepts only single-domain paths in `token_domain_target` in the core authorization policy.
+These cover site settings, reading custom configuration, HTTPS and redirect settings, domain logs, website
+analytics and DNSSEC or zone file reads. Lists, bulk changes and operations selecting a domain only through
+a body or query are refused. For example, an account session can issue a token with
+`{"name":"site","scopes":["domains:read"],"domains":["example.test"],"expiresInDays":7}`,
+then use it for `GET /api/domains/{id}/site-settings`. The current account and active domain are verified on
+every use, including a tool call through MCP.
+
+Tokens are made, listed, renamed and revoked by a signed-in person through `/api/auth/api-tokens` on xPanel, xWHM or
+xMail, or by root's shell (`xwhmapi token create name=ci scopes:='["accounts:read"]' expiresInDays=30`). A token can
 never make another token: `/api/auth/*` refuses bearer credentials.
 
 `GET /api/access` answers who a credential is and how far it reaches: role, username, surface, `via`
-(`token`, `session` or `shell`), token id, scopes, accounts and a reseller's ACL. Any token may call it.
+(`token`, `session` or `shell`), token id, scopes, account and domain ids, team roles and a reseller's ACL. Any token may call it.
 
 ## 3. The OpenAPI contract
 
 - Format: OpenAPI 3.1, generated by `xpanel_contract::openapi::document`.
-- Served live at the two contract paths above, and published in the repository as
-  `packages/sdk/openapi/account.json` and `packages/sdk/openapi/server.json`.
+- Served live at the three contract paths above, and published in the repository as
+  `packages/sdk/openapi/account.json`, `packages/sdk/openapi/server.json` and `packages/sdk/openapi/mailbox.json`.
 - Each operation has `operationId` (`module_function`), the path parameters, a JSON body for changes and the
   RFC 9457 problem as its error. Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
   `x-xpanel-effect`, `x-xpanel-idempotent`, `x-xpanel-reseller-acl`, `x-xpanel-root-only`, `x-xpanel-features`.
@@ -118,7 +139,7 @@ The signed release includes `xpanel-mcp`. Installation and upgrade both expose i
 
 | Transport | Entry | Credential |
 |---|---|---|
-| Streamable HTTP | `POST https://<host>:2087/api/mcp` (server) or `:2083/api/mcp` (account) | API token only; a session cookie is refused |
+| Streamable HTTP | `POST https://<host>:2087/api/mcp` (server) `:2083/api/mcp` (account) or `:2096/api/mcp` (mailbox) | API token only; a session cookie is refused |
 | stdio | `xpanel-mcp [account [--user=<name>] \| server [--reseller=<name>]]` on the server | the OS user, through the command-line socket |
 
 The HTTP endpoint keeps no session: `GET` and `DELETE` answer 405, a notification answers 202, an `Origin` header
@@ -133,12 +154,12 @@ list results; an unsupported version is -32022) and the `initialize` handshake o
 
 ### Tools
 
-The tools are the caller's operations from the contract, filtered by role, scopes, reseller ACL and account limit:
-a mailbox never reaches MCP, an account token never sees server operations. Two shapes:
+The tools are the caller's operations from the contract, filtered by role, scopes, reseller ACL, team grants, account and domain limits.
+Mailbox tokens see only their own access and xMail tools. Team and account tokens cannot see server tools. Two shapes:
 
 - `?tools=catalog` (default, for any client): `find_operations`, `describe_operation`, `read` (read-only) and
   `change` (destructive). The agent searches, reads the description, then calls. This keeps the tool list small
-  for about 340 account and 840 server operations.
+  on each surface.
 - `?tools=operations` (or `--tools=operations`): one tool per operation, named by its id (`accounts.list`), with
   `readOnlyHint`, `destructiveHint`, `idempotentHint` and an input schema of its path parameters, query and body.
 
@@ -165,10 +186,10 @@ exactly those of the API.
 ## 6. The interface
 
 xWHM → Panel & integrations → **API & integrations** (root and resellers) and xPanel → Account security → **API &
-integrations** (account owners) show the same panel (`apps/ui/src/surfaces/ApiAccess.tsx`): the role a new token
+integrations** (owners and team members), plus xMail → Security for direct mailbox sessions, show the same panel (`apps/ui/src/surfaces/ApiAccess.tsx`): the role a new token
 carries, the token list (scopes, reach, last use, expiry), creation (name, expiry, addresses, accounts for root and
-resellers, scopes per resource or the whole role), revocation, the OpenAPI link and snippets for curl, the SDK, MCP
-over HTTP and MCP over stdio. The secret is shown once.
+resellers, domains for account and server roles, scopes per resource or the whole role), revocation, the OpenAPI link and snippets for curl, the SDK, MCP
+over HTTP and, for principals with shell access, MCP over stdio. The secret is shown once.
 
 ## 7. How others do it, and what was taken
 
@@ -183,8 +204,6 @@ over HTTP and MCP over stdio. The secret is shown once.
 
 ## 8. Left for later
 
-- Tokens for team members and mailbox logins (a team member's tools and an xMail surface would need their own
-  narrowing rules); a domain restriction beside the account restriction.
 - Field schemas for request and response bodies, so the SDK and MCP can type bodies.
 - `Idempotency-Key` for `POST` and signed outbound webhooks.
 - Per-token rate limits (the command-line socket and sign-in have limits; bearer calls use the route's own).
