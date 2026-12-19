@@ -75,6 +75,19 @@ node tests/ui/playwright-spa-smoke.mjs --rust
 - `node scripts/browser-acceptance-runner.mjs --validate` / `--list` / `--shard=1..3/3` / `--aggregate=...` partitions the canonical browser acceptance inventory (`application`, `spa-xpanel`, `spa-xwhm`, `spa-xmail`) across 3 shards.
 - `node scripts/design-qa-gates.mjs --browser` runs automated browser QA gates (`G1`–`G16`, including `axe-core`, CDP font & geometry checks, RTL/LTR alignment, and visual layout checks).
 
+### Mailbox service availability
+
+Run `node tests/ui/playwright-spa-smoke.mjs --rust --surface=xmail` for the local mailbox.
+The Rust fixture does not install mail daemons. For the disposable mailbox only, a 409 response
+must identify an unavailable engine on a folder, inbox, contact or contact-group read. The check
+reports these paths in `hostGated` and matches browser resource errors to those responses. When
+contacts are unavailable, the UI must show that status, suppress stale rows and disable creation
+and import. The test creates a sender identity through the local form and checks that real table
+in both languages. These checks do not qualify Dovecot or CardDAV.
+
+Run `node tests/ui/playwright-spa-smoke.mjs --surface=xmail --dist=apps/ui/dist` for the
+populated contacts fixture. The standalone and URL-based checks still require the contacts table.
+
 ### Offline shared interface checks
 
 With the workspace installed and Chromium available, run these checks from the repository root.
@@ -84,6 +97,7 @@ Rebuild the UI after editing it so the browser uses the same scripts and styles 
 pnpm --filter @xpanel/ui build
 node tests/ui/tools-grid-skip-link.mjs
 node tests/ui/sign-in-interface.mjs
+node tests/ui/transfer-source-selection.mjs
 node apps/ui/scripts/test-table-navigation.mjs
 ```
 
@@ -92,6 +106,8 @@ node apps/ui/scripts/test-table-navigation.mjs
   narrow layouts, password shortcuts and restricted sessions. Link coverage does not exercise each destination.
 - [Sign-in](operations/sign-in-interface.md) exercises the login, second factor and password forms against
   synthetic responses. The real Rust acceptance suite remains necessary for session and API behavior.
+- [Transfers](planning/SERVER-MIGRATION.md) uses two isolated source responses with a shared username to check
+  selection resets, port validation and duplicate submission prevention without an SSH connection.
 - [Tables](operations/table-navigation.md) builds the shared component in memory, checks mobile column
   positions, sorting, paging and selected IDs, then simulates a refresh while a filter is active.
 

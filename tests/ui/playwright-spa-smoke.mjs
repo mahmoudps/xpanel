@@ -821,14 +821,52 @@ async function runAxeAndGeometryAudit(page, expected) {
   return result
 }
 
-async function attachErrorCollectors(page) {
+// The disposable Rust fixture has no Dovecot or per-account DAV socket. Only the
+// engine's explicit read-only response can account for a browser resource error.
+function collectMailAvailability(page, fixtureOrigin) {
+  const reads = new Set(['/api/webmail/folders', '/api/webmail/inbox', '/api/webmail/contacts', '/api/webmail/contact-groups'])
+  const replies = []
+  const notices = []
+  page.on('response', response => {
+    const url = new URL(response.url())
+    if (url.origin !== fixtureOrigin || !reads.has(url.pathname) || response.request().method() !== 'GET' || response.ok()) return
+    replies.push(response.json().catch(() => ({})).then(body => ({
+      url: response.url(), status: response.status(), code: body.code, changed: body.stateChanged,
+    })))
+  })
+  return {
+    resourceNotice(message) {
+      if (!/^Failed to load resource: .*409 \(Conflict\)$/.test(message.text())) return false
+      notices.push(message.location().url)
+      return true
+    },
+    async verify() {
+      const results = await Promise.all(replies)
+      const pending = results.map(result => result.url)
+      for (const result of results) {
+        assert.equal(result.status, 409)
+        assert.equal(result.code, 'ENGINE_UNAVAILABLE')
+        // Read errors can omit mutation metadata. They must never claim a write.
+        if (result.changed !== undefined) assert.equal(result.changed, false)
+      }
+      for (const url of notices) {
+        const index = pending.indexOf(url)
+        assert.ok(index >= 0, 'Unmatched mailbox resource error')
+        pending.splice(index, 1)
+      }
+      return [...new Set(results.map(result => new URL(result.url).pathname))].sort()
+    },
+  }
+}
+
+async function attachErrorCollectors(page, mailAvailability) {
   const consoleErrors = []
   const pageErrors = []
   const cspViolations = []
 
   await recordCspViolations(page, cspViolations)
   page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text())
+    if (msg.type() === 'error' && !mailAvailability?.resourceNotice(msg)) consoleErrors.push(msg.text())
   })
   page.on('pageerror', err => pageErrors.push(err.message))
 
@@ -932,7 +970,8 @@ export async function runSpaSmoke({
     try {
       const page = await authContext.newPage()
       page.setDefaultTimeout(10_000)
-      const collectors = await attachErrorCollectors(page)
+      const mailAvailability = rustFixture && surface === 'xmail' ? collectMailAvailability(page, rustFixture.mailBaseUrl) : null
+      const collectors = await attachErrorCollectors(page, mailAvailability)
 
       await page.goto(`${targetOrigin}/login?lang=en&theme=light`, { waitUntil: 'networkidle' })
       await page.locator('#login-username').fill(resolvedCredentials.username)
@@ -963,6 +1002,23 @@ export async function runSpaSmoke({
 
       // Navigate to a DataTable list route and verify thead <= 290px Y-budget + axe-core
       await page.goto(`${targetOrigin}${routes.list}?lang=en&theme=light`, { waitUntil: 'networkidle' })
+      if (mailAvailability && (await mailAvailability.verify()).includes('/api/webmail/contacts')) {
+        await page.locator('main [role="status"]').filter({ hasText: 'Host-gated' }).first().waitFor()
+        assert.equal(await page.locator('main table').count(), 0)
+        assert.ok(await page.getByRole('button', { name: 'Add contact' }).isDisabled())
+        await page.locator('.ds-page-head').getByRole('button', { name: 'More actions' }).click()
+        assert.ok(await page.getByRole('menuitem', { name: 'Import vCard' }).isDisabled())
+        await page.keyboard.press('Escape')
+        report.checks.push({ step: 'contacts-unavailable', passed: true })
+
+        // Exercise the same list geometry and keyboard checks with a real, fixture-only identity.
+        await page.goto(`${rustFixture.mailBaseUrl}/mail/settings/identities?lang=en&theme=light`, { waitUntil: 'networkidle' })
+        await page.getByRole('button', { name: 'Add identity' }).first().click()
+        await page.getByRole('dialog').getByLabel('Display name').fill('Browser fixture')
+        await page.locator('button[type="submit"][form="xmail-identity-form"]').click()
+        await page.locator('table tbody').getByText('Browser fixture', { exact: true }).waitFor()
+        report.checks.push({ step: 'mailbox-identity', passed: true })
+      }
       await page.locator('table thead').waitFor({ state: 'visible', timeout: 10_000 })
       await page.locator('table tbody tr').first().waitFor({ state: 'visible', timeout: 10_000 })
       await injectTestScript(page, axeSource)
@@ -1037,6 +1093,7 @@ export async function runSpaSmoke({
       await page.waitForFunction(() => document.querySelector('#tg-nav')?.dataset.open === 'false', undefined, { timeout: 10_000 })
       report.checks.push({ step: 'tools-grid-mobile-drawer', passed: true })
 
+      if (mailAvailability) report.hostGated = await mailAvailability.verify()
       collectors.assertClean('authenticated-shell')
     } finally {
       await authContext.close()
@@ -1068,6 +1125,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ...(username && password ? { credentials: { username, password } } : {}),
     outputDir: flag('output'),
   })
-  console.log(JSON.stringify({ passed: report.passed, checks: report.checks.length }, null, 2))
+  console.log(JSON.stringify({ passed: report.passed, checks: report.checks.length, hostGated: report.hostGated }, null, 2))
   if (!report.passed) process.exit(1)
 }
