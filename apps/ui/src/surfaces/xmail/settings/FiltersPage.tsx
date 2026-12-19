@@ -17,6 +17,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import {
   bi,
   formatApiError,
@@ -100,6 +101,13 @@ interface EditableAction {
 }
 
 const STRING_COMPARATORS: readonly ConditionComparator[] = ['contains', 'is', 'matches']
+const COMPARATOR_LABELS: Record<ConditionComparator, (locale: LocaleCode) => string> = {
+  contains: (locale) => bi(locale, 'contains', 'يحتوي على'),
+  is: (locale) => bi(locale, 'is', 'يساوي'),
+  matches: (locale) => bi(locale, 'matches (wildcard)', 'يطابق (نمط)'),
+  over: (locale) => bi(locale, 'over', 'أكبر من'),
+  under: (locale) => bi(locale, 'under', 'أصغر من'),
+}
 const SIZE_COMPARATORS: readonly ConditionComparator[] = ['over', 'under']
 const TARGETED_ACTIONS: readonly ActionType[] = ['fileinto', 'redirect', 'reject']
 
@@ -666,7 +674,7 @@ export function FiltersPage(props: WorkspacePageProps) {
             {conditions.map((cond, idx) => {
               const compOptions = (cond.field === 'size' ? SIZE_COMPARATORS : STRING_COMPARATORS).map(c => ({
                 value: c,
-                label: c,
+                label: COMPARATOR_LABELS[c](locale),
               }))
               return (
                 <div key={idx} className="rounded-card border border-line bg-subtle p-3 space-y-3">

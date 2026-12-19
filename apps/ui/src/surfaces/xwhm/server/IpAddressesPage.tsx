@@ -465,9 +465,9 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                 value={role}
                 onValueChange={(v) => setRole(v as typeof role)}
                 options={[
-                  { value: 'shared', label: 'shared' },
-                  { value: 'dedicated', label: 'dedicated' },
-                  { value: 'mail', label: 'mail' },
+                  { value: 'shared', label: stateLabel(locale, 'shared') },
+                  { value: 'dedicated', label: stateLabel(locale, 'dedicated') },
+                  { value: 'mail', label: stateLabel(locale, 'mail') },
                 ]}
               />
             )}
