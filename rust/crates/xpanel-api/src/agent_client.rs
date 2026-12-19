@@ -409,6 +409,9 @@ fn assert_root_owned_dir(dir: &Path) -> Result<()> {
 
 fn route_timeout(path: &str) -> Option<Duration> {
     let clean = path.split('?').next().unwrap_or(path);
+    if clean == "/host/assistant/complete" {
+        return Some(Duration::from_secs(255));
+    }
     // Reading a whole account archive and restoring its home and databases runs as long as
     // the archive is large; the API must not give up while the host still writes the account.
     if clean.starts_with("/transfers/cpanel-imports/") {

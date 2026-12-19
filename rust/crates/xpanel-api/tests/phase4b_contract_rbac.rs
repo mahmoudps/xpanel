@@ -199,6 +199,24 @@ fn drift_answer(head: &str) -> Option<(u16, String)> {
     })
 }
 
+fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
+    if !head.starts_with("POST /host/assistant/complete ") {
+        return None;
+    }
+    let content = if head.contains("tool_result") {
+        json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Review the proposed change."}]})
+    } else {
+        json!({"stop_reason":"tool_use","content":[{"type":"tool_use","id":"index","name":"change",
+            "input":{"operation":"server.search_index_rebuild_create","body":{},"reason":"Refresh the index."}}]})
+    };
+    let mut reply = content;
+    reply["usage"] = json!({"input_tokens":120,"output_tokens":30});
+    Some((
+        200,
+        json!({"status":200,"text":reply.to_string()}).to_string(),
+    ))
+}
+
 fn spawn_state_apply_stub(sock: PathBuf) {
     let listener = tokio::net::UnixListener::bind(&sock).expect("bind stub agent socket");
     let drop_log = sock.with_file_name("agent-drops.log");
@@ -216,6 +234,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         .or_else(|| applications_agent_answer(&drop_log, &head))
                         .or_else(|| taken_mongodb_database_answer(&head))
                         .or_else(|| drift_answer(&head))
+                        .or_else(|| assistant_agent_answer(&head))
                         .or_else(|| quota_answer(&head)),
                 };
                 if let Some((status, body)) = answer {
@@ -27798,4 +27817,97 @@ async fn an_api_token_carries_its_issuers_role_and_only_narrows_it() {
     )
     .await;
     assert!(st.is_client_error(), "a session cannot speak MCP: {st}");
+}
+
+#[tokio::test]
+async fn server_assistant_is_opt_in_scoped_and_waits_for_a_single_decision() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let path = "/api/server/assistant";
+    let (_, reseller, _, _) = sign_in(&fix, ep, "resellera");
+    let (st, _) = authed_request(
+        &router,
+        ep,
+        Method::GET,
+        path,
+        &reseller.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let call = |method: Method, url: &'static str, body: Option<Value>| {
+        let (r, c, t) = (&router, &cookie, &csrf);
+        async move {
+            let csrf = (method != Method::GET).then_some(t.as_str());
+            authed_request(r, ep, method, url, c, csrf, body).await
+        }
+    };
+    let (status, initial) = call(Method::GET, path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["keyConfigured"], false);
+    assert_eq!(initial["settings"]["enabled"], false);
+    let setup = "/api/server/assistant/settings";
+    let run_path = "/api/server/assistant/run";
+    let decision = "/api/server/assistant/decision";
+    let task = json!({"mode":"fix","task":"Check the search index"});
+    let (status, _) = call(Method::POST, run_path, Some(task.clone())).await;
+    assert!(status.is_client_error() || status == StatusCode::SERVICE_UNAVAILABLE);
+    let mut settings = initial["settings"].clone();
+    settings["enabled"] = json!(true);
+    settings["scopes"] = json!(["*"]);
+    let key = random_token_b64url(32);
+    let configure = |settings: Value| json!({"expectedRevision":initial["revision"],"settings":settings,"key":key});
+    let (status, _) = call(Method::POST, setup, Some(configure(settings.clone()))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    settings["scopes"] = json!(["server:read", "server:write"]);
+    let (status, _) = call(Method::POST, setup, Some(configure(settings.clone()))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(Method::POST, setup, Some(configure(settings))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, started) = call(Method::POST, run_path, Some(task)).await;
+    assert_eq!(status, StatusCode::OK);
+    let view = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let (st, d) = call(Method::GET, path, None).await;
+            assert_eq!(st, StatusCode::OK);
+            if d["history"][0]["run"]["status"] != "running" {
+                break d;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!view.to_string().contains(&key));
+    assert!(view["settings"].get("keySealed").is_none());
+    assert_eq!(view["history"][0]["id"], started["id"]);
+    let run = &view["history"][0]["run"];
+    assert_eq!(run["status"], "done");
+    assert_eq!(run["proposals"][0]["state"], "pending");
+    assert!(run.get("messages").is_none());
+    assert_eq!(view["spend"]["tokens"], 300);
+    let req = json!({"runId":started["id"],"proposalId":"P1","approve":false,"expectedRevision":view["revision"]});
+    let (status, result) = call(Method::POST, decision, Some(req.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["state"], "rejected");
+    let (status, _) = call(Method::POST, decision, Some(req)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let db = fix.base_state.db.as_ref().unwrap();
+    let principal = find_principal_by_username(db, "root").unwrap().unwrap();
+    let issued =
+        xpanel_db::repos::api_tokens::list_api_tokens_for_principal(db, &principal.id).unwrap();
+    assert!(issued.iter().all(|t| t.revoked_at.is_some()));
+    let audit = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "server.assistant.decision")
+    );
+    assert!(!audit.iter().any(|entry| entry.action == "api.token_call"
+        && entry.target == "POST /api/server/search-index/rebuild"));
+    assert!(!serde_json::to_string(&audit).unwrap().contains(&key));
 }

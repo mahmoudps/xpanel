@@ -2,8 +2,10 @@ use super::*;
 use std::sync::Mutex;
 use xpanel_contract::{Role, Surface};
 
+type RecordedCall = (String, String, Option<Map<String, Value>>);
+
 #[derive(Default)]
-struct Recorder(Mutex<Vec<(String, String, Option<Map<String, Value>>)>>);
+struct Recorder(Mutex<Vec<RecordedCall>>);
 
 impl Dispatch for Recorder {
     async fn call(&self, method: &str, path: &str, body: Option<Map<String, Value>>) -> Reply {
@@ -104,11 +106,14 @@ async fn each_role_lists_only_its_own_operations() {
     let mut limited = access(Role::Root, &["*"]);
     limited.accounts = vec!["00000000-0000-4000-8000-000000000001".to_owned()];
     let limited_tools = all_tools(&tools(&limited)).await;
+    assert!(limited_tools.iter().any(|t| t["name"] == "access.get"));
+    assert!(limited_tools.iter().any(|t| t["name"] != "access.get"));
     assert!(limited_tools.iter().all(|t| {
-        t["description"]
-            .as_str()
-            .unwrap()
-            .contains(" /api/accounts/{")
+        t["name"] == "access.get"
+            || t["description"]
+                .as_str()
+                .unwrap()
+                .contains(" /api/accounts/{")
     }));
 }
 

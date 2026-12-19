@@ -42,6 +42,7 @@ uuid.workspace = true
 xpanel-cli.workspace = true
 xpanel-contract.workspace = true
 xpanel-mcp.workspace = true
+xpanel-assistant.workspace = true
 xpanel-core.workspace = true
 xpanel-db.workspace = true
 xpanel-os.workspace = true

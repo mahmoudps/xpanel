@@ -11,6 +11,7 @@ pub mod agent_client;
 mod announcements;
 mod api_platform;
 mod api_shell;
+mod assistant;
 pub mod auth;
 pub mod cli_socket;
 pub mod config;
@@ -2752,7 +2753,9 @@ impl AppState {
                                 },
                             )?;
                             if let Some(h) = moved {
-                                xpanel_db::repos::principals::set_moved_password_hash(&db, &p.id, &h)?;
+                                xpanel_db::repos::principals::set_moved_password_hash(
+                                    &db, &p.id, &h,
+                                )?;
                             }
                         }
                         Ok::<_, XpanelError>(())
@@ -11593,6 +11596,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
     spawn_job_watch(base_state.clone(), shutdown_rx.clone());
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);
+    assistant::schedule(&base_state, shutdown_rx.clone());
 
     let shared_make_svc =
         build_router(base_state.clone()).into_make_service_with_connect_info::<SocketAddr>();

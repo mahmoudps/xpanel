@@ -15,6 +15,7 @@ members = [
   "rust/crates/xpanel-contract",
   "rust/crates/xpanel-mcp",
   "rust/crates/xpanel-lifecycle",
+  "rust/crates/xpanel-assistant",
 ]
 
 [workspace.package]
@@ -36,6 +37,7 @@ xpanel-cli = { path = "rust/crates/xpanel-cli" }
 xpanel-contract = { path = "rust/crates/xpanel-contract" }
 xpanel-mcp = { path = "rust/crates/xpanel-mcp" }
 xpanel-lifecycle = { path = "rust/crates/xpanel-lifecycle" }
+xpanel-assistant = { path = "rust/crates/xpanel-assistant" }
 
 # Serialization & errors (MIT OR Apache-2.0)
 serde = { version = "1.0.230", features = ["derive"] }

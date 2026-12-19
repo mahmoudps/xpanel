@@ -2433,6 +2433,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "xpanel-assistant",
  "xpanel-core",
  "xpanel-db",
  "xpanel-lifecycle",
@@ -2473,6 +2474,7 @@ dependencies = [
  "url",
  "uuid",
  "xpanel-agent",
+ "xpanel-assistant",
  "xpanel-cli",
  "xpanel-contract",
  "xpanel-core",
@@ -2481,6 +2483,16 @@ dependencies = [
  "xpanel-os",
  "xpanel-peer-identity",
  "xpanel-state",
+]
+
+[[package]]
+name = "xpanel-assistant"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
