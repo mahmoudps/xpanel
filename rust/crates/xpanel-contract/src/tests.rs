@@ -395,3 +395,42 @@ fn team_mailbox_and_domain_access_are_narrowed_before_discovery() {
         assert!(own.needs_no_scope());
     }
 }
+
+#[test]
+fn a_request_path_reaches_its_operation_and_the_most_specific_one() {
+    let op = crate::route(Surface::Server, "GET", "/api/access?x=1").expect("access is published");
+    assert_eq!(op.path, "/api/access");
+    for op in operations(Surface::Server)
+        .iter()
+        .filter(|op| !op.path.contains("{*"))
+    {
+        let filled = op
+            .path
+            .split('/')
+            .map(|s| if s.starts_with('{') { "x1" } else { s })
+            .collect::<Vec<_>>()
+            .join("/");
+        let reached = crate::route(Surface::Server, op.method, &filled)
+            .expect("every path reaches an operation");
+        assert!(
+            reached.path_params.len() <= op.path_params.len(),
+            "{} reached {}",
+            op.path,
+            reached.path
+        );
+    }
+    assert!(crate::route(Surface::Server, "GET", "/api/not-a-route").is_none());
+}
+
+#[test]
+fn replies_describe_the_operations_the_interface_reads() {
+    let described = Surface::ALL
+        .iter()
+        .flat_map(|s| operations(*s))
+        .filter(|op| op.reply().as_object().is_some_and(|o| !o.is_empty()))
+        .count();
+    assert!(
+        described > 500,
+        "only {described} operations describe their reply"
+    );
+}

@@ -8,6 +8,7 @@
 //! route the catalog does not name.
 
 pub mod openapi;
+pub mod reply;
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -246,6 +247,33 @@ impl Operation {
             serde_json::from_str(include_str!("request_bodies.json"))
                 .expect("the embedded request bodies are valid JSON")
         });
+        match bodies.get(&self.interface_key()) {
+            Some(known) => json!({
+                "type": "object",
+                "properties": known["properties"],
+                "x-xpanel-always-sent": known["always"],
+            }),
+            None => json!({ "type": "object" }),
+        }
+    }
+
+    /// JSON Schema of the reply: the fields of the type the interface declares for it, and under
+    /// `required` those every caller relies on. The reply may carry more fields. An empty schema
+    /// when the interface does not read this operation with a typed reply.
+    pub fn reply(&self) -> Value {
+        static REPLIES: OnceLock<Map<String, Value>> = OnceLock::new();
+        let replies = REPLIES.get_or_init(|| {
+            serde_json::from_str(include_str!("reply_bodies.json"))
+                .expect("the embedded replies are valid JSON")
+        });
+        replies
+            .get(&self.interface_key())
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    }
+
+    /// `METHOD /path` with every parameter as `{param}`: the key of the interface's tables.
+    fn interface_key(&self) -> String {
         let path: String = self
             .path
             .split('{')
@@ -255,14 +283,28 @@ impl Operation {
                 _ => part.to_owned(),
             })
             .collect();
-        match bodies.get(&format!("{} {path}", self.method)) {
-            Some(known) => json!({
-                "type": "object",
-                "properties": known["properties"],
-                "x-xpanel-always-sent": known["always"],
-            }),
-            None => json!({ "type": "object" }),
+        format!("{} {path}", self.method)
+    }
+
+    /// Whether a request path, without its query, names this operation: `{name}` takes one
+    /// segment, `{*name}` the rest.
+    fn serves(&self, path: &str) -> bool {
+        let mut actual = path.trim_start_matches('/').split('/');
+        for expected in self.path.trim_start_matches('/').split('/') {
+            if expected.starts_with("{*") {
+                return actual.next().is_some_and(|s| !s.is_empty());
+            }
+            match actual.next() {
+                Some(s) if expected.starts_with('{') => {
+                    if s.is_empty() {
+                        return false;
+                    }
+                }
+                Some(s) if s == expected => {}
+                _ => return false,
+            }
         }
+        actual.next().is_none()
     }
 
     /// The scope resource, `domains` of `domains:write`.
@@ -495,6 +537,15 @@ pub fn operations(surface: Surface) -> &'static [Operation] {
 
 pub fn find(surface: Surface, id: &str) -> Option<&'static Operation> {
     operations(surface).iter().find(|op| op.id == id)
+}
+
+/// The operation a request reaches, the one with the fewest parameters when several match.
+pub fn route(surface: Surface, method: &str, path: &str) -> Option<&'static Operation> {
+    let path = path.split('?').next().unwrap_or_default();
+    operations(surface)
+        .iter()
+        .filter(|op| op.method == method && op.serves(path))
+        .min_by_key(|op| op.path_params.len())
 }
 
 /// The scope resources a role can use, sorted; a token may ask only for these.

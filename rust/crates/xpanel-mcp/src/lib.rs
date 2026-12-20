@@ -488,6 +488,7 @@ impl<D: Dispatch> Server<'_, D> {
                 if op.method != "GET" {
                     view["body"] = op.body();
                 }
+                view["reply"] = op.reply();
                 Ok(tool_result(view.to_string(), view, false))
             }
             (ToolMode::Catalog, "read" | "change") => {
