@@ -21,9 +21,10 @@ use xpanel_os::types::{
 };
 use xpanel_os::web::{
     NGINX_DEFAULT_ACCESS_LOG, NGINX_ERROR_LOG, NGINX_LIMITS_DROPIN, NGINX_PANEL_ACCESS_LOG,
-    NginxSiteOptions, PanelRedirect, account_probe_paths, default_site_file,
+    NginxSiteOptions, PanelRedirect, PanelTlsPolicy, account_probe_paths, default_site_file,
     nginx_accounts_include_file, nginx_config_test, nginx_edge_dirs, nginx_limits_dropin,
     nginx_site_file, render_modsecurity_custom_rules, render_modsecurity_main, render_nginx_main,
+    validate_panel_tls_policy,
 };
 use xpanel_os::web_backend::{
     ApacheMpmOptions, ApacheVhostOptions, FpmIniDefault, FpmPoolOptions, OlsAccountRender,
@@ -2122,6 +2123,44 @@ pub(crate) fn account_dav_names(
         .collect()
 }
 
+/// The TLS policy of Web Disk and calendars and contacts (ports 2078 and 2080), and whether it is
+/// the `saved` one or the `default`. The listeners keep the default while the saved one is
+/// `invalid`, so it never blocks every other change on the host.
+pub(crate) fn dav_tls_policy(root: Option<&Path>) -> Result<(PanelTlsPolicy, &'static str)> {
+    let rel = xpanel_state::paths::server_file("security-tools/webdisk-tls.json");
+    let saved = match root {
+        Some(root) => read_json_if_exists::<serde_json::Value>(&root.join(rel))?,
+        None => None,
+    };
+    let state = if saved.is_some() {
+        "invalid"
+    } else {
+        "default"
+    };
+    Ok(saved
+        .and_then(|v| serde_json::from_value(v).ok())
+        .and_then(|p| validate_panel_tls_policy(&p).ok())
+        .map_or_else(
+            || {
+                let default = PanelTlsPolicy {
+                    ciphers: "ECDHE+AESGCM:ECDHE+CHACHA20".to_string(),
+                    ..PanelTlsPolicy::default()
+                };
+                (default, state)
+            },
+            |policy| (policy, "saved"),
+        ))
+}
+
+/// The two directives of every Web Disk and calendar listener.
+pub(crate) fn dav_tls_lines(policy: &PanelTlsPolicy) -> String {
+    format!(
+        "    ssl_protocols {};\n    ssl_ciphers {};\n",
+        policy.protocols.join(" "),
+        policy.ciphers
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_account_dav(
     acc: &AccountRecord,
@@ -2131,10 +2170,12 @@ fn compile_account_dav(
     os_prof: &XpanelOsProfile,
     panel_host: Option<&str>,
     disabled_features: &[String],
+    tls: &PanelTlsPolicy,
     files: &mut Vec<RenderedConfigFile>,
     pre_actions: &mut Vec<HostAction>,
     post_actions: &mut Vec<HostAction>,
 ) -> Vec<String> {
+    let tls = dav_tls_lines(tls);
     let user = &acc.account.username;
     let uid = acc.account.uid;
     let home = &acc.account.home;
@@ -2399,8 +2440,7 @@ WantedBy=sockets.target\n"
     server_name {name_line};\n\
     ssl_certificate {cert_path};\n\
     ssl_certificate_key {key_path};\n\
-    ssl_protocols TLSv1.2 TLSv1.3;\n\
-    ssl_ciphers ECDHE+AESGCM:ECDHE+CHACHA20;\n\
+{tls}\
     access_log {DAV_ACCESS_LOG} xpanel_panel;\n\
     client_max_body_size 0;\n\
     location = /.xpanel-dav-auth {{\n\
@@ -2448,8 +2488,7 @@ WantedBy=sockets.target\n"
     server_name {name_line};\n\
     ssl_certificate {cert_path};\n\
     ssl_certificate_key {key_path};\n\
-    ssl_protocols TLSv1.2 TLSv1.3;\n\
-    ssl_ciphers ECDHE+AESGCM:ECDHE+CHACHA20;\n\
+{tls}\
     access_log {DAV_ACCESS_LOG} xpanel_panel;\n\
     client_max_body_size 64m;\n\
     location = /.xpanel-dav-auth {{\n\
@@ -2508,12 +2547,13 @@ WantedBy=sockets.target\n"
     if !files.iter().any(|f| f.path == dav_default_path) {
         files.push(root_file(
             dav_default_path,
-            "# Managed by xPanel: default servers of Web Disk and calendars and contacts\n\
-map $xpanel_webdisk_instance $xpanel_webdisk_target {\n\
-    \"~^[0-9a-f]{12}$\" $xpanel_webdisk_instance;\n\
+            format!(
+                "# Managed by xPanel: default servers of Web Disk and calendars and contacts\n\
+map $xpanel_webdisk_instance $xpanel_webdisk_target {{\n\
+    \"~^[0-9a-f]{{12}}$\" $xpanel_webdisk_instance;\n\
     default unavailable;\n\
-}\n\n\
-server {\n\
+}}\n\n\
+server {{\n\
     listen 2078 ssl default_server;\n\
     listen [::]:2078 ssl default_server;\n\
     listen 2080 ssl default_server;\n\
@@ -2521,13 +2561,13 @@ server {\n\
     server_name _;\n\
     ssl_certificate /etc/xpanel/ssl/default/fullchain.pem;\n\
     ssl_certificate_key /etc/xpanel/ssl/default/privkey.pem;\n\
-    ssl_protocols TLSv1.2 TLSv1.3;\n\
-    ssl_ciphers ECDHE+AESGCM:ECDHE+CHACHA20;\n\
+{tls}\
     access_log off;\n\
     set $xpanel_webdisk_instance \"\";\n\
     set $xpanel_dav_user \"\";\n\
     return 421;\n\
-}\n",
+}}\n"
+            ),
             0o644,
         ));
     }
@@ -4653,6 +4693,7 @@ server {{\n\
         0o644,
     ));
 
+    let (dav_tls, _) = dav_tls_policy(state_root)?;
     if let Some(root) = state_root {
         let accounts: Vec<Account> = active_accounts.iter().map(|a| a.account.clone()).collect();
         crate::compiler_access::compile(root, os.family, &accounts, &mut files, &mut post_actions)?;
@@ -4810,6 +4851,7 @@ server {{\n\
                 &os_prof,
                 panel_host.as_deref(),
                 disabled_features,
+                &dav_tls,
                 &mut files,
                 &mut pre_actions,
                 &mut post_actions,

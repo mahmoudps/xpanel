@@ -8,8 +8,10 @@ use std::path::Path;
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_os::validate::PHP_EXCEPTION_FUNCTIONS;
+use xpanel_os::web::{PanelTlsPolicy, validate_panel_tls_policy};
 use xpanel_state::validate::{panel_config_revision, validate_sec_compiler_access_policy};
 
+use crate::compiler::{dav_tls_lines, dav_tls_policy};
 use crate::compiler_access;
 use crate::crypto_util::sha256_hex;
 use crate::dns_transfer;
@@ -213,7 +215,7 @@ pub async fn dispatch_security_tools(
                 ).await,
             }))
         }
-        "webdisk-tls" => handle_webdisk_tls(state, method, body),
+        "webdisk-tls" => handle_webdisk_tls(state, method, body, actor).await,
         "waf-rules" => handle_waf_rules(state, method, body),
         "waf-rules/deploy" if method == "POST" => change_waf_rules(state, body, true, actor).await,
         "waf-rules/discard" if method == "POST" => {
@@ -1434,32 +1436,82 @@ async fn handle_isolation_policy(
     }))
 }
 
-fn handle_webdisk_tls(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_policy = json!({
-        "protocols": ["TLSv1.2", "TLSv1.3"],
-        "ciphers": "ECDHE+AESGCM:ECDHE+CHACHA20",
-    });
-    let existing = read_tool_state(state, "webdisk-tls")?;
-    let state_label = if matches!(method, "PUT" | "POST") || existing.is_some() {
-        "saved"
-    } else {
-        "default"
-    };
-    let res = handle_simple_policy(state, method, "webdisk-tls", body, default_policy)?;
-    let mut out = json!({
-        "state": state_label,
-        "revision": res["revision"],
-        "policy": res["policy"],
-    });
-    if matches!(method, "PUT" | "POST")
-        && let Some(obj) = out.as_object_mut()
-    {
-        obj.insert(
-            "reconcile".to_owned(),
-            Value::String("requested".to_owned()),
-        );
+/// The protocols and ciphers of the Web Disk and calendar listeners. `applied` only while every
+/// listener on the host carries them.
+async fn handle_webdisk_tls(
+    state: &AgentAppState,
+    method: &str,
+    body: &Value,
+    actor: &str,
+) -> Result<Value> {
+    let key = "webdisk-tls";
+    let root = state.store.root_dir();
+    let (mut policy, mut saved) = dav_tls_policy(Some(root))?;
+    if matches!(method, "PUT" | "POST") {
+        require_revision(
+            body,
+            &compute_rev(key, &json!(policy)),
+            "webdisk-tls policy changed; reload before saving",
+        )?;
+        let next: PanelTlsPolicy = serde_json::from_value(body["policy"].clone())
+            .ok()
+            .and_then(|p| validate_panel_tls_policy(&p).ok())
+            .ok_or_else(|| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    "policy must be { protocols, ciphers } with TLSv1.2 or TLSv1.3 and an OpenSSL cipher list",
+                )
+            })?;
+        save_and_apply(
+            state,
+            &tool_state_rel(key)?,
+            read_tool_state(state, key)?.as_ref(),
+            &json!(next),
+            actor,
+            "The host refused this TLS policy; the previous policy stays active",
+            "webdisk_tls_refused",
+        )
+        .await?;
+        policy = next;
+        saved = "saved";
     }
-    Ok(out)
+    let vhosts = xpanel_os::profiles::profile_for_supported_os(&state.os)?
+        .paths
+        .nginx_vhost_dir;
+    let accounts = saved_accounts(state)?;
+    let files = std::iter::once(format!("{vhosts}/xpanel-dav.conf")).chain(
+        accounts
+            .iter()
+            .map(|a| xpanel_os::account_config::nginx_dav(&a.username)),
+    );
+    Ok(json!({
+        "state": saved,
+        "revision": compute_rev(key, &json!(policy)),
+        "policy": policy,
+        "observation": dav_tls_observation(
+            &policy,
+            files.filter_map(|f| fs::read_to_string(f).ok()),
+        ),
+    }))
+}
+
+/// How many Web Disk and calendar listeners carry exactly this policy.
+fn dav_tls_observation(policy: &PanelTlsPolicy, files: impl Iterator<Item = String>) -> Value {
+    let expected = dav_tls_lines(policy);
+    let (mut listeners, mut matching) = (0usize, 0usize);
+    for text in files {
+        listeners += text.matches("ssl_protocols ").count();
+        matching += text.matches(expected.as_str()).count();
+    }
+    json!({
+        "application": match (listeners, matching) {
+            (0, _) => "no_listener",
+            (l, m) if l == m => "applied",
+            _ => "drift",
+        },
+        "listeners": listeners,
+        "matching": matching,
+    })
 }
 
 /// The saved custom rules with the host's ModSecurity state. A save changes only the staged
@@ -1633,6 +1685,22 @@ fn handle_waf_vendors(state: &AgentAppState, method: &str, body: &Value) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_web_disk_policy_is_applied_only_when_every_listener_carries_it() {
+        let (default, _) = dav_tls_policy(None).unwrap();
+        let strict = PanelTlsPolicy {
+            protocols: vec!["TLSv1.3".to_owned()],
+            ..default.clone()
+        };
+        let seen = |files: &[String]| {
+            dav_tls_observation(&strict, files.iter().cloned())["application"].clone()
+        };
+        let (old, new) = (dav_tls_lines(&default), dav_tls_lines(&strict));
+        assert_eq!(seen(&[]), "no_listener");
+        assert_eq!(seen(&[new.repeat(2), new.clone()]), "applied");
+        assert_eq!(seen(&[new, old]), "drift");
+    }
 
     #[test]
     fn the_slice_check_needs_a_loaded_unit_file() {
