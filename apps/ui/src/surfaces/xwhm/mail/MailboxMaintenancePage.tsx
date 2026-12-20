@@ -255,11 +255,6 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
     <div className="space-y-6">
       <PageHeader
         title={pageTitle}
-        subtitle={bi(
-          locale,
-          'Inspect Dovecot folders, recalculate quotas, force resync, rebuild FTS indexes, and repair permissions.',
-          'فحص مجلدات Dovecot وإعادة حساب الحصص والمزامنة وبناء فهارس البحث وإصلاح الأذونات.',
-        )}
         breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
         statusPill={
           data ? (

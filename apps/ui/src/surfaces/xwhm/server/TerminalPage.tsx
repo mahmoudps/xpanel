@@ -269,7 +269,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
       ) : loading ? (
         <Skeleton heightClass="h-64" />
       ) : (
-        <div className="space-y-6">
+        <div data-ds-dashboard="true" className="space-y-6">
           <StatStrip
             items={[
               {

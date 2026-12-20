@@ -190,7 +190,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
           onRetry={() => void loadAll()}
         />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div data-ds-dashboard="true" className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Card className="lg:col-span-7">
             <CardHeader
               title={bi(locale, 'Administrator workspace preferences', 'تفضيلات مساحة عمل المسؤول')}

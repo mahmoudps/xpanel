@@ -269,8 +269,6 @@ export default function DashboardPage(props: WorkspacePageProps) {
         secondaryActions={secondaryActions}
       />
 
-      <AdminHome layout="cards" />
-
       {current.stale && <ErrorState tone="warn" title={t('states.partialDataTitle')} message={t('states.stale')} onRetry={current.reload} />}
       {current.error && (
         <ErrorState
@@ -292,6 +290,8 @@ export default function DashboardPage(props: WorkspacePageProps) {
           <StatStrip items={stats} />
         ) : null}
       </div>
+
+      <AdminHome layout="cards" />
 
       {!isRoot ? (
         <Card>

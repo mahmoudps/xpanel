@@ -234,7 +234,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
           <Skeleton heightClass="h-64" />
         </div>
       ) : (
-        <div className="space-y-6">
+        <div data-ds-dashboard="true" className="space-y-6">
           <StatStrip
             items={[
               {
