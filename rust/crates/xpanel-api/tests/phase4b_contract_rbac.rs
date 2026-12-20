@@ -410,6 +410,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains(" /host/web-stats/")
                     || head.starts_with("GET /accounts/alice/web-stats")
                     || head.starts_with("GET /accounts/alice/site-health")
+                    || head.starts_with("GET /accounts/alice/optimize ")
                     || head.starts_with("GET /host/support ")
                     || head.starts_with("GET /host/support/bundle?")
                     || head.starts_with("GET /accounts/alice/traffic-monitor")
@@ -6685,6 +6686,40 @@ async fn support_is_for_root_and_a_bundle_download_names_its_manifest() {
         .iter()
         .filter(|e| e.action == "server.support.bundle_downloaded");
     assert_eq!(downloads.count(), 1);
+}
+
+#[tokio::test]
+async fn optimize_and_site_analytics_read_the_callers_own_account() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let alice = surface_session(&router, EntryPoint::Xpanel, "alice").await;
+    let (_, ws) = alice(Method::GET, "/api/domains".into(), None).await;
+    let domain = &ws["domains"][0];
+    let (st, _) = alice(Method::GET, "/api/account/optimize".into(), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let site = format!("/api/analytics/websites/{}", domain["id"].as_str().unwrap());
+    let (st, view) = alice(Method::GET, site.clone(), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(view["state"], "read");
+    let log = agent_log(&fix);
+    assert!(log.contains("GET /accounts/alice/optimize "));
+    assert!(log.contains(&format!(
+        "GET /accounts/alice/traffic-monitor?domain={} ",
+        domain["name"].as_str().unwrap()
+    )));
+
+    // Another account's site is refused before the host is asked.
+    let store = test_store(&fix);
+    let bob = store.get_account("bob").unwrap().unwrap();
+    let theirs = &store.list_domains(Some(&bob.id)).unwrap()[0].id;
+    let (st, _) = alice(
+        Method::GET,
+        format!("/api/analytics/websites/{theirs}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(agent_log(&fix), log);
 }
 
 #[tokio::test]

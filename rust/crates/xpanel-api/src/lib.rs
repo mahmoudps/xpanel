@@ -5605,25 +5605,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let aid = aid_param.unwrap_or("global");
             workspace_views::build_dav_connection_info(store, aid)?
         }
-        "account.optimize" | "analytics.websites" => {
-            let aid = aid_param.unwrap_or("global");
-            let domains = if aid != "global" {
-                store.list_domains(Some(aid))?
-            } else {
-                Vec::new()
-            };
-            let svc_users = if aid != "global" {
-                store.list_service_users(Some(aid))?
-            } else {
-                Vec::new()
-            };
-            json!({
-                "accountId": aid,
-                "domains": domains,
-                "serviceUsers": svc_users,
-                "settings": store.server_settings().read_or_default(&format!("accounts/op-{}-{aid}.json", op.replace('.', "-")), json!({}))?,
-            })
-        }
         "developer.account.get" => workspace_views::build_developer_surface(store, "xpanel")?,
         "developer.admin.get" => workspace_views::build_developer_surface(store, "xwhm")?,
         "developer.functions" => {

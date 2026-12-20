@@ -1724,13 +1724,10 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
 
 interface SwOptimizeView {
   readonly state: 'read' | 'unavailable'
-  readonly reason: string | null
   readonly policy: {
     readonly compression: 'on' | 'off'
     readonly types: readonly string[]
     readonly minLength: number | null
-    readonly proxied: readonly string[]
-    readonly cache: { readonly configured: boolean; readonly maxSize: string | null }
   } | null
   readonly domains: readonly { readonly name: string; readonly redirect: boolean; readonly suspended: boolean }[]
 }
@@ -1777,9 +1774,13 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'gzip',
-      label: tr(locale, 'Edge compression', 'ضغط الحافة'),
-      value: data?.policy ? data.policy.compression.toUpperCase() : '—',
-      badge: { tone: data?.policy?.compression === 'on' ? 'ok' : 'neutral', label: data?.state ?? '—' },
+      label: tr(locale, 'Server default', 'افتراضي الخادم'),
+      value: data?.policy
+        ? data.policy.compression === 'on' ? t('common.enabled') : t('common.disabled')
+        : '—',
+      helper: data && !data.policy
+        ? tr(locale, "The server's compression settings could not be read.", 'تعذّرت قراءة إعدادات الضغط في الخادم.')
+        : undefined,
     },
     {
       id: 'min',
@@ -1789,7 +1790,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
     {
       id: 'types',
       label: tr(locale, 'MIME types', 'أنواع MIME'),
-      value: formatNumber(data?.policy?.types.length ?? 0, locale),
+      value: data?.policy ? formatNumber(data.policy.types.length, locale) : '—',
     },
     {
       id: 'domains',

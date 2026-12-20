@@ -49,6 +49,7 @@ pub mod dns_cluster;
 pub mod dns_host;
 pub mod dns_transfer;
 pub mod dynamic_dns;
+mod edge_compression;
 pub mod error;
 pub mod executor;
 pub mod firewall_services;

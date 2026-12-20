@@ -10422,7 +10422,6 @@ async fn analytics_websites_get(
     Path(domain_id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
-    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&domain_id) {
@@ -10431,17 +10430,24 @@ async fn analytics_websites_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "analytics.websites", &[]).await?;
-    let query = ensure_allowed_single_query(
-        q.as_deref(),
-        &["window"],
-        "website analytics accepts only window",
-    )?;
-    let window = query.get("window").map(String::as_str).unwrap_or("24h");
+    let (account, domain) = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "analytics.websites",
+        &["traffic-monitor"],
+    )
+    .await?;
+    let name = domain["name"].as_str().unwrap_or_default();
     let res = state
-        .store_read(
-            "analytics.websites",
-            json!({ "caller": caller, "domainId": domain_id, "window": window }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!(
+                "/accounts/{}/traffic-monitor?domain={name}",
+                account.username
+            ),
+            None,
         )
         .await?;
     Ok(json_response(res))
@@ -10465,7 +10471,12 @@ async fn account_optimize_get(
         .assert_account_features(&caller, &account, &["optimize-website"])
         .await?;
     let res = state
-        .store_read("account.optimize", json!({ "accountId": account.id }))
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/optimize", account.username),
+            None,
+        )
         .await?;
     Ok(json_response(res))
 }
