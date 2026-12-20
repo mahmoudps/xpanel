@@ -18,12 +18,7 @@ DIRECTORY = Path("/run/xpanel-hermes")
 BASE = Path("/usr/local/lib/xpanel-hermes")
 WATCHDOG_SECONDS = 120
 LOCAL = "http://127.0.0.1:8080"
-SCHEMA = {
-    "type": "object",
-    "properties": {"text": {"type": "string"}, "choice": {"type": ["integer", "null"]}},
-    "additionalProperties": False,
-    "required": ["text", "choice"],
-}
+TEXT_CHARACTERS = 480
 INSTRUCTIONS = (
     "You are the Linux operations agent inside xWHM. Return only a single JSON object "
     'with keys "text" and "choice". In text give a concise diagnosis in the requested '
@@ -105,7 +100,21 @@ def answer(raw, count):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
 
 
-def create_agent():
+def reply_format(count):
+    # A small model can repeat itself until the token limit or select a missing number.
+    # The grammar excludes both, so a finished review always has a usable shape.
+    return {"type": "json_schema", "json_schema": {"name": "review", "strict": True, "schema": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "minLength": 1, "maxLength": TEXT_CHARACTERS},
+            "choice": {"enum": [None, *range(count)]},
+        },
+        "additionalProperties": False,
+        "required": ["text", "choice"],
+    }}}
+
+
+def create_agent(count=0):
     from run_agent import AIAgent
 
     return AIAgent(
@@ -113,6 +122,7 @@ def create_agent():
         max_iterations=1, enabled_toolsets=[], skip_context_files=True, skip_memory=True,
         skip_background_review=True, fallback_model={}, quiet_mode=True,
         save_trajectories=False, verbose_logging=False,
+        request_overrides={"response_format": reply_format(count)},
     )
 
 
@@ -124,7 +134,7 @@ def evaluate(data):
         if data["language"] == "ar" else
         "Write the diagnosis in English in text. Return only JSON with text and choice."
     )
-    agent = create_agent()
+    agent = create_agent(len(data["actions"]))
     try:
         if agent.tools or agent.valid_tool_names:
             raise RuntimeError("unexpected tool surface")
@@ -159,7 +169,7 @@ def model_command(executable, model):
         "--host", "127.0.0.1", "--port", "8080", "--offline", "--no-webui",
         "--parallel", "1", "--threads", "2", "--threads-batch", "2",
         "--ctx-size", "65536", "--n-predict", "384", "--temp", "0.1",
-        "--reasoning", "off", "--json-schema", json.dumps(SCHEMA), "--log-disable",
+        "--reasoning", "off", "--log-disable",
     ]
 
 

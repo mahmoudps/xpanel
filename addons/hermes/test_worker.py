@@ -51,6 +51,15 @@ class WorkerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.prompt({**REPORT, "actions": actions + ["linux-health"], "effects": effects + ["approval"]})
 
+    def test_model_grammar_allows_only_offered_numbers_and_a_bounded_text(self):
+        schema = worker.reply_format(2)["json_schema"]["schema"]
+        self.assertEqual(schema["properties"]["choice"], {"enum": [None, 0, 1]})
+        self.assertEqual(schema["required"], ["text", "choice"])
+        self.assertFalse(schema["additionalProperties"])
+        # The longest Arabic text the grammar allows must pass the byte limit of the reply.
+        limit = schema["properties"]["text"]["maxLength"]
+        worker.answer(json.dumps({"text": "ض" * limit, "choice": 1}), 2)
+
     def test_refuses_ambiguous_or_executable_responses(self):
         for raw in ['{"text":"x","choice":0,"command":"extra"}',
                     '{"text":"x","choice":1,"choice":0}',
