@@ -38,15 +38,16 @@ struct Observed {
 }
 
 fn quoted_list(names: &[&str]) -> Result<String> {
-    let quoted: Result<Vec<String>> = names.iter().map(|n| quote_string(n)).collect();
+    let quoted: Vec<String> = names
+        .iter()
+        .map(|n| quote_string(n))
+        .collect::<Result<_>>()?;
     // An empty IN list is a syntax error; no name is the empty string.
-    Ok(quoted.map(|q| {
-        if q.is_empty() {
-            "''".into()
-        } else {
-            q.join(", ")
-        }
-    })?)
+    Ok(if quoted.is_empty() {
+        "''".into()
+    } else {
+        quoted.join(", ")
+    })
 }
 
 /// Tagged rows: `S` schemas, `T` totals, `L` the largest tables with the name last, `U` users.
