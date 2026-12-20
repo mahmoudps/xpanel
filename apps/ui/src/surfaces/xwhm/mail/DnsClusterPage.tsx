@@ -28,6 +28,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { CompareZones } from './CompareZones.tsx'
 
 interface ClusterMember {
   readonly name: string
@@ -589,16 +590,19 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
                   align: 'end',
                   mobileRole: 'actions',
                   cell: r => (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      iconOnly
-                      disabled={savingPeers}
-                      aria-label={t('common.delete')}
-                      onClick={() => void saveAxfrPeers((secCluster?.policy.peers ?? []).filter(peer => peer.name !== r.name))}
-                    >
-                      <Trash2 className="size-4 text-bad" aria-hidden="true" />
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <CompareZones peer={r.name} />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        disabled={savingPeers}
+                        aria-label={t('common.delete')}
+                        onClick={() => void saveAxfrPeers((secCluster?.policy.peers ?? []).filter(peer => peer.name !== r.name))}
+                      >
+                        <Trash2 className="size-4 text-bad" aria-hidden="true" />
+                      </Button>
+                    </div>
                   ),
                 },
               ]}

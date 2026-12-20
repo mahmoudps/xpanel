@@ -12092,7 +12092,6 @@ pub(crate) mod tests {
         // 1. security-tools GET & PUT across all newly backed sections
         for path in [
             "dns-cluster",
-            "dns-providers",
             "auto-dns",
             "outbound-spam",
             "autossl",
@@ -12119,48 +12118,6 @@ pub(crate) mod tests {
             .unwrap_or_else(|e| panic!("GET /host/security-tools/{path} failed: {e}"));
             assert!(res.is_object(), "{path} must return object");
         }
-
-        // dns-providers add/remove without echoing raw token
-        let prov = crate::host_security_tools::dispatch_security_tools(
-            &state,
-            "root",
-            "POST",
-            "dns-providers/accounts",
-            None,
-            &serde_json::json!({ "label": "CF", "token": "secret-token-value-0123456789abcdefghijk" }),
-        )
-        .await
-        .unwrap();
-        let prov_str = prov.to_string();
-        assert!(!prov_str.contains("secret-token-value"));
-        let saved =
-            std::fs::read_to_string(dir.join("server/security-tools/dns-providers.json")).unwrap();
-        assert!(
-            saved.contains("secret-token-value"),
-            "the token is kept for provider calls"
-        );
-        let purge_body = serde_json::json!({ "domain": "example.com" });
-        let purge = || {
-            crate::host_security_tools::dispatch_security_tools(
-                &state,
-                "root",
-                "POST",
-                "dns-providers/purge",
-                None,
-                &purge_body,
-            )
-        };
-        let unlinked = purge().await.unwrap_err();
-        assert_eq!(unlinked.code, ErrorCode::NotFound);
-        // An account saved before tokens were kept cannot purge until it is connected again.
-        std::fs::write(
-            dir.join("server/security-tools/dns-providers.json"),
-            r#"{"accounts":[{"id":"cf-1","label":"CF"}],"links":[{"domain":"example.com","accountId":"cf-1"}]}"#,
-        )
-        .unwrap();
-        let missing = purge().await.unwrap_err();
-        assert_eq!(missing.detail["reason"], "token_missing");
-        assert_eq!(prov["accounts"].as_array().unwrap().len(), 1);
 
         // The seeded alice has no login shell, so there is no login to prove anything through.
         let iso = crate::host_security_tools::dispatch_security_tools(
