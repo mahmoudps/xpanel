@@ -2,13 +2,6 @@
   {
     "version": "0.1.218",
     "notes": [
-      "Folder fields suggest the folders of the account while you type, open a folder picker and check the path before anything changes: copy, move, extract, go to path, FTP, Web Disk, directory privacy, Git and service users.",
-      "Copy and move name the items that are already in the chosen folder, and a missing folder can be created from the same field."
-    ]
-  },
-  {
-    "version": "0.1.217",
-    "notes": [
       "Saved host controls take effect: process limits, compiler access, disabled PHP functions, account isolation over SSH, WebDisk certificates, cron mail, automatic panel updates, DNS secondaries and allowed proxy targets.",
       "Accounts can move to another home directory, take IPv4 and IPv6 addresses from saved ranges, use a demo mode and change in bulk with a result for each one.",
       "Root can run lifecycle hooks, scheduled tasks, scripts, webhooks and daemons, install firewall rule vendors, and manage swap, host names, time zone, PEAR packages and frp tunnels.",
@@ -24,7 +17,9 @@
       "Private keys, certificate requests and certificates of the server are created, viewed and removed in xWHM.",
       "Sites of a PHP version with PEAR packages can load them, and image tools accept file names in any language.",
       "A staging copy, promotion or removal that did not finish says so, and a bulk change shows the reason for each account it skipped.",
-      "The backup check reads Zstandard archives and takes the newest archive it can read within its limits."
+      "The backup check reads Zstandard archives and takes the newest archive it can read within its limits.",
+      "Folder fields suggest the folders of the account while you type, open a folder picker and check the path before anything changes: copy, move, extract, go to path, FTP, Web Disk, directory privacy, Git and service users.",
+      "Copy and move name the items that are already in the chosen folder, and a missing folder can be created from the same field."
     ]
   },
   {

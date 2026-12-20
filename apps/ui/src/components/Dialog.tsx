@@ -35,8 +35,8 @@ export function DialogPanel({
           aria-busy={busy || undefined}
           {...(!description && { 'aria-describedby': undefined })}
           onEscapeKeyDown={event => {
-            // An open suggestion list closes first; its field handles the key.
-            if (document.activeElement?.matches('input[role="combobox"][aria-expanded="true"]')) event.preventDefault()
+            // An open suggestion list closes and a shown password hides first; the field handles the key.
+            if (document.activeElement?.matches('input[role="combobox"][aria-expanded="true"], [data-revealed] *')) event.preventDefault()
           }}
           onOpenAutoFocus={event => {
             const active = document.activeElement

@@ -57,6 +57,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   return (
     <div
       className="relative flex items-center min-w-0"
+      data-revealed={revealed || undefined}
       onBlur={event => {
         if (!event.currentTarget.contains(event.relatedTarget)) setRevealed(false)
       }}

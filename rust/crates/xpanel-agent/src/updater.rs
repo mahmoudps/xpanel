@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use xpanel_core::Result;
+use xpanel_core::{Result, msgid};
 use xpanel_state::backup_cron::BackupCron;
 use xpanel_state::update_policy::{
     DEFAULT_SCHEDULE, Mode, PREFERENCES_FILE, SCHEDULE_FILE, START_WINDOW, UpdatePreferences, due,
@@ -191,7 +191,7 @@ async fn scheduled_run(
         return Ok(result(Outcome::NothingDue, None));
     };
     let refusal = if busy(st, now).await? {
-        "Another job is running on this server.".to_owned()
+        msgid("Another job is running on this server.").to_owned()
     } else {
         let started = st
             .lifecycle

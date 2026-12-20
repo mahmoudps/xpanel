@@ -10835,7 +10835,6 @@ fn dispatch_db_op(
                 .collect();
             Ok(json!({
                 "context": { "accountId": aid },
-                "rows": rows,
                 "entries": rows,
             }))
         }

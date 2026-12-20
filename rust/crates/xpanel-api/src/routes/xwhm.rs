@@ -9629,9 +9629,10 @@ async fn server_upgrade_get(
         "server.upgrade.read",
     )
     .await?;
-    let res = state
+    let mut res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/upgrade", None)
         .await?;
+    translate_texts(&mut res, &["reason"], reader_locale(&headers));
     Ok(json_response(res))
 }
 

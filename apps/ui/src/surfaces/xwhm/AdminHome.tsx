@@ -46,7 +46,7 @@ function ToolsPanel({ id, title, actions, inline = false, children }: PanelProps
     <section className="tg-panel" aria-labelledby={id}>
       <div className="tg-panel__head">
         <h2 id={id} className="tg-panel__title">{title}</h2>
-        {inline && <div className="min-w-0 grow basis-40">{children}</div>}
+        {inline && <div className="min-w-0 grow basis-32">{children}</div>}
         {actions}
       </div>
       {!inline && children}
@@ -86,12 +86,12 @@ function Favorites({ Panel }: { readonly Panel: (props: PanelProps) => ReactNode
   const [draft, setDraft] = useState<readonly string[] | null>(null)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
-  if (!data) return error ? <Unread Panel={Panel} id="home-favorites" title={bi(locale, 'Favourites', 'المفضلة')} error={error} onRetry={reload} /> : null
+  if (!data && error) return <Unread Panel={Panel} id="home-favorites" title={bi(locale, 'Favourites', 'المفضلة')} error={error} onRetry={reload} />
 
   const pages = getSurfaceManifest('xwhm').sections.flatMap(section => section.pages).filter(canAccessPage)
   const byRoute = new Map(pages.map(page => [page.route, page]))
   const name = (page: RoutePageDef) => tPage('xwhm', page.id, page.name)
-  const saved = data.routes.flatMap(route => byRoute.get(route) ?? [])
+  const saved = (data?.routes ?? []).flatMap(route => byRoute.get(route) ?? [])
   const needle = query.trim().toLowerCase()
   const listed = pages.filter(page => !needle || name(page).toLowerCase().includes(needle))
 
@@ -114,11 +114,12 @@ function Favorites({ Panel }: { readonly Panel: (props: PanelProps) => ReactNode
       id="home-favorites"
       inline
       title={bi(locale, 'Favourites', 'المفضلة')}
-      actions={<Button size="sm" variant="secondary" onClick={() => { setQuery(''); setDraft(saved.map(page => page.route)) }}>{t('common.edit')}</Button>}
+      actions={<Button size="sm" variant="secondary" disabled={!data} onClick={() => { setQuery(''); setDraft(saved.map(page => page.route)) }}>{t('common.edit')}</Button>}
     >
       {saved.length > 0
         ? <ul className={LINKS}>{saved.map(page => <li key={page.route}><Link className={LINK} to={page.route}>{name(page)}</Link></li>)}</ul>
-        : <p className="text-[13px] text-muted">{bi(locale, 'Pin the pages you open most.', 'ثبّت الصفحات التي تفتحها أكثر.')}</p>}
+        // The text holds its place while the list is read, so the tools below never move.
+        : <p className={`flex min-h-10 items-center text-[13px] leading-(--ds-lh-13) text-muted ${data ? '' : 'invisible'}`}>{bi(locale, 'Pin the pages you open most.', 'ثبّت الصفحات التي تفتحها أكثر.')}</p>}
       <Dialog
         open={draft !== null}
         onOpenChange={(open) => { if (!open) setDraft(null) }}

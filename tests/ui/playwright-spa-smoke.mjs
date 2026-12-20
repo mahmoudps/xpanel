@@ -619,6 +619,7 @@ export async function createSpaSmokeServer({ distDir = DEFAULT_DIST_DIR, surface
       if (req.method === 'GET') {
         const mockDataRoutes = {
           '/api/account/home': fixtures.accountHome,
+          '/api/account/plugins': { items: [] },
           '/api/domains': fixtures.domainsWorkspace,
           '/api/server/overview': fixtures.serverOverview,
           '/api/accounts': fixtures.accountsResponse,
