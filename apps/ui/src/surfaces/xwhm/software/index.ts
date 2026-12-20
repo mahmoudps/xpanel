@@ -1,6 +1,5 @@
-import type { ComponentType } from 'react'
+import { lazy, type ComponentType } from 'react'
 import { AddonServicesPage, SystemUpdatesPage } from './addon-updates-pages.tsx'
-import { ContainerEnginePage, ContainersPage } from './container-pages.tsx'
 import { DatabaseServersPage, DatabaseTuningPage, PhpMyAdminPage } from './db-admin-pages.tsx'
 import { DatabaseUpgradePage, MongodbPage, RedisPage } from './db-engine-pages.tsx'
 import { DatabaseProcessesPage, DatabaseUsersPage, DatabasesPage } from './db-overview-pages.tsx'
@@ -13,6 +12,10 @@ import {
   SiteSoftwarePage,
   SoftwareCatalogPage,
 } from './software-center-pages.tsx'
+
+// Load the large container pages only when requested.
+const ContainerEnginePage = lazy(async () => ({ default: (await import('./container-pages.tsx')).ContainerEnginePage }))
+const ContainersPage = lazy(async () => ({ default: (await import('./container-pages.tsx')).ContainersPage }))
 
 export type { WorkspacePageProps } from './shared.tsx'
 export {

@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import { lazy, type ComponentType } from 'react'
 import { AccountIsolationPage } from './AccountIsolationPage.tsx'
 import { AntivirusPage } from './AntivirusPage.tsx'
 import { ConfigHealthPage } from './ConfigHealthPage.tsx'
@@ -10,15 +10,17 @@ import { FtpLogAnalysisPage } from './FtpLogAnalysisPage.tsx'
 import { FtpServerPage } from './FtpServerPage.tsx'
 import { IntrusionDetectionPage } from './IntrusionDetectionPage.tsx'
 import { NginxProxyPage } from './NginxProxyPage.tsx'
-import { PanelAccessPage } from './PanelAccessPage.tsx'
 import { SecurityAdvisorPage } from './SecurityAdvisorPage.tsx'
 import { ServiceCertificatesPage } from './ServiceCertificatesPage.tsx'
 import { ServicesPage } from './ServicesPage.tsx'
-import { SignInPage } from './SignInPage.tsx'
 import { SshPage } from './SshPage.tsx'
 import type { WorkspacePageProps } from './types.ts'
 import { WafPage } from './WafPage.tsx'
-import { WebServerPage } from './WebServerPage.tsx'
+
+// Load the large pages only when requested.
+const PanelAccessPage = lazy(async () => ({ default: (await import('./PanelAccessPage.tsx')).PanelAccessPage }))
+const SignInPage = lazy(async () => ({ default: (await import('./SignInPage.tsx')).SignInPage }))
+const WebServerPage = lazy(async () => ({ default: (await import('./WebServerPage.tsx')).WebServerPage }))
 
 export type { WorkspacePageProps } from './types.ts'
 
