@@ -673,7 +673,6 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
                 "git",
                 "cache",
                 "containers",
-                "apps",
                 "analytics",
                 "firewall",
                 "generations",
@@ -771,7 +770,6 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
             "git",
             "cache",
             "containers",
-            "apps",
             "analytics",
         ],
     ) {
@@ -2799,15 +2797,6 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             Some(ResellerAcl::EditAccount),
             false,
             &["account-cache-services"],
-        ));
-    }
-    if pathname.starts_with("/api/apps/") || pathname == "/api/apps" {
-        return Ok(p(
-            "apps",
-            None,
-            Some(ResellerAcl::EditAccount),
-            false,
-            &["web-apps"],
         ));
     }
     if pathname == "/api/analytics" || pathname.starts_with("/api/analytics/") {
