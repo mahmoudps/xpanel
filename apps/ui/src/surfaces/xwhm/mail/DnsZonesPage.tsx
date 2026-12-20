@@ -23,6 +23,7 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { HostnameRecordCard, ZoneCatalogCard } from './DnsUpkeep.tsx'
 import {
   bi,
   buildBreadcrumbs,
@@ -888,6 +889,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             )}
           </CardFooter>
         </Card>
+
+        <HostnameRecordCard onSaved={loadZones} />
+        <ZoneCatalogCard />
       </div>
 
       <Card>
