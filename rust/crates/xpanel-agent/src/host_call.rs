@@ -1,0 +1,304 @@
+//! Root operations of the host: one wrapper that checks the caller and the body, so each module
+//! names only its paths and what they do. A change runs in its own task, so a caller that stops
+//! waiting never stops a half-done host change.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{Extension, Query, RawPathParams, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodFilter, MethodRouter, on};
+use bytes::Bytes;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_state::paths::server_file;
+
+use crate::crypto_util::sha256_hex;
+use crate::error::{json_no_store, xpanel_err_detail};
+use crate::peer_auth::{AgentCallerIdentity, CallerRole, VerifiedRequestPeer};
+use crate::ports::LiveEventScope;
+use crate::routes::{
+    AgentAppState, RECONCILE_ROUTE_TIMEOUT_MS, RouteError, acquire_inflight, apply_failure,
+    parse_json_value, require_root, with_route_timeout,
+};
+use crate::state_store::{read_json_if_exists, write_state_setting};
+
+pub(crate) struct HostCall {
+    pub state: Arc<AgentAppState>,
+    pub caller: AgentCallerIdentity,
+    pub params: HashMap<String, String>,
+    pub query: HashMap<String, String>,
+    pub body: Value,
+}
+
+impl HostCall {
+    /// Work the agent starts by itself, with no request behind it.
+    pub fn internal(state: Arc<AgentAppState>) -> Self {
+        Self {
+            state,
+            caller: AgentCallerIdentity {
+                principal_id: "system".into(),
+                actor: "system".to_owned(),
+                role: CallerRole::Root,
+                account_id: None,
+                reseller_id: None,
+            },
+            params: HashMap::new(),
+            query: HashMap::new(),
+            body: Value::Null,
+        }
+    }
+
+    /// A path parameter; the router only matches when it is there.
+    pub fn param(&self, name: &str) -> &str {
+        self.params.get(name).map(String::as_str).unwrap_or("")
+    }
+
+    /// Refuses a change that was made from an older view than the saved one.
+    pub fn require_revision(&self, current: &str) -> Result<()> {
+        match self.body["expectedRevision"].as_str() {
+            Some(expected) if expected == current => Ok(()),
+            Some(_) => Err(refused(
+                ErrorCode::Conflict,
+                "revision_changed",
+                "these settings changed since they were read; reload before saving",
+            )),
+            None => Err(invalid(
+                "revision_required",
+                "the observed revision is required",
+            )),
+        }
+    }
+
+    /// The settings a save carries in `policy`, made from the `previous` ones.
+    pub fn policy<T: Serialize + DeserializeOwned>(&self, previous: &T) -> Result<T> {
+        self.require_revision(&revision(previous))?;
+        serde_json::from_value(self.body["policy"].clone()).map_err(|_| {
+            invalid(
+                "settings_invalid",
+                "these settings are not complete or not valid",
+            )
+        })
+    }
+
+    /// Applies what is saved to the host.
+    pub async fn apply(&self) -> Result<()> {
+        let outcome = self
+            .state
+            .reconciler
+            .reconcile_async(false, &self.caller.actor, LiveEventScope::default())
+            .await?;
+        if outcome.status == "failed" {
+            return Err(apply_failure(&outcome));
+        }
+        Ok(())
+    }
+
+    /// Saves one settings file and applies it. The host keeps the previous configuration when the
+    /// new one does not hold, so the file then says so too.
+    pub async fn save_and_apply<T: Serialize>(
+        &self,
+        file: &str,
+        previous: &T,
+        next: &T,
+    ) -> Result<()> {
+        save(&self.state, file, next)?;
+        if let Err(mut e) = self.apply().await {
+            save(&self.state, file, previous)?;
+            e.detail.insert("stateChanged".to_owned(), json!(false));
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+/// One settings file of the server tree; `None` when it was never saved.
+pub(crate) fn saved<T: DeserializeOwned>(state: &AgentAppState, file: &str) -> Result<Option<T>> {
+    read_json_if_exists(&state.store.root_dir().join(server_file(file)))
+}
+
+pub(crate) fn save<T: Serialize>(state: &AgentAppState, file: &str, value: &T) -> Result<()> {
+    write_state_setting(state.store.root_dir(), &server_file(file), value, 0o600)
+}
+
+/// An id of the host tools: twelve lower-case letters and digits, as file and unit names use it.
+pub(crate) fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+}
+
+/// An optional one-line text field without control characters.
+pub(crate) fn plain_text(body: &Value, field: &str, max: usize) -> Result<String> {
+    let text = body[field].as_str().unwrap_or("").trim();
+    if text.chars().count() > max || text.chars().any(char::is_control) {
+        return Err(xpanel_err_detail(
+            ErrorCode::Validation,
+            "this text is too long or has characters that cannot be used",
+            &[
+                ("reason", json!("text_invalid")),
+                ("field", json!(field)),
+                ("stateChanged", json!(false)),
+            ],
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+pub(crate) fn revision<T: Serialize>(value: &T) -> String {
+    sha256_hex(json!(value).to_string().as_bytes())
+}
+
+/// What an operation answers: a JSON view, or a stream such as a log download.
+pub(crate) enum HostReply {
+    Json(Value),
+    Stream(Response),
+}
+
+impl From<Value> for HostReply {
+    fn from(view: Value) -> Self {
+        Self::Json(view)
+    }
+}
+
+impl From<Response> for HostReply {
+    fn from(stream: Response) -> Self {
+        Self::Stream(stream)
+    }
+}
+
+fn operation<F, Fut, R>(method: MethodFilter, run: F) -> MethodRouter<Arc<AgentAppState>>
+where
+    F: Fn(HostCall) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<R>> + Send + 'static,
+    R: Into<HostReply>,
+{
+    let reads = method == MethodFilter::GET;
+    on(
+        method,
+        move |State(state): State<Arc<AgentAppState>>,
+              peer: Option<Extension<VerifiedRequestPeer>>,
+              headers: HeaderMap,
+              uri: Uri,
+              params: RawPathParams,
+              Query(query): Query<HashMap<String, String>>,
+              body: Bytes| async move {
+            let _permit = acquire_inflight(&state, &uri).await?;
+            let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+            let call = HostCall {
+                caller,
+                params: params
+                    .iter()
+                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                    .collect(),
+                query,
+                body: parse_json_value(&body, &uri)?,
+                state: state.clone(),
+            };
+            let wait = if reads {
+                state.route_timeout_ms
+            } else {
+                state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS)
+            };
+            with_route_timeout(wait, uri.path().to_owned(), async move {
+                let reply = run(call).await.map_err(|e| RouteError::from_err(e, &uri))?;
+                Ok(match reply.into() {
+                    HostReply::Json(view) => json_no_store(StatusCode::OK, &view).into_response(),
+                    HostReply::Stream(stream) => stream,
+                })
+            })
+            .await
+        },
+    )
+}
+
+macro_rules! methods {
+    ($($name:ident => $filter:ident),+) => {$(
+        pub(crate) fn $name<F, Fut, R>(run: F) -> MethodRouter<Arc<AgentAppState>>
+        where
+            F: Fn(HostCall) -> Fut + Clone + Send + Sync + 'static,
+            Fut: Future<Output = Result<R>> + Send + 'static,
+            R: Into<HostReply>,
+        {
+            operation(MethodFilter::$filter, run)
+        }
+    )+};
+}
+methods!(get => GET, post => POST, put => PUT, delete => DELETE);
+
+/// Every host operation that has its own module.
+pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
+    Router::new()
+        .merge(crate::log_cleanup::routes())
+        .merge(crate::server_logs::routes())
+}
+
+pub(crate) fn argv<const N: usize>(items: [&str; N]) -> Vec<String> {
+    items.map(str::to_owned).to_vec()
+}
+
+/// Runs one command that has to succeed, or says which change failed.
+pub(crate) async fn run(state: &AgentAppState, argv: Vec<String>, failed: &str) -> Result<String> {
+    let done = state.executor.run_command(&argv).await?;
+    if !done.ok {
+        return Err(xpanel_err_detail(
+            ErrorCode::ServiceUnavailable,
+            failed,
+            &[("output", json!(done.stderr.trim()))],
+        ));
+    }
+    Ok(done.stdout)
+}
+
+/// What systemd reports of a unit of the host tools.
+pub(crate) async fn unit_view(state: &AgentAppState, unit: &str) -> Result<Value> {
+    let show = format!(
+        "--property={}",
+        "LoadState,ActiveState,SubState,UnitFileState,NRestarts,ExecMainStartTimestamp"
+    );
+    let asked = argv(["/usr/bin/systemctl", "show", &show, "--timestamp=utc", unit]);
+    let text = run(state, asked, "the service manager did not answer").await?;
+    let read = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .filter(|value| !value.is_empty())
+    };
+    Ok(json!({
+        "unit": unit,
+        "loadState": read("LoadState"),
+        "activeState": read("ActiveState"),
+        "subState": read("SubState"),
+        "enabledState": read("UnitFileState"),
+        "restarts": read("NRestarts").and_then(|n| n.parse::<u64>().ok()),
+        "startedAt": read("ExecMainStartTimestamp"),
+    }))
+}
+
+/// The last lines a unit of the host tools wrote.
+pub(crate) async fn unit_log(state: &AgentAppState, unit: &str) -> Result<Value> {
+    let asked = argv([
+        "/usr/bin/journalctl",
+        "--no-pager",
+        "--output=short-iso",
+        "--lines=200",
+        &format!("--unit={unit}"),
+    ]);
+    let log = run(state, asked, "the log of this service could not be read").await?;
+    Ok(json!({ "unit": unit, "log": log }))
+}
+
+/// A refused request that changed nothing, with the reason the page translates.
+pub(crate) fn refused(code: ErrorCode, reason: &str, message: &str) -> XpanelError {
+    xpanel_err_detail(
+        code,
+        message,
+        &[("reason", json!(reason)), ("stateChanged", json!(false))],
+    )
+}
+
+pub(crate) fn invalid(reason: &str, message: &str) -> XpanelError {
+    refused(ErrorCode::Validation, reason, message)
+}

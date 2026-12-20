@@ -13724,8 +13724,8 @@ async fn server_logs_get(
     )
     .await?;
     let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
-    if rest.starts_with("raw/") {
-        return state
+    if let Some(log) = rest.strip_prefix("raw/") {
+        let res = state
             .forward_agent_raw(
                 Some(&caller),
                 Method::GET,
@@ -13733,7 +13733,25 @@ async fn server_logs_get(
                 None,
                 None,
             )
-            .await;
+            .await?;
+        // `raw/<server>` lists; `raw/<server>/<file>` is a download.
+        if log.contains('/') && res.status().is_success() {
+            let _ = state
+                .emit_audit(
+                    xpanel_db::NewAuditEntry {
+                        actor: caller.username().to_owned(),
+                        action: "server.logs.raw.downloaded".to_owned(),
+                        target: format!("log:{log}"),
+                        detail: Default::default(),
+                        outcome: xpanel_core::AuditOutcome::Ok,
+                        principal_id: Some(caller.principal_id().to_owned()),
+                        ip: None,
+                    },
+                    None,
+                )
+                .await;
+        }
+        return Ok(res);
     }
     let res = state
         .forward_agent_json(

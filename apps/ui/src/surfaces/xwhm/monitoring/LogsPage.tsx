@@ -19,6 +19,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
+import { LogCleanup, LogRetention, RawLogFiles } from './ServerLogFiles.tsx'
 import type { DatabaseLogView, LogObservation, LogSecurityReport, WorkspacePageProps } from './types.ts'
 
 const JOURNAL_UNITS = [
@@ -449,6 +450,9 @@ export default function LogsPage(props: WorkspacePageProps) {
               </div>
             ),
           },
+          { value: 'files', label: pick(locale, 'Log files', 'ملفات السجلات'), content: <RawLogFiles /> },
+          { value: 'retention', label: pick(locale, 'Retention', 'مدة الحفظ'), content: <LogRetention /> },
+          { value: 'cleanup', label: pick(locale, 'Cleanup', 'التنظيف'), content: <LogCleanup /> },
         ]}
       />
 

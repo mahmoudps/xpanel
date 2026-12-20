@@ -105,7 +105,7 @@ pub struct RouteError {
 }
 
 impl RouteError {
-    fn from_err(err: XpanelError, uri: &Uri) -> Self {
+    pub(crate) fn from_err(err: XpanelError, uri: &Uri) -> Self {
         Self {
             err,
             instance: uri.path().to_string(),
@@ -1069,7 +1069,8 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route(
             "/transfers/packages/{id}/{artifact}",
             get(transfers_package_artifact_handler),
-        );
+        )
+        .merge(crate::host_call::routes());
     let buffered_inner = buffered_routes
         .fallback(fallback_not_found)
         .with_state(state.clone());
@@ -1108,7 +1109,7 @@ async fn fallback_not_found(uri: Uri) -> Response {
     .into_response()
 }
 
-async fn acquire_inflight(
+pub(crate) async fn acquire_inflight(
     state: &AgentAppState,
     uri: &Uri,
 ) -> RouteResult<tokio::sync::OwnedSemaphorePermit> {
@@ -1129,7 +1130,11 @@ async fn acquire_inflight(
 
 /// Waits up to `timeout_ms` for a route. The work runs in its own task, so a timeout ends only
 /// the wait: a host change it started (a reconcile mid-activate) still runs to its end.
-async fn with_route_timeout<F>(timeout_ms: u64, instance: String, fut: F) -> RouteResult<Response>
+pub(crate) async fn with_route_timeout<F>(
+    timeout_ms: u64,
+    instance: String,
+    fut: F,
+) -> RouteResult<Response>
 where
     F: std::future::Future<Output = RouteResult<Response>> + Send + 'static,
 {
@@ -1157,7 +1162,7 @@ where
     }
 }
 
-async fn verify_service(
+pub(crate) async fn verify_service(
     state: &AgentAppState,
     peer: Option<&VerifiedRequestPeer>,
     headers: &HeaderMap,
@@ -1197,7 +1202,7 @@ async fn require_caller(
         .map_err(|e| RouteError::from_err(e, uri))
 }
 
-async fn require_root(
+pub(crate) async fn require_root(
     state: &AgentAppState,
     peer: Option<&VerifiedRequestPeer>,
     headers: &HeaderMap,
@@ -1323,7 +1328,7 @@ fn parse_optional_json_body<T: DeserializeOwned + Default>(
     parse_json_body(body, uri)
 }
 
-fn parse_json_value(body: &[u8], uri: &Uri) -> RouteResult<serde_json::Value> {
+pub(crate) fn parse_json_value(body: &[u8], uri: &Uri) -> RouteResult<serde_json::Value> {
     if body.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(serde_json::json!({}));
     }
@@ -4335,18 +4340,20 @@ async fn account_backup_download_handler(
                 &uri,
             )
         })?;
-    stream_file(file, len, backup_media_type(&backup), &backup, &uri)
+    stream_file(file, len, backup_media_type(&backup), &backup)
+        .map_err(|e| RouteError::from_err(e, &uri))
 }
 
-/// A file as an attachment, streamed in chunks: an archive is never held in memory whole.
-fn stream_file(
+/// The first `len` bytes of a file as an attachment, streamed in chunks: an archive is never held
+/// in memory whole, and a log that still grows ends at the length the reply announced.
+pub(crate) fn stream_file(
     file: std::fs::File,
     len: u64,
     media_type: &str,
     name: &str,
-    uri: &Uri,
-) -> RouteResult<Response> {
-    let stream = futures::stream::unfold(tokio::fs::File::from_std(file), |mut f| async move {
+) -> xpanel_core::Result<Response> {
+    let file = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(file), len);
+    let stream = futures::stream::unfold(file, |mut f| async move {
         let mut buf = vec![0u8; 64 * 1024];
         match tokio::io::AsyncReadExt::read(&mut f, &mut buf).await {
             Ok(0) => None,
@@ -4368,12 +4375,7 @@ fn stream_file(
         )
         .header(header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::from_stream(stream))
-        .map_err(|_| {
-            RouteError::from_err(
-                xpanel_err(ErrorCode::ServiceUnavailable, "invalid download response"),
-                uri,
-            )
-        })
+        .map_err(|_| xpanel_err(ErrorCode::ServiceUnavailable, "invalid download response"))
 }
 
 async fn account_backup_preview_handler(
@@ -4755,7 +4757,7 @@ async fn account_website_backup_download_handler(
     .await?;
     let (file, len, name) = crate::website_backups::open_archive(&state, &acc, &domain_id, &id)
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    stream_file(file, len, "application/gzip", &name, &uri)
+    stream_file(file, len, "application/gzip", &name).map_err(|e| RouteError::from_err(e, &uri))
 }
 
 // ============================================================================
@@ -11819,7 +11821,7 @@ async fn host_announcements_email_handler(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_route_timeout_ends_the_wait_not_the_work() {
@@ -11907,7 +11909,7 @@ mod tests {
     use xpanel_peer_identity::KernelPeerCredentials;
     use xpanel_state::lifecycle_admission::LifecycleAdmissionController;
 
-    fn test_state(root: &std::path::Path) -> (Arc<AgentAppState>, Db) {
+    pub(crate) fn test_state(root: &std::path::Path) -> (Arc<AgentAppState>, Db) {
         let acc_dir = root.join("accounts/alice");
         let db_dir = acc_dir.join("databases/mariadb");
         let other_dir = root.join("accounts/bob");
