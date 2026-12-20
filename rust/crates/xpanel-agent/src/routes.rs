@@ -1450,6 +1450,8 @@ async fn internal_events_handler(
 #[serde(rename_all = "camelCase")]
 struct ReconcileBody {
     #[serde(default)]
+    restore: Option<crate::ports::AccountRestore>,
+    #[serde(default)]
     force: bool,
     #[serde(default)]
     account_id: Option<String>,
@@ -1492,7 +1494,7 @@ async fn reconcile_handler(
             revoke_inactive_terminals(&state).await;
             // PostgreSQL lives outside the reconciled snapshot; a suspension must reach it too.
             let store = crate::autossl::open_store(&state);
-            crate::postgres::apply_all(&state.executor, &store, scope_account.as_deref())
+            crate::postgres::apply_all(&state.executor, &store, scope_account.as_deref(), None)
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
             Ok(json_response(StatusCode::OK, &outcome))
@@ -1517,6 +1519,17 @@ async fn state_apply_handler(
     }
     let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: ReconcileBody = parse_optional_json_body(&body, &uri)?;
+    if parsed.restore.is_some() {
+        assert_root_caller(&caller, state.db.as_ref(), uri.path())
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        if parsed.scope.is_some() || parsed.account_id.is_some() || parsed.reseller_id.is_some() {
+            return Err(RouteError::from_err(
+                xpanel_err(ErrorCode::Validation, "restore cannot override apply scope"),
+                &uri,
+            ));
+        }
+    }
     let scope = parsed.scope.unwrap_or(LiveEventScope {
         account_id: parsed.account_id,
         reseller_id: parsed.reseller_id,
@@ -1528,7 +1541,7 @@ async fn state_apply_handler(
         async move {
             let outcome = state
                 .reconciler
-                .reconcile_async(false, &caller.actor, scope)
+                .apply_with_restore(false, &caller.actor, scope, parsed.restore.as_ref())
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
             // a rolled-back generation is a failed apply, never a 200
@@ -1538,9 +1551,14 @@ async fn state_apply_handler(
             revoke_inactive_terminals(&state).await;
             // PostgreSQL lives outside the reconciled snapshot; a suspension must reach it too.
             let store = crate::autossl::open_store(&state);
-            crate::postgres::apply_all(&state.executor, &store, scope_account.as_deref())
-                .await
-                .map_err(|e| RouteError::from_err(e, &uri))?;
+            crate::postgres::apply_all(
+                &state.executor,
+                &store,
+                scope_account.as_deref(),
+                parsed.restore.as_ref(),
+            )
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
             Ok(json_response(StatusCode::OK, &outcome))
         },
     )
@@ -5590,7 +5608,9 @@ fn repair_targets(
                 .store
                 .get_account_by_username(name)
                 .map_err(|e| RouteError::from_err(e, uri))?
-                .filter(|a| a.account.status != AccountStatus::Terminating)
+                .filter(|a| {
+                    a.extra.trash.is_none() && a.account.status != AccountStatus::Terminating
+                })
                 .ok_or_else(|| {
                     RouteError::from_err(xpanel_err(ErrorCode::NotFound, "account not found"), uri)
                 })?;
@@ -6402,7 +6422,7 @@ async fn host_mail_maintenance_repair_handler(
         .list_account_records()
         .map_err(|e| RouteError::from_err(e, &uri))?
         .into_iter()
-        .filter(|a| a.account.status != AccountStatus::Terminating)
+        .filter(|a| a.extra.trash.is_none() && a.account.status != AccountStatus::Terminating)
         .filter(|a| {
             std::fs::symlink_metadata(format!("{}/mail", a.account.home)).is_ok_and(|m| m.is_dir())
         })

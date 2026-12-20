@@ -1858,6 +1858,197 @@ async fn rbac_xpanel_user_and_xwhm_reseller_boundaries_enforced() {
 }
 
 #[tokio::test]
+async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status() {
+    const PATH: &str = "/api/server/account-trash";
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let store = test_store(&fix);
+    let (root, csrf) = whm_login(&router, "root").await;
+    let (reseller, other_csrf) = whm_login(&router, "resellera").await;
+    seed_mailbox(&fix, "alice", "kept@alice.example.test");
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let bob = store.get_account("bob").unwrap().unwrap();
+    let bob = store
+        .suspend_account(&bob.id, "prior review", &MutationOptions::default())
+        .unwrap();
+    let users = store.list_stored_service_users(Some(&alice.id)).unwrap();
+    let import_id = Uuid::new_v4().to_string();
+    let imports =
+        json!({"imports":[{"id":import_id,"state":"imported","createdAccountId":alice.id}]});
+    store
+        .server_settings()
+        .write_json("transfers/cpanel-imports.json", &imports)
+        .unwrap();
+    let initial = store.list_stored_accounts(None).unwrap();
+    let call = |method, path: &'static str, body| {
+        authed_request(
+            &router,
+            EntryPoint::Xwhm,
+            method,
+            path,
+            &root,
+            Some(&csrf),
+            body,
+        )
+    };
+    let change = |account: &xpanel_state::StoredAccount, action: &str| {
+        json!({
+            "action":action,"accountId":account.id,"confirmUsername":account.username,
+            "expectedRevision":store.authority().unwrap().revision
+        })
+    };
+    let first = change(&alice, "trash");
+    for method in [Method::GET, Method::POST] {
+        let (st, _) = authed_request(
+            &router,
+            EntryPoint::Xwhm,
+            method,
+            PATH,
+            &reseller,
+            Some(&other_csrf),
+            Some(first.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+    let (st, _) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        PATH,
+        &root,
+        None,
+        Some(first.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let mut wrong = first.clone();
+    wrong["confirmUsername"] = json!("bob");
+    assert_ne!(
+        call(Method::POST, PATH, Some(wrong)).await.0,
+        StatusCode::OK
+    );
+    let (st, moved) = call(Method::POST, PATH, Some(first.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{moved}");
+    assert_eq!(moved["reconcile"], "applied");
+    assert_eq!(
+        call(Method::POST, PATH, Some(first)).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(Method::POST, PATH, Some(change(&bob, "trash")))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (_, held) = call(Method::GET, PATH, None).await;
+    assert_eq!(held["accounts"].as_array().unwrap().len(), 2);
+    assert!(
+        held["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["retainedImports"] == 1 && v["id"] == alice.id)
+    );
+    let (_, transfers) = call(Method::GET, "/api/transfers/sessions", None).await;
+    assert_eq!(transfers["cpanelImports"], json!([]));
+    assert_eq!(
+        saved_json(&fix, "server/transfers/cpanel-imports.json"),
+        imports
+    );
+    assert!(
+        held["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v.get("contactEmail").is_none())
+    );
+    let (_, live) = call(Method::GET, "/api/accounts", None).await;
+    assert_eq!(
+        live["accounts"].as_array().unwrap().len() + 2,
+        initial.len()
+    );
+    for (method, path, body) in [
+        (Method::POST, "/api/accounts/alice/unsuspend", json!({})),
+        (
+            Method::DELETE,
+            "/api/accounts/alice",
+            json!({"confirmUsername":"alice"}),
+        ),
+        (
+            Method::PATCH,
+            "/api/accounts/alice",
+            json!({"shell":"jailed"}),
+        ),
+    ] {
+        assert_ne!(call(method, path, Some(body)).await.0, StatusCode::OK);
+    }
+    let reopened = test_store(&fix);
+    assert!(
+        reopened
+            .unsuspend_account(&alice.id, &MutationOptions::default())
+            .is_err()
+    );
+    assert!(
+        reopened
+            .delete_account(&alice.id, &MutationOptions::default())
+            .is_err()
+    );
+    assert!(
+        reopened
+            .write_json(
+                &xpanel_state::paths::account_file("alice"),
+                &alice,
+                0o600,
+                &MutationOptions::default()
+            )
+            .is_err()
+    );
+    assert_eq!(
+        reopened.get_account("alice").unwrap().unwrap().status,
+        xpanel_core::AccountStatus::Suspended
+    );
+    for a in [&bob, &alice] {
+        let (st, res) = call(Method::POST, PATH, Some(change(a, "restore"))).await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        assert_eq!(res["trashed"], false);
+    }
+    assert!(store.list_stored_service_users(Some(&alice.id)).unwrap() == users);
+    let (_, transfers) = call(Method::GET, "/api/transfers/sessions", None).await;
+    assert_eq!(transfers["cpanelImports"][0]["id"], import_id);
+    assert!(store.list_stored_accounts(None).unwrap() == initial);
+    assert!(!agent_log(&fix).contains("/cleanup "));
+    fs::write(fix._sandbox.root.join("unverified-apply"), "").unwrap();
+    let (st, _) = call(Method::POST, PATH, Some(change(&alice, "trash"))).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        test_store(&fix)
+            .get_account("alice")
+            .unwrap()
+            .unwrap()
+            .trash
+            .is_some()
+    );
+    fs::write(fix._sandbox.root.join("unverified-apply"), "").unwrap();
+    assert_eq!(
+        call(Method::POST, PATH, Some(change(&alice, "restore")))
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let held = store.get_account("alice").unwrap().unwrap();
+    assert_eq!(held.status, xpanel_core::AccountStatus::Suspended);
+    assert!(held.trash.unwrap().restoring_revision.is_none());
+    assert_eq!(
+        call(Method::POST, PATH, Some(change(&alice, "restore")))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert!(store.list_stored_accounts(None).unwrap() == initial);
+}
+
+#[tokio::test]
 async fn canonical_account_directory_entry_is_listed_and_readable_via_api() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xwhm_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));

@@ -1735,12 +1735,22 @@ impl HostReconciler {
         actor: &str,
         scope: LiveEventScope,
     ) -> Result<ReconcileOutcome> {
+        self.apply_with_restore(force, actor, scope, None).await
+    }
+
+    pub(crate) async fn apply_with_restore(
+        &self,
+        force: bool,
+        actor: &str,
+        scope: LiveEventScope,
+        restore: Option<&crate::ports::AccountRestore>,
+    ) -> Result<ReconcileOutcome> {
         let _guard = self.lock.lock().await;
         let started = Instant::now();
 
         self.admit_reconcile().await?;
 
-        let snapshot = self.store.read_snapshot()?;
+        let snapshot = self.store.snapshot_for_apply(restore)?;
         // signing keys exist before the compile publishes their DNS records
         crate::opendkim::ensure_signing(&self.executor, &mail_domains(&snapshot)).await?;
         let current_gen = self.db.latest_active_generation().await?;
@@ -3990,6 +4000,53 @@ mod tests {
         // Grants are synced exactly (so narrowing revokes), and active databases carry no trash mark.
         assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::MariadbGrants { users } if users.iter().any(|u| u.user == "alice_u" && u.grants.contains_key("alice\\_app")))));
         assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::Sql { statements, .. } if statements.iter().any(|s| s == "ALTER DATABASE `alice_app` COMMENT = '';"))));
+        let mut held = snap.clone();
+        let alice = held
+            .accounts
+            .iter_mut()
+            .find(|a| a.account.username == "alice")
+            .unwrap();
+        alice.account.status = xpanel_core::AccountStatus::Suspended;
+        alice.extra.trash = Some(xpanel_state::AccountTrash {
+            restoring_revision: None,
+            moved_at: "2026-01-01T10:00:00Z".into(),
+            was_suspended: false,
+        });
+        let restricted = compile_desired_generation_for_root(
+            &held,
+            &test_os(),
+            Some("/home"),
+            Some(&state_root),
+            None,
+        )
+        .unwrap();
+        assert!(restricted.post_actions.iter().any(|a| matches!(a, HostAction::MariadbGrants { users } if users.iter().any(|u| u.user == "alice_u" && u.grants.is_empty()))));
+        assert_eq!(held.database_users, snap.database_users);
+        let alice = held
+            .accounts
+            .iter_mut()
+            .find(|a| a.account.username == "alice")
+            .unwrap();
+        let request = crate::ports::AccountRestore {
+            account_id: alice.account.id.clone(),
+            revision: 3,
+        };
+        assert!(
+            request
+                .project(&mut alice.account.status, &mut alice.extra.trash)
+                .is_err()
+        );
+        alice.extra.trash.as_mut().unwrap().restoring_revision = Some(3);
+        request
+            .project(&mut alice.account.status, &mut alice.extra.trash)
+            .unwrap();
+        assert_eq!(alice.account.status, xpanel_core::AccountStatus::Active);
+        assert!(alice.extra.trash.is_none());
+        assert!(
+            request
+                .project(&mut alice.account.status, &mut alice.extra.trash)
+                .is_err()
+        );
         // A stored password hash must be set on the existing user, not only on first create.
         assert!(compiled.post_actions.iter().any(|a| matches!(a, HostAction::Sql { statements, .. } if statements.iter().any(|s| s.starts_with("SET PASSWORD FOR 'alice_u'")))));
         for test in &compiled.tests {

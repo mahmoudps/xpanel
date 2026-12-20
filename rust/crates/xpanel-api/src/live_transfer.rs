@@ -196,14 +196,34 @@ fn held(store: &StateStore, aid: &str, params: &Value) -> Result<Option<SourceRe
     Ok(record)
 }
 
+pub(crate) fn ensure_idle(store: &StateStore, aid: &str) -> Result<()> {
+    if read_record(store, aid)?.is_some()
+        || moved_rel(store, aid)?
+            .map(|p| store.read_json_value(&p))
+            .transpose()?
+            .flatten()
+            .is_some()
+    {
+        return Err(refuse(
+            ErrorCode::Conflict,
+            "a live transfer holds this account",
+            None,
+        ));
+    }
+    Ok(())
+}
+
 fn account(store: &StateStore, aid: &str) -> Result<xpanel_state::StoredAccount> {
-    store.get_account_by_id(aid)?.ok_or_else(|| {
-        refuse(
-            ErrorCode::NotFound,
-            "account not found",
-            Some("account_not_found"),
-        )
-    })
+    store
+        .get_account_by_id(aid)?
+        .filter(|a| a.trash.is_none())
+        .ok_or_else(|| {
+            refuse(
+                ErrorCode::NotFound,
+                "account not found",
+                Some("account_not_found"),
+            )
+        })
 }
 
 /// `transfers.live.freeze`: the record, the mark without an address (mail waits from now), then

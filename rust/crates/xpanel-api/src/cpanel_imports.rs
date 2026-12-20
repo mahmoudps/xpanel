@@ -79,6 +79,76 @@ fn read_all(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     Ok(doc["imports"].as_array().cloned().unwrap_or_default())
 }
 
+/// Hold the import document lock through the account write so a sync cannot
+/// begin after the check. Neither the record nor the archive is removed.
+pub(crate) fn with_idle_account<T>(
+    store: &StateStore,
+    aid: &str,
+    change: impl FnOnce() -> xpanel_core::Result<T>,
+) -> xpanel_core::Result<T> {
+    let _guard = DOC_LOCK
+        .lock()
+        .map_err(|_| unchanged(ErrorCode::ServiceUnavailable, "the import records are busy"))?;
+    for rec in read_all(store)?
+        .iter()
+        .filter(|r| r["createdAccountId"] == aid)
+    {
+        if rec["state"] != "imported"
+            || rec["syncReviewRequired"] == true
+            || rec["id"].as_str().is_none_or(running)
+        {
+            return Err(unchanged(
+                ErrorCode::Conflict,
+                "the account import needs review",
+            ));
+        }
+    }
+    change()
+}
+
+fn retained_import_counts(
+    store: &StateStore,
+    imports: &[Value],
+) -> xpanel_core::Result<std::collections::BTreeMap<String, usize>> {
+    let mut kept = std::collections::BTreeMap::new();
+    if !imports.is_empty() {
+        for account in store
+            .list_stored_accounts(None)?
+            .into_iter()
+            .filter(|a| a.trash.is_some())
+        {
+            let count = imports
+                .iter()
+                .filter(|r| r["createdAccountId"] == account.id)
+                .count();
+            if count > 0 {
+                kept.insert(account.id, count);
+            }
+        }
+    }
+    Ok(kept)
+}
+
+pub(crate) fn retained(
+    store: &StateStore,
+) -> xpanel_core::Result<std::collections::BTreeMap<String, usize>> {
+    retained_import_counts(store, &read_all(store)?)
+}
+
+fn ensure_available(store: &StateStore, rec: &Value) -> xpanel_core::Result<()> {
+    if let Some(id) = rec["createdAccountId"].as_str()
+        && store
+            .get_account_by_id(id)?
+            .is_some_and(|a| a.trash.is_some())
+    {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            "restore the account from the trash first",
+        ));
+    }
+    Ok(())
+}
+
 fn write_all(store: &StateStore, imports: &[Value]) -> xpanel_core::Result<()> {
     store
         .server_settings()
@@ -180,7 +250,16 @@ pub(crate) fn list(store: &StateStore) -> xpanel_core::Result<Vec<Value>> {
     if changed {
         write_all(store, &imports)?;
     }
-    let mut out: Vec<Value> = imports.iter().map(project).collect();
+    let held = retained_import_counts(store, &imports)?;
+    let mut out: Vec<Value> = imports
+        .iter()
+        .filter(|rec| {
+            !rec["createdAccountId"]
+                .as_str()
+                .is_some_and(|id| held.contains_key(id))
+        })
+        .map(project)
+        .collect();
     out.sort_by(|a, b| b["createdAt"].as_str().cmp(&a["createdAt"].as_str()));
     Ok(out)
 }
@@ -653,6 +732,7 @@ pub(crate) fn discard(store: &StateStore, params: &Value) -> xpanel_core::Result
         .position(|r| r["id"] == id)
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
     check_revision(&imports[at], &params["body"])?;
+    ensure_available(store, &imports[at])?;
     // A queued fetch has not started: removing it takes it out of the queue, which skips it.
     let queued = imports[at]["state"] == "queued";
     if running(id) && !queued {
@@ -1562,6 +1642,7 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
         .find(|r| r["id"] == id.as_str())
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
     check_revision(rec, &params["body"])?;
+    ensure_available(store, rec)?;
     if rec["state"] != "imported" || running(&id) {
         return Err(unchanged(
             ErrorCode::Conflict,

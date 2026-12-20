@@ -573,6 +573,13 @@ impl FileDesiredStateStore {
     }
 
     pub fn read_snapshot(&self) -> Result<StateSnapshot> {
+        self.snapshot_for_apply(None)
+    }
+
+    pub(crate) fn snapshot_for_apply(
+        &self,
+        restore: Option<&crate::ports::AccountRestore>,
+    ) -> Result<StateSnapshot> {
         let authority = self.read_authority_metadata().ok();
         let revision = authority.as_ref().map(|a| a.revision).unwrap_or(0);
 
@@ -677,6 +684,14 @@ impl FileDesiredStateStore {
             }
         }
 
+        // An interrupted restore never authorizes an ordinary reconcile.
+        if let Some(request) = restore {
+            let acc = accounts
+                .iter_mut()
+                .find(|a| a.account.id == request.account_id)
+                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "retained account not found"))?;
+            request.project(&mut acc.account.status, &mut acc.extra.trash)?;
+        }
         let mut snap = StateSnapshot {
             revision,
             checksum: String::new(),
@@ -996,6 +1011,34 @@ impl FileDesiredStateStore {
 
     pub fn restore_state_files(&self, files: &[(PathBuf, Vec<u8>, u32)]) -> Result<()> {
         let _lease = self.acquire_writer_lock()?;
+        let held: BTreeSet<_> = self
+            .list_account_records()?
+            .into_iter()
+            .filter(|a| a.extra.trash.is_some())
+            .map(|a| a.account.username)
+            .collect();
+        for (rel, bytes, _) in files {
+            let key = rel
+                .to_str()
+                .ok_or_else(|| xpanel_err(ErrorCode::Validation, "invalid state path"))?;
+            if !held.is_empty() && key == "server/transfers/cpanel-imports.json" {
+                return Err(xpanel_err(
+                    ErrorCode::Conflict,
+                    "account trash protects retained imports",
+                ));
+            }
+            if let Some(name) = xpanel_state::paths::account_of(key)
+                && (held.contains(name)
+                    || (key == xpanel_state::paths::account_file(name)
+                        && serde_json::from_slice::<serde_json::Value>(bytes)
+                            .is_ok_and(|v| !v["trash"].is_null())))
+            {
+                return Err(xpanel_err(
+                    ErrorCode::Conflict,
+                    "restore retained accounts before a panel restore",
+                ));
+            }
+        }
         for (rel, bytes, mode) in files {
             let target = self.root.join(rel);
             atomic_write_bytes(&target, bytes, *mode)?;
@@ -1075,6 +1118,27 @@ impl DesiredStateStore for FileDesiredStateStore {
                 "generation snapshot not found",
             ));
         };
+        // Rollback must not resurrect or remove a retained account, nor undo
+        // a later restoration. Check before writing any file from the snapshot.
+        let retained = |accounts: &[AccountRecord]| -> BTreeMap<_, _> {
+            accounts
+                .iter()
+                .filter_map(|a| {
+                    a.extra.trash.as_ref().map(|t| {
+                        (
+                            a.account.id.clone(),
+                            (a.account.username.clone(), t.clone()),
+                        )
+                    })
+                })
+                .collect()
+        };
+        if retained(&self.list_account_records()?) != retained(&snap.accounts) {
+            return Err(xpanel_err(
+                ErrorCode::Conflict,
+                "generation crosses an account trash change",
+            ));
+        }
         let raw_val =
             read_json_if_exists::<serde_json::Value>(&gen_path)?.unwrap_or(serde_json::Value::Null);
 

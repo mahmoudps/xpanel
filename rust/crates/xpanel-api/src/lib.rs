@@ -1586,6 +1586,12 @@ impl AppState {
         .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "account lookup failed"))?
         .map_err(ApiError::from_xpanel)?
         .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "account not found"))?;
+        if stored.trash.is_some() {
+            return Err(ApiError::unchanged(
+                ErrorCode::NotFound,
+                "account not found",
+            ));
+        }
         let acct = Account::from(&stored);
         if !caller.token_accounts.is_empty() && !caller.token_accounts.contains(&acct.id) {
             return Err(ApiError::unchanged(
@@ -2361,10 +2367,93 @@ impl AppState {
             .await;
         if mutation_applies_to_host(op) {
             // The saved state is only half the change: apply it to the host before answering.
-            if let Err(mut err) = self
-                .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})))
+            let transition = matches!(op, "accounts.trash" | "accounts.restore");
+            let account_id = res["account"]["id"].as_str().unwrap_or_default().to_owned();
+            let sessions_closed = if transition {
+                let db = self.require_db()?;
+                let aid = account_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    xpanel_db::repos::sessions::revoke_account_sessions(&db, &aid)
+                })
                 .await
-            {
+                .is_ok_and(|r| r.is_ok())
+            } else {
+                true
+            };
+            let applied = if !sessions_closed && op == "accounts.restore" {
+                Err(ApiError::unchanged(
+                    ErrorCode::ServiceUnavailable,
+                    "session revocation needs review",
+                ))
+            } else {
+                let request = if op == "accounts.restore" {
+                    json!({"restore":{"accountId":account_id, "revision":res["revision"]}})
+                } else {
+                    json!({})
+                };
+                self.forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(request))
+                    .await
+            };
+            let applied = applied.and_then(|outcome| {
+                if transition
+                    && (!sessions_closed
+                        || !matches!(outcome["status"].as_str(), Some("applied" | "noop"))
+                        || outcome["verificationRequired"] == true
+                        || outcome["rolledBack"] == true)
+                {
+                    return Err(ApiError::unchanged(
+                        ErrorCode::ServiceUnavailable,
+                        "the host did not verify account access",
+                    ));
+                }
+                Ok(outcome)
+            });
+            if op == "accounts.restore" {
+                let store = self.store.clone();
+                let confirmed = applied.is_ok();
+                let revision = res["revision"].as_u64().unwrap_or_default();
+                let finished = tokio::task::spawn_blocking(move || {
+                    store.finish_account_restore(&account_id, revision, confirmed)
+                })
+                .await;
+                let Ok(Ok(account)) = finished else {
+                    let mut err = ApiError::unchanged(
+                        ErrorCode::ServiceUnavailable,
+                        "verify the pending account restore",
+                    );
+                    err.detail
+                        .insert("stateChanged".to_owned(), Value::Bool(true));
+                    return Err(err);
+                };
+                if !confirmed {
+                    let recovery = self
+                        .forward_agent_json(
+                            Some(caller),
+                            Method::POST,
+                            "/state/apply",
+                            Some(json!({})),
+                        )
+                        .await;
+                    let verified = recovery.is_ok_and(|result| {
+                        matches!(result["status"].as_str(), Some("applied" | "noop"))
+                            && result["rolledBack"] != true
+                            && result["verificationRequired"] != true
+                    });
+                    let mut err = ApiError::unchanged(
+                        ErrorCode::ServiceUnavailable,
+                        if verified {
+                            "restoration failed and the account remains in the trash"
+                        } else {
+                            "restoration failed, verify account isolation on the host"
+                        },
+                    );
+                    err.detail
+                        .insert("verificationRequired".to_owned(), Value::Bool(!verified));
+                    return Err(err);
+                }
+                res["account"]["status"] = json!(account.status);
+            }
+            if let Err(mut err) = applied {
                 let store = self.store.clone();
                 let restored = match undo {
                     Some(undo) => tokio::task::spawn_blocking(move || undo.restore(&store))
@@ -2386,6 +2475,9 @@ impl AppState {
                 err.detail
                     .insert("stateChanged".to_owned(), Value::Bool(!restored));
                 return Err(err);
+            }
+            if matches!(op, "accounts.trash" | "accounts.restore") {
+                res["reconcile"] = json!("applied");
             }
             // The account sites were rendered with the new cache settings.
             if op == "server.nginx_proxy.cache"
@@ -4856,7 +4948,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let caller = caller.as_ref().filter(|c| !c.is_mailbox).ok_or_else(|| {
                 XpanelError::new(ErrorCode::Forbidden, "hosting account access is required")
             })?;
-            let accounts = match &caller.principal {
+            let revision = store.authority()?.revision;
+            let mut accounts = match &caller.principal {
                 Principal::User { account_id, .. } => {
                     let account = store
                         .get_account_by_id(account_id)?
@@ -4877,10 +4970,32 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 }
                 Principal::Root { .. } => store.list_stored_accounts(None)?,
             };
-            json!({ "accounts": accounts, "revision": store.authority()?.revision })
+            accounts.retain(|a| a.trash.is_none());
+            json!({ "accounts": accounts, "revision": revision })
+        }
+        "accounts.trash.list" => {
+            if !caller
+                .as_ref()
+                .is_some_and(|c| c.is_root() && c.in_person())
+            {
+                return Err(XpanelError::new(
+                    ErrorCode::Forbidden,
+                    "a direct root session is required",
+                ));
+            }
+            let revision = store.authority()?.revision;
+            let imports = cpanel_imports::retained(store)?;
+            let accounts: Vec<_> = store.list_stored_accounts(None)?.into_iter().filter_map(|a|{
+                let trash = a.trash?;
+                let count = imports.get(&a.id).copied().unwrap_or_default();
+                Some(json!({"id": a.id, "username": a.username, "primaryDomain": a.primary_domain,
+                            "movedAt": trash.moved_at, "wasSuspended": trash.was_suspended, "retainedImports": count, "restorePending": trash.restoring_revision.is_some()}))
+            }).collect();
+            json!({ "accounts": accounts, "revision": revision })
         }
         "accounts.admin.get" => {
-            let accounts = store.list_stored_accounts(None)?;
+            let mut accounts = store.list_stored_accounts(None)?;
+            accounts.retain(|a| a.trash.is_none());
             json!({ "accounts": accounts, "revision": store.authority()?.revision })
         }
         "accounts.disk_quotas" => {
@@ -4888,7 +5003,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 owner_id: Some(Some(rid.clone())),
                 ..Default::default()
             });
-            let accounts = store.list_stored_accounts(filter.as_ref())?;
+            let mut accounts = store.list_stored_accounts(filter.as_ref())?;
+            accounts.retain(|a| a.trash.is_none());
             let quota_state = store.server_settings().get_quota_state()?;
             json!({ "accounts": accounts, "quotaState": quota_state })
         }
@@ -6546,8 +6662,35 @@ fn dispatch_store_mutate(
             }
             Ok(json!({ "account": Account::from(&updated), "storedAccount": updated }))
         }
+        "accounts.trash" | "accounts.restore" => {
+            if !caller.is_root() || !caller.in_person() {
+                return Err(XpanelError::new(
+                    ErrorCode::Forbidden,
+                    "a direct root session is required",
+                ));
+            }
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            let name = req_str_param(body, "confirmUsername", "confirmUsername is required")?;
+            let restore = op == "accounts.restore";
+            let account = cpanel_imports::with_idle_account(store, aid, || {
+                live_transfer::ensure_idle(store, aid)?;
+                store.set_account_trash(aid, name, restore, &opts)
+            })?;
+            Ok(
+                json!({ "account": {"id": account.id, "status": account.status}, "trashed": !restore, "revision": opts.expected_revision }),
+            )
+        }
         "accounts.delete" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
+            if store
+                .get_account_by_id(aid)?
+                .is_some_and(|a| a.trash.is_some())
+            {
+                return Err(XpanelError::new(
+                    ErrorCode::Conflict,
+                    "account is in the trash",
+                ));
+            }
             live_transfer::forget(store, aid)?;
             store.delete_account(aid, &opts)?;
             Ok(json!({ "ok": true, "accountId": aid }))

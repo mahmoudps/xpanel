@@ -644,7 +644,20 @@ pub struct AccountLogSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountTrash {
+    /// Fences the confirmation of one in-flight restore. The panel remains
+    /// suspended until the host acknowledges the new configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restoring_revision: Option<u64>,
+    pub moved_at: String,
+    pub was_suspended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredAccount {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash: Option<AccountTrash>,
     pub id: Id,
     pub username: String,
     pub uid: u32,

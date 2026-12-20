@@ -883,6 +883,28 @@ impl FileWriterLease {
         if self.lock.intent_file_path().exists() {
             return Err(conflict("an uncommitted state journal already exists"));
         }
+        // Check under the same writer lease as the mutation, including writes prepared
+        // before another request placed the account in the trash.
+        let accounts: BTreeSet<_> = created_rel_paths
+            .iter()
+            .map(String::as_str)
+            .chain(backup_rel_paths.iter().copied())
+            .filter_map(crate::paths::account_of)
+            .collect();
+        for name in accounts {
+            let rel = crate::paths::account_file(name);
+            let path = confined_state_path(self.lock.state_dir(), &rel)?;
+            if read_json_if_exists::<serde_json::Value>(&path)?
+                .is_some_and(|record| !record["trash"].is_null())
+                && !(op == "restore-account"
+                    && created_rel_paths.is_empty()
+                    && backup_rel_paths == [rel.as_str()])
+            {
+                return Err(conflict(
+                    "restore the account from the trash before changing it",
+                ));
+            }
+        }
         let mut backups = Vec::with_capacity(backup_rel_paths.len());
         for rel in backup_rel_paths {
             let full = confined_state_path(self.lock.state_dir(), rel)?;

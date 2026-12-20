@@ -1,4 +1,4 @@
-import { ExternalLink, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { ArchiveRestore, ExternalLink, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
@@ -46,7 +46,27 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 
+interface RetainedAccount {
+  readonly id: string
+  readonly username: string
+  readonly primaryDomain: string
+  readonly movedAt: string
+  readonly retainedImports: number
+  readonly restorePending: boolean
+  readonly wasSuspended: boolean
+}
+
+type TrashChange = {
+  readonly account: Pick<AccountRecord, 'id' | 'username'>
+  readonly revision: number
+  readonly action: 'trash' | 'restore'
+  readonly wasSuspended: boolean
+}
+
+const trashPath = '/api/server/account-trash'
+
 interface AccountsResponse {
+  readonly revision: number
   readonly accounts: readonly AccountRecord[]
   readonly accountUsage?: Readonly<Record<string, AccountUsageEntry>>
 }
@@ -71,7 +91,16 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const canEdit = canAccessRoles(['root', 'reseller:edit-account'])
   const canChangePlan = canAccessRoles(['root', 'reseller:change-plan'])
   const canSuspend = canAccessRoles(['root', 'reseller:suspend-account'])
-  const canTerminate = canAccessRoles(['root', 'reseller:terminate-account'])
+  const canTrash = isRoot && !me?.impersonation
+  const canTerminate = !isRoot && canAccessRoles(['reseller:terminate-account'])
+  const [trashOpen, setTrashOpen] = useState(false)
+  const [change, setChange] = useState<TrashChange | null>(null)
+  const trash = useLiveResource(
+    async (signal) => canTrash && trashOpen
+      ? apiGet<{ accounts: readonly RetainedAccount[], revision: number }>(trashPath, { signal })
+      : null,
+    { deps: [canTrash, trashOpen] },
+  )
   const canChangePassword = canAccessRoles(['root', 'reseller:change-password'])
   const canUnlimited = canAccessRoles(['root', 'reseller:allow-unlimited-plans'])
 
@@ -84,6 +113,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }).catch(() => ({ resellers: [] as ResellerRecord[] })),
       ])
       return {
+        revision: accRes.revision,
         accounts: accRes.accounts ?? [],
         usageById: accRes.accountUsage ?? {},
         plans: planRes.plans ?? [],
@@ -479,6 +509,15 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   onSelect: () => setUnsuspendTarget([row]),
                 }]
               : []),
+            ...(canTrash && data && row.status !== 'terminating'
+              ? [{
+                  id: 'trash',
+                  label: bi(locale, 'Move to trash', 'نقل إلى السلة'),
+                  icon: <Trash2 className="size-4" />,
+                  destructive: true,
+                  onSelect: () => setChange({ action: 'trash', account: row, revision: data.revision, wasSuspended: row.status === 'suspended' }),
+                }]
+              : []),
             ...(canTerminate && row.status !== 'terminating'
               ? [{
                   id: 'terminate',
@@ -502,6 +541,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     canChangePlan,
     canChangePassword,
     canSuspend,
+    canTrash,
+    data,
     canTerminate,
     me?.impersonation,
     handoffPendingId,
@@ -606,6 +647,11 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                     ]}
                   />
                 </div>
+              )}
+              {canTrash && (
+                <Button variant="secondary" size="sm" leadingIcon={<Trash2 className="size-4" />} onClick={() => setTrashOpen(true)}>
+                  {bi(locale, 'Account trash', 'سلة الحسابات')}
+                </Button>
               )}
               <Button variant="secondary" size="sm" leadingIcon={<RefreshCw className="size-4" />} onClick={() => void load()}>
                 {t('common.refresh')}
@@ -815,6 +861,74 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         targetLabel={unsuspendTarget?.map(a => a.username).join(', ')}
         confirmLabel={bi(locale, 'Unsuspend', 'إلغاء التعليق')}
         onConfirm={handleConfirmUnsuspend}
+      />
+
+      {canTrash && (
+        <Drawer open={trashOpen} onOpenChange={setTrashOpen}
+          title={bi(locale, 'Account trash', 'سلة الحسابات')}
+          description={bi(locale, 'Accounts keep their names, files, mail and databases. They still use disk space. There is no automatic removal.', 'تبقى الأسماء محجوزة والملفات والبريد وقواعد البيانات محفوظة. تظل المساحة مستخدمة ولا تُحذف الحسابات تلقائيًا.')}
+        >
+          {trash.loading ? <TableSkeleton rows={3} columns={2} /> : trash.error || trash.stale || !trash.data ? (
+            <ErrorState message={trash.error?.message ?? bi(locale, 'Reload the list before restoring an account.', 'حدّث القائمة قبل استعادة أي حساب.')} onRetry={() => void trash.reload()} />
+          ) : (
+            <DataTable<RetainedAccount>
+              rows={trash.data.accounts}
+              getRowId={row => row.id}
+              getRowLabel={row => row.username}
+              searchMatcher={(row, q) => row.username.toLowerCase().includes(q) || row.primaryDomain.toLowerCase().includes(q)}
+              emptyTitle={bi(locale, 'Account trash is empty', 'سلة الحسابات فارغة')}
+              columns={[
+                { id: 'account', header: bi(locale, 'Account', 'الحساب'), mobileRole: 'primary', sortValue: row => row.username,
+                  cell: row => <div className="grid gap-1 wrap-anywhere">
+                    <Bdi className="font-mono font-semibold">{row.username}</Bdi>
+                    <Bdi className="text-muted">{row.primaryDomain}</Bdi>
+                    {row.restorePending && (
+                      <span role="alert">{bi(locale, 'Unconfirmed restore. Check services before retrying.', 'لم تتأكد الاستعادة. افحص الخدمات قبل إعادة المحاولة.')}</span>
+                    )}
+                    {row.retainedImports > 0 && (
+                      <span>{bi(locale, 'Saved imports', 'سجلات الاستيراد المحفوظة')} <Bdi>{formatNumber(row.retainedImports, locale)}</Bdi></span>
+                    )}
+                    <span>{row.wasSuspended ? bi(locale, 'Returns suspended', 'يعود معلّقًا') : bi(locale, 'Returns active', 'يعود نشطًا')}</span>
+                  </div> },
+                { id: 'date', header: bi(locale, 'Moved', 'تاريخ النقل'), mobileRole: 'secondary', sortValue: row => row.movedAt,
+                  cell: row => <Bdi>{formatDateTime(row.movedAt, locale)}</Bdi> },
+                { id: 'restore', header: bi(locale, 'Action', 'الإجراء'), mobileRole: 'actions',
+                  cell: row => <Button variant="secondary" size="sm" leadingIcon={<ArchiveRestore className="size-4" />}
+                    onClick={() => trash.data && setChange({ action: 'restore', account: row, revision: trash.data.revision, wasSuspended: row.wasSuspended })}>
+                    {bi(locale, 'Restore', 'استعادة')}
+                  </Button> },
+              ]}
+            />
+          )}
+        </Drawer>
+      )}
+
+      <ConfirmDialog
+        open={canTrash && change !== null}
+        onOpenChange={open => { if (!open) setChange(null) }}
+        title={change?.action === 'trash' ? bi(locale, 'Move account to trash', 'نقل الحساب إلى السلة') : bi(locale, 'Restore account', 'استعادة الحساب')}
+        description={change?.action === 'trash'
+          ? bi(locale, 'This suspends access to websites, mail and the panel. Data stays in place. Type the username to confirm.', 'يتوقف الوصول إلى المواقع والبريد واللوحة وتبقى البيانات في مكانها. اكتب اسم المستخدم للتأكيد.')
+          : change?.wasSuspended
+            ? bi(locale, 'The account was already suspended. It will remain suspended after restoration.', 'كان الحساب معلّقًا قبل نقله إلى السلة وسيبقى معلّقًا بعد الاستعادة.')
+            : bi(locale, 'This reactivates the account and its services. Type the username to confirm.', 'سيعود الحساب وخدماته إلى العمل. اكتب اسم المستخدم للتأكيد.')}
+        targetLabel={change?.account.username}
+        destructive={change?.action === 'trash'}
+        requireTypedTarget
+        confirmLabel={change?.action === 'trash' ? bi(locale, 'Move to trash', 'نقل إلى السلة') : bi(locale, 'Restore', 'استعادة')}
+        onConfirm={async () => {
+          if (!change) return
+          const { account, action, revision } = change
+          try {
+            await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action, expectedRevision: revision })
+            pushToast({
+              title: action === 'trash' ? bi(locale, 'Account moved to trash', 'نُقل الحساب إلى السلة') : bi(locale, 'Account restored', 'استُعيد الحساب'),
+              description: account.username, tone: 'ok',
+            })
+          } finally {
+            await Promise.all([load(), trash.reload()])
+          }
+        }}
       />
 
       <ConfirmDialog

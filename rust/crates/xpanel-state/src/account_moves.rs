@@ -1355,6 +1355,7 @@ impl StateStore {
             limits: None,
             bandwidth_relief_date: None,
             logs: None,
+            trash: None,
             suspend_locked: None,
             home_move: None,
         })?;

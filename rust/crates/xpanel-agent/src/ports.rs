@@ -410,6 +410,8 @@ pub struct IpPoolEntry {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtendedAccountFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash: Option<xpanel_state::AccountTrash>,
     #[serde(default)]
     pub limits: Option<AccountOverrides>,
     #[serde(default)]
@@ -467,6 +469,39 @@ pub struct AccountRecord {
     pub account: Account,
     #[serde(flatten)]
     pub extra: ExtendedAccountFields,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AccountRestore {
+    pub account_id: String,
+    pub revision: u64,
+}
+
+impl AccountRestore {
+    pub fn project(
+        &self,
+        status: &mut xpanel_core::AccountStatus,
+        trash: &mut Option<xpanel_state::AccountTrash>,
+    ) -> xpanel_core::Result<()> {
+        let prior = trash
+            .as_ref()
+            .filter(|t| {
+                t.restoring_revision == Some(self.revision)
+                    && *status == xpanel_core::AccountStatus::Suspended
+            })
+            .ok_or_else(|| {
+                xpanel_core::XpanelError::new(
+                    xpanel_core::ErrorCode::Conflict,
+                    "stale account restoration",
+                )
+            })?;
+        if !prior.was_suspended {
+            *status = xpanel_core::AccountStatus::Active;
+        }
+        *trash = None;
+        Ok(())
+    }
 }
 
 impl AccountRecord {

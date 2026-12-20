@@ -95,6 +95,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/jobs/{id}/cancel", post(jobs_cancel))
         // Accounts, Plans, Feature Lists, Resellers, IPs & Domain Bulk Actions
         .route("/api/accounts", get(accounts_list).post(accounts_create))
+        .route(
+            "/api/server/account-trash",
+            get(account_trash).post(account_trash),
+        )
         .route("/api/accounts/preflight", get(accounts_preflight))
         .route("/api/accounts/health", get(accounts_health))
         .route(
@@ -2559,6 +2563,110 @@ async fn jobs_cancel(
         )
         .await?;
     Ok(json_response(res))
+}
+
+async fn account_trash(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &method,
+        "/api/server/account-trash",
+        "accounts.trash",
+    )
+    .await?;
+    if !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "a direct root session is required",
+        ));
+    }
+    ensure_no_query(q.as_deref(), "account trash takes no query parameters")?;
+    if method != Method::POST {
+        return Ok(json_response(
+            state
+                .store_read("accounts.trash.list", json!({"caller":caller}))
+                .await?,
+        ));
+    }
+    let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["action", "accountId", "confirmUsername", "expectedRevision"],
+        "account trash",
+    )?;
+    let op = match parsed.get("action").and_then(Value::as_str) {
+        Some("trash") => "accounts.trash",
+        Some("restore") => "accounts.restore",
+        _ => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "choose trash or restore",
+            ));
+        }
+    };
+    let aid = parsed
+        .get("accountId")
+        .and_then(Value::as_str)
+        .filter(|v| is_canonical_uuid(v))
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "an account id is required"))?;
+    if parsed
+        .get("expectedRevision")
+        .and_then(Value::as_u64)
+        .is_none()
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "expectedRevision is required for account trash",
+        ));
+    }
+    let db = state.require_db()?;
+    let id = aid.to_owned();
+    let name = parsed
+        .get("confirmUsername")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "confirmUsername is required"))?
+        .to_owned();
+    tokio::task::spawn_blocking(move || {
+        use xpanel_db::repos::jobs::{JobStatus, list_jobs};
+        for status in [JobStatus::Queued, JobStatus::Running] {
+            let jobs = list_jobs(&db, None, Some(status), Some(500))?;
+            if jobs.len() == 500
+                || jobs.iter().any(|job| {
+                    job.account_id.as_ref() == Some(&id)
+                        || job
+                            .detail
+                            .get("accounts")
+                            .and_then(Value::as_array)
+                            .is_some_and(|targets| targets.iter().any(|t| t == &name || t == &id))
+                })
+            {
+                return Err(xpanel_core::XpanelError::new(
+                    ErrorCode::Conflict,
+                    "another account operation is in progress",
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "account job check failed"))?
+    .map_err(ApiError::from_xpanel)?;
+    let result = state
+        .store_mutate(
+            &caller,
+            op,
+            json!({"caller":caller, "accountId":aid,"body":parsed}),
+        )
+        .await?;
+    Ok(json_response(result))
 }
 
 async fn accounts_list(

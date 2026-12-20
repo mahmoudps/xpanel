@@ -5130,7 +5130,10 @@ server {{\n\
                     sql_statements.extend(user_sql);
                     let mut grants = BTreeMap::new();
                     for grant in &dbu.grants {
-                        if let Some(target_db) = dbs_by_id.get(grant.database_id.as_str())
+                        // Retain every desired grant, but converge to no effective grants
+                        // on any host until the account itself is restored.
+                        if acc.extra.trash.is_none()
+                            && let Some(target_db) = dbs_by_id.get(grant.database_id.as_str())
                             && target_db.trashed_at.is_none()
                             && let Ok(pattern) =
                                 xpanel_os::validate::db_grant_pattern(&target_db.name)

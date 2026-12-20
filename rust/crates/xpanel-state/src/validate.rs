@@ -1756,6 +1756,18 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
         limits,
         bandwidth_relief_date,
         logs,
+        trash: if let Some(trash) = &a.trash {
+            if a.status != AccountStatus::Suspended || a.home_move.is_some() {
+                return Err(validation("an account in the trash must remain suspended"));
+            }
+            Some(crate::AccountTrash {
+                moved_at: parse_iso_utc(&trash.moved_at, "trash.movedAt")?,
+                restoring_revision: trash.restoring_revision,
+                was_suspended: trash.was_suspended,
+            })
+        } else {
+            None
+        },
         suspend_locked: a.suspend_locked,
         home_move,
     })
@@ -4299,6 +4311,7 @@ mod tests {
             limits,
             bandwidth_relief_date: None,
             logs: None,
+            trash: None,
             suspend_locked: None,
             home_move: None,
         }

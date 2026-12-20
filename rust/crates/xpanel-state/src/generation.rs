@@ -1228,6 +1228,9 @@ pub fn restore_snapshot_with_lock(
         )));
     }
 
+    if validated.accounts.iter().any(|a| a.trash.is_some()) {
+        return Err(conflict("snapshot contains accounts in the trash"));
+    }
     let current_uids: Option<UidAllocatorState> =
         read_json_if_exists(&root.join(crate::paths::UID_ALLOCATOR_FILE))?;
     let entries = restore_entries_for_snapshot(&validated, current_uids.as_ref())?;

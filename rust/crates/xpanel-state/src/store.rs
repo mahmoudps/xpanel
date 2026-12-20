@@ -1791,6 +1791,7 @@ impl StateStore {
             limits: None,
             bandwidth_relief_date: None,
             logs: None,
+            trash: None,
             suspend_locked: None,
             home_move: None,
         })?;
@@ -2017,6 +2018,97 @@ impl StateStore {
             )
         })?;
         Ok(valid)
+    }
+
+    /// Reserve the same identity and all its data. A suspended account retains its
+    /// original lock, reason and timestamp. Restoration never unlocks a prior suspension.
+    pub fn set_account_trash(
+        &self,
+        id: &str,
+        confirm_username: &str,
+        restore: bool,
+        opts: &MutationOptions,
+    ) -> Result<StoredAccount> {
+        if opts.expected_revision.is_none() {
+            return Err(validation("expectedRevision is required for account trash"));
+        }
+        let op = if restore {
+            "restore-account"
+        } else {
+            "trash-account"
+        };
+        self.run_locked_mutation(op, opts, |lease| {
+            let mut account = self
+                .get_account_by_id(id)?
+                .ok_or_else(|| not_found("account not found"))?;
+            if account.username != confirm_username {
+                return Err(validation("confirmation must match the account username"));
+            }
+            if account.home_move.is_some() || account.status == AccountStatus::Terminating {
+                return Err(conflict("another account operation is in progress"));
+            }
+            if restore {
+                let prior = account
+                    .trash
+                    .as_mut()
+                    .ok_or_else(|| conflict("account is not in the trash"))?;
+                prior.restoring_revision = opts.expected_revision;
+            } else {
+                if account.trash.is_some() {
+                    return Err(conflict("account is already in the trash"));
+                }
+                let moved_at = now_iso_utc();
+                account.trash = Some(crate::AccountTrash {
+                    moved_at: moved_at.clone(),
+                    restoring_revision: None,
+                    was_suspended: account.status == AccountStatus::Suspended,
+                });
+                account.status = AccountStatus::Suspended;
+                account.suspended_at.get_or_insert(moved_at);
+            }
+            let valid = validate_account_file(&account)?;
+            let rel = crate::paths::account_file(&valid.username);
+            Self::write_entity_locked(lease, &self.config.root, op, &rel, &valid, 0o600)?;
+            Ok(valid)
+        })
+        .map(|(account, _)| account)
+    }
+
+    pub fn finish_account_restore(
+        &self,
+        id: &str,
+        revision: u64,
+        applied: bool,
+    ) -> Result<StoredAccount> {
+        self.run_locked_mutation("restore-account", &MutationOptions::default(), |lease| {
+            let mut account = self
+                .get_account_by_id(id)?
+                .ok_or_else(|| not_found("account not found"))?;
+            let mut trash = account
+                .trash
+                .take()
+                .filter(|t| t.restoring_revision == Some(revision))
+                .ok_or_else(|| conflict("a newer account decision superseded this restore"))?;
+            if !applied {
+                trash.restoring_revision = None;
+                account.trash = Some(trash);
+            } else if !trash.was_suspended {
+                account.status = AccountStatus::Active;
+                account.suspended_at = None;
+            }
+            let valid = validate_account_file(&account)?;
+            let rel = crate::paths::account_file(&valid.username);
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "restore-account",
+                &rel,
+                &valid,
+                0o600,
+            )?;
+            Ok(valid)
+        })
+        .map(|(account, _)| account)
     }
 
     pub fn suspend_account(
