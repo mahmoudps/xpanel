@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { KeyRound, Plus, Power, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { KeyRound, LockKeyhole, Plus, Power, RefreshCw, Save, Trash2 } from 'lucide-react'
 import {
   Bdi,
   Button,
@@ -21,9 +21,11 @@ import {
   type DataTableColumn,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
+import { RootPasswordDialog } from './RootPasswordDialog.tsx'
 import type { WorkspacePageProps } from './types.ts'
 
 type SshRootLogin = 'yes' | 'prohibit-password' | 'forced-commands-only' | 'no'
@@ -88,6 +90,8 @@ interface SecuritySshResponse {
 export function SshPage(props: WorkspacePageProps) {
   const { locale, text, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
+  const { me } = useAuth()
+  const [rootPasswordOpen, setRootPasswordOpen] = useState(false)
 
   const [tab, setTab] = useState<'policy' | 'keys' | 'failures'>('policy')
   const [saving, setSaving] = useState(false)
@@ -404,6 +408,13 @@ export function SshPage(props: WorkspacePageProps) {
           onSelect: () => setAddKeyOpen(true),
         },
         {
+          id: 'root-password',
+          label: text('Change root password', 'تغيير كلمة مرور root'),
+          icon: <LockKeyhole className="size-4" aria-hidden="true" />,
+          disabled: Boolean(me?.impersonation),
+          onSelect: () => setRootPasswordOpen(true),
+        },
+        {
           id: 'toggle-sshd',
           label: sshActive ? text('Stop sshd', 'إيقاف sshd') : text('Start sshd', 'تشغيل sshd'),
           icon: <Power className="size-4" aria-hidden="true" />,
@@ -657,6 +668,7 @@ export function SshPage(props: WorkspacePageProps) {
         confirmLabel={text('Remove', 'إزالة')}
         onConfirm={handleRemoveKey}
       />
+      {rootPasswordOpen && <RootPasswordDialog onClose={() => setRootPasswordOpen(false)} />}
     </SecurityPageShell>
   )
 }

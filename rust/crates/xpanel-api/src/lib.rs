@@ -5761,7 +5761,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             .server_settings()
             .read_or_default("registered-apps.json", json!({ "apps": [] }))?,
         "server.remote_service_ips.get" => server_network::remote_ips_view(store)?,
-        "server.root_password.get" => json!({ "canChange": true }),
         "server.site_software.get" => site_software::offer_view(store)?,
         "server.support.contact" => workspace_views::support_contact(store)?,
         "server.web_stats.get" => web_stats::server_view(store)?,

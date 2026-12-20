@@ -181,10 +181,11 @@ fn required_strength(policy: &PasswordStrengthPolicy, services: &ServiceUserServ
     .unwrap_or(policy.default)
 }
 
-async fn assert_strength(
+/// Refuses a password below the strength that `rule` reads from the saved policy.
+pub(crate) async fn assert_strength(
     state: &AppState,
     password: &str,
-    services: &ServiceUserServices,
+    rule: impl FnOnce(&PasswordStrengthPolicy) -> u8,
 ) -> Result<(), ApiError> {
     is_password_allowed(password)?;
     let store = state.store.clone();
@@ -192,7 +193,7 @@ async fn assert_strength(
         store.get_sign_in_policy()
     })
     .await?;
-    let required = required_strength(&view.policy.unwrap_or_default().password_strength, services);
+    let required = rule(&view.policy.unwrap_or_default().password_strength);
     let strength = password_strength(password);
     if strength < required {
         return Err(unchanged_with(
@@ -251,7 +252,7 @@ pub(crate) async fn change_password(
         "invalid_password_change_reauthentication",
     )
     .await?;
-    assert_strength(state, next, &su.services).await?;
+    assert_strength(state, next, |p| required_strength(p, &su.services)).await?;
     if let Err(err) = state
         .store_mutate(
             caller,

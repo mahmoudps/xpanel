@@ -5588,6 +5588,69 @@ async fn terminal_status_and_account_ticket_unwrap_agent_execution_payload() {
 }
 
 #[tokio::test]
+async fn the_root_password_change_also_asks_the_enrolled_second_factor() {
+    const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let db = fix.base_state.db.as_ref().unwrap();
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (cookie, csrf) = whm_login(&router, "root").await;
+    let raw_token = cookie.split_once('=').unwrap().1;
+    let session = xpanel_db::repos::sessions::find_active_session_by_token_hash(
+        db,
+        &session_token_hash(raw_token, Some(EntryPoint::Xwhm)),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let sealed = seal_totp_secret(SECRET, SERVER_SECRET).unwrap();
+    let codes = ["e".repeat(64)];
+    let pending = start_totp_enrollment(
+        db,
+        &fix.root_id,
+        &session.id,
+        &sealed,
+        &codes,
+        &fix.root_pw_hash,
+        None,
+    )
+    .unwrap();
+    assert!(
+        complete_totp_enrollment(
+            db,
+            &fix.root_id,
+            &session.id,
+            &pending.enrollment_id,
+            1,
+            None
+        )
+        .unwrap()
+    );
+    let change = |code: Option<String>| {
+        let mut body =
+            json!({ "currentPassword": TEST_PASSWORD, "password": "ChangedRootPassword!42" });
+        if let Some(code) = code {
+            body["totpCode"] = json!(code);
+        }
+        authed_request(
+            &router,
+            EntryPoint::Xwhm,
+            Method::PUT,
+            "/api/server/root-password",
+            &cookie,
+            Some(&csrf),
+            Some(body),
+        )
+    };
+    for code in [None, Some("000000".to_owned())] {
+        let (st, body) = change(code).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    }
+    assert!(!agent_log(&fix).contains("root-password"));
+    let (st, body) = change(Some(totp_code(SECRET, 0))).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn root_password_and_ssh_keys_reach_the_host_and_certificate_issue_fails_closed() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xwhm_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
@@ -5596,16 +5659,38 @@ async fn root_password_and_ssh_keys_reach_the_host_and_certificate_issue_fails_c
     let root_cookie = root_cookie_opt.unwrap();
     let root_csrf = root_csrf_opt.unwrap();
 
-    let (rp_st, rp_body) = authed_request(
-        &xwhm_router,
-        EntryPoint::Xwhm,
-        Method::PUT,
-        "/api/server/root-password",
-        &root_cookie,
-        Some(&root_csrf),
-        Some(json!({ "password": "ChangedRootPassword!42" })),
-    )
-    .await;
+    let change = |body: Value| {
+        authed_request(
+            &xwhm_router,
+            EntryPoint::Xwhm,
+            Method::PUT,
+            "/api/server/root-password",
+            &root_cookie,
+            Some(&root_csrf),
+            Some(body),
+        )
+    };
+    for (body, expected) in [
+        (
+            json!({ "password": "ChangedRootPassword!42" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "currentPassword": "wrong", "password": "ChangedRootPassword!42" }),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            json!({ "currentPassword": TEST_PASSWORD, "password": "short" }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, body) = change(body).await;
+        assert_eq!(st, expected, "{body}");
+    }
+    assert!(!agent_log(&fix).contains("root-password"));
+    let (rp_st, rp_body) =
+        change(json!({ "currentPassword": TEST_PASSWORD, "password": "ChangedRootPassword!42" }))
+            .await;
     assert_eq!(rp_st, StatusCode::OK, "root password: {rp_body}");
     assert_eq!(data(rp_body)["outcome"], json!("applied"));
     let log = agent_log(&fix);

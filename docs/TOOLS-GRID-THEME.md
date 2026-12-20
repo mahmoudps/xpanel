@@ -412,7 +412,7 @@ media, web-application selectors) are not part of the base product and have no x
 
 | Reference section (in order) | xWHM pages |
 |---|---|
-| Server Configuration (basic setup, root password, tweak settings, cron, server profile, time, terminal, update preferences, link server nodes) | Server configuration: Set up this server, Server tuning, Panel settings, Scheduled tasks, Server nodes, Server role, Server assistant, Terminal, File sharing links, Panel data & recovery. Root password: Security center → Password and authenticator. Analytics, quotas setup and marketplace: not provided. |
+| Server Configuration (basic setup, root password, tweak settings, cron, server profile, time, terminal, update preferences, link server nodes) | Server configuration: Set up this server, Server tuning, Panel settings, Scheduled tasks, Server nodes, Server role, Server assistant, Terminal, File sharing links, Panel data & recovery. Root password: Security center → SSH. Analytics, quotas setup and marketplace: not provided. |
 | Support | Support |
 | Networking Setup (hostname, resolvers) | Networking, Trusted proxies |
 | Security Center (brute-force protection, host access, root SSH keys, ModSecurity, password strength, security advisor, two-factor, compiler and traceroute access) | Security advisor, Password and authenticator, SSH, Panel access, Firewall, Intrusion detection, Flood protection, Web application firewall, Account isolation, Antivirus, Audit log |

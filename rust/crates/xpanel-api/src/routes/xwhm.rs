@@ -11342,7 +11342,7 @@ async fn root_password_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -11351,10 +11351,30 @@ async fn root_password_get(
         "server.root_password.read",
     )
     .await?;
-    let res = state
-        .store_read("server.root_password.get", json!({}))
-        .await?;
-    Ok(json_response(res))
+    let (store, db) = (state.store.clone(), state.db.clone());
+    let id = caller.principal_id().to_owned();
+    let (policy, principal) = tokio::task::spawn_blocking(move || {
+        let policy = store.get_sign_in_policy()?.policy.unwrap_or_default();
+        let principal = match db {
+            Some(db) => xpanel_db::repos::principals::get_principal(&db, &id)?,
+            None => None,
+        };
+        Ok((policy, principal))
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "policy lookup failed"))?
+    .map_err(ApiError::from_xpanel)?;
+    Ok(json_response(json!({
+        "canChange": caller.in_person(),
+        "requiredStrength": root_login_strength(&policy.password_strength),
+        "secondFactor": principal
+            .is_some_and(|p| crate::auth::panel_second_factor_enrolled(&state, &p)),
+    })))
+}
+
+/// The root system password signs in over SSH and on the console, so the SSH rule applies.
+fn root_login_strength(policy: &xpanel_state::PasswordStrengthPolicy) -> u8 {
+    policy.per_service.ssh.unwrap_or(policy.default)
 }
 
 async fn root_password_put(
@@ -11372,13 +11392,43 @@ async fn root_password_put(
         "server.root_password.write",
     )
     .await?;
+    if !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "a direct root session is required",
+        ));
+    }
     let parsed = parse_json_object(&body)?;
+    reject_unknown_keys(
+        &parsed,
+        &["currentPassword", "password", "totpCode", "recoveryCode"],
+        "root password",
+    )?;
+    let password = parsed
+        .get("password")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    crate::mailbox_security::assert_strength(&state, password, root_login_strength).await?;
+    // Root at the server's own shell can already change it; a browser session proves the person.
+    if caller.session_id.is_some() {
+        let principal = crate::auth::confirm_own_password(
+            &state,
+            &headers,
+            &caller,
+            parsed.get("currentPassword").and_then(Value::as_str),
+            "bad_root_password_confirmation",
+        )
+        .await?;
+        let ip = crate::auth::client_ip_or_loopback(&state, &headers);
+        crate::auth::check_panel_second_factor(&state, &principal, caller.username(), &ip, &parsed)
+            .await?;
+    }
     let res = host_change(
         &state,
         &caller,
         Method::POST,
         "/host/identity/root-password",
-        Value::Object(parsed),
+        json!({ "password": password }),
         "server.root_password.update",
     )
     .await?;
