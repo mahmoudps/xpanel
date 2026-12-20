@@ -48,7 +48,9 @@ establish a current result. The API limits the blocking read to two seconds
 and keeps its reader permit until the task exits.
 
 The internal root-only agent read `GET /host/ops/logs` uses the same fixed
-journal filters as the local server review. It checks retention separately,
+journal filters as the local server review. A separate retention probe reads
+one timestamp in reverse from the start of the two-hour window. A forward
+tail with an upper time bound can miss that entry on systemd 252. The reader
 reads up to 2,048 matching errors plus a truncation check, and applies a 2 MiB
 output limit and a 3.5 second command timeout. The API allows five seconds for
 the agent response and accepts only snapshots observed during that request.
