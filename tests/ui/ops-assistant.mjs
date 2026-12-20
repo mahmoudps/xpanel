@@ -58,13 +58,14 @@ async function openDemo(browser, {
     }
   } else if (hermes) {
     responses[api].hermes = { state: hermes === 'unavailable' ? 'unavailable' : 'ready', sources: 2,
-      engine: hermes === 'hostile' ? { provider: 'deepseek', model: 'DeepSeek V4.1 Flash' } : null }
+      engine: hermes === 'unavailable' ? null : { provider: 'deepseek', model: 'DeepSeek V4.1 Flash' } }
     const unsafe = { ...latest, advice: {
       text: '<img src="https://model.invalid" data-model> **approve** \u202e', action: '[link](https://model.invalid)', decision: 'queued',
-      engine: 'local', fallback: 'declined',
+      engine: 'deepseek', problem: null,
     } }
     responses[api].history = hermes === 'hostile' ? [unsafe]
-      : hermes === 'no-result' ? [] : [{ ...latest, id: 'later', status: 'unavailable', advice: null }, latest]
+      : hermes === 'no-result' ? [] : [{ ...latest, id: 'later', status: 'unavailable', advice: hermes === 'declined'
+        ? { text: '', action: null, decision: 'none', engine: 'deepseek', problem: 'declined' } : null }, latest]
   }
   if (firewall) {
     const pending = { id: 'example-change', kind: firewall.kind, canConfirm: firewall.canConfirm,
@@ -165,7 +166,7 @@ async function openDemo(browser, {
   } else if (noGrants) {
     await expect(main.getByText('Critical', { exact: true })).toBeVisible()
     await expect(addon.getByText('Disabled', { exact: true })).toBeVisible()
-    await expect(addon).toContainText('Local monitoring')
+    await expect(addon).toContainText('work without Hermes')
     await main.getByRole('tab', { name: 'Modules and policies' }).click()
     await expect(main.getByText('No operations granted on this server.')).toBeVisible()
     await expect(autonomy(main)).toBeDisabled()
@@ -178,13 +179,12 @@ async function openDemo(browser, {
     await main.getByRole('tab', { name: 'Approvals' }).click()
     await main.getByRole('button', { name: 'Approve and run' }).click()
     const dialog = page.getByRole('dialog')
-    await expect(dialog.getByRole('button', { name: 'Approve and run' })).toBeDisabled()
+    await expect(dialog.getByRole('textbox')).toHaveCount(0)
     await page.evaluate(async () => { await document.fonts.ready })
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     await main.getByRole('button', { name: 'Approve and run' }).click()
-    await dialog.getByRole('textbox').fill(responses[api].actions[0])
     await expect(dialog.getByRole('button', { name: 'Approve and run' })).toBeEnabled()
     await page.clock.fastForward(61_000)
     await expect(dialog).toHaveCount(0)
@@ -203,15 +203,14 @@ async function openDemo(browser, {
   } else if (hermes) {
     await expect(main.getByText('Root disk', { exact: true })).toBeVisible()
     await expect(main).toContainText(responses[api].explanation)
-    const readiness = { unavailable: 'Model readiness unconfirmed', hostile: 'AI provider configured' }
-    await expect(addon).toContainText(readiness[hermes] ?? 'Local model ready')
+    await expect(addon).toContainText(hermes === 'unavailable' ? 'No AI provider' : 'AI provider connected')
+    await expect(addon.getByRole('button', { name: 'Connect a provider' })).toHaveCount(hermes === 'unavailable' ? 1 : 0)
     await expect(addon).toContainText('Recent data sources')
-    if (hermes === 'no-result') await expect(addon.getByRole('button', { name: 'Request a review' })).toBeDisabled()
-    if (hermes === 'unavailable') await expect(addon.getByRole('button', { name: 'Request a review' })).toHaveCount(0)
+    if (hermes === 'no-result') await expect(addon.getByRole('button', { name: 'Review now' })).toBeDisabled()
+    if (hermes === 'unavailable') await expect(addon.getByRole('button', { name: 'Review now' })).toHaveCount(0)
     if (hermes === 'hostile') {
       await expect(addon).toContainText('DeepSeek V4.1 Flash')
-      await expect(addon).toContainText('Written by Local model')
-      await expect(addon).toContainText('Check the key and the balance.')
+      await expect(addon).toContainText('Provider DeepSeek')
       for (const tab of ['Summary', 'History']) {
         await main.getByRole('tab', { name: tab }).click()
         await expect(main.getByText('Recommendation unavailable.')).toBeVisible()
@@ -219,9 +218,13 @@ async function openDemo(browser, {
         await expect(main.locator('[data-model], a[href*="model.invalid"]')).toHaveCount(0)
         await expect(main).not.toContainText(/model\.invalid|\u202e|\*\*approve\*\*/)
       }
+    } else if (hermes === 'declined') {
+      await expect(addon).toContainText('Check the key and the balance.')
+      await main.getByRole('tab', { name: 'History' }).click()
+      await expect(main).toContainText('Check the key and the balance.')
     } else {
       await expect(addon).toContainText(hermes === 'no-result' ? 'No review recorded yet.' : 'Unavailable')
-      await expect(addon).toContainText('Local monitoring')
+      await expect(addon).toContainText('work without Hermes')
       await expect(addon).not.toContainText(latest.advice.text)
     }
   } else {
@@ -284,7 +287,6 @@ async function checkSuggestion(page, report, language) {
   await tab(ar ? 'الموافقات' : 'Approvals')
   const approve = ar ? 'موافقة وتنفيذ' : 'Approve and run'
   await main.getByRole('button', { name: approve }).click()
-  await dialog.getByRole('textbox').fill(action)
   await expect(dialog.getByRole('button', { name: approve })).toBeEnabled()
   change(action)
   report.history = [{ ...latest, advice: { ...latest.advice, decision: 'suggested' } }]
@@ -305,8 +307,6 @@ async function checkSuggestion(page, report, language) {
   await expect(page.getByRole('option')).toHaveCount(4)
   await page.getByRole('option', { name: ar ? 'القيادة الذاتية الكاملة' : 'Full autonomy', exact: true }).click()
   const submit = dialog.getByRole('button', { name: ar ? 'تطبيق على الكل' : 'Apply to all', exact: true })
-  await expect(submit).toBeDisabled()
-  await dialog.getByRole('textbox').fill('all')
   await expect(submit).toBeEnabled()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
@@ -369,7 +369,9 @@ async function checkLayout(page, language, theme) {
       await openIndividualPolicies(main, ar)
       await expect(main.locator('tbody tr')).toHaveCount(fixture.policies.length)
       await expect(main.getByRole('combobox', { name: /rebuild-index/ })).toBeDisabled()
-      await expect(main.getByRole('button', { name: language === 'ar' ? 'تشغيل الآن' : 'Run now' })).toBeDisabled()
+      const run = main.getByRole('button', { name: language === 'ar' ? 'تشغيل الآن' : 'Run now' })
+      await expect(run).not.toHaveCount(0)
+      for (const each of await run.all()) await expect(each).toBeDisabled()
     } else if (index === 2) {
       await expect(main.getByRole('button', { name: language === 'ar' ? 'موافقة وتنفيذ' : 'Approve and run' })).toBeDisabled()
       await expect(main.getByText(language === 'ar' ? 'للعرض فقط' : 'View only')).toBeVisible()
@@ -388,7 +390,7 @@ async function checkLayout(page, language, theme) {
       await expect(logReview).not.toContainText(/previousJournalErrors|loginCoverage|auditAlert/)
       await expect(logReview.locator('bdi[dir="ltr"]').filter({ hasText: /^6$/ })).toBeVisible()
       await expect(main.getByRole('button', { name: language === 'ar' ? 'استعادة السياسة' : 'Restore policy' })).toBeDisabled()
-      await expect(main.getByRole('button', { name: language === 'ar' ? 'مراجعة التراجع' : 'Review rollback' })).toBeDisabled()
+      await expect(main.getByRole('button', { name: language === 'ar' ? 'تراجع' : 'Roll back', exact: true })).toBeDisabled()
       await expect(main.getByRole('button', { name: language === 'ar' ? 'الإقرار بمراجعة النتيجة' : 'Acknowledge outcome' })).toBeDisabled()
       await expect(main.getByText('xPanel, xWHM, xMail')).toBeVisible()
     }
@@ -461,33 +463,33 @@ async function reviewAndRun(browser) {
     const row = action => main.locator('tbody tr').filter({ hasText: action }).first()
     const button = (parent, name) => parent.getByRole('button', { name, exact: true })
     const dialog = page.getByRole('dialog')
-    const confirm = async (label, action) => {
-      const submit = button(dialog, label)
-      if (action) {
-        await expect(submit).toBeDisabled()
-        await dialog.getByRole('textbox').fill(action + '-other')
-        await expect(submit).toBeDisabled()
-        await dialog.getByRole('textbox').fill(action)
-      }
-      await submit.click()
+    // The operator's own request never asks for a typed name or a second approval.
+    const confirm = async label => {
+      await expect(dialog.getByRole('textbox')).toHaveCount(0)
+      await button(dialog, label).click()
       await expect(dialog).toHaveCount(0)
     }
-    const queue = async action => {
+    const prepare = async action => {
       await tab('Modules and policies')
-      await button(row(action), 'Request approval').click()
-      await expect(button(row(action), 'Approve and run')).toBeVisible()
+      await button(row(action), 'Run now').click()
+      await expect(button(dialog, 'Run now')).toBeEnabled()
     }
-    const approve = async action => {
-      await button(row(action), 'Approve and run').click()
-      await confirm('Approve and run', action)
+    const run = async action => {
+      await prepare(action)
+      await confirm('Run now')
+    }
+    const leave = async action => {
+      await prepare(action)
+      await button(dialog, 'Cancel').click()
+      await expect(dialog).toHaveCount(0)
     }
     const posts = []
     page.on('request', request => {
       const path = new URL(request.url()).pathname
       if (request.method() === 'POST' && path.startsWith(api + '/')) posts.push(path.slice(api.length + 1))
     })
-    step = 'queue a request without executing it'
-    await queue('rebuild-index')
+    step = 'prepare a run and leave it without executing it'
+    await leave('rebuild-index')
     assert.deepEqual(posts, ['preview'])
     step = 'reload and reject a saved approval'
     await page.reload()
@@ -496,30 +498,28 @@ async function reviewAndRun(browser) {
     await confirm('Reject')
     await expect(main.getByText('Request rejected.')).toBeVisible()
     assert.deepEqual(posts, ['preview', 'reject'])
-    step = 'approve once with the exact action'
-    await queue('rebuild-index')
-    await approve('rebuild-index')
+    step = 'run an own request with one confirmation'
+    await run('rebuild-index')
     await expect(main.getByText('Index rebuilt.')).toBeVisible()
     step = 'set an automatic policy and run on request'
     await tab('Modules and policies')
     await row('rebuild-index').getByRole('combobox').click()
     await page.getByRole('option', { name: 'Automatic' }).click()
-    await confirm('Change policy', 'rebuild-index')
+    await confirm('Change policy')
     await button(row('rebuild-index'), 'Run now').click()
-    await confirm('Run now', 'rebuild-index')
+    await confirm('Run now')
     await expect(main.getByText('Index rebuilt.')).toBeVisible()
-    step = 'restore the previous policy with typed approval'
+    step = 'restore the previous policy with one confirmation'
     await button(main, 'Restore policy').click()
-    await confirm('Change policy', 'rebuild-index')
+    await confirm('Change policy')
     await tab('Modules and policies')
-    await expect(button(row('rebuild-index'), 'Request approval')).toBeVisible()
+    await expect(button(row('rebuild-index'), 'Run now')).toBeVisible()
     assert.deepEqual(posts, ['preview', 'reject', 'preview', 'execute', 'policy', 'run', 'policy'])
     step = 'review the inverse of a reversible operation'
-    await queue('archive-logs')
-    await approve('archive-logs')
-    await button(row('archive-logs'), 'Review rollback').click()
-    await expect(main.getByText(/existing archives may be deleted on the next rotation/)).toBeVisible()
-    await approve('archive-logs')
+    await run('archive-logs')
+    await button(row('archive-logs'), 'Roll back').click()
+    await expect(dialog).toContainText('existing archives may be deleted on the next rotation')
+    await confirm('Roll back')
     await expect(main.getByText('Rolled back', { exact: true }).first()).toBeVisible()
     assert.deepEqual(posts.slice(7), ['preview', 'execute', 'rollback', 'execute'])
     console.log('Rust fixture passed for review, rejection, execution, policy changes and rollback')
@@ -533,23 +533,23 @@ async function reviewAndRun(browser) {
     await expect(row(mail)).toContainText('Proposals on request')
     for (const label of [schedule, pause, schedule]) {
       await button(row(mail), label).click()
-      await confirm(label, mail)
+      await confirm(label)
       await expect(button(row(mail), label === schedule ? pause : schedule)).toBeEnabled()
     }
     step = 'restore the manual approval policy from the latest mail policy entry'
     await tab('History')
     await button(row(mail), 'Restore policy').click()
-    await confirm(pause, mail)
+    await confirm(pause)
     await tab('Modules and policies')
     await expect(button(row(mail), schedule)).toBeEnabled()
     await expect(row(mail)).toContainText('Proposals on request')
-    await expect(button(row(mail), 'Request approval')).toBeEnabled()
+    await expect(button(row(mail), 'Run now')).toBeEnabled()
     assert.deepEqual(posts.slice(start), ['policy', 'policy', 'policy', 'policy'])
     console.log('Mail proposals scheduled, paused and restored to manual approval with only policy requests')
 
     step = 'change a pending index request to suggest only and restore the previous policy'
     const beforeSuggestion = posts.length
-    await queue('rebuild-index')
+    await leave('rebuild-index')
     await tab('Modules and policies')
     const select = row('rebuild-index').getByRole('combobox')
     await select.press('Enter')
@@ -558,16 +558,16 @@ async function reviewAndRun(browser) {
     await expect(page.getByRole('option', { name: 'Suggest only' })).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(dialog).toContainText('It cannot be previewed, queued or run.')
-    await confirm('Change policy', 'rebuild-index')
+    await confirm('Change policy')
     await expect(select).toHaveText('Suggest only')
     await expect(row('rebuild-index').getByRole('button')).toHaveCount(0)
     await tab('Approvals')
     await expect(main.getByText('No pending approvals')).toBeVisible()
     await tab('History')
     await button(row('rebuild-index'), 'Restore policy').click()
-    await confirm('Change policy', 'rebuild-index')
+    await confirm('Change policy')
     await tab('Modules and policies')
-    await expect(button(row('rebuild-index'), 'Request approval')).toBeEnabled()
+    await expect(button(row('rebuild-index'), 'Run now')).toBeEnabled()
     assert.deepEqual(posts.slice(beforeSuggestion), ['preview', 'policy', 'policy'])
 
     step = 'change all granted policies with one confirmed request'
@@ -583,7 +583,7 @@ async function reviewAndRun(browser) {
       await profile.click()
       await page.getByRole('option', { name: label, exact: true }).click()
       await expect(dialog).toContainText('all granted actions (4)')
-      await confirm('Apply to all', 'all')
+      await confirm('Apply to all')
       await expect(profile).toHaveText(label)
       await expect(main.getByText('Policies updated · ' + updated)).toBeVisible()
       await page.reload()
@@ -814,6 +814,7 @@ if (process.argv.includes('--stage-fixture')) {
       await openDemo(browser, { noGrants: true })
       await openDemo(browser, { hermes: 'no-result' })
       await openDemo(browser, { hermes: 'unavailable' })
+      await openDemo(browser, { hermes: 'declined' })
       await openDemo(browser, { hermes: 'hostile' })
       await openDemo(browser, { hermes: 'suggestion' })
       await openDemo(browser, { hermes: 'suggestion', language: 'ar', theme: 'dark' })

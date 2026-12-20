@@ -27,9 +27,10 @@ export interface Advice {
   text: string
   action: string | null
   decision: 'none' | 'suggested' | 'review' | 'queued' | 'executed' | 'deferred'
+  /** The provider that was asked. `local` is in entries from before 0.1.220. */
   engine: 'local' | 'anthropic' | 'openai' | 'deepseek' | 'gemini'
-  /** Why the connected provider did not write the text. */
-  fallback: 'budget' | 'declined' | 'unreachable' | 'invalid' | null
+  /** Why the provider gave no review. */
+  problem: 'budget' | 'declined' | 'unreachable' | 'invalid' | null
 }
 
 export interface Entry {
@@ -99,10 +100,10 @@ function modelText(value: string) {
 // Keep the server's decision visible even when the model text is withheld.
 export function recommendation(entry: Entry, policies: Policy[]) {
   const advice = entry.advice
-  if (entry.action !== 'hermes-review' || entry.status !== 'completed' || !advice ||
+  if (entry.action !== 'hermes-review' || !['completed', 'unavailable'].includes(entry.status) || !advice ||
     !['none', 'suggested', 'review', 'queued', 'executed', 'deferred'].includes(advice.decision)) return null
   const action = policies.find(p => p.action === advice.action)?.action ?? null
-  return { text: modelText(advice.text), action, decision: advice.decision, engine: advice.engine, fallback: advice.fallback }
+  return { text: modelText(advice.text), action, decision: advice.decision, engine: advice.engine, problem: advice.problem }
 }
 
 export type Request =

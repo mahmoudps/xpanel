@@ -195,14 +195,17 @@ describe('Ops Assistant requests', () => {
     }
   })
 
-  it('accepts plain recommendations only from completed Hermes reviews', () => {
-    const advice: Advice = { text: 'راجع استهلاك القرص عند بلوغ ٩٠٪.', action, decision: 'review', engine: 'local', fallback: null }
+  it('accepts plain recommendations only from Hermes reviews', () => {
+    const advice: Advice = { text: 'راجع استهلاك القرص عند بلوغ ٩٠٪.', action, decision: 'review', engine: 'deepseek', problem: null }
     const review = { ...entry, action: 'hermes-review', advice }
     expect(recommendation(review, [policy])).toEqual({ ...advice, text: 'راجع استهلاك القرص عند بلوغ 90٪.' })
     const suggested: Advice = { ...advice, decision: 'suggested' }
     expect(recommendation({ ...review, advice: suggested }, [{ ...policy, mode: 'suggestion' }]))
       .toEqual({ ...suggested, text: 'راجع استهلاك القرص عند بلوغ 90٪.' })
-    expect(recommendation({ ...review, status: 'unavailable' }, [policy])).toBeNull()
+    expect(recommendation({ ...review, status: 'running' }, [policy])).toBeNull()
+    // A review the provider refused keeps its reason.
+    const refused: Advice = { text: '', action: null, decision: 'none', engine: 'deepseek', problem: 'budget' }
+    expect(recommendation({ ...review, status: 'unavailable', advice: refused }, [policy])).toEqual({ ...refused, text: null })
     expect(recommendation({ ...entry, advice }, [policy])).toBeNull()
     expect(recommendation({ ...review, advice: { ...advice, action: 'https://model.invalid' } }, [policy])?.action).toBeNull()
     expect(recommendation({ ...review, advice: { ...advice, decision: 'constructor' as Advice['decision'] } }, [policy])).toBeNull()
@@ -213,7 +216,7 @@ describe('Ops Assistant requests', () => {
       '', ' ', 'x'.repeat(2049), 'https://model.invalid', 'www.example.invalid', 'example。invalid', 'mailto:test@example.invalid',
       'text\u202ehidden', 'text\u2066hidden', 'text\u0000hidden', '<img src=x>', '[go](target)', '**approve**', '# Enable', '1. Run',
     ]) {
-      const advice: Advice = { text, action, decision: 'executed', engine: 'deepseek', fallback: null }
+      const advice: Advice = { text, action, decision: 'executed', engine: 'deepseek', problem: null }
       expect(recommendation({ ...entry, action: 'hermes-review', advice }, [policy]))
         .toEqual({ ...advice, text: null })
     }
@@ -241,8 +244,8 @@ describe('Ops Assistant requests', () => {
     expect(en.networkChange('flood-check')).toBe(false)
     expect(en.effect('quarantine-temp')).toContain('does not free space')
     expect(en.effect('hermes-review')).toContain('one eligible, granted action')
-    expect(en.effect('hermes-review')).toContain('on this server')
-    expect(ar.effect('hermes-review')).toContain('على هذا الخادم')
+    expect(en.effect('hermes-review')).toContain('AI provider you connect')
+    expect(ar.effect('hermes-review')).toContain('مزوّد الذكاء الذي تربطه')
     expect(Object.values(en.modes)).toEqual(['Denied', 'Suggest only', 'Approval', 'Automatic'])
     expect(ar.modes.suggestion).toBe('اقتراح فقط')
     expect(Object.values(en.profiles)).toEqual(['Full autonomy', 'Require my approval', 'Suggest only', 'Deny'])

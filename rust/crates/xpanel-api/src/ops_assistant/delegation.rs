@@ -1,9 +1,10 @@
-//! A model can select a position in the reviewed grant set. The API alone
-//! resolves that position to a capability and constructs the native request.
+//! A model can name one action of the reviewed grant set. The API alone
+//! resolves that name to a capability and constructs the native request.
 use super::{
     Actor, ApiError, AppState, Ledger, Mode, dispatch, evidence::Evidence, hermes, measurements,
     now, perform_one, permit, queue, schedule, trigger, unavailable, unverified,
 };
+use crate::assistant::Consulted;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -12,16 +13,16 @@ pub(super) struct Advice {
     pub text: String,
     pub action: Option<String>,
     pub decision: String,
-    /// `local` or the provider that wrote the text. Only the local model wrote older entries.
+    /// The provider that was asked. Entries before 0.1.219 came from a model on the server.
     #[serde(default = "local_engine")]
     pub engine: String,
-    /// Why the connected provider did not write it.
+    /// Why the provider gave no review.
     #[serde(default)]
-    pub fallback: Option<String>,
+    pub problem: Option<String>,
 }
 
 fn local_engine() -> String {
-    hermes::LOCAL.to_owned()
+    "local".to_owned()
 }
 
 type Grants = Vec<(String, Mode, u64)>;
@@ -56,7 +57,7 @@ pub(super) async fn status(state: &AppState, book: &Ledger, at: i64) -> Value {
             .unwrap_or(false)
     {
         "revoked"
-    } else if provider.is_some() || hermes::ready().await {
+    } else if provider.is_some() {
         "ready"
     } else {
         "unavailable"
@@ -70,24 +71,18 @@ pub(super) async fn status(state: &AppState, book: &Ledger, at: i64) -> Value {
     json!({"state":status,"sources":evidence.count(),"eligibleAt":next,"engine":engine})
 }
 
-fn select(choices: &[String], reply: hermes::Reply) -> Result<Advice, ApiError> {
-    let action = reply
-        .index
-        .map(|i| {
-            choices
-                .get(i)
-                .filter(|a| a.as_str() != "hermes-review")
-                .cloned()
-                .ok_or_else(unavailable)
-        })
-        .transpose()?;
-    Ok(Advice {
-        text: reply.text,
-        engine: reply.engine.to_owned(),
-        fallback: reply.fallback.map(str::to_owned),
+fn advice(reply: Consulted) -> Advice {
+    let (text, action, problem) = match reply.answer {
+        Ok((text, action)) => (text, action, None),
+        Err(problem) => (String::new(), None, Some(problem.to_owned())),
+    };
+    Advice {
+        text,
         decision: if action.is_some() { "deferred" } else { "none" }.into(),
         action,
-    })
+        engine: reply.provider.as_str().to_owned(),
+        problem,
+    }
 }
 
 pub(super) async fn analyze(
@@ -131,7 +126,7 @@ pub(super) async fn analyze(
         actor.locale,
     )
     .await?;
-    select(&actions, reply)
+    Ok(advice(reply))
 }
 
 fn disposition(mode: Mode, trigger: &str, interactive: bool) -> &'static str {
@@ -302,28 +297,26 @@ mod tests {
     }
 
     #[test]
-    fn only_a_reviewed_position_can_select_a_non_recursive_action() {
-        let ids = vec!["mail-check".into(), "hermes-review".into()];
-        let reply = |index| hermes::Reply {
-            text: "restart:nginx.service".into(),
-            index,
-            engine: hermes::LOCAL,
-            fallback: None,
+    fn a_refused_request_keeps_its_reason_and_selects_nothing() {
+        let reply = |answer| {
+            advice(Consulted {
+                provider: xpanel_assistant::provider::Provider::Deepseek,
+                answer,
+            })
         };
-        assert_eq!(select(&ids, reply(None)).unwrap().action, None);
-        assert_eq!(
-            select(&ids, reply(Some(0))).unwrap().action.as_deref(),
-            Some("mail-check")
-        );
-        assert!(select(&ids, reply(Some(1))).is_err());
-        assert!(select(&ids, reply(Some(2))).is_err());
+        let refused = reply(Err("budget"));
+        assert_eq!((refused.action, refused.decision.as_str()), (None, "none"));
+        assert_eq!(refused.problem.as_deref(), Some("budget"));
+        let done = reply(Ok(("ok".into(), Some("mail-check".into()))));
+        assert_eq!(done.action.as_deref(), Some("mail-check"));
+        assert_eq!((done.engine.as_str(), done.problem), ("deepseek", None));
     }
 
     #[test]
     fn older_entries_name_the_local_model() {
-        let old = json!({"text":"ok","action":null,"decision":"none"});
+        let old = json!({"text":"ok","action":null,"decision":"none","fallback":"budget"});
         let advice: Advice = serde_json::from_value(old).unwrap();
-        assert_eq!((advice.engine.as_str(), advice.fallback), ("local", None));
+        assert_eq!((advice.engine.as_str(), advice.problem), ("local", None));
     }
 
     #[test]

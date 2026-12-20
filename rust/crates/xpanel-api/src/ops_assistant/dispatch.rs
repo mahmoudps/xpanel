@@ -268,8 +268,14 @@ pub(super) async fn execute(
     let mut advice = None;
     let (status, metrics) = match plan {
         Plan::Hermes(grants) => {
-            advice = Some(super::delegation::analyze(state, actor, grants).await?);
-            ("completed", json!({}))
+            let reply = super::delegation::analyze(state, actor, grants).await?;
+            let status = if reply.problem.is_some() {
+                "unavailable"
+            } else {
+                "completed"
+            };
+            advice = Some(reply);
+            (status, json!({}))
         }
         Plan::Read if action == "linux-health" => (
             "completed",

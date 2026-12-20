@@ -68,23 +68,23 @@ Sharing grants no tool access. Turning off the provider leaves local scheduling 
 
 ## Hermes
 
-`settings.hermes` lets the [Hermes review](../OPERATIONS.md#optional-local-hermes-agent) ask the
-connected provider before its local model. It is off by default, needs an enabled provider and is
-cleared when the provider changes. Any of the four providers can be used. A DeepSeek connection
-selects DeepSeek V4.1 Flash first.
+The [Hermes review](../OPERATIONS.md#hermes) uses the provider connected on this page. Any of the
+four providers can be used. A DeepSeek connection selects DeepSeek V4.1 Flash first. No model runs
+on the server: in the project's test the two small local models chose a correct action in 1 and 3 of
+14 cases, and the installed one held 1.9 GiB of memory.
 
-- One review is one request. It carries the same numbers the local model receives, the language and
-  the permitted action names with their effects. Service units with an instance name, such as
-  `name@account.service`, are left out because the instance can hold an account name. The request
-  contains no log text, file, address or credential.
+- One review is one request. It carries a numeric summary, the language and the permitted action
+  names with their effects. Service units with an instance name, such as `name@account.service`, are
+  left out because the instance can hold an account name. The request contains no log text, file,
+  address or credential.
 - The model receives a single tool that records a text and one offered action or `none`. It gets no
-  tool that reads or changes the server. The API applies the limits of the local reply to the
-  answer, resolves the name and then checks that action's own policy.
+  tool that reads or changes the server. The API limits the text to 2048 bytes without control or
+  direction characters, resolves the name and then checks that action's own policy.
 - The daily token and cost budget of this page applies. The provider has 45 seconds. When it does
-  not answer, refuses the request, returns an unusable answer or the budget is spent, the local
-  model reviews instead. Without the local add-on that review is unavailable.
-- History records who wrote each text in `advice.engine` (`local` or the provider) and the reason
-  for a local answer in `advice.fallback` (`budget`, `declined`, `unreachable` or `invalid`).
+  not answer, refuses the request, returns an unusable answer or the budget is spent, the review is
+  recorded as unavailable and selects nothing. The scheduled rules continue.
+- History records the provider in `advice.engine` and the reason for a missing review in
+  `advice.problem` (`budget`, `declined`, `unreachable` or `invalid`).
 
 ## Execution
 

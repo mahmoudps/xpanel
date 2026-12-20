@@ -313,7 +313,7 @@ pub(crate) async fn post(
                 AuditOutcome::Ok,
                 json!({
                     "enabled":s.enabled, "scheduled":s.autorun.enabled,
-                    "localReview":s.review.enabled, "shareReview":s.review.share, "hermes":s.hermes,
+                    "localReview":s.review.enabled, "shareReview":s.review.share,
                     "provider":s.provider,"model":s.model,"scopes":s.scopes,"automatic":s.allow_list
                 }),
             )
@@ -706,14 +706,14 @@ pub(crate) struct Consulted {
     pub answer: std::result::Result<(String, Option<String>), &'static str>,
 }
 
-/// The provider Hermes asks first, when the operator chose that.
+/// The connected provider, which Hermes reviews use.
 pub(crate) async fn hermes_provider(state: &AppState) -> Option<(&'static str, &'static str)> {
     let settings = load(state).await.ok()?.settings;
     let model = settings.hermes_model()?;
     Some((settings.provider.as_str(), model.label))
 }
 
-/// Asks the connected provider for one review of `facts`. `None` when Hermes does not use it.
+/// Asks the connected provider for one review of `facts`. `None` without a provider.
 pub(crate) async fn consult(
     state: &AppState,
     principal: &str,
@@ -725,7 +725,6 @@ pub(crate) async fn consult(
     let provider = settings.provider;
     let ask = async {
         let body = consult::body(provider, &settings.model, facts, actions);
-        // The local model still has to answer within the operator's wait.
         let reply = tokio::time::timeout(
             CONSULT_WAIT,
             complete(state, &settings, principal, consult::MAX_TOKENS, body),

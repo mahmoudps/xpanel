@@ -81,9 +81,6 @@ pub struct Settings {
     pub autorun: Autorun,
     #[serde(default)]
     pub review: ReviewSettings,
-    /// Hermes asks this provider first and its local model when the provider does not answer.
-    #[serde(default)]
-    pub hermes: bool,
     #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]
@@ -109,7 +106,6 @@ impl Default for Settings {
                 max_output_tokens: 8_000,
             },
             review: ReviewSettings::default(),
-            hermes: false,
             autorun: Autorun {
                 enabled: false,
                 every_hours: 24,
@@ -194,18 +190,15 @@ impl Settings {
         if self.review.share && !self.can_share_review() {
             return Err("sharing a review requires an enabled provider and server:read".into());
         }
-        if self.hermes && !self.enabled {
-            return Err("Hermes needs an enabled provider".into());
-        }
         if self.autorun.task.chars().count() > 2_000 {
             return Err("the scheduled task is at most 2,000 characters".into());
         }
         Ok(())
     }
 
-    /// The model Hermes asks first, when the operator chose the provider for it.
+    /// The model of the Hermes reviews, once a provider is on and has its key.
     pub fn hermes_model(&self) -> Option<&'static Model> {
-        (self.enabled && self.hermes && self.key_sealed.is_some())
+        (self.enabled && self.key_sealed.is_some())
             .then(|| self.model_info())
             .flatten()
     }
