@@ -53,6 +53,7 @@ mod monitoring_alerts;
 mod nginx_proxy;
 mod notification_templates;
 mod ops_assistant;
+pub use ops_assistant::ops_action_ids;
 mod panel_branding;
 mod panel_languages;
 mod panel_notifications;
@@ -11851,7 +11852,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         .clone()
         .spawn_event_subscriber(base_state.hub.clone(), shutdown_rx.clone());
     spawn_job_watch(base_state.clone(), shutdown_rx.clone());
-    ops_assistant::spawn(base_state.clone(), shutdown_rx.clone());
+    ops_assistant::spawn(base_state.clone(), shutdown_rx.clone()).await;
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);
     assistant::schedule(&base_state, shutdown_rx.clone());

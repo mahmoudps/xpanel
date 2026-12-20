@@ -79,6 +79,7 @@ pub struct ApiConfig {
     pub offline_mode: bool,
     pub qualification_mode: bool,
     pub ops_assistant: bool,
+    pub ops_autonomous: bool,
     pub ops_actions: Vec<String>,
     pub require_ingress_secret: bool,
     pub trusted_local_only: bool,
@@ -125,6 +126,7 @@ impl Default for ApiConfig {
             offline_mode: false,
             qualification_mode: false,
             ops_assistant: false,
+            ops_autonomous: false,
             ops_actions: Vec::new(),
             require_ingress_secret: false,
             trusted_local_only: false,
@@ -313,6 +315,8 @@ impl ApiConfig {
             cfg.ops_actions = crate::ops_assistant::grants(
                 &std::env::var("XPANEL_OPS_ACTIONS").unwrap_or_default(),
             );
+            cfg.ops_autonomous = !cfg.ops_actions.is_empty()
+                && std::env::var("XPANEL_OPS_DEFAULT_MODE").as_deref() == Ok("automatic");
         }
         Ok(cfg)
     }

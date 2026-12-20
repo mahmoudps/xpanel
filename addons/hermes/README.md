@@ -6,24 +6,43 @@ The default install contains neither runtime. No account data, provider credenti
 Internet access or hosted inference endpoint is required.
 
 Use the [local activation and recovery procedure](../../docs/operations/hermes.md) after
-provisioning a reviewed runtime. Activation requires an explicit list of action grants.
+provisioning a reviewed runtime. **Running `enable` without options grants all currently
+supported actions and sets the initial mode to automatic.** Saved policies take
+precedence and can resume when a grant returns.
 
 ## Operator controls
 
 Use the [Ops Assistant access and policy guide](../../docs/OPERATIONS.md#xpanel-ops-assistant).
-Grant `hermes-review` for inference and grant each permitted operation separately.
-For an initial trial grant only `linux-health,analyze-logs,hermes-review` and leave them
-in approval mode. Review Linux health, then request the Hermes review. Check its
+For a limited trial, run the installed activation tool as root with
+`enable --actions linux-health,analyze-logs,hermes-review --default-mode approval`.
+Check each saved policy in xWHM before proceeding. Review Linux health, then
+request the Hermes review. Check its
 recommendation in the summary, the action in Approvals and the result in History.
-An automatic action may execute during a review. Changing an action to Denied removes
-it from subsequent model choices. Set `hermes-review` to Denied before retiring the worker.
+An automatic action may execute during a review. **Suggest only** allows a
+recommendation without a preview, queue entry or execution. **Denied** removes the
+action from subsequent choices. Applying either mode to `hermes-review` stops new
+inference. Set `hermes-review` to Denied before retiring the worker.
+
+Without `--actions`, the installer reads the fixed catalogue from the active release's
+`xpanel-api --list-ops-actions` and the current service controls from
+`xwhmapi GET /api/server/service-manager`. It includes restart where allowed and
+both boot operations for editable units. The API checks service state again before
+execution. The snapshot stays fixed across upgrades and changes in service availability.
+If discovery fails or the snapshot exceeds 96 actions, activation stops. Use
+`--actions` to select up to 96 distinct names including `hermes-review` without discovery.
+
+The default writes `XPANEL_OPS_DEFAULT_MODE=automatic` before the grants.
+`--default-mode approval` writes only the activation flag and grants. Check for
+other API environment settings that could supply a default mode. Retirement accepts
+only these two file formats and preserves the managed files in the retirement directory.
+The format check cannot detect a replacement with another valid grant list.
 
 Each review uses a fresh agent with no terminal, web, memory, plugin tool or direct
 administrative handle. The worker runs [AIAgent](https://github.com/NousResearch/hermes-agent/blob/364f6582025d4c9c85690e1030924699f175b02d/run_agent.py)
 in process and refuses a nonempty tool surface. The request names only currently
 permitted operations. The returned index selects at most one. Rust checks the grant
 again and builds the actual request. It never interprets text as instructions.
-A successful review can result in no selection, a manual referral, a deferred action,
+A successful review can result in no selection, a suggestion, a manual referral, a deferred action,
 a queued approval or a separate operation with its own result. Irreversible effects
 require the same care as the corresponding native operation.
 

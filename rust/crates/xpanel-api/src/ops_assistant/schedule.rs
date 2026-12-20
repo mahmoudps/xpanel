@@ -9,7 +9,7 @@ use std::time::Duration;
 use xpanel_core::EntryPoint;
 use xpanel_db::repos::principals::{PrincipalKind, get_principal};
 
-pub(crate) fn spawn(state: AppState, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+pub(crate) async fn spawn(state: AppState, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     if !state.config.ops_assistant
         || state.config.ops_actions.is_empty()
         || state.config.offline_mode
@@ -20,6 +20,11 @@ pub(crate) fn spawn(state: AppState, mut shutdown: tokio::sync::watch::Receiver<
             .any(|l| l.entry_point == EntryPoint::Xwhm)
     {
         return;
+    }
+    // Publish the initial choices before serving the first dashboard. A lifecycle
+    // barrier or an unavailable root leaves the ledger intact for the next tick.
+    if state.config.ops_autonomous && tick(&state, false).await.is_err() {
+        tracing::warn!("operations policy initialization deferred");
     }
     tokio::spawn(async move {
         let mut ticks = tokio::time::interval(Duration::from_secs(60));
@@ -33,28 +38,28 @@ pub(crate) fn spawn(state: AppState, mut shutdown: tokio::sync::watch::Receiver<
             if *shutdown.borrow() {
                 return;
             }
-            let Ok(_lock) = state.ops_lock.try_lock() else {
-                continue;
-            };
-            let adm = state.admission.clone();
-            let Ok(Ok(_lease)) = tokio::task::spawn_blocking(move || {
-                adm.assert_writes_allowed()?;
-                adm.try_enter_writer()
-            })
-            .await
-            else {
-                continue;
-            };
-            if tick(&state).await.is_err() {
+            if tick(&state, true).await.is_err() {
                 tracing::warn!("operations evaluation unavailable")
             }
         }
     });
 }
 
-async fn tick(state: &AppState) -> Result<(), ApiError> {
+async fn tick(state: &AppState, evaluate: bool) -> Result<(), ApiError> {
+    let Ok(_lock) = state.ops_lock.try_lock() else {
+        return Ok(());
+    };
+    let adm = state.admission.clone();
+    let _lease = tokio::task::spawn_blocking(move || {
+        adm.assert_writes_allowed()?;
+        adm.try_enter_writer()
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?;
     let mut book = Ledger::load(state).await?;
-    if !book.policies.is_empty() {
+    super::provisioning::apply(state, &mut book).await?;
+    if evaluate && !book.policies.is_empty() {
         cycle(state, &mut book, None).await?;
     }
     Ok(())
@@ -98,6 +103,9 @@ pub(super) async fn condition(
     action: &str,
     book: &Ledger,
 ) -> Result<bool, ApiError> {
+    if !book.rule(state, action).mode.executable() {
+        return Ok(false);
+    }
     match action {
         "local-backup" => {
             let store = state.store.clone();
@@ -173,7 +181,9 @@ pub(super) async fn authorized(state: &AppState, principal: &str) -> Result<bool
 // A one-time cycle can evaluate a conditional approval without granting the timer a principal.
 fn evaluator<'a>(rule: &'a Rule, action: &str, requested: Option<&'a str>) -> Option<&'a str> {
     match (rule.mode, trigger(action)) {
-        (Mode::Denied, _) | (_, "request") | (Mode::Approval, "scheduled") => None,
+        (Mode::Denied | Mode::Suggestion, _) | (_, "request") | (Mode::Approval, "scheduled") => {
+            None
+        }
         _ if rule.operator.is_empty() => requested,
         _ => Some(&rule.operator),
     }
@@ -326,6 +336,27 @@ mod tests {
             assert!(phase("hermes-review") < phase(id));
         }
         assert_eq!(interval("flood-check"), 240);
+    }
+
+    #[test]
+    fn suggestions_are_never_evaluated_even_during_an_explicit_cycle() {
+        let rule = Rule {
+            operator: "prior".into(),
+            locale: xpanel_core::Locale::En,
+            revision: 3,
+            mode: Mode::Suggestion,
+        };
+        for id in [
+            "mail-retry",
+            "restart:nginx.service",
+            "backup",
+            "analyze-logs",
+            "hermes-review",
+        ] {
+            assert_eq!(evaluator(&rule, id, Some("root")), None);
+            assert_eq!(evaluator(&rule, id, None), None);
+            assert!(!rule.proposals_scheduled(id));
+        }
     }
 
     #[test]

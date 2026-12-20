@@ -1,6 +1,6 @@
 //! One advisory exchange on /run/xpanel-hermes/agent.sock. The peer receives a closed summary, numbers
 //! and the operator's action choices. It never receives a command channel.
-use super::{Summary, evidence::Evidence, unavailable};
+use super::{MAX_ACTIONS, Summary, evidence::Evidence, unavailable};
 use crate::{
     routes::ApiError,
     session::{now_ms, parse_iso_ms},
@@ -181,7 +181,7 @@ async fn exchange(
 ) -> Option<(String, Option<usize>)> {
     let host = &evidence.host;
     if (!host.is_null() && numbers(host).as_ref() != Some(host))
-        || actions.len() > 64
+        || actions.len() > MAX_ACTIONS
         || actions.len() != effects.len()
         || actions.iter().any(|id| super::module(id).is_none())
     {

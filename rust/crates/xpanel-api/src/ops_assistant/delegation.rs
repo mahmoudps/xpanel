@@ -31,7 +31,7 @@ pub(super) fn grants(state: &AppState, book: &Ledger) -> Grants {
 
 pub(super) async fn status(state: &AppState, book: &Ledger, at: i64) -> Value {
     let rule = book.rule(state, "hermes-review");
-    if rule.mode == Mode::Denied || state.config.offline_mode {
+    if !rule.mode.executable() || state.config.offline_mode {
         return json!({"state":"disabled"});
     }
     let automatic = rule.mode == Mode::Automatic;
@@ -84,7 +84,7 @@ pub(super) async fn analyze(
         return Err(unavailable());
     }
     let book = Ledger::load(state).await?;
-    if grants(state, &book) != reviewed {
+    if !book.rule(state, "hermes-review").mode.executable() || grants(state, &book) != reviewed {
         return Err(super::conflict());
     }
     let secure = actor
@@ -103,11 +103,7 @@ pub(super) async fn analyze(
         {
             continue;
         }
-        effects.push(match disposition(mode, trigger(&id), worker.is_none()) {
-            "executed" => "automatic",
-            "queued" => "approval",
-            _ => "review",
-        });
+        effects.push(effect(mode, trigger(&id), worker.is_none()));
         actions.push(id);
     }
     let (text, index) =
@@ -118,15 +114,25 @@ pub(super) async fn analyze(
 fn disposition(mode: Mode, trigger: &str, interactive: bool) -> &'static str {
     match mode {
         Mode::Denied => "deferred",
+        Mode::Suggestion => "suggested",
         _ if trigger == "request" && !interactive => "review",
         Mode::Approval => "queued",
         Mode::Automatic => "executed",
     }
 }
 
+fn effect(mode: Mode, trigger: &str, interactive: bool) -> &'static str {
+    match disposition(mode, trigger, interactive) {
+        "executed" => "automatic",
+        "queued" => "approval",
+        _ => "review",
+    }
+}
+
 fn worker_allowed(rule: &super::Rule, action: &str, principal: &str) -> bool {
     match rule.mode {
         Mode::Denied => false,
+        Mode::Suggestion => true,
         Mode::Automatic => rule.operator == principal,
         Mode::Approval if trigger(action) == "condition" => {
             rule.proposals_scheduled(action) && rule.operator == principal
@@ -144,7 +150,7 @@ async fn apply(
     if action == "hermes-review" || !schedule::due(book, action, now()) {
         return Ok("deferred");
     }
-    let rule = permit(state, book, action)?;
+    let rule = book.rule(state, action);
     // A worker cannot borrow another administrator's unattended permission.
     if !schedule::authorized(state, actor.principal).await?
         || (actor.web.is_none() && !worker_allowed(&rule, action, actor.principal))
@@ -152,6 +158,12 @@ async fn apply(
         return Ok("deferred");
     }
     let when = trigger(action);
+    let decision = disposition(rule.mode, when, actor.web.is_some());
+    // Advice never probes the target, opens a review or dispatches the action.
+    if !rule.mode.executable() {
+        return Ok(decision);
+    }
+    permit(state, book, action)?;
     if when == "condition"
         && !schedule::condition(
             state,
@@ -166,7 +178,6 @@ async fn apply(
     {
         return Ok("deferred");
     }
-    let decision = disposition(rule.mode, when, actor.web.is_some());
     match decision {
         "queued" => {
             let owner = if when == "request" {
@@ -244,6 +255,27 @@ mod tests {
         rule.operator = "grantor".into();
         assert!(!worker_allowed(&rule, "mail-retry", "other"));
         assert!(worker_allowed(&rule, "mail-retry", "grantor"));
+    }
+
+    #[test]
+    fn advisory_choices_only_offer_review_for_every_trigger() {
+        let rule = super::super::Rule {
+            mode: Mode::Suggestion,
+            revision: 1,
+            operator: String::new(),
+            locale: xpanel_core::Locale::En,
+        };
+        assert!(!rule.mode.executable());
+        for id in ["mail-retry", "analyze-logs", "backup"] {
+            assert!(worker_allowed(&rule, id, "operator"));
+            for interactive in [true, false] {
+                assert_eq!(effect(rule.mode, trigger(id), interactive), "review");
+                assert_eq!(
+                    disposition(rule.mode, trigger(id), interactive),
+                    "suggested"
+                );
+            }
+        }
     }
 
     #[test]

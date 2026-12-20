@@ -31,7 +31,7 @@ INSTRUCTIONS = (
     "Use the zero-based number of ONE justified next operation from actions for choice, "
     "or null when no action is justified. Never invent an action. A selection can cause an "
     "immediate change. Prefer diagnosis before changes. A recent backup does not prove a "
-    "restore. Each action indicates approval, immediate execution or manual referral only. "
+    "restore. Each action indicates approval, immediate execution or a review-only suggestion. "
     "Use only available observations. A coverage value of 2 means complete, 1 means partial "
     "and 0 means missing. Log sources can overlap. Do not add their counts. "
     "A socket-activated agent needs no standing process. Never emit commands."
@@ -71,7 +71,7 @@ def prompt(data):
     ):
         raise ValueError("invalid signals")
     actions = data["actions"]
-    if not isinstance(actions, list) or len(actions) > 64 or any(
+    if not isinstance(actions, list) or len(actions) > 96 or any(
         not isinstance(a, str) or not 1 <= len(a) <= 144
         or not a.isascii() or not all(c.isalnum() or c in "-_.:@" for c in a)
         for a in actions

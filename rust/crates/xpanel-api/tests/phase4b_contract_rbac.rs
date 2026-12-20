@@ -30064,6 +30064,348 @@ async fn ops_assistant_policy_revisions_survive_reopening_and_revoke_pending_rev
 }
 
 #[tokio::test]
+async fn ops_assistant_profiles_bind_the_whole_snapshot_and_preserve_explicit_exceptions() {
+    use StatusCode as Status;
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let grants = [
+        "audit-changes",
+        "hermes-review",
+        "mail-retry",
+        "rebuild-index",
+    ];
+    let root = OpsClient::root(&fix, &grants);
+    let select = |mode: &str, rev: [u64; 4]| {
+        json!({"mode":mode,"confirm":"all","revisions":{
+            "audit-changes":rev[0],"hermes-review":rev[1],"mail-retry":rev[2],"rebuild-index":rev[3]
+        }})
+    };
+    let initial = root.report().await;
+    assert_eq!(initial["profile"], "custom");
+    let mut invalid = select("automatic", [0; 4]);
+    invalid["confirm"] = json!("rebuild-index");
+    root.post("policy", invalid, Status::FORBIDDEN).await;
+    for revisions in [
+        json!({"mail-retry":0}),
+        json!({"audit-changes":0,"hermes-review":0,"mail-retry":0,"review-security":0}),
+    ] {
+        root.post(
+            "policy",
+            json!({"mode":"automatic","confirm":"all","revisions":revisions}),
+            Status::CONFLICT,
+        )
+        .await;
+    }
+    root.post(
+        "policy",
+        select("automatic", [0, 0, 0, 1]),
+        Status::CONFLICT,
+    )
+    .await;
+    assert_eq!(root.report().await["history"], initial["history"]);
+    let all = root
+        .post("policy", select("automatic", [0; 4]), Status::OK)
+        .await;
+    assert_eq!(all, json!({"mode":"automatic","updated":4}));
+    assert_eq!(root.report().await["profile"], "automatic");
+    root.post(
+        "policy",
+        json!({"action":"rebuild-index","mode":"denied","revision":1,"confirm":"rebuild-index"}),
+        Status::OK,
+    )
+    .await;
+    root.post("policy", select("approval", [1; 4]), Status::CONFLICT)
+        .await;
+    assert_eq!(root.report().await["profile"], "custom");
+    let changed = root
+        .post("policy", select("approval", [1, 1, 1, 2]), Status::OK)
+        .await;
+    assert_eq!(changed["updated"], 2);
+    let approval = root.report().await;
+    assert_eq!(approval["profile"], "approval");
+    let retry = approval["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["action"] == "mail-retry")
+        .unwrap();
+    assert_eq!(retry["proposalsScheduled"], true);
+    root.post("preview", json!({"action":"rebuild-index"}), Status::OK)
+        .await;
+    assert_eq!(root.report().await["pending"].as_array().unwrap().len(), 1);
+    root.post("policy", select("suggestion", [1, 1, 2, 3]), Status::OK)
+        .await;
+    let advice = root.report().await;
+    assert_eq!(advice["profile"], "suggestion");
+    assert_eq!(advice["pending"], json!([]));
+    assert_eq!(advice["actions"], json!(["audit-changes", "hermes-review"]));
+    root.post(
+        "run",
+        json!({"action":"rebuild-index","revision":4}),
+        Status::FORBIDDEN,
+    )
+    .await;
+    root.post("policy", select("denied", [1, 1, 3, 4]), Status::OK)
+        .await;
+    let disabled = OpsClient::root(&fix, &grants).report().await;
+    assert_eq!(disabled["profile"], "denied");
+    assert_eq!(disabled["actions"], json!([]));
+    assert_eq!(disabled["hermes"]["state"], "disabled");
+}
+
+#[tokio::test]
+async fn ops_assistant_automatic_request_trigger_waits_for_an_interactive_run() {
+    use StatusCode as Status;
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let action = "archive-logs";
+    let root = OpsClient::root(&fix, &[action]);
+    let store = test_store(&fix);
+    let original = json!({"archive":false,"removePreviousMonthArchive":true,"retentionDays":14});
+    store
+        .server_settings()
+        .write_json("log-rotation.json", &original)
+        .unwrap();
+    let read = || {
+        serde_json::to_value(xpanel_agent::log_rotation::server_log_defaults(
+            store.root(),
+        ))
+        .unwrap()
+    };
+    root.post(
+        "policy",
+        json!({"action":action,"mode":"automatic","revision":0,"confirm":action}),
+        Status::OK,
+    )
+    .await;
+    let report = root.report().await;
+    let rule = report["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["action"] == action)
+        .unwrap();
+    assert_eq!(rule["mode"], "automatic");
+    assert_eq!(rule["trigger"], "request");
+    assert_eq!(
+        root.post("cycle", json!({}), Status::OK).await,
+        json!({"queued":0,"executed":0,"unavailable":0})
+    );
+    root.post("preview", json!({"action":action}), Status::FORBIDDEN)
+        .await;
+    root.post(
+        "run",
+        json!({"action":action,"revision":0}),
+        Status::CONFLICT,
+    )
+    .await;
+    let idle = root.report().await;
+    assert_eq!(idle["history"], report["history"]);
+    assert_eq!(idle["pending"], json!([]));
+    assert_eq!(read(), original);
+    let result = root
+        .post("run", json!({"action":action,"revision":1}), Status::OK)
+        .await;
+    assert_eq!(result["status"], "completed");
+    assert_eq!(
+        read(),
+        json!({"archive":true,"removePreviousMonthArchive":false,"retentionDays":null})
+    );
+    assert_eq!(root.report().await["history"][0]["mode"], "automatic");
+}
+
+#[tokio::test]
+async fn ops_assistant_suggestion_revokes_conditional_approval_and_never_queues_or_runs() {
+    use StatusCode as Status;
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let action = "mail-retry";
+    let root = OpsClient::root(&fix, &[action]);
+    let policy = |mode: &str, revision: u64| json!({"action":action,"mode":mode,"revision":revision,"confirm":action});
+    let mut schedule = policy("approval", 0);
+    schedule["scheduleProposals"] = json!(true);
+    root.post("policy", schedule, Status::OK).await;
+    assert_eq!(root.post("cycle", json!({}), Status::OK).await["queued"], 1);
+    let queued = root.report().await["pending"][0].clone();
+    assert_eq!(queued["canApprove"], true);
+    let approve = json!({"preview":queued["preview"],"confirm":action});
+    let mut invalid = policy("suggestion", 1);
+    invalid["scheduleProposals"] = json!(true);
+    root.post("policy", invalid, Status::BAD_REQUEST).await;
+    let changed = root
+        .post("policy", policy("suggestion", 1), Status::OK)
+        .await;
+    assert_eq!(changed["mode"], "suggestion");
+    assert_eq!(changed["revision"], 2);
+    assert_eq!(changed["proposalsScheduled"], false);
+    root.post("policy", policy("automatic", 1), Status::CONFLICT)
+        .await;
+    let reopened = OpsClient::root(&fix, &[action]);
+    let report = reopened.report().await;
+    let rule = report["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["action"] == action)
+        .unwrap();
+    assert_eq!(rule["mode"], "suggestion");
+    assert_eq!(rule["granted"], true);
+    assert_eq!(rule["proposalsScheduled"], false);
+    assert_eq!(report["actions"], json!([]));
+    assert_eq!(report["pending"], json!([]));
+    let change = &report["history"][0];
+    assert_eq!(change["mode"], "suggestion");
+    assert_eq!(change["previousMode"], "approval");
+    assert_eq!(
+        change["metrics"],
+        json!({"previousProposals":true,"scheduledProposals":false})
+    );
+    assert_eq!(change["rollback"], "policy");
+    assert_eq!(report["history"][1]["id"], queued["preview"]);
+    assert_eq!(report["history"][1]["status"], "revoked");
+
+    let before = agent_log(&fix).matches("/host/mail/queue").count();
+    root.post("execute", approve.clone(), Status::FORBIDDEN)
+        .await;
+    reopened
+        .post("preview", json!({"action":action}), Status::FORBIDDEN)
+        .await;
+    reopened
+        .post(
+            "run",
+            json!({"action":action,"revision":2}),
+            Status::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(
+        reopened.post("cycle", json!({}), Status::OK).await,
+        json!({"queued":0,"executed":0,"unavailable":0})
+    );
+    assert_eq!(agent_log(&fix).matches("/host/mail/queue").count(), before);
+    assert_eq!(reopened.report().await["history"], report["history"]);
+
+    // Restoring the previous policy is a new revision. It cannot revive a consumed ID.
+    let mut restore = policy(change["previousMode"].as_str().unwrap(), 2);
+    restore["scheduleProposals"] = change["metrics"]["previousProposals"].clone();
+    let restored = reopened.post("policy", restore, Status::OK).await;
+    assert_eq!(restored["revision"], 3);
+    assert_eq!(restored["proposalsScheduled"], true);
+    root.post("execute", approve, Status::CONFLICT).await;
+    let latest = root.report().await;
+    assert_eq!(latest["pending"], json!([]));
+    assert_eq!(latest["history"][0]["previousMode"], "suggestion");
+    assert!(latest["history"][1]["rollback"].is_null());
+    assert!(!agent_log(&fix).contains("POST /host/mail/queue/action "));
+}
+
+#[tokio::test]
+async fn ops_assistant_suggestion_blocks_action_rollback_without_erasing_the_original() {
+    use StatusCode as Status;
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let action = "archive-logs";
+    let root = OpsClient::root(&fix, &[action]);
+    let store = test_store(&fix);
+    let original = json!({"archive":false,"removePreviousMonthArchive":true,"retentionDays":14});
+    store
+        .server_settings()
+        .write_json("log-rotation.json", &original)
+        .unwrap();
+    let read = || {
+        serde_json::to_value(xpanel_agent::log_rotation::server_log_defaults(
+            store.root(),
+        ))
+        .unwrap()
+    };
+    let request = json!({"action":action});
+    let approve = |review: &Value| json!({"preview":review["preview"],"confirm":action});
+    let first = root.post("preview", request.clone(), Status::OK).await;
+    root.post("execute", approve(&first), Status::OK).await;
+    let saved = read();
+    assert_ne!(saved, original);
+    let target = json!({"id":first["preview"]});
+    let old = root.post("rollback", target.clone(), Status::OK).await;
+    root.post(
+        "policy",
+        json!({"action":action,"mode":"suggestion","revision":0,"confirm":action}),
+        Status::OK,
+    )
+    .await;
+    let report = root.report().await;
+    assert_eq!(report["pending"], json!([]));
+    assert_eq!(report["history"][0]["rollback"], "policy");
+    assert_eq!(report["history"][1]["status"], "revoked");
+    assert_eq!(report["history"][1]["id"], old["preview"]);
+    assert_eq!(report["history"][2]["id"], first["preview"]);
+    assert!(report["history"][2]["rollback"].is_null());
+    root.post("rollback", target.clone(), Status::FORBIDDEN)
+        .await;
+    root.post("execute", approve(&old), Status::FORBIDDEN).await;
+    root.post("preview", request, Status::FORBIDDEN).await;
+    assert_eq!(read(), saved);
+    root.post(
+        "policy",
+        json!({"action":action,"mode":"approval","revision":1,"confirm":action}),
+        Status::OK,
+    )
+    .await;
+    root.post("execute", approve(&old), Status::CONFLICT).await;
+    let fresh = root.post("rollback", target, Status::OK).await;
+    assert_ne!(fresh["preview"], old["preview"]);
+    assert_eq!(read(), saved);
+    root.post("execute", approve(&fresh), Status::OK).await;
+    assert_eq!(read(), original);
+}
+
+#[tokio::test]
+async fn ops_assistant_suggestion_keeps_advisory_scope_separate_from_permission_to_run_hermes() {
+    use StatusCode as Status;
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let action = "linux-health";
+    let hermes = "hermes-review";
+    let root = OpsClient::root(&fix, &[action, hermes]);
+    let change = |id: &str, mode: &str, revision: u64| json!({"action":id,"mode":mode,"revision":revision,"confirm":id});
+    let ask = json!({"action":hermes});
+    let approve = |review: &Value| json!({"preview":review["preview"],"confirm":hermes});
+    root.post("policy", change(action, "automatic", 0), Status::OK)
+        .await;
+    let prior = root.post("preview", ask.clone(), Status::OK).await;
+    root.post("policy", change(action, "suggestion", 1), Status::OK)
+        .await;
+    root.post("execute", approve(&prior), Status::CONFLICT)
+        .await;
+    root.post(
+        "run",
+        json!({"action":action,"revision":1}),
+        Status::FORBIDDEN,
+    )
+    .await;
+    let advisory = root.post("preview", ask.clone(), Status::OK).await;
+    assert_eq!(advisory["impact"]["actions"], 1);
+    root.post("policy", change(hermes, "suggestion", 0), Status::OK)
+        .await;
+    root.post("preview", ask, Status::FORBIDDEN).await;
+    root.post("execute", approve(&advisory), Status::FORBIDDEN)
+        .await;
+    root.post(
+        "run",
+        json!({"action":hermes,"revision":1}),
+        Status::FORBIDDEN,
+    )
+    .await;
+    let view = root.report().await;
+    assert_eq!(view["hermes"]["state"], "disabled");
+    assert_eq!(view["actions"], json!([]));
+    assert_eq!(view["pending"], json!([]));
+    assert_eq!(
+        root.post("cycle", json!({}), Status::OK).await,
+        json!({"queued":0,"executed":0,"unavailable":0})
+    );
+    assert_eq!(root.report().await["history"], view["history"]);
+    assert!(!agent_log(&fix).contains("/host/ops/health"));
+    let ungranted = OpsClient::root(&fix, &[]);
+    ungranted
+        .post("policy", change(action, "suggestion", 2), Status::FORBIDDEN)
+        .await;
+}
+
+#[tokio::test]
 async fn ops_assistant_archive_rollback_restores_defaults_once_and_refuses_a_changed_target() {
     use StatusCode as Status;
     let fix = setup_fixture(MfaRuntimeMode::Optional).await;

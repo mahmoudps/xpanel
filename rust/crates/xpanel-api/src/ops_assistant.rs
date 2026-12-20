@@ -9,6 +9,8 @@ mod hermes;
 mod insights;
 mod ledger;
 mod native;
+mod profiles;
+mod provisioning;
 mod schedule;
 use crate::AppState;
 use crate::routes::{
@@ -34,6 +36,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 use xpanel_core::{AuditOutcome, EntryPoint, ErrorCode};
 
+const MAX_ACTIONS: usize = 96;
 const FIXED: &[(&str, &str)] = &[
     ("rebuild-index", "changes"),
     ("linux-health", "infrastructure"),
@@ -67,11 +70,17 @@ fn module(action: &str) -> Option<&'static str> {
         .or_else(|| native::module(action))
         .or_else(|| actions::valid(action).then_some("infrastructure"))
 }
-fn catalog(state: &AppState) -> BTreeSet<&str> {
+/// Fixed action identifiers for the local installer. Service capabilities come from xWHM.
+pub fn ops_action_ids() -> BTreeSet<&'static str> {
     FIXED
         .iter()
         .map(|(id, _)| *id)
         .chain(native::ACTIONS.iter().copied())
+        .collect()
+}
+fn catalog(state: &AppState) -> BTreeSet<&str> {
+    ops_action_ids()
+        .into_iter()
         .chain(state.config.ops_actions.iter().map(String::as_str))
         .collect()
 }
@@ -129,7 +138,7 @@ pub(crate) fn enabled(state: &AppState, caller: &CallerContext) -> bool {
 
 pub(crate) fn grants(raw: &str) -> Vec<String> {
     let mut ids: Vec<_> = raw.split(',').map(str::trim).map(str::to_owned).collect();
-    if ids.len() > 64 || !ids.iter().all(|id| module(id).is_some()) {
+    if ids.len() > MAX_ACTIONS || !ids.iter().all(|id| module(id).is_some()) {
         return Vec::new();
     }
     ids.sort_unstable();
@@ -173,13 +182,16 @@ fn session(caller: &CallerContext) -> Result<String, ApiError> {
 async fn measurements(state: &AppState, book: &Ledger, https: bool) -> Summary {
     let mut summary = collect::collect(state, https).await;
     // A configured certificate is not evidence that an HTTPS request succeeded.
-    if book.rule(state, "panel-certificate").mode != Mode::Denied
+    let rule = book.rule(state, "panel-certificate");
+    if rule.mode.executable()
         && let Some(e) = book
             .history
             .iter()
             .find(|e| e.action == "panel-certificate")
         && e.status == "completed"
-        && (0..=300).contains(&(summary.measured_at - e.at))
+        && e.mode == rule.mode
+        && e.revision == rule.revision
+        && (0..=300).contains(&summary.measured_at.saturating_sub(e.at))
         && let Some(mask) = e.metrics["listeners"].as_u64()
     {
         for (i, p) in [&mut summary.xpanel, &mut summary.xwhm, &mut summary.xmail]
@@ -216,13 +228,13 @@ pub(crate) async fn report(
         .config
         .ops_actions
         .iter()
-        .filter(|a| book.rule(&state, a).mode != Mode::Denied)
+        .filter(|a| book.rule(&state, a).mode.executable())
         .collect();
     let hermes = delegation::status(&state, &book, summary.measured_at).await;
     Ok(json_response(
         json!({"summary":summary,"overall":assessment.overall,"checks":assessment.checks,
         "explanation":assessment.explanation,"actions":actions,"policies":policies,"pending":pending,"history":history,
-        "hermes":hermes}),
+        "hermes":hermes,"profile":profiles::current(&state, &book)}),
     ))
 }
 
@@ -263,14 +275,18 @@ impl Change {
         }
         let previous = old.proposals_scheduled(&self.action);
         if self.revision != old.revision
-            || (self.mode == old.mode && self.schedule_proposals.is_none_or(|on| on == previous))
+            || (old.revision != 0
+                && self.mode == old.mode
+                && self.schedule_proposals.is_none_or(|on| on == previous))
         {
             return Err(conflict());
         }
         let rule = Rule {
             mode: self.mode,
             revision: self.revision.checked_add(1).ok_or_else(conflict)?,
-            operator: if approval && self.schedule_proposals != Some(true) {
+            operator: if self.mode == Mode::Suggestion
+                || (approval && self.schedule_proposals != Some(true))
+            {
                 String::new()
             } else {
                 actor.principal.to_owned()
@@ -326,7 +342,7 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &Bytes) -> Result<T, ApiError> {
 }
 fn permit(state: &AppState, book: &Ledger, action: &str) -> Result<Rule, ApiError> {
     let rule = book.rule(state, action);
-    if rule.mode == Mode::Denied {
+    if !rule.mode.executable() {
         return Err(denied());
     }
     if book.blocked(action) {
@@ -375,7 +391,28 @@ async fn audit(
         .await
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Policy {
+    Single(Change),
+    All(profiles::Selection),
+}
+
 async fn policy(
+    state: &AppState,
+    actor: &Actor<'_>,
+    book: &mut Ledger,
+    selection: Policy,
+) -> Result<Value, ApiError> {
+    let response = match selection {
+        Policy::Single(change) => record_policy(state, actor, book, change).await?,
+        Policy::All(selection) => selection.apply(state, actor, book).await?,
+    };
+    book.save(state).await?;
+    Ok(response)
+}
+
+async fn record_policy(
     state: &AppState,
     actor: &Actor<'_>,
     book: &mut Ledger,
@@ -406,6 +443,8 @@ async fn policy(
         .iter()
         .filter(|p| {
             p.action == action
+                // A model review binds the full grant list, including suggestion-only choices.
+                || p.action == "hermes-review"
                 || p.undo.is_some_and(|id| {
                     book.history
                         .iter()
@@ -422,7 +461,6 @@ async fn policy(
     }
     book.record(entry)?;
     book.policies.insert(action, rule);
-    book.save(state).await?;
     Ok(response)
 }
 
@@ -506,7 +544,7 @@ async fn perform_one(
         if p.expires <= now()
             || p.digest != plan.digest()?
             || p.action != action
-            || p.revision != rule.revision
+            || !p.current(&rule)
         {
             return Err(conflict());
         }
@@ -659,11 +697,13 @@ pub(crate) async fn command(
         }
         "execute" => {
             let Approval { preview, confirm } = parse(&body)?;
-            permit(&state, &book, &confirm)?;
+            let rule = permit(&state, &book, &confirm)?;
             let review = book
                 .pending
                 .iter()
-                .find(|p| p.id == preview && p.action == confirm && p.matches(&owner))
+                .find(|p| {
+                    p.id == preview && p.action == confirm && p.matches(&owner) && p.current(&rule)
+                })
                 .cloned()
                 .ok_or_else(conflict)?;
             if review.owner.is_none()
@@ -811,13 +851,18 @@ mod tests {
             operator: "prior".into(),
             ..approval()
         };
-        for mode in [Mode::Automatic, Mode::Denied] {
+        for mode in [Mode::Automatic, Mode::Suggestion, Mode::Denied] {
             let mut change: Change = serde_json::from_value(json!({
                 "action":action,"mode":mode,"revision":0,"confirm":action
             }))
             .unwrap();
             let (next, exit) = change.apply(&old, &operator()).unwrap();
-            assert_eq!(next.operator, "operator");
+            if mode == Mode::Suggestion {
+                assert!(next.operator.is_empty());
+                assert!(!next.proposals_scheduled(action));
+            } else {
+                assert_eq!(next.operator, "operator");
+            }
             assert_eq!(
                 exit.metrics,
                 json!({"previousProposals":true,"scheduledProposals":false})
@@ -850,6 +895,7 @@ mod tests {
         }
         for (action, mode) in [
             ("mail-retry", Mode::Denied),
+            ("mail-retry", Mode::Suggestion),
             ("mail-retry", Mode::Automatic),
             ("mail-check", Mode::Approval),
             ("backup", Mode::Approval),
@@ -886,7 +932,12 @@ mod tests {
             grants("backup, rebuild-index,backup"),
             ["backup", "rebuild-index"]
         );
-        assert!(grants(&vec!["backup"; 65].join(",")).is_empty());
+        let mut ids = (0..MAX_ACTIONS)
+            .map(|n| format!("restart:host-{n}.service"))
+            .collect::<Vec<_>>();
+        assert_eq!(grants(&ids.join(",")).len(), MAX_ACTIONS);
+        ids.push("backup".into());
+        assert!(grants(&ids.join(",")).is_empty());
     }
     #[test]
     fn every_module_has_real_actions() {

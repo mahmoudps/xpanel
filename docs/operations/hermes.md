@@ -67,14 +67,45 @@ run `restorecon` on those files if retained.
 
 ## Activate a reviewed scope
 
-Run the following as root only after reviewing the three named grants. Replace the
-list with the exact permissions approved for this installation. The local system
-Python runs the installer. The dedicated environment runs inference.
+**Running `enable` without options grants all currently supported actions and
+defaults to automatic operation.** It takes a snapshot of the action list,
+including supported service operations. Actions added in a later release do
+not become grants automatically. To restrict the scope, pass `--actions` with
+up to 96 distinct names including `hermes-review`. Review the effects of each
+grant before activation. The local system Python runs the installer. The
+dedicated environment runs inference.
+
+For automatic operation, run the following as root after reviewing the three
+named grants. Omitting `--default-mode` selects `--default-mode automatic`.
 
 ```sh
 /usr/bin/python3 -I -B /usr/local/lib/xpanel-hermes/activate.py enable --actions linux-health,analyze-logs,hermes-review
 /usr/bin/python3 -I -B /usr/local/lib/xpanel-hermes/activate.py status
 ```
+
+For a manual trial, use the following command. The installer leaves
+`XPANEL_OPS_DEFAULT_MODE` unset, so new actions require review.
+
+```sh
+/usr/bin/python3 -I -B /usr/local/lib/xpanel-hermes/activate.py enable --actions linux-health,analyze-logs,hermes-review --default-mode approval
+```
+
+The automatic option sets `XPANEL_OPS_DEFAULT_MODE=automatic`. Before opening
+its listeners, the API uses the active local root operator to initialize
+granted actions without a saved policy. The lifecycle writer fence applies.
+Each initialized action has a policy snapshot and audit event. The timer retries
+deferred grants when pending reviews or other temporary blocks clear.
+
+Saved choices take precedence over the default. Existing installations without
+the default-mode setting keep approval for newly granted actions. Check the
+actual modes in xWHM even when installing with the approval option, as saved
+automatic grants can resume.
+
+Automatic activation lets eligible scheduled and conditional actions run
+unattended. An on-request action still requires an interactive request.
+Network changes that start a firewall trial still need **Confirm connectivity**
+in the initiating xWHM session within 120 seconds. See the
+[network safeguards](../OPERATIONS.md#network-and-recovery-safeguards).
 
 Activation creates the non-login `xpanel-hermes` system account if absent. Its
 only group is `xpanel`. The API runs as the distinct `xpanel` user. The worker
@@ -93,17 +124,64 @@ enforcing. Use the retirement procedure before replacing an installed unit.
 The installer refuses existing integration files. It installs the worker unit,
 checks the effective service identity and isolation, starts the worker and
 probes readiness as the API user. It then activates the API drop-in. The
-drop-in requests the service at boot and reads just the two Ops flags from
-`/etc/xpanel/hermes-actions.env`. It leaves the managed application and existing
-API environment files untouched. Rust validates all grant names. An unknown
-name disables the entire grant list.
+drop-in requests the service at boot and reads the Ops activation flag, grant
+list and optional automatic mode from `/etc/xpanel/hermes-actions.env`. It leaves the
+managed application and existing API environment files untouched. Rust validates
+all grant names. An unknown name disables the entire grant list.
 
 Verify API readiness and open **Server health → xPanel Ops Assistant** as a direct
 root operator. Check the actual grants, policy revisions, history and pending
 reviews. The status command checks the two services and local health response.
 A ready model can still fail an inference or decline to choose an operation.
-Request a review, verify the impact, and check its result in **History**.
+For **Approval**, request a review and verify the impact before confirming it.
+For **Automatic**, check the policy records and the next eligible run in **History**.
 Verify any host effect through its native workspace.
+
+## Set autonomy for all grants
+
+In **Modules and policies**, the **Autonomy** selector applies to every granted
+action. Review the effects and type `all` to confirm **Apply to all**. This
+explicitly replaces individual overrides, including denials. Ordinary startup
+preserves those choices. The [autonomy table](../OPERATIONS.md#choose-the-level-of-autonomy)
+describes each profile.
+
+- **Full autonomy** allows automatic operation within each action's trigger
+  and safeguards.
+- **Require my approval** and **Suggest only** both keep scheduled analysis,
+  including granted `hermes-review`, automatic. The former enables scheduled
+  proposals for conditional actions and requires approval for execution. The
+  latter keeps conditional and on-request actions advisory.
+- **Deny** stops all assistant operations, including inference.
+
+When the grant list contains only scheduled checks, as in the two examples
+above, **Full autonomy** and **Deny** are the distinct global choices.
+**Mixed** covers grants without saved rules or outside these profiles. Open
+**Individual policies** to review them or to change just one action.
+For a manual trial, keep the installer's `--default-mode approval` settings.
+On a broader grant list, selecting **Require my approval** in xWHM would also
+enable scheduled inference.
+
+## Try a recommendation without executing the suggested action
+
+1. In **Individual policies**, set the granted target action to **Suggest only**
+   (`suggestion`). Set `hermes-review` to **Approval** for a manual trial. Review
+   every other grant as the model can also choose another eligible action.
+2. Request and approve a fresh `hermes-review`. The API offers the suggestion-only
+   action with the `review` effect. The model may select it, choose another action
+   or return no selection.
+3. If the model selects the suggestion-only action, **History** records
+   `advice.decision` as `suggested` on the model review. No target operation is
+   dispatched or queued. No approval ID is issued for the suggestion.
+4. To act on the recommendation, change the target to **Approval**, then request
+   and inspect a new preview. Restoring an earlier policy cannot revive an old
+   preview or approval. A policy change invalidates pending model reviews that
+   depended on the earlier choices.
+
+The [four action policies](../OPERATIONS.md#when-actions-run) apply separately to
+the model and each target. **Denied** removes the target from the choices.
+**Automatic** allows an eligible target to run without an additional confirmation.
+Setting `hermes-review` itself to **Suggest only** or **Denied** prevents both
+manual and scheduled inference. Neither choice unloads the model service.
 
 ## Schedule reviews
 
@@ -124,6 +202,7 @@ credentials stay outside the model request.
 The model receives eligible action names with their effects. It can select
 one index or none. The API rechecks consent, cooldowns and trigger evidence.
 An unattended review can refer a browser-only action for manual review.
+Suggestion-only actions remain advisory in both manual and scheduled reviews.
 Conditional proposals require their own scheduled approval grant from the
 same operator. Only actions separately authorized for automatic execution
 can run without approval. Local monitoring and independent rules continue

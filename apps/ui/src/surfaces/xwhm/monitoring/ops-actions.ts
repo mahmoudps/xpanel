@@ -2,7 +2,7 @@ import { toAsciiDigits } from '../../../lib/formatters.ts'
 
 export const reportPath = '/api/server/ops-assistant'
 
-export type Mode = 'denied' | 'approval' | 'automatic'
+export type Mode = 'denied' | 'suggestion' | 'approval' | 'automatic'
 export interface Policy {
   action: string
   module: string
@@ -26,7 +26,7 @@ export interface Review {
 export interface Advice {
   text: string
   action: string | null
-  decision: 'none' | 'review' | 'queued' | 'executed' | 'deferred'
+  decision: 'none' | 'suggested' | 'review' | 'queued' | 'executed' | 'deferred'
 }
 
 export interface Entry {
@@ -45,6 +45,7 @@ export interface Entry {
 
 export interface Operations {
   simulation?: boolean
+  profile?: Mode | 'custom'
   hermes?: {
     state: 'ready' | 'disabled' | 'unavailable' | 'blocked' | 'revoked'
     sources?: number
@@ -54,6 +55,33 @@ export interface Operations {
   policies: Policy[]
   pending: Review[]
   history: Entry[]
+}
+
+interface Scope {
+  profile: NonNullable<Operations['profile']>
+  revisions: Record<string, number>
+  scheduledOnly: boolean
+}
+
+// Use the full server grant set. Execution permissions, table filters and pages cover subsets.
+export function policyScope(ops: Operations): Scope | null {
+  const { profile } = ops
+  if (!profile || !['automatic', 'approval', 'suggestion', 'denied', 'custom'].includes(profile)) return null
+  const revisions = new Map<string, number>()
+  let scheduledOnly = true
+  for (const policy of ops.policies) {
+    if (policy.granted === false) continue
+    const { action, revision } = policy
+    if (policy.granted !== true || typeof action !== 'string' || !action || revisions.has(action) ||
+      !Number.isSafeInteger(revision) || revision < 0) return null
+    revisions.set(action, revision)
+    if (policy.trigger !== 'scheduled') scheduledOnly = false
+  }
+  return revisions.size ? { profile, revisions: Object.fromEntries(revisions), scheduledOnly } : null
+}
+
+export function redundantProfile(scope: Scope, mode: string) {
+  return scope.scheduledOnly && (mode === 'approval' || mode === 'suggestion')
 }
 
 function modelText(value: string) {
@@ -68,13 +96,14 @@ function modelText(value: string) {
 export function recommendation(entry: Entry, policies: Policy[]) {
   const advice = entry.advice
   if (entry.action !== 'hermes-review' || entry.status !== 'completed' || !advice ||
-    !['none', 'review', 'queued', 'executed', 'deferred'].includes(advice.decision)) return null
+    !['none', 'suggested', 'review', 'queued', 'executed', 'deferred'].includes(advice.decision)) return null
   const action = policies.find(p => p.action === advice.action)?.action ?? null
   return { text: modelText(advice.text), action, decision: advice.decision }
 }
 
 export type Request =
   | { kind: 'policy'; policy: Policy; mode: Mode; scheduleProposals?: boolean }
+  | { kind: 'policy'; scope: Scope; mode: Mode }
   | { kind: 'run'; policy: Policy }
   | { kind: 'preview'; policy: Policy }
   | { kind: 'execute'; review: Review }
@@ -92,11 +121,13 @@ export function blocked(ops: Operations, action: string) {
   return ops.history.some(e => unresolved(e) && (e.action === action || e.action === inverse))
 }
 
-export function permitted(ops: Operations, action: string) {
+export function enabled(ops: Operations, action: string) {
   return ops.actions.includes(action) &&
-    (action !== 'hermes-review' || ops.hermes?.state === 'ready') &&
-    !blocked(ops, action) &&
     ops.policies.some(p => p.action === action && p.granted && (p.mode === 'approval' || p.mode === 'automatic'))
+}
+
+export function permitted(ops: Operations, action: string) {
+  return enabled(ops, action) && (action !== 'hermes-review' || ops.hermes?.state === 'ready') && !blocked(ops, action)
 }
 
 export function previousPolicy(ops: Operations, entry: Entry) {
@@ -120,6 +151,14 @@ export function payload(ops: Operations, request: Request, now: number) {
     case 'policy':
     case 'preview':
     case 'run': {
+      if ('scope' in request) {
+        const current = policyScope(ops)
+        const { scope, mode } = request
+        if (!current || current.profile !== scope.profile || mode === current.profile || redundantProfile(current, mode) ||
+          Object.keys(current.revisions).length !== Object.keys(scope.revisions).length ||
+          Object.entries(current.revisions).some(([id, revision]) => scope.revisions[id] !== revision)) return null
+        return { mode, confirm: 'all', revisions: current.revisions }
+      }
       const { action, revision, mode } = request.policy
       const current = ops.policies.find(p => p.action === action)
       if (!current?.granted || current.revision !== revision || current.mode !== mode) return null
@@ -143,7 +182,7 @@ export function payload(ops: Operations, request: Request, now: number) {
       const { preview, action, expiresAt, rollbackOf } = request.review
       const active = ops.pending.some(p => p.preview === preview && p.action === action &&
         p.canApprove && p.expiresAt === expiresAt && p.expiresAt > now && p.rollbackOf === rollbackOf)
-      if (!active) return null
+      if (!active || !enabled(ops, action)) return null
       if (request.kind === 'reject') return { preview }
       if (!permitted(ops, action)) return null
       if (rollbackOf) {

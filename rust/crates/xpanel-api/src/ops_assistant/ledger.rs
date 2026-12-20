@@ -16,8 +16,15 @@ const MAX_HISTORY: usize = 200;
 #[serde(rename_all = "lowercase")]
 pub(super) enum Mode {
     Denied,
+    Suggestion,
     Approval,
     Automatic,
+}
+
+impl Mode {
+    pub fn executable(self) -> bool {
+        matches!(self, Self::Approval | Self::Automatic)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -47,6 +54,12 @@ pub(super) struct Review {
     pub undo: Option<Uuid>,
 }
 impl Review {
+    pub fn current(&self, rule: &Rule) -> bool {
+        self.revision == rule.revision
+            && rule.mode.executable()
+            && (self.undo.is_some() || rule.mode == Mode::Approval)
+    }
+
     pub fn view(&self, session: &str) -> Value {
         json!({"preview":self.id,"action":self.action,"expiresAt":self.expires,
         "rollbackOf":self.undo,"impact":self.impact,"canApprove":self.matches(session)})
@@ -268,7 +281,7 @@ impl Ledger {
         let pending = self
             .pending
             .iter()
-            .filter(|p| self.rule(state, &p.action).mode != Mode::Denied)
+            .filter(|p| p.current(&self.rule(state, &p.action)))
             .map(|p| p.view(session))
             .collect();
         let history=self.history.iter().map(|entry|{
@@ -276,7 +289,7 @@ impl Ledger {
             let rollback=if entry.status=="policy" && entry.revision==rule.revision && state.config.ops_actions.contains(&entry.action){
                 Some("policy")
             }else{
-                entry.rollback.as_ref().filter(|r|self.rule(state,&r.action).mode!=Mode::Denied && rule.mode!=Mode::Denied && !self.blocked(&r.action)).map(|r|r.action.as_str())
+                entry.rollback.as_ref().filter(|r|self.rule(state,&r.action).mode.executable() && rule.mode.executable() && !self.blocked(&r.action)).map(|r|r.action.as_str())
             };
             json!({"id":entry.id,"at":entry.at,"action":entry.action,"status":entry.status,"mode":entry.mode,
             "metrics":entry.metrics,"advice":entry.advice,"rollback":rollback,"previousMode":entry.previous,"revision":entry.revision,"rollbackOf":entry.undo_of})
@@ -288,6 +301,50 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_round_trip_without_authorizing_reviews_or_reversals() {
+        let mode = serde_json::from_str::<Mode>(r#""suggestion""#).unwrap();
+        assert_eq!(mode, Mode::Suggestion);
+        assert_eq!(json!(mode), "suggestion");
+        assert!(serde_json::from_str::<Mode>(r#""suggested""#).is_err());
+        let mut rule = Rule {
+            mode,
+            operator: String::new(),
+            revision: 3,
+            locale: xpanel_core::Locale::En,
+        };
+        let mut review = Review {
+            id: Uuid::new_v4(),
+            owner: None,
+            action: "archive-logs".into(),
+            revision: rule.revision,
+            digest: String::new(),
+            impact: Value::Null,
+            created: 0,
+            expires: 60,
+            undo: None,
+        };
+        for undo in [None, Some(Uuid::new_v4())] {
+            review.undo = undo;
+            for mode in [
+                Mode::Denied,
+                Mode::Suggestion,
+                Mode::Automatic,
+                Mode::Approval,
+            ] {
+                rule.mode = mode;
+                assert_eq!(
+                    review.current(&rule),
+                    mode == Mode::Approval || (mode == Mode::Automatic && undo.is_some())
+                );
+                rule.revision += 1;
+                assert!(!review.current(&rule));
+                rule.revision -= 1;
+            }
+        }
+    }
+
     #[test]
     fn ledger_requires_unchanged_bytes_and_the_same_server() {
         let local = Uuid::new_v4();

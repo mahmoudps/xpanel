@@ -19,8 +19,27 @@ export function operationLabels(locale: LocaleCode) {
   }
   const modes: Record<Mode, string> = {
     denied: text('Denied', 'ممنوع'),
+    suggestion: text('Suggest only', 'اقتراح فقط'),
     approval: text('Approval', 'بموافقة'),
     automatic: text('Automatic', 'تلقائي'),
+  }
+  const profiles: Record<Mode, string> = {
+    automatic: text('Full autonomy', 'القيادة الذاتية الكاملة'),
+    approval: text('Require my approval', 'طلب موافقتي'),
+    suggestion: text('Suggest only', 'الاقتراح فقط'),
+    denied: text('Deny', 'منع التنفيذ'),
+  }
+  const profileNotes: Record<Mode | 'custom', string> = {
+    automatic: text('Eligible actions can run without your approval. Actions that need a browser session still require a request.',
+      'يمكن تنفيذ الإجراءات المستوفية للشروط دون موافقتك. تظل الإجراءات التي تحتاج إلى جلسة المتصفح عند الطلب.'),
+    approval: text('Scheduled checks and Hermes reviews run automatically. Other actions need your approval. Conditional proposals are scheduled.',
+      'تعمل الفحوص المجدولة ومراجعات Hermes تلقائيًا. تتطلب الإجراءات الأخرى موافقتك، وتُجدول الاقتراحات المشروطة.'),
+    suggestion: text('Scheduled checks and Hermes reviews run automatically. Other actions can only be suggested.',
+      'تعمل الفحوص المجدولة ومراجعات Hermes تلقائيًا. يقتصر دور المساعد في الإجراءات الأخرى على الاقتراح.'),
+    denied: text('The assistant stops new reviews and actions. Work already dispatched may continue.',
+      'يتوقف المساعد عن بدء مراجعات وإجراءات جديدة. قد يستمر العمل الذي أُرسل للتنفيذ.'),
+    custom: text('Individual policies differ. Choose a level to replace them or review each action below.',
+      'تختلف سياسات الإجراءات. اختر مستوى لتوحيدها أو راجع كل إجراء على حدة.'),
   }
   const triggers: Record<Policy['trigger'], string> = {
     scheduled: text('On schedule', 'حسب الجدول'),
@@ -29,6 +48,7 @@ export function operationLabels(locale: LocaleCode) {
   }
   const decisions: Record<Advice['decision'], string> = {
     none: text('No action proposed', 'لا إجراء مقترح'),
+    suggested: text('Suggestion only. No approval requested or action run.', 'اقتراح فقط. لم يُطلب منك تأكيده ولم يُنفّذ الإجراء.'),
     review: text('For your review', 'للمراجعة'),
     queued: text('Sent for approval', 'أُرسل للموافقة'),
     executed: text('Dispatched. Check the outcome in History.', 'أُرسل للتنفيذ. راجع النتيجة في السجل.'),
@@ -37,8 +57,8 @@ export function operationLabels(locale: LocaleCode) {
   const effects: Record<string, string> = {
     'linux-health': text('Reads Linux load, memory, storage, resource pressure, uptime and failed service counts.',
       'يفحص حمل نظام Linux والذاكرة والتخزين والضغط على الموارد ووقت التشغيل وعدد الخدمات المتعثّرة.'),
-    'hermes-review': text('Hermes Agent analyzes measurements on this server. It can queue or run one eligible, granted action according to its policy. Only interactive reviews can delegate actions that require your browser session.',
-      'يحلّل Hermes Agent القياسات على هذا الخادم. يمكنه طلب الموافقة على إجراء واحد مسموح به ومستوفٍ للشروط أو تنفيذه وفق سياسته. لا يمكن تفويض إجراء يتطلب جلسة المتصفح إلا عند بدء المراجعة من جلستك.'),
+    'hermes-review': text('Hermes Agent analyzes measurements on this server. It can suggest, queue or run one eligible, granted action according to its policy. Only interactive reviews can delegate actions that require your browser session.',
+      'يحلّل Hermes Agent القياسات على هذا الخادم. يمكنه اقتراح إجراء واحد مسموح به ومستوفٍ للشروط أو طلب الموافقة عليه أو تنفيذه وفق سياسته. لا يمكن تفويض إجراء يتطلب جلسة المتصفح إلا عند بدء المراجعة من جلستك.'),
     'rebuild-index': text('Rebuilds the search index from saved state.', 'يعيد بناء فهرس البحث من البيانات المحفوظة.'),
     backup: text('Runs the backup schedule now. Data may leave the server and retention rules may delete older archives.', 'يشغّل جدول النسخ الآن. قد يرسل البيانات خارج الخادم ويحذف أرشيفات قديمة حسب سياسة الاحتفاظ.'),
     restart: text('Restarts the service. Active connections may drop.', 'يعيد تشغيل الخدمة وقد يقطع الاتصالات الحالية.'),
@@ -183,5 +203,5 @@ export function operationLabels(locale: LocaleCode) {
     const description = effects[action] ?? effects[action.split(':')[0] ?? '']
     return networkChange(action) ? description + ' ' + firewallStep : description
   }
-  return { text, modules, modes, triggers, decisions, effect, metrics, statuses, networkChange, firewallStep }
+  return { text, modules, modes, profiles, profileNotes, triggers, decisions, effect, metrics, statuses, networkChange, firewallStep }
 }

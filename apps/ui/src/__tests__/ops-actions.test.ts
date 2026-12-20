@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { payload, previousPolicy, recommendation, type Advice, type Entry, type Operations, type Policy, type Review } from '../surfaces/xwhm/monitoring/ops-actions.ts'
+import {
+  payload, policyScope, previousPolicy, recommendation, redundantProfile,
+  type Advice, type Entry, type Operations, type Policy, type Review,
+} from '../surfaces/xwhm/monitoring/ops-actions.ts'
 import { operationLabels } from '../surfaces/xwhm/monitoring/ops-labels.ts'
 
 const action = 'archive-logs'
@@ -9,6 +12,51 @@ const entry: Entry = { id: 'event', action, status: 'completed', at: 90, metrics
 const ops: Operations = { actions: [action], policies: [policy], pending: [review], history: [entry] }
 
 describe('Ops Assistant requests', () => {
+  it('confirms all granted policies across pages, including denied and suggestion-only exceptions', () => {
+    const granted = Array.from({ length: 26 }, (_, revision): Policy => ({
+      ...policy, action: `restart:worker-${revision}.service`, revision, module: 'infrastructure',
+      mode: revision % 2 ? 'denied' : 'suggestion',
+    }))
+    const data: Operations = { ...ops, profile: 'custom', policies: [
+      policy, ...granted, { ...policy, action: 'backup', granted: false },
+    ] }
+    const scope = policyScope(data)!
+    const request = { kind: 'policy', mode: 'automatic', scope } as const
+    const revisions = Object.fromEntries([policy, ...granted].map(p => [p.action, p.revision]))
+    expect(payload(data, request, 100)).toEqual({ mode: 'automatic', confirm: 'all', revisions })
+    expect(payload({ ...data, policies: [...data.policies].reverse() }, request, 100))
+      .toEqual({ mode: 'automatic', confirm: 'all', revisions })
+  })
+
+  it('rejects stale global confirmations, empty grants, unknown profiles, no-ops and simulation writes', () => {
+    const data: Operations = { ...ops, profile: 'approval' }
+    const request = { kind: 'policy', mode: 'suggestion', scope: policyScope(data)! } as const
+    expect(payload(data, request, 100)).toEqual({ mode: 'suggestion', confirm: 'all', revisions: { [action]: 3 } })
+    expect(payload(data, { ...request, mode: 'approval' }, 100)).toBeNull()
+    expect(policyScope(ops)).toBeNull()
+    expect(policyScope({ ...data, policies: [{ ...policy, granted: false }] })).toBeNull()
+    for (const change of [
+      { profile: 'custom' as const }, { simulation: true }, { policies: [] }, { policies: [policy, policy] },
+      { policies: [{ ...policy, action: 'backup' }] }, { policies: [policy, { ...policy, action: 'backup' }] },
+      { policies: [{ ...policy, revision: 4 }] }, { policies: [{ ...policy, revision: Number.MAX_SAFE_INTEGER + 1 }] },
+    ]) expect(payload({ ...data, ...change }, request, 100)).toBeNull()
+  })
+
+  it('uses the server profile and disables redundant levels only when every grant is scheduled', () => {
+    const model: Policy = { ...policy, action: 'hermes-review', mode: 'automatic', trigger: 'scheduled' }
+    const onlyChecks: Operations = { ...ops, profile: 'automatic', policies: [model, { ...policy, granted: false }] }
+    const scope = policyScope(onlyChecks)!
+    const mixedTriggers: Operations = { ...ops, profile: 'suggestion', policies: [model, { ...policy, mode: 'suggestion' }] }
+    expect(policyScope(mixedTriggers)?.profile).toBe('suggestion')
+    for (const mode of ['approval', 'suggestion'] as const) {
+      expect(redundantProfile(scope, mode)).toBe(true)
+      expect(payload(onlyChecks, { kind: 'policy', scope, mode }, 100)).toBeNull()
+      expect(redundantProfile(policyScope(mixedTriggers)!, mode)).toBe(false)
+    }
+    expect(payload(onlyChecks, { kind: 'policy', scope, mode: 'denied' }, 100))
+      .toEqual({ mode: 'denied', confirm: 'all', revisions: { 'hermes-review': model.revision } })
+  })
+
   it('requires a ready model for inference while leaving policy changes and local checks independent', () => {
     const model: Policy = { ...policy, trigger: 'scheduled', action: 'hermes-review' }
     const data = { ...ops, actions: [action, model.action], policies: [policy, model] }
@@ -21,6 +69,40 @@ describe('Ops Assistant requests', () => {
     }
     expect(payload(data, preview, 100)).toBeNull()
     expect(payload({ ...data, hermes: { state: 'ready' } }, preview, 100)).toEqual({ action: model.action })
+  })
+
+  it('saves and restores suggestion mode without scheduling or executing anything', () => {
+    const scheduled: Policy = { ...policy, trigger: 'condition', proposalsScheduled: true }
+    const request = { kind: 'policy', policy: scheduled, mode: 'suggestion' } as const
+    const before = { ...ops, policies: [scheduled] }
+    expect(payload(before, request, 100)).toEqual({ action, revision: 3, mode: 'suggestion', confirm: action })
+    expect(payload(before, { ...request, scheduleProposals: true }, 100)).toBeNull()
+    const suggestion: Policy = { ...scheduled, revision: 4, mode: 'suggestion', proposalsScheduled: false }
+    const after = { ...ops, policies: [suggestion], actions: [] }
+    expect(payload(after, request, 100)).toBeNull()
+    const change: Entry = { ...entry, rollback: 'policy', revision: 4, status: 'policy', mode: 'suggestion',
+      previousMode: 'approval', metrics: { previousProposals: true, scheduledProposals: false } }
+    const restore = previousPolicy(after, change)
+    expect(restore).toEqual({ policy: suggestion, mode: 'approval', scheduleProposals: true })
+    expect(payload(after, { kind: 'policy', ...restore! }, 100))
+      .toEqual({ action, revision: 4, mode: 'approval', confirm: action, scheduleProposals: true })
+    expect(previousPolicy(before, { ...entry, status: 'policy', rollback: 'policy', previousMode: 'suggestion' }))
+      .toEqual({ policy: scheduled, mode: 'suggestion' })
+  })
+
+  it('withdraws approval and run controls even if a suggestion retains stale permissions or a ready model', () => {
+    for (const id of [action, 'hermes-review']) {
+      const current: Policy = { ...policy, action: id, mode: 'suggestion', trigger: 'condition' }
+      const pending = { ...review, action: id }
+      const source = { ...entry, action: id, rollback: id }
+      const changed: Operations = { actions: [id], policies: [current], pending: [pending], history: [source], hermes: { state: 'ready' } }
+      expect(payload(changed, { kind: 'preview', policy: current }, 100)).toBeNull()
+      expect(payload(changed, { kind: 'run', policy: current }, 100)).toBeNull()
+      expect(payload(changed, { kind: 'execute', review: pending }, 100)).toBeNull()
+      expect(payload(changed, { kind: 'reject', review: pending }, 100)).toBeNull()
+      expect(payload(changed, { kind: 'rollback', entry: source }, 100)).toBeNull()
+      expect(payload(changed, { kind: 'cycle' }, 100)).toBeNull()
+    }
   })
 
   it('schedules proposals without switching to automatic or accepting an obsolete confirmation', () => {
@@ -117,6 +199,9 @@ describe('Ops Assistant requests', () => {
     const advice: Advice = { text: 'راجع استهلاك القرص عند بلوغ ٩٠٪.', action, decision: 'review' }
     const review = { ...entry, action: 'hermes-review', advice }
     expect(recommendation(review, [policy])).toEqual({ ...advice, text: 'راجع استهلاك القرص عند بلوغ 90٪.' })
+    const suggested: Advice = { ...advice, decision: 'suggested' }
+    expect(recommendation({ ...review, advice: suggested }, [{ ...policy, mode: 'suggestion' }]))
+      .toEqual({ ...suggested, text: 'راجع استهلاك القرص عند بلوغ 90٪.' })
     expect(recommendation({ ...review, status: 'unavailable' }, [policy])).toBeNull()
     expect(recommendation({ ...entry, advice }, [policy])).toBeNull()
     expect(recommendation({ ...review, advice: { ...advice, action: 'https://model.invalid' } }, [policy])?.action).toBeNull()
@@ -158,7 +243,15 @@ describe('Ops Assistant requests', () => {
     expect(en.effect('hermes-review')).toContain('one eligible, granted action')
     expect(en.effect('hermes-review')).toContain('on this server')
     expect(ar.effect('hermes-review')).toContain('على هذا الخادم')
-    for (const decision of ['review', 'queued', 'executed', 'deferred', 'none'] as const) {
+    expect(Object.values(en.modes)).toEqual(['Denied', 'Suggest only', 'Approval', 'Automatic'])
+    expect(ar.modes.suggestion).toBe('اقتراح فقط')
+    expect(Object.values(en.profiles)).toEqual(['Full autonomy', 'Require my approval', 'Suggest only', 'Deny'])
+    expect(Object.values(ar.profiles)).toEqual(['القيادة الذاتية الكاملة', 'طلب موافقتي', 'الاقتراح فقط', 'منع التنفيذ'])
+    for (const mode of ['approval', 'suggestion'] as const) {
+      expect(en.profileNotes[mode]).toContain('Hermes')
+      expect(ar.profileNotes[mode]).toContain('الفحوص المجدولة')
+    }
+    for (const decision of ['review', 'suggested', 'queued', 'executed', 'deferred', 'none'] as const) {
       expect(ar.decisions[decision]).toMatch(/[ء-ي]/)
       expect(en.decisions[decision]).not.toBe(ar.decisions[decision])
     }

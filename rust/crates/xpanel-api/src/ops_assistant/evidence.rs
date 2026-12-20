@@ -123,7 +123,7 @@ impl Evidence {
     ) -> Self {
         let mut snapshot = Self::default();
         for (action, mode, revision) in grants {
-            if *mode == Mode::Denied
+            if !mode.executable()
                 || worker.is_some_and(|principal| {
                     book.policies
                         .get(action)
@@ -192,6 +192,29 @@ mod tests {
             );
         }
         assert!(signal("restart:unit.service", &logs, 500).is_empty());
+    }
+
+    #[test]
+    fn a_suggestion_never_contributes_model_evidence_even_at_the_matching_revision() {
+        let mut book = Ledger::default();
+        let mut grants = Vec::new();
+        for action in ["linux-health", "mail-check"] {
+            let rule = Rule {
+                revision: 4,
+                mode: Mode::Suggestion,
+                operator: "prior".into(),
+                locale: xpanel_core::Locale::En,
+            };
+            let mut entry = Entry::new(action, &rule, "completed");
+            entry.at = 100;
+            entry.metrics = json!({"messages":1, "failedServices":1});
+            grants.push((action.into(), rule.mode, rule.revision));
+            book.policies.insert(action.into(), rule);
+            book.record(entry).unwrap();
+        }
+        for worker in [None, Some("prior")] {
+            assert_eq!(Evidence::collect(&book, &grants, worker, 101).count(), 0);
+        }
     }
 
     #[test]

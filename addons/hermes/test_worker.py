@@ -35,9 +35,17 @@ class WorkerTests(unittest.TestCase):
                       {"signals": {"analyze-logs": {"raw": "data"}}},
                       {"signals": {"flood-check": {"tcpRate": -1}}},
                       {"effects": ["automatic"]}, {"effects": ["approval", "execute"]},
-                      {"actions": ["linux-health"] * 65}, {"language": "system"}]:
+                      {"language": "system"}]:
             with self.assertRaises(ValueError):
                 worker.prompt({**REPORT, **delta})
+
+    def test_supports_96_choices_and_rejects_an_oversized_catalogue(self):
+        actions = [f"restart:test-{i}.service" for i in range(96)]
+        effects = ["review"] * len(actions)
+        facts = json.loads(worker.prompt({**REPORT, "actions": actions, "effects": effects}))
+        self.assertEqual(facts["actions"]["95"], {"name": actions[-1], "effect": "review"})
+        with self.assertRaises(ValueError):
+            worker.prompt({**REPORT, "actions": actions + ["linux-health"], "effects": effects + ["approval"]})
 
     def test_refuses_ambiguous_or_executable_responses(self):
         for raw in ['{"text":"x","choice":0,"command":"extra"}',

@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import grp
+import json
 import os
 from pathlib import Path
 import pwd
@@ -15,6 +16,7 @@ import sys
 import time
 
 BASE = Path("/usr/local/lib/xpanel-hermes")
+PANEL = Path("/opt/xpanel")
 SYSTEM = Path("/etc/systemd/system")
 API = "xpanel-api.service"
 NAME = "xpanel-hermes"
@@ -33,13 +35,15 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def flags(actions):
+def flags(actions, default_mode="automatic"):
+    require(default_mode in ("automatic", "approval"), "invalid initial mode")
     ids = actions.split(",")
-    require("hermes-review" in ids and len(ids) == len(set(ids)) <= 64
-            and all(re.fullmatch(r"[a-z][a-z-]+(?::[A-Za-z0-9][A-Za-z0-9._@-]{0,127})?", x)
+    require("hermes-review" in ids and len(ids) == len(set(ids)) <= 96
+            and all(len(x) <= 144 and re.fullmatch(r"[a-z][a-z-]+(?::[A-Za-z0-9][A-Za-z0-9._@-]{0,127})?", x)
                     and ".." not in x for x in ids), "provide explicit action identifiers")
     # The Rust grant parser remains authoritative and rejects unknown operations.
-    return "XPANEL_OPS_ASSISTANT=1\nXPANEL_OPS_ACTIONS=" + actions + "\n"
+    mode = "XPANEL_OPS_DEFAULT_MODE=automatic\n" if default_mode == "automatic" else ""
+    return "XPANEL_OPS_ASSISTANT=1\n" + mode + "XPANEL_OPS_ACTIONS=" + actions + "\n"
 
 
 def trusted(path):
@@ -75,6 +79,44 @@ def run(*args, **kwargs):
 
 def control(*args):
     return run(SYSTEMCTL, *args)
+
+
+def action_snapshot():
+    # Lifecycle owns the one allowed symlink. Pin its release before executing either tool.
+    trusted(PANEL)
+    current = PANEL / "current"
+    info = current.lstat()
+    require(info.st_uid == 0 and stat.S_ISLNK(info.st_mode), "unexpected release link")
+    release = Path(os.readlink(current))
+    require(release.parent == PANEL / "releases" and release.name != "..", "unexpected release")
+    api = release / "rust/bin/xpanel-api"
+    cli = PANEL / "bin/xwhmapi"
+    for path in (api, cli):
+        trusted(path)
+        require(path.is_file() and os.access(path, os.X_OK), "missing panel tool")
+
+    actions = json.loads(run(str(api), "--list-ops-actions"))
+    require(isinstance(actions, list) and all(isinstance(a, str) and "," not in a for a in actions),
+            "invalid action catalogue")
+    reply = json.loads(run(str(cli), "GET", "/api/server/service-manager"))
+    require(isinstance(reply, dict) and reply.get("status") == 200, "service list unavailable")
+    data = reply.get("data")
+    require(isinstance(data, dict) and data.get("state") == "read" and data.get("manage") is True
+            and isinstance(data.get("units"), list), "service list unavailable")
+    for row in data["units"]:
+        require(isinstance(row, dict) and isinstance(row.get("restart"), bool)
+                and isinstance(row.get("bootEditable"), bool), "invalid service permissions")
+        if not (row["restart"] or row["bootEditable"]):
+            continue
+        unit = row.get("unit")
+        require(row.get("load") == "loaded" and isinstance(unit, str)
+                and unit.endswith(".service") and "," not in unit, "invalid controllable service")
+        if row["restart"]:
+            actions.append("restart:" + unit)
+        if row["bootEditable"]:
+            require(row.get("boot") in ("enabled", "disabled"), "invalid service boot state")
+            actions.extend(("enable:" + unit, "disable:" + unit))
+    return ",".join(actions)
 
 
 def accounts(create=False):
@@ -143,8 +185,8 @@ def verify_service():
                 "unexpected worker service configuration")
 
 
-def enable(actions):
-    settings = flags(actions)
+def enable(actions=None, default_mode="automatic"):
+    settings = flags(action_snapshot() if actions is None else actions, default_mode)
     check_runtime()
     control("is-active", "--quiet", API)
     require(control("show", "-p", "LoadState", "--value", UNIT.name) == b"not-found",
@@ -184,9 +226,11 @@ def disable():
     for path in (UNIT, FLAGS, DROP, BASE / UNIT.name):
         trusted(path)
         require(path.is_file(), "missing managed file")
-    actions = FLAGS.read_text().split("XPANEL_OPS_ACTIONS=")[-1].strip()
-    require(UNIT.read_bytes() == (BASE / UNIT.name).read_bytes() and DROP.read_text() == DROP_IN
-            and FLAGS.read_text() == flags(actions), "integration changed, review before retiring")
+    settings = FLAGS.read_bytes().decode("ascii")
+    actions = settings.partition("XPANEL_OPS_ACTIONS=")[2].removesuffix("\n")
+    require(UNIT.read_bytes() == (BASE / UNIT.name).read_bytes() and DROP.read_bytes() == DROP_IN.encode()
+            and settings in (flags(actions, "approval"), flags(actions, "automatic")),
+            "integration changed, review before retiring")
     retire([DROP, FLAGS, UNIT])
     try:
         control("daemon-reload")
@@ -207,7 +251,11 @@ def prepare_drop_in():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("enable").add_argument("--actions", required=True)
+    start = commands.add_parser("enable")
+    start.add_argument("--actions", help="comma-separated grants including hermes-review "
+                       "(default: all current operations and controllable services)")
+    start.add_argument("--default-mode", choices=("automatic", "approval"), default="automatic",
+                       help="initial policy for grants without saved rules (default: automatic)")
     for command in ("disable", "status", "probe"):
         commands.add_parser(command)
     args = parser.parse_args()
@@ -231,7 +279,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == "enable":
             prepare_drop_in()
-            enable(args.actions)
+            enable(args.actions, args.default_mode)
             print("Local worker started. Verify grants and saved policies in xWHM.")
         else:
             disable()

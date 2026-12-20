@@ -7,6 +7,10 @@ fn main() -> ExitCode {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 16 * 1024);
         libc::mallopt(libc::M_TRIM_THRESHOLD, 16 * 1024);
     }
+    if std::env::args_os().skip(1).eq(["--list-ops-actions"]) {
+        println!("{}", serde_json::json!(xpanel_api::ops_action_ids()));
+        return ExitCode::SUCCESS;
+    }
     tracing_subscriber::fmt::init();
     let mut builder = tokio::runtime::Builder::new_current_thread();
     // Unoptimized state writes need the standard worker stack. Keep the smaller
