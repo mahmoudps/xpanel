@@ -28374,7 +28374,7 @@ async fn linked_nodes_join_verify_repin_push_configuration_and_unlink_over_the_p
     // at a time and each member can go back.
     let (st, cluster) = root(Method::GET, "/api/server/cluster".into(), None).await;
     assert_eq!(st, StatusCode::OK, "{cluster}");
-    assert_eq!(cluster["sections"].as_array().unwrap().len(), 4);
+    assert_eq!(cluster["sections"].as_array().unwrap().len(), 11);
     assert_eq!(cluster["nodes"][0]["id"], edge_id);
     let members = json!({ "members": [edge_id], "expectedRevision": cluster["revision"] });
     let (st, cluster) = root(
@@ -28583,8 +28583,8 @@ fn node_settings_export() -> Value {
         "plans": [{
             "name": "Away plan", "featureList": "Away tools", "dedicatedIp": false, "shell": "none",
             "defaultMailboxQuotaMb": 1024,
-            "resources": { "diskMb": 5000, "bandwidthMbMonth": 50000, "ioReadBps": null, "ioWriteBps": null,
-                           "ioReadIops": null, "ioWriteIops": null, "memoryMb": 1024, "maxProcesses": 100,
+            "resources": { "diskMb": 5000, "bandwidthMbMonth": 50000, "ioReadBps": "unlimited", "ioWriteBps": "unlimited",
+                           "ioReadIops": "unlimited", "ioWriteIops": "unlimited", "memoryMb": 1024, "maxProcesses": 100,
                            "cpuPercent": 100 },
             "caps": { "addonDomains": 3, "aliasDomains": 3, "subdomains": 10, "mailboxes": 10, "forwarders": 10,
                       "mailingLists": 2, "ftpAccounts": 5, "databases": 5, "phpWorkers": 5 },
@@ -28730,6 +28730,10 @@ async fn plans_and_mail_settings_join_what_this_server_has_and_go_back() {
     // A plan needs its feature list, so alone it is refused and nothing stays.
     let (st, res) = root(Method::POST, path.clone(), Some(take(json!(["plans"])))).await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
+    assert!(
+        res["message"].as_str().unwrap().contains("feature list"),
+        "{res}"
+    );
     assert_eq!(names(), before);
 
     let chosen = json!(["plans", "mail-policy", "feature-lists"]);
@@ -30172,7 +30176,7 @@ async fn an_idempotency_key_runs_a_token_change_once() {
     )
     .await;
     assert_eq!(st, StatusCode::CREATED, "{made}");
-    let token = made["token"].as_str().unwrap().to_owned();
+    let token = made["secret"].as_str().unwrap().to_owned();
     let send = |key: &'static str, name: &'static str, token: String| {
         let whm = whm.clone();
         async move {
