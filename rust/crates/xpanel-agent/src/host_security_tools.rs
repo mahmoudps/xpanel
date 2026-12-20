@@ -222,7 +222,6 @@ pub async fn dispatch_security_tools(
             change_waf_rules(state, body, false, actor).await
         }
         "waf-status" => Ok(waf_status(state)),
-        "waf-vendors" => handle_waf_vendors(state, method, body),
         _ => Err(xpanel_err(
             ErrorCode::NotFound,
             format!("security tool route /host/security-tools/{subpath} not found"),
@@ -1560,7 +1559,7 @@ fn modsecurity_state(state: &AgentAppState) -> Result<Value> {
         state.os.family,
         &crate::waf::HostProbe,
         &Value::Null,
-        &[],
+        &crate::waf_vendors::Vendors::default(),
     )
     .1)
 }
@@ -1662,24 +1661,6 @@ fn waf_status(state: &AgentAppState) -> Value {
             "modsecurity": main.as_ref().map(|m| m.lines().any(|l| l.trim() == "modsecurity on;")),
         },
     })
-}
-
-fn handle_waf_vendors(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_policy = json!({
-        "crsDisabledFiles": [],
-        "vendors": [
-            {
-                "id": "owasp-crs",
-                "name": "OWASP Core Rule Set",
-                "description": "Generic attack detection rule set for ModSecurity",
-                "version": "4.x",
-                "enabled": false,
-                "autoUpdate": false,
-                "disabledFiles": [],
-            }
-        ],
-    });
-    handle_simple_policy(state, method, "waf-vendors", body, default_policy)
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
+import { WafVendors } from './WafVendors.tsx'
 
 interface SecWafPolicy {
   readonly requestsPerSecond: number | null
@@ -69,24 +70,6 @@ interface WafRulesResponse {
   } | null
 }
 
-interface WafVendorItem {
-  readonly id: string
-  readonly name: string
-  readonly description: string
-  readonly version: string
-  readonly enabled: boolean
-  readonly autoUpdate: boolean
-  readonly disabledFiles: readonly string[]
-}
-
-interface WafVendorsResponse {
-  readonly revision: string
-  readonly policy: {
-    readonly crsDisabledFiles: readonly string[]
-    readonly vendors: readonly WafVendorItem[]
-  } | null
-}
-
 export function WafPage(props: WorkspacePageProps) {
   const { locale, text, formatNum } = useSecurityText()
   const { pushToast } = useToast()
@@ -95,21 +78,18 @@ export function WafPage(props: WorkspacePageProps) {
   const [saving, setSaving] = useState(false)
 
   const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
-    const [wafR, rulesR, vendorsR] = await Promise.allSettled([
+    const [wafR, rulesR] = await Promise.allSettled([
       apiGet<WafResponse>('/api/server/sec/waf', { signal }),
       apiGet<WafRulesResponse>('/api/server/sec/waf-rules', { signal }),
-      apiGet<WafVendorsResponse>('/api/server/sec/waf-vendors', { signal }),
     ])
     if (wafR.status === 'rejected') throw wafR.reason
     return {
       wafResp: wafR.value,
       rulesResp: rulesR.status === 'fulfilled' ? rulesR.value : null,
-      vendorsResp: vendorsR.status === 'fulfilled' ? vendorsR.value : null,
     }
   })
   const wafResp = data?.wafResp ?? null
   const rulesResp = data?.rulesResp ?? null
-  const vendorsResp = data?.vendorsResp ?? null
 
   // WAF policy form
   const savedWaf = useMemo(() => {
@@ -300,35 +280,6 @@ export function WafPage(props: WorkspacePageProps) {
     }
   }
 
-  const handleToggleVendor = useCallback(
-    async (vendorId: string, nextEnabled: boolean) => {
-      if (!vendorsResp?.policy) return
-      setSaving(true)
-      try {
-        await apiPut<WafVendorsResponse>('/api/server/sec/waf-vendors', {
-          expectedRevision: vendorsResp.revision,
-          policy: {
-            ...vendorsResp.policy,
-            vendors: vendorsResp.policy.vendors.map((v) =>
-              v.id === vendorId ? { ...v, enabled: nextEnabled } : v,
-            ),
-          },
-        })
-        await loadData()
-        pushToast({ tone: 'ok', title: text('Vendor rule set updated', 'تم تحديث حزمة القواعد') })
-      } catch (err) {
-        pushToast({
-          tone: 'bad',
-          title: text('Update failed', 'فشل التحديث'),
-          description: describeApiError(err, locale).message,
-        })
-      } finally {
-        setSaving(false)
-      }
-    },
-    [vendorsResp, locale, text, pushToast, loadData],
-  )
-
   const ruleColumns = useMemo<DataTableColumn<WafRuleItem>[]>(
     () => [
       {
@@ -388,63 +339,6 @@ export function WafPage(props: WorkspacePageProps) {
       },
     ],
     [text, formatNum, saving, handleRemoveRule],
-  )
-
-  const vendorColumns = useMemo<DataTableColumn<WafVendorItem>[]>(
-    () => [
-      {
-        id: 'name',
-        header: text('Vendor / CRS set', 'المزود / حزمة القواعد'),
-        sortValue: (row) => row.name,
-        mobileRole: 'primary',
-        cell: (row) => (
-          <div className="flex flex-col gap-0.5">
-            <span className="font-semibold text-text">{row.name}</span>
-            <span className="text-[12px] text-muted">{row.description}</span>
-          </div>
-        ),
-      },
-      {
-        id: 'version',
-        header: text('Version', 'الإصدار'),
-        mobileRole: 'secondary',
-        cell: (row) => (
-          <span className="font-mono text-text-2">
-            <Bdi>{row.version}</Bdi>
-          </span>
-        ),
-      },
-      {
-        id: 'enabled',
-        header: text('Status', 'الحالة'),
-        mobileRole: 'metric',
-        cell: (row) => (
-          <StatusBadge
-            tone={row.enabled ? 'ok' : 'neutral'}
-            label={row.enabled ? text('Enabled', 'مفعّل') : text('Disabled', 'معطّل')}
-          />
-        ),
-      },
-      {
-        id: 'actions',
-        header: text('Toggle', 'تبديل'),
-        align: 'end',
-        mobileRole: 'actions',
-        cell: (row) => (
-          <div className="flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={saving}
-              onClick={() => void handleToggleVendor(row.id, !row.enabled)}
-            >
-              {row.enabled ? text('Disable', 'تعطيل') : text('Enable', 'تفعيل')}
-            </Button>
-          </div>
-        ),
-      },
-    ],
-    [text, saving, handleToggleVendor],
   )
 
   const obs = wafResp?.observation
@@ -677,24 +571,8 @@ export function WafPage(props: WorkspacePageProps) {
           },
           {
             value: 'vendors',
-            label: text('Rule vendors ({count})', 'حزم القواعد ({count})', {
-              count: formatNum(vendorsResp?.policy?.vendors.length ?? 0),
-            }),
-            content: (
-              <DataTable
-                rows={vendorsResp?.policy?.vendors ?? []}
-                columns={vendorColumns}
-                getRowId={(row) => row.id}
-                getRowLabel={(row) => row.name}
-                searchPlaceholder={text('Search vendors...', 'ابحث في المزودين...')}
-                searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
-                emptyTitle={text('No external WAF vendors installed', 'لا توجد حزم قواعد خارجية مثبّتة')}
-                emptyDescription={text(
-                  'Built-in OWASP Core Rule Set configuration is managed in the WAF policy tab.',
-                  'تُدار إعدادات مجموعة قواعد OWASP المدمجة من تبويب سياسة WAF.',
-                )}
-              />
-            ),
+            label: text('Rule vendors', 'مزوّدو القواعد'),
+            content: <WafVendors />,
           },
         ]}
       />

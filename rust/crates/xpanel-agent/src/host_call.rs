@@ -236,6 +236,7 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
         .merge(crate::lifecycle_hooks::routes())
         .merge(crate::log_cleanup::routes())
         .merge(crate::server_logs::routes())
+        .merge(crate::waf_vendors::routes())
 }
 
 pub(crate) fn argv<const N: usize>(items: [&str; N]) -> Vec<String> {

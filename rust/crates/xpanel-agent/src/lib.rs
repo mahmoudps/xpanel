@@ -150,6 +150,7 @@ pub mod transfer_tasks;
 pub mod trusted_proxies;
 pub mod updater;
 pub mod waf;
+mod waf_vendors;
 pub mod web_apps;
 pub mod web_directives;
 pub mod web_engine;

@@ -12238,7 +12238,6 @@ pub(crate) mod tests {
             "isolation/policy",
             "webdisk-tls",
             "waf-rules",
-            "waf-vendors",
         ] {
             let res = crate::host_security_tools::dispatch_security_tools(
                 &state,

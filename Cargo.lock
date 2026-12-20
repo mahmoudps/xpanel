@@ -2440,6 +2440,7 @@ dependencies = [
  "xpanel-os",
  "xpanel-peer-identity",
  "xpanel-state",
+ "zip",
  "zstd 0.13.6",
 ]
 
