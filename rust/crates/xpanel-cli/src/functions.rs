@@ -4081,18 +4081,6 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "server",
-        "sec_php_fpm_defaults_get",
-        GET,
-        "/api/server/sec/php-fpm-defaults",
-    ),
-    f(
-        "server",
-        "sec_php_fpm_defaults_update",
-        PUT,
-        "/api/server/sec/php-fpm-defaults",
-    ),
-    f(
-        "server",
         "sec_process_killer_get",
         GET,
         "/api/server/sec/process-killer",

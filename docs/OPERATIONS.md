@@ -321,6 +321,23 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - **Service passwords.** Mailbox, FTP and Web Disk passwords are stored as `{SHA512-CRYPT}` hashes, the one scheme every supported Dovecot and Pure-FTPd reads (EL 9 Dovecot has no `ARGON2ID`). Panel sign-ins stay Argon2id. Hashes saved as `{ARGON2ID}` before this still verify in the panel and on Dovecot builds with libsodium; a new password replaces them.
 - **Directory Privacy.** The folder's `.htaccess` gets a `# BEGIN xPanel directory-privacy` block and the users go to `~/.htpasswds/<folder>/passwd` as SHA-512-crypt hashes. Both files are written by the confined account file helper, as the account and beneath its home, never by root. A hand-edited block, other access rules at the same level or an unknown password file line stop the save until reviewed.
 
+## Server tools
+
+Each tool saves one file under `/var/lib/xpanel/state/server/` and shows what the host reports after the change. A change that would leave root code on the server (tasks, scripts, triggers, webhooks, daemons, saved commands) or make an account an administrator needs a signed-in root session; API tokens are refused.
+
+- **Raw log files.** Logs, then Log files, lists the nginx and Apache log folders. Only plain files of those folders can be downloaded; any other name answers 404.
+- **Log cleanup.** Rotated web, mail and system logs are removed, current site logs are emptied in place, and the journal is reduced to 64 MB. Download what you still need first.
+- **Lifecycle hooks.** Put the program in `/usr/local/libexec/xpanel/hooks` (root-owned, not writable by others), then register it under Developer Tools. It runs as `nobody`, reads the event as JSON from standard input and is stopped at its time limit. A hook that runs before a change can stop it. Editing the file turns the hook off until you register it again. Runs are in the audit log and in `/var/lib/xpanel/svc/hook-runs.json`.
+- **Scheduled tasks, scripts, triggers and webhooks** share `host-scheduler.json`. Each task is the unit `xpanel-task-<id>.service`, with a timer in UTC when it has a schedule. A webhook starts one script: `POST https://<panel>:2083/hook/<id>` with its key in `X-Hook-Key`. The key is shown once.
+- **Daemons** are systemd units from `daemons.json`. A daemon that keeps failing does not stop other server changes; its state and log are in Services.
+- **Direct SMTP.** The restriction is one nftables rule set over the account UIDs for ports 25, 465 and 587. Local delivery stays open.
+- **Process killer and nightly work.** One pass each night stops the listed programs of hosting accounts, updates rule vendors with automatic updates, applies the traceroute choice again after package updates and compares the installed release with its manifest. `/var/lib/xpanel/svc/nightly.json` holds the last day.
+- **Swap** is `/var/swapfile` with the unit `var-swapfile.swap`, made by a host job. **RAM disks** are mounted at `/mnt/ram-<name>` and stay empty and unmounted after a reboot until you choose Mount.
+- **Hosts file.** The panel owns one marked block of `/etc/hosts`; every other line stays as you wrote it.
+- **frp** is one pinned release, checked against its digest. The token is in `frp.json` (root only) and reaches the service as a systemd credential.
+- **Secondary DNS.** Compare zones, beside each peer in DNS clustering, asks the peer for the version of every zone and shows which ones are behind, missing or refused.
+- **Cloudflare accounts** need a user API token (`cfut_…`, or an older token of 40 characters). An account API token (`cfat_…`) is refused.
+
 ## Diagnostics
 
 - Disk full: check `df -h` and `df -i` for `/`, `/var/lib/xpanel` and `/home` before cleaning anything; keep current and rollback generations, the database with its WAL, backups and audit.

@@ -316,3 +316,142 @@ pub(crate) fn refused(code: ErrorCode, reason: &str, message: &str) -> XpanelErr
 pub(crate) fn invalid(reason: &str, message: &str) -> XpanelError {
     refused(ErrorCode::Validation, reason, message)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::routes;
+    use crate::routes::{build_router, tests::test_state};
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// Where the API forwards each family of published server paths, with the dispatcher that
+    /// reads the rest of a wildcard path.
+    const FAMILIES: [(&str, &str, &str); 7] = [
+        ("/api/server/host-tools/", "/host/", ""),
+        (
+            "/api/server/sec/",
+            "/host/security-tools/",
+            include_str!("host_security_tools.rs"),
+        ),
+        (
+            "/api/server/security-tools/",
+            "/host/security-tools/",
+            include_str!("host_security_tools.rs"),
+        ),
+        (
+            "/api/server/services/",
+            "/host/services/",
+            include_str!("routes.rs"),
+        ),
+        (
+            "/api/server/logs/",
+            "/host/logs/",
+            include_str!("routes.rs"),
+        ),
+        (
+            "/api/server/databases/",
+            "/host/databases/",
+            include_str!("host_databases.rs"),
+        ),
+        (
+            "/api/server/software/",
+            "/host/software/",
+            include_str!("host_php_software.rs"),
+        ),
+    ];
+
+    /// Paths of those families that the API answers from its own state, read from its source.
+    fn answered_by_the_api(rest: &str) -> bool {
+        let api = include_str!("../../xpanel-api/src/routes/xwhm.rs");
+        let body = |name: &str| {
+            let from = api.find(name).unwrap_or_else(|| panic!("{name} moved"));
+            &api[from..from + api[from..].find("\n}\n").unwrap()]
+        };
+        let literal = format!("\"{rest}\"");
+        body("fn is_store_sec_path(").contains(&literal)
+            || rest.starts_with("external-auth/links/")
+            || body("async fn server_databases_state(").contains(&literal)
+            // The engine name is a variable there: every service path has a handler.
+            || rest.starts_with("services/")
+            || body("async fn server_sec_post(").contains(&literal)
+            || rest == "flood"
+            || rest == "flood/reset"
+    }
+
+    /// Published, but not answered before the security questions page adds it to the API; delete
+    /// this with that change.
+    const OPEN: &str = "POST /api/server/sec/security-questions/reset";
+
+    /// Sends an unsigned request: a handler refuses it before it does anything, and a path or
+    /// method without a handler answers 404 or 405.
+    async fn is_routed(app: &Router, method: &str, uri: &str) -> bool {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        let status = app.clone().oneshot(request).await.unwrap().status();
+        !matches!(
+            status,
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+        )
+    }
+
+    /// Whether a dispatcher has a branch for a path, written as a literal or as its prefix.
+    fn has_arm(source: &str, method: &str, rest: &str) -> bool {
+        let path = regex::escape(rest.split("/{").next().unwrap());
+        let arm = regex::Regex::new(&format!(
+            r#"(?s)"{path}/?"\)?(?:\s*\|\s*\(?(?:"[A-Z]+", )?"[^"]+"\)?)*\s*(?:if method == "(\w+)"\s*)?=>|strip_prefix\("{path}/"\)|sub == "{path}" \{{"#
+        ))
+        .unwrap();
+        arm.captures_iter(source)
+            .any(|hit| hit.get(1).is_none_or(|only| only.as_str() == method))
+    }
+
+    #[tokio::test]
+    async fn every_published_server_operation_reaches_a_handler() {
+        let temp = crate::test_dir::TestDir::new("published-routes");
+        let (state, _db) = test_state(&temp);
+        let own = routes().with_state(state.clone());
+        let app = build_router(state);
+        let spec: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../packages/sdk/openapi/server.json"))
+                .unwrap();
+        let (mut checked, mut lost) = (0, Vec::new());
+        for (path, operations) in spec["paths"].as_object().unwrap() {
+            let Some((api, agent, dispatcher)) =
+                FAMILIES.iter().find(|(api, _, _)| path.starts_with(api))
+            else {
+                continue;
+            };
+            let rest = &path[api.len()..];
+            if answered_by_the_api(rest) {
+                continue;
+            }
+            for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                if operations.get(method.to_ascii_lowercase()).is_none() {
+                    continue;
+                }
+                checked += 1;
+                let uri = format!("{agent}{}", rest.replace(['{', '}'], ""));
+                let handled = is_routed(&app, method, &uri).await
+                    && (dispatcher.is_empty()
+                        || is_routed(&own, method, &uri).await
+                        || has_arm(dispatcher, method, rest));
+                let operation = format!("{method} {path}");
+                if !handled && operation != OPEN {
+                    lost.push(operation);
+                }
+            }
+        }
+        assert!(checked > 150, "only {checked} operations were checked");
+        assert!(
+            lost.is_empty(),
+            "{} published operations have no handler on the host:\n{}",
+            lost.len(),
+            lost.join("\n")
+        );
+    }
+}

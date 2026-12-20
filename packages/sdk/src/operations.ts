@@ -325,7 +325,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (832). */
+/** Operations of the xWHM server API (830). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -990,8 +990,6 @@ export const serverOperations = {
   "server.sec_outbound_spam_update": {"method":"PUT","path":"/api/server/sec/outbound-spam","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: sec outbound spam update"},
   "server.sec_panel_access_get": {"method":"GET","path":"/api/server/sec/panel-access","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: sec panel access get"},
   "server.sec_panel_access_update": {"method":"PUT","path":"/api/server/sec/panel-access","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: sec panel access update"},
-  "server.sec_php_fpm_defaults_get": {"method":"GET","path":"/api/server/sec/php-fpm-defaults","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: sec php fpm defaults get"},
-  "server.sec_php_fpm_defaults_update": {"method":"PUT","path":"/api/server/sec/php-fpm-defaults","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: sec php fpm defaults update"},
   "server.sec_process_killer_get": {"method":"GET","path":"/api/server/sec/process-killer","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: sec process killer get"},
   "server.sec_process_killer_run": {"method":"POST","path":"/api/server/sec/process-killer/run","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: sec process killer run"},
   "server.sec_process_killer_update": {"method":"PUT","path":"/api/server/sec/process-killer","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: sec process killer update"},
