@@ -24,6 +24,7 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { DynamicDnsSection } from './DynamicDnsSection.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -294,6 +295,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                   />
                 ),
               },
+              { value: 'ddns', label: bi(locale, 'Dynamic DNS', 'DNS الديناميكي'), content: <DynamicDnsSection /> },
               {
                 value: 'remote',
                 label: bi(locale, 'Remote service IPs', 'عناوين الخدمات البعيدة'),
