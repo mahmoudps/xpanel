@@ -10956,6 +10956,17 @@ async fn account_images_run(
         .assert_account_features(&caller, &account, &["images"])
         .await?;
     let parsed = parse_json_object(&body)?;
+    let detail = [
+        (
+            "op".to_owned(),
+            parsed.get("op").cloned().unwrap_or_default(),
+        ),
+        (
+            "path".to_owned(),
+            parsed.get("path").cloned().unwrap_or_default(),
+        ),
+    ]
+    .into();
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -10963,8 +10974,21 @@ async fn account_images_run(
             &format!("/accounts/{}/images", account.username),
             Some(Value::Object(parsed)),
         )
-        .await?;
-    Ok(json_response(res))
+        .await;
+    account_audit(
+        &state,
+        &caller,
+        &account,
+        "account.images",
+        detail,
+        if res.is_ok() {
+            xpanel_core::AuditOutcome::Ok
+        } else {
+            xpanel_core::AuditOutcome::Failed
+        },
+    )
+    .await;
+    Ok(json_response(res?))
 }
 
 async fn account_waf_get(

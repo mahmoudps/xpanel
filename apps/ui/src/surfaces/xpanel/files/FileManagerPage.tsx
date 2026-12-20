@@ -53,6 +53,7 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { ImageToolsDialog, isImageName } from './ImageToolsDialog.tsx'
 import {
   ARCHIVE_FILE_RE,
   base64ToBytes,
@@ -204,7 +205,8 @@ function sortEntries(entries: readonly FileEntry[]): FileEntry[] {
 
 export function FileManagerPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, sectionTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
-  const { principal } = useAuth()
+  const { principal, me } = useAuth()
+  const imagesVisible = me?.disabledFeatures?.includes('images') === false
   const { pushToast } = useToast()
 
   const username = principal?.username ?? ''
@@ -221,6 +223,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const diskLimitMb: number | 'unlimited' | null = accountContext?.plan?.resources?.diskMb ?? null
 
   const [currentDir, setCurrentDir] = useState<string>('')
+  const [imageTarget, setImageTarget] = useState<FileEntry | null>(null)
   const [navHistory, setNavHistory] = useState<readonly string[]>([''])
   const [historyIndex, setHistoryIndex] = useState(0)
   const [showHidden, setShowHidden] = useState(true)
@@ -869,6 +872,15 @@ export function FileManagerPage(props: WorkspacePageProps) {
       })
     }
 
+    if (imagesVisible && (entry.kind === 'directory' || (entry.kind === 'file' && isImageName(entry.name)))) {
+      items.push({
+        id: 'images',
+        label: bi(locale, 'Image tools', 'أدوات الصور'),
+        icon: <FileImage className="size-4" />,
+        onSelect: () => setImageTarget(entry),
+      })
+    }
+
     items.push(
       {
         id: 'rename',
@@ -909,7 +921,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       },
     )
     return items
-  }, [locale, navigateTo, openCodeEditor, handleDownloadEntry, openModal])
+  }, [locale, navigateTo, openCodeEditor, handleDownloadEntry, openModal, imagesVisible])
 
   const columns = useMemo<DataTableColumn<FileEntry>[]>(() => [
     {
@@ -1974,6 +1986,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
         destructive
         onConfirm={() => { if (discardChange) return changeEditor(discardChange, true) }}
       />
+      {imageTarget && (
+        <ImageToolsDialog entry={imageTarget} onClose={() => setImageTarget(null)} onChanged={() => loadDirectory()} />
+      )}
     </div>
   )
 }

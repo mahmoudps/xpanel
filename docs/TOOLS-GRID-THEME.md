@@ -240,7 +240,7 @@ page. Site health and Resources & quotas move from General to Metrics, where sit
 | Email | Calendars and Contacts (Configuration, Sharing, Management) | Calendars and contacts; xMail Calendars & address books |
 | Email | Email Disk Usage | Email accounts (mailbox usage); xMail Disk usage |
 | Files | File Manager | File manager |
-| Files | Images | Not provided |
+| Files | Images | File manager → Image tools on an image |
 | Files | Directory Privacy | Directory privacy |
 | Files | Disk Usage | Resources & quotas |
 | Files | Web Disk | Web Disk |
