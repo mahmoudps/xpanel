@@ -114,7 +114,7 @@ pub(crate) fn is_unit_word(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn check(next: &Daemons, accounts: &[String]) -> Result<()> {
+fn check(next: &Daemons, previous: &Daemons, accounts: &[String]) -> Result<()> {
     let Profile {
         restart_sec,
         burst,
@@ -150,7 +150,11 @@ fn check(next: &Daemons, accounts: &[String]) -> Result<()> {
                 "another entry already has this name",
             ));
         }
-        if daemon.user != "root" && !accounts.contains(&daemon.user) {
+        // A saved daemon of an account suspended since then stays; only a new or changed one is refused.
+        if daemon.user != "root"
+            && !accounts.contains(&daemon.user)
+            && !previous.daemons.contains(daemon)
+        {
             return Err(invalid(
                 "daemon_user",
                 "a daemon runs as root or as an active hosting account",
@@ -302,7 +306,11 @@ async fn view(op: HostCall) -> Result<Value> {
 async fn change(op: &HostCall, next: Daemons, restart: &[&str]) -> Result<String> {
     let previous = load(op)?;
     op.require_revision(&revision(&previous))?;
-    check(&next, &active_accounts(&op.state.store.read_snapshot()?))?;
+    check(
+        &next,
+        &previous,
+        &active_accounts(&op.state.store.read_snapshot()?),
+    )?;
     op.save_and_apply(FILE, &previous, &next).await?;
     for name in restart {
         verb(op, "restart", name).await?;
@@ -444,22 +452,28 @@ mod tests {
             profile: Profile::default(),
             daemons,
         };
+        let none = Daemons::default();
         check(
             &of(vec![daemon("worker", "alice"), daemon("other", "root")]),
+            &none,
             &accounts,
         )
         .unwrap();
         assert!(
             check(
                 &of(vec![daemon("a", "root"), daemon("a", "root")]),
+                &none,
                 &accounts
             )
             .is_err()
         );
-        assert!(check(&of(vec![daemon("a", "bob")]), &accounts).is_err());
-        assert!(check(&of(vec![daemon("../a", "root")]), &accounts).is_err());
+        assert!(check(&of(vec![daemon("a", "bob")]), &none, &accounts).is_err());
+        assert!(check(&of(vec![daemon("../a", "root")]), &none, &accounts).is_err());
+        let saved = of(vec![daemon("a", "bob")]);
+        let more = of(vec![daemon("a", "bob"), daemon("b", "root")]);
+        check(&more, &saved, &accounts).unwrap();
         let mut relative = daemon("a", "root");
         relative.command = "worker".to_owned();
-        assert!(check(&of(vec![relative]), &accounts).is_err());
+        assert!(check(&of(vec![relative]), &none, &accounts).is_err());
     }
 }

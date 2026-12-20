@@ -380,10 +380,6 @@ mod tests {
             || rest == "flood/reset"
     }
 
-    /// Published, but not answered before the security questions page adds it to the API; delete
-    /// this with that change.
-    const OPEN: &str = "POST /api/server/sec/security-questions/reset";
-
     /// Sends an unsigned request: a handler refuses it before it does anything, and a path or
     /// method without a handler answers 404 or 405.
     async fn is_routed(app: &Router, method: &str, uri: &str) -> bool {
@@ -440,9 +436,8 @@ mod tests {
                     && (dispatcher.is_empty()
                         || is_routed(&own, method, &uri).await
                         || has_arm(dispatcher, method, rest));
-                let operation = format!("{method} {path}");
-                if !handled && operation != OPEN {
-                    lost.push(operation);
+                if !handled {
+                    lost.push(format!("{method} {path}"));
                 }
             }
         }
