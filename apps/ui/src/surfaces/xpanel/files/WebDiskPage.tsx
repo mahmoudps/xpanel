@@ -29,6 +29,7 @@ import {
   useFilePageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { FolderPathField } from './FolderPathField.tsx'
 
 interface WebDiskAddress {
   readonly domain: string
@@ -617,22 +618,13 @@ export function WebDiskPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field
+          <FolderPathField
             label={bi(locale, 'Home directory', 'المجلد الرئيسي')}
             required
-            hint={bi(locale, 'Relative to account home (created if missing).', 'مسار نسبي داخل مجلد الحساب.')}
-          >
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                value={directory}
-                onChange={e => setDirectory(e.target.value)}
-                aria-describedby={describedBy}
-                placeholder="public_html"
-                technicalLtr
-              />
-            )}
-          </Field>
+            hint={bi(locale, 'Relative to account home.', 'مسار نسبي داخل مجلد الحساب.')}
+            value={directory}
+            onChange={setDirectory}
+          />
 
           <Switch
             checked={readOnly}

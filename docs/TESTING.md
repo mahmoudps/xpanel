@@ -98,6 +98,7 @@ pnpm --filter @xpanel/ui build
 node tests/ui/tools-grid-skip-link.mjs
 node tests/ui/sign-in-interface.mjs
 node tests/ui/transfer-source-selection.mjs
+node tests/ui/folder-path.mjs
 node apps/ui/scripts/test-table-navigation.mjs
 ```
 
@@ -106,6 +107,7 @@ node apps/ui/scripts/test-table-navigation.mjs
   narrow layouts, password shortcuts and restricted sessions. Link coverage does not exercise each destination.
 - [Sign-in](operations/sign-in-interface.md) exercises the login, second factor and password forms against
   synthetic responses. The real Rust acceptance suite remains necessary for session and API behavior.
+- Folder paths: copies and moves a file through the file manager dialogs with typed, picked and missing folders.
 - [Transfers](planning/SERVER-MIGRATION.md) uses two isolated source responses with a shared username to check
   selection resets, port validation and duplicate submission prevention without an SSH connection.
 - [Tables](operations/table-navigation.md) builds the shared component in memory, checks mobile column

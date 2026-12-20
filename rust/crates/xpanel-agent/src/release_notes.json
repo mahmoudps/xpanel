@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.1.218",
+    "notes": [
+      "Folder fields suggest the folders of the account while you type, open a folder picker and check the path before anything changes: copy, move, extract, go to path, FTP, Web Disk, directory privacy, Git and service users.",
+      "Copy and move name the items that are already in the chosen folder, and a missing folder can be created from the same field."
+    ]
+  },
+  {
     "version": "0.1.217",
     "notes": [
       "Saved host controls take effect: process limits, compiler access, disabled PHP functions, account isolation over SSH, WebDisk certificates, cron mail, automatic panel updates, DNS secondaries and allowed proxy targets.",

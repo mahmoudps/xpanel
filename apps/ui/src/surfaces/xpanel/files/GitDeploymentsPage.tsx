@@ -43,6 +43,7 @@ import {
   useFilePageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { FolderPathField } from './FolderPathField.tsx'
 
 interface GitBranchInfo {
   readonly name: string
@@ -1125,23 +1126,16 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field
+          <FolderPathField
             label={bi(locale, 'Repository path', 'مسار المستودع')}
             required
             hint={bi(locale, 'Example: repositories/my-site', 'مثال: repositories/my-site')}
-          >
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                value={repoPath}
-                onChange={e => setRepoPath(e.target.value)}
-                aria-describedby={describedBy}
-                placeholder="repositories/my-site"
-                technicalLtr
-                autoFocus
-              />
-            )}
-          </Field>
+            expect="new"
+            value={repoPath}
+            onChange={setRepoPath}
+            placeholder="repositories/my-site"
+            autoFocus
+          />
 
           {createMode === 'clone' ? (
             <Field

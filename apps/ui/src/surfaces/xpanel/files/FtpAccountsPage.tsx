@@ -35,6 +35,7 @@ import {
   type LimitValue,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { FolderPathField } from './FolderPathField.tsx'
 
 interface ServiceUserRow {
   readonly id: string
@@ -893,22 +894,13 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field
+          <FolderPathField
             label={bi(locale, 'Home directory', 'المجلد الرئيسي')}
             required
             hint={bi(locale, 'Relative to account home.', 'مسار نسبي داخل مجلد الحساب.')}
-          >
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                value={ftpDir}
-                onChange={e => setFtpDir(e.target.value)}
-                aria-describedby={describedBy}
-                placeholder="public_html"
-                technicalLtr
-              />
-            )}
-          </Field>
+            value={ftpDir}
+            onChange={setFtpDir}
+          />
 
           {(!editingUser || editingUser.services.email) && (
             <div className="space-y-3 pt-2 border-t border-line">

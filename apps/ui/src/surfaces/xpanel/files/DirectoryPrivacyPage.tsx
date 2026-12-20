@@ -29,6 +29,7 @@ import {
   useFilePageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { FolderPathField } from './FolderPathField.tsx'
 
 interface DirectoryPrivacyRoot {
   readonly domain: string
@@ -509,23 +510,15 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
             </div>
           )}
 
-          <Field
+          <FolderPathField
             label={bi(locale, 'Folder path', 'مسار المجلد')}
             required
             hint={bi(locale, 'Account-relative path inside a site document root.', 'مسار نسبي داخل جذر الموقع.')}
-          >
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                value={addPath}
-                onChange={e => setAddPath(e.target.value)}
-                aria-describedby={describedBy}
-                placeholder="public_html/admin"
-                technicalLtr
-                autoFocus
-              />
-            )}
-          </Field>
+            value={addPath}
+            onChange={setAddPath}
+            placeholder="public_html/admin"
+            autoFocus
+          />
 
           <Field label={bi(locale, 'Authentication prompt name', 'اسم منطقة المصادقة')} required>
             {({ id }) => (
