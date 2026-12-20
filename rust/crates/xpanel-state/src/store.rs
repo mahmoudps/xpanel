@@ -4665,7 +4665,6 @@ impl StateStore {
                 offline_mode: valid.offline_mode,
                 offline_message: valid.offline_message,
                 developer_mode: valid.developer_mode,
-                live_updates: valid.live_updates,
                 reverse_proxy_allowed_hosts: valid.reverse_proxy_allowed_hosts,
             }),
             updated_at: Some(valid.updated_at),
@@ -4680,7 +4679,6 @@ impl StateStore {
             offline_mode: valid.offline_mode,
             offline_message: valid.offline_message,
             developer_mode: valid.developer_mode,
-            live_updates: valid.live_updates,
             reverse_proxy_allowed_hosts: valid.reverse_proxy_allowed_hosts,
             updated_at: now_iso_utc(),
         })?;

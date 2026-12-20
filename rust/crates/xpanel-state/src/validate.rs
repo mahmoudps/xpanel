@@ -3838,7 +3838,6 @@ pub fn validate_panel_settings_fields(f: &PanelSettingsFields) -> Result<PanelSe
         offline_mode: f.offline_mode,
         offline_message: f.offline_message.clone(),
         developer_mode: f.developer_mode,
-        live_updates: f.live_updates,
         reverse_proxy_allowed_hosts: hosts,
     })
 }
@@ -3851,7 +3850,6 @@ pub fn validate_panel_settings_record(r: &PanelSettingsRecord) -> Result<PanelSe
         offline_mode: r.offline_mode,
         offline_message: r.offline_message.clone(),
         developer_mode: r.developer_mode,
-        live_updates: r.live_updates,
         reverse_proxy_allowed_hosts: r.reverse_proxy_allowed_hosts.clone(),
     })?;
     Ok(PanelSettingsRecord {
@@ -3859,7 +3857,6 @@ pub fn validate_panel_settings_record(r: &PanelSettingsRecord) -> Result<PanelSe
         offline_mode: fields.offline_mode,
         offline_message: fields.offline_message,
         developer_mode: fields.developer_mode,
-        live_updates: fields.live_updates,
         reverse_proxy_allowed_hosts: fields.reverse_proxy_allowed_hosts,
         updated_at: parse_iso_utc(&r.updated_at, "updatedAt")?,
     })

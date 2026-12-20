@@ -21512,7 +21512,11 @@ async fn fresh_panel_settings_show_defaults_and_role_review_names_no_changes() {
     .await;
     assert_eq!(st, StatusCode::OK, "{view}");
     assert_eq!(view["state"], json!("default"));
-    assert_eq!(view["settings"]["liveUpdates"], json!(true), "{view}");
+    assert_eq!(
+        view["settings"]["reverseProxyAllowedHosts"],
+        json!([]),
+        "{view}"
+    );
 
     let (st, roles) = authed_request(
         &router,
@@ -22200,6 +22204,80 @@ async fn site_settings_and_reverse_proxy_answer_the_workspace_and_clear_what_nul
     assert!(out["domain"]["upstream"].is_null());
     let (st, _) = alice(Method::PUT, proxy, Some(json!({ "expectedRevision": out["revision"], "siteType": "php", "upstream": "http://127.0.0.1:1" }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_site_proxies_to_its_own_port_or_a_host_root_allowed_and_developer_mode_times_requests() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let xwhm = build_router(fix.base_state.clone().with_entry_point(EntryPoint::Xwhm));
+    let root = surface_session(&xwhm, EntryPoint::Xwhm, "root").await;
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let alice = surface_session(&xpanel, EntryPoint::Xpanel, "alice").await;
+    let (_, ws) = alice(Method::GET, "/api/domains".into(), None).await;
+    let id = ws["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "alice.example.test")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/domains/{id}/reverse-proxy");
+    let to = |upstream: &str| {
+        Some(json!({
+            "expectedRevision": ws["revision"], "siteType": "proxy", "upstream": upstream,
+        }))
+    };
+    for (upstream, code) in [
+        ("http://203.0.113.7:8080", "host_not_allowed"),
+        ("http://app.example.net", "host_not_allowed"),
+        ("http://localhost:3000", "not_loopback"),
+        ("ftp://127.0.0.1", "invalid"),
+    ] {
+        let (st, out) = alice(Method::PUT, path.clone(), to(upstream)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{upstream}: {out}");
+        assert_eq!(
+            out["details"]["fields"][0]["code"], code,
+            "{upstream}: {out}"
+        );
+    }
+
+    let timed = |router: Router| async move {
+        let req = Request::get("/api/health").body(Body::empty()).unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        res.headers().contains_key("server-timing")
+    };
+    assert!(!timed(xpanel.clone()).await);
+    let settings = "/api/server/panel/settings";
+    let (_, view) = root(Method::GET, settings.into(), None).await;
+    let (st, saved) = root(
+        Method::PUT,
+        settings.into(),
+        Some(json!({
+            "offlineMode": false, "offlineMessage": "", "developerMode": true,
+            "reverseProxyAllowedHosts": ["203.0.113.7", "app.example.net", "10.0.0.9"],
+            "expectedRevision": view["revision"],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    assert!(timed(xpanel.clone()).await);
+
+    for (upstream, code) in [
+        ("http://10.0.0.9", "host_not_allowed"),
+        ("http://app.example.net", "resolver_unavailable"),
+    ] {
+        let (st, out) = alice(Method::PUT, path.clone(), to(upstream)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{upstream}: {out}");
+        assert_eq!(
+            out["details"]["fields"][0]["code"], code,
+            "{upstream}: {out}"
+        );
+    }
+    let (st, out) = alice(Method::PUT, path, to("http://203.0.113.7:8080")).await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    assert_eq!(out["domain"]["upstream"], "http://203.0.113.7:8080");
 }
 
 #[tokio::test]

@@ -7345,6 +7345,10 @@ fn dispatch_store_mutate(
                 .get("siteType")
                 .and_then(|v| serde_json::from_value::<SiteType>(v.clone()).ok())
                 .unwrap_or(SiteType::Php);
+            let upstream = opt_str_param(body, "upstream");
+            if let Some(u) = &upstream {
+                domain_ops::check_site_upstream(store, &acc.id, u)?;
+            }
             let dom = store.create_domain(
                 &NewDomain {
                     account_id: acc.id,
@@ -7353,7 +7357,7 @@ fn dispatch_store_mutate(
                     parent_id: opt_str_param(body, "parentId"),
                     doc_root,
                     site_type,
-                    upstream: opt_str_param(body, "upstream"),
+                    upstream,
                     redirect: body
                         .get("redirect")
                         .and_then(|v| serde_json::from_value(v.clone()).ok()),
@@ -7417,6 +7421,9 @@ fn dispatch_store_mutate(
             let patch: DomainPatch = serde_json::from_value(body.clone()).map_err(|e| {
                 XpanelError::new(ErrorCode::Validation, format!("invalid domain patch: {e}"))
             })?;
+            if let Some(Some(u)) = &patch.upstream {
+                domain_ops::check_site_upstream(store, &current.account_id, u)?;
+            }
             let dom = store.update_domain(did, &patch, &opts)?;
             let mut out = domain_workspace_view(store, &dom.account_id)?;
             if let Some(obj) = out.as_object_mut() {
@@ -7748,6 +7755,7 @@ fn dispatch_store_mutate(
                 let upstream = body["upstream"].as_str().ok_or_else(|| {
                     XpanelError::new(ErrorCode::Validation, "upstream is required for a proxy")
                 })?;
+                domain_ops::check_site_upstream(store, &current.account_id, upstream)?;
                 let proxy = match body.get("proxy") {
                     Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| {
                         XpanelError::new(
@@ -11567,6 +11575,30 @@ async fn localize_problem(req: Request, next: Next) -> Response {
 /// Error answers are a few hundred bytes; anything larger is not one the panel wrote.
 const MAX_PROBLEM_BYTES: usize = 1024 * 1024;
 
+/// Developer mode: the time this process spent on a request, for the browser's network panel.
+async fn server_timing(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let started = std::time::Instant::now();
+    let mut res = next.run(req).await;
+    let timing = format!("app;dur={:.1}", started.elapsed().as_secs_f64() * 1000.0);
+    let store = state.store.clone();
+    let on = tokio::task::spawn_blocking(move || {
+        store
+            .get_panel_settings()
+            .is_ok_and(|v| v.settings.is_some_and(|s| s.developer_mode))
+    })
+    .await
+    .unwrap_or(false);
+    if on && let Ok(value) = HeaderValue::from_str(&timing) {
+        res.headers_mut()
+            .insert(HeaderName::from_static("server-timing"), value);
+    }
+    res
+}
+
 pub fn build_router(state: AppState) -> Router {
     let inner = routes::router().with_state(state.clone());
     Router::new()
@@ -11577,9 +11609,10 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .layer(middleware::from_fn(localize_problem))
         .layer(middleware::from_fn_with_state(
-            state,
+            state.clone(),
             inject_meta_and_security_headers,
         ))
+        .layer(middleware::from_fn_with_state(state, server_timing))
         .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES))
 }
 

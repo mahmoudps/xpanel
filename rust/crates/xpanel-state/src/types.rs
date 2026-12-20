@@ -1732,26 +1732,15 @@ pub struct PanelBrandingView {
     pub revision: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelSettingsFields {
     pub offline_mode: bool,
     pub offline_message: String,
+    /// API answers carry a `Server-Timing` header.
     pub developer_mode: bool,
-    pub live_updates: bool,
+    /// Remote hosts a site may proxy to; empty keeps every proxy on this server.
     pub reverse_proxy_allowed_hosts: Vec<String>,
-}
-
-impl Default for PanelSettingsFields {
-    fn default() -> Self {
-        Self {
-            offline_mode: false,
-            offline_message: String::new(),
-            developer_mode: false,
-            live_updates: true,
-            reverse_proxy_allowed_hosts: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1761,7 +1750,6 @@ pub struct PanelSettingsRecord {
     pub offline_mode: bool,
     pub offline_message: String,
     pub developer_mode: bool,
-    pub live_updates: bool,
     pub reverse_proxy_allowed_hosts: Vec<String>,
     pub updated_at: String,
 }

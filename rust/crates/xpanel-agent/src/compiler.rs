@@ -2178,6 +2178,13 @@ fn ensure_runtime_script_dir(pre_actions: &mut Vec<HostAction>) {
     }
 }
 
+/// The saved DNS resolvers, which nginx asks for the address of a named proxy target.
+fn saved_resolvers(root: &Path) -> Result<Option<Vec<String>>> {
+    let rel = xpanel_state::paths::server_file(xpanel_state::paths::RESOLVERS_FILE);
+    let saved = read_json_if_exists::<serde_json::Value>(&root.join(rel))?.unwrap_or_default();
+    Ok(serde_json::from_value(saved["resolvers"].clone()).unwrap_or_default())
+}
+
 /// Where the account asked for the output of its cron jobs and when; `None` sends nothing.
 fn saved_cron_mail(root: Option<&Path>, account_id: &str) -> Result<Option<(String, CronMail)>> {
     let rel = xpanel_state::paths::server_file(&format!("cron/mailto/{account_id}.json"));
@@ -4309,12 +4316,10 @@ kernel.kptr_restrict = 2\n",
                 .iter()
                 .map(|d| (d.name.clone(), d.account_id.clone()))
                 .collect();
-            Some(crate::waf::read_edge_waf(
-                root,
-                os.family,
-                &crate::waf::HostProbe,
-                &domains,
-            )?)
+            let mut edge =
+                crate::waf::read_edge_waf(root, os.family, &crate::waf::HostProbe, &domains)?;
+            edge.extras.resolvers = saved_resolvers(root)?;
+            Some(edge)
         }
         None => None,
     };

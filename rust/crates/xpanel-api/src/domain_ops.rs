@@ -12,10 +12,88 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use xpanel_core::{DomainKind, ErrorCode, XpanelError};
 use xpanel_db::NewAuditEntry;
+use xpanel_os::validate::{UpstreamAddressClass, UpstreamHostKind, parse_upstream};
 use xpanel_state::{Domain, DomainPatch, MutationOptions, SiteOptions, StateStore, format_iso_utc};
 
 use crate::AppState;
 use crate::routes::{ApiError, CallerContext};
+
+/// What a site may proxy to: an application on this server's loopback, or a remote host root
+/// allowed in the panel settings. Loopback ports are one namespace for every account, so a port
+/// another account already proxies to is refused. The store checks the server's own ports.
+pub(crate) fn check_site_upstream(
+    store: &StateStore,
+    account_id: &str,
+    upstream: &str,
+) -> xpanel_core::Result<()> {
+    let refuse = |code: &str, message: &str| {
+        Err(XpanelError::with_detail(
+            ErrorCode::Validation,
+            message,
+            [
+                ("stateChanged".to_owned(), json!(false)),
+                (
+                    "fields".to_owned(),
+                    json!([{ "field": "upstream", "code": code }]),
+                ),
+            ]
+            .into(),
+        ))
+    };
+    let Ok(target) = parse_upstream(upstream, "upstream") else {
+        return refuse(
+            "invalid",
+            "upstream must be http(s)://HOST[:PORT] with an optional path, without credentials, query or spaces",
+        );
+    };
+    if target.address_class == UpstreamAddressClass::Loopback {
+        if !matches!(target.host.as_str(), "127.0.0.1" | "::1") {
+            return refuse(
+                "not_loopback",
+                "use 127.0.0.1 or [::1] for an application on this server",
+            );
+        }
+        let taken = store.list_domains(None)?.iter().any(|d| {
+            d.account_id != account_id
+                && d.upstream
+                    .as_deref()
+                    .and_then(|u| parse_upstream(u, "upstream").ok())
+                    .is_some_and(|u| {
+                        u.address_class == UpstreamAddressClass::Loopback && u.port == target.port
+                    })
+        });
+        return if taken {
+            refuse("port_taken", "another account already uses this local port")
+        } else {
+            Ok(())
+        };
+    }
+    let allowed = store
+        .get_panel_settings()?
+        .settings
+        .is_some_and(|s| s.reverse_proxy_allowed_hosts.contains(&target.host));
+    if !allowed {
+        return refuse(
+            "host_not_allowed",
+            "only 127.0.0.1, [::1] and the remote hosts the server administrator allowed are available",
+        );
+    }
+    match target.address_class {
+        UpstreamAddressClass::Forbidden | UpstreamAddressClass::Private => refuse(
+            "host_not_allowed",
+            "private, link-local and reserved addresses are not available",
+        ),
+        _ if target.host_kind != UpstreamHostKind::Ip
+            && crate::dns_tools::resolvers_view(store)?["resolvers"].is_null() =>
+        {
+            refuse(
+                "resolver_unavailable",
+                "this server has no saved DNS resolvers for named upstream hosts; use the host IP address",
+            )
+        }
+        _ => Ok(()),
+    }
+}
 
 /// Sites one bulk request changes; each runs its own apply, so a small host does them in turn.
 pub(crate) const BULK_LIMIT: usize = 25;
