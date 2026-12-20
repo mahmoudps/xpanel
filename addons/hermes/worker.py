@@ -19,6 +19,10 @@ BASE = Path("/usr/local/lib/xpanel-hermes")
 WATCHDOG_SECONDS = 120
 LOCAL = "http://127.0.0.1:8080"
 TEXT_CHARACTERS = 480
+# The model's tokens hold at least half of one of these characters, so this always finishes the text.
+REVIEW_TOKENS = 2 * TEXT_CHARACTERS + 64
+# Plain prose: Latin or Arabic letters, digits and punctuation that JSON never escapes.
+PROSE = "^[A-Za-z\u0621-\u064a][ !#-Z_a-z\u060c\u061b\u061f\u066a\u0621-\u0652]{0,%d}$" % (TEXT_CHARACTERS - 1)
 INSTRUCTIONS = (
     "You are the Linux operations agent inside xWHM. Return only a single JSON object "
     'with keys "text" and "choice". In text give a concise diagnosis in the requested '
@@ -97,6 +101,9 @@ def answer(raw, count):
         raise ValueError("invalid explanation")
     if not text.isprintable():
         raise ValueError("invalid character")
+    if len(text) >= TEXT_CHARACTERS and ". " in text:
+        # The limit can end a sentence in the middle. Keep the whole ones.
+        value["text"] = text[:text.rindex(". ") + 1]
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
 
 
@@ -106,7 +113,7 @@ def reply_format(count):
     return {"type": "json_schema", "json_schema": {"name": "review", "strict": True, "schema": {
         "type": "object",
         "properties": {
-            "text": {"type": "string", "minLength": 1, "maxLength": TEXT_CHARACTERS},
+            "text": {"type": "string", "pattern": PROSE},
             "choice": {"enum": [None, *range(count)]},
         },
         "additionalProperties": False,
@@ -168,7 +175,7 @@ def model_command(executable, model):
         str(executable), "--model", str(model), "--alias", "xpanel-local",
         "--host", "127.0.0.1", "--port", "8080", "--offline", "--no-webui",
         "--parallel", "1", "--threads", "2", "--threads-batch", "2",
-        "--ctx-size", "65536", "--n-predict", "384", "--temp", "0.1",
+        "--ctx-size", "65536", "--n-predict", str(REVIEW_TOKENS), "--temp", "0.1",
         # Old prompts are never asked again. llama.cpp keeps up to 8 GiB of them by default, past
         # this unit's MemoryMax.
         "--cache-ram", "0",

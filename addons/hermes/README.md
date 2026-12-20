@@ -56,10 +56,12 @@ sample, recent authorized numeric signals and the effect for each available acti
 Rust half-closes the request, checks both
 socket ownership and peer identity, and accepts only `text` and `choice` in the reply.
 The text limit is 2048 bytes. Each request also gives the local model a grammar that admits
-only the offered action numbers or no choice, and at most 480 characters of text. A small
-model therefore cannot select a missing action or repeat itself until the token limit. The worker allows 120 seconds for a cold review
-of the full catalogue. The API stops waiting after 125 seconds. Never
-retry an unconfirmed host change based only on the recommendation.
+only the offered action numbers or no choice, and at most 480 plain Latin or Arabic characters
+of text. The token limit covers the longest such text, so a small model can neither select a
+missing action nor end in the middle of its JSON. A text that reached the limit keeps its whole
+sentences. The worker allows 120 seconds for a cold review of the full catalogue. The API
+stops waiting after 125 seconds. Never retry an unconfirmed host change based only on the
+recommendation.
 
 ## Package layout for an authorized installation
 

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import time
@@ -56,9 +57,25 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["choice"], {"enum": [None, 0, 1]})
         self.assertEqual(schema["required"], ["text", "choice"])
         self.assertFalse(schema["additionalProperties"])
+        prose = re.compile(schema["properties"]["text"]["pattern"])
+        for text in ("Disk is 95% full; check /var (0 backups).", "\u0627\u0644\u0642\u0631\u0635 95%\u060c \u0631\u0627\u062c\u0639 analyze-logs."):
+            self.assertRegex(text, prose)
+        # An escape costs more tokens than the characters the token limit is made for.
+        for text in ("", " x", '"x"', "a\\b", "a\nb", "a\u200fb", "\u4e2d", "x" * (worker.TEXT_CHARACTERS + 1)):
+            self.assertNotRegex(text, prose)
+        command = worker.model_command("llama-server", "model.gguf")
+        self.assertGreaterEqual(int(command[command.index("--n-predict") + 1]), 2 * worker.TEXT_CHARACTERS + 64)
         # The longest Arabic text the grammar allows must pass the byte limit of the reply.
-        limit = schema["properties"]["text"]["maxLength"]
-        worker.answer(json.dumps({"text": "ض" * limit, "choice": 1}), 2)
+        longest = "\u0636" * worker.TEXT_CHARACTERS
+        self.assertRegex(longest, prose)
+        worker.answer(json.dumps({"text": longest, "choice": 1}), 2)
+
+    def test_a_text_that_reached_the_limit_ends_with_its_last_whole_sentence(self):
+        def kept(text):
+            return json.loads(worker.answer(json.dumps({"text": text, "choice": None}), 0))["text"]
+        cut = "Load is 1.5. Disk is full. " + "x" * worker.TEXT_CHARACTERS
+        self.assertEqual(kept(cut[:worker.TEXT_CHARACTERS]), "Load is 1.5. Disk is full.")
+        self.assertEqual(kept("Disk is full. Check it"), "Disk is full. Check it")
 
     def test_refuses_ambiguous_or_executable_responses(self):
         for raw in ['{"text":"x","choice":0,"command":"extra"}',
