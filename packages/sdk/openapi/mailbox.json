@@ -500,7 +500,26 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "color": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "color",
+                  "name",
+                  "timezone"
+                ]
               }
             }
           },
@@ -565,7 +584,13 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -679,7 +704,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "color": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -857,7 +897,39 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "dtend": {
+                    "type": "string"
+                  },
+                  "dtstart": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "location": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "description",
+                  "dtend",
+                  "dtstart",
+                  "expectedRevision",
+                  "location",
+                  "summary",
+                  "timezone"
+                ]
               }
             }
           },
@@ -931,7 +1003,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -1002,7 +1082,39 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "dtend": {
+                    "type": "string"
+                  },
+                  "dtstart": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "location": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "description",
+                  "dtend",
+                  "dtstart",
+                  "expectedRevision",
+                  "location",
+                  "summary",
+                  "timezone"
+                ]
               }
             }
           },
@@ -1245,7 +1357,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "ics": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "ics"
+                ]
               }
             }
           },
@@ -1310,7 +1433,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "principal": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "principal"
+                ]
               }
             }
           },
@@ -1372,7 +1506,26 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "permission": {
+                    "examples": [
+                      "read",
+                      "read-write"
+                    ],
+                    "type": "string"
+                  },
+                  "principal": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "permission",
+                  "principal"
+                ]
               }
             }
           },
@@ -1602,7 +1755,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "email"
+                ]
               }
             }
           },
@@ -1751,7 +1912,26 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "contactIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "contactIds",
+                  "expectedRevision",
+                  "name"
+                ]
               }
             }
           },
@@ -1868,7 +2048,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -1930,7 +2118,26 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "contactIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "contactIds",
+                  "expectedRevision",
+                  "name"
+                ]
               }
             }
           },
@@ -2026,7 +2233,31 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "fullName": {
+                    "type": "string"
+                  },
+                  "organization": {
+                    "type": "string"
+                  },
+                  "phone": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "email",
+                  "fullName",
+                  "organization",
+                  "phone",
+                  "title"
+                ]
               }
             }
           },
@@ -2124,7 +2355,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "vcard": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "vcard"
+                ]
               }
             }
           },
@@ -2189,7 +2428,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -2303,7 +2550,35 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "fullName": {
+                    "type": "string"
+                  },
+                  "organization": {
+                    "type": "string"
+                  },
+                  "phone": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "email",
+                  "expectedRevision",
+                  "fullName",
+                  "organization",
+                  "phone",
+                  "title"
+                ]
               }
             }
           },
@@ -2483,7 +2758,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "groups": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "groups"
+                ]
               }
             }
           },
@@ -2548,7 +2838,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "principal": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "principal"
+                ]
               }
             }
           },
@@ -2610,7 +2912,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "permission": {
+                    "examples": [
+                      "read",
+                      "read-write"
+                    ],
+                    "type": "string"
+                  },
+                  "principal": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "permission",
+                  "principal"
+                ]
               }
             }
           },
@@ -2885,7 +3207,57 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirm": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "count": {
+                            "type": "number"
+                          },
+                          "folder": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {}
+                    ]
+                  },
+                  "criteria": {
+                    "properties": {
+                      "largerThanMb": {
+                        "type": "number"
+                      },
+                      "olderThanDays": {
+                        "type": "number"
+                      },
+                      "seen": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "folder": {
+                    "type": "string"
+                  },
+                  "uidValidity": {
+                    "type": "number"
+                  },
+                  "uids": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "criteria",
+                  "folder",
+                  "uidValidity",
+                  "uids"
+                ]
               }
             }
           },
@@ -3036,7 +3408,57 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirm": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "count": {
+                            "type": "number"
+                          },
+                          "folder": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {}
+                    ]
+                  },
+                  "criteria": {
+                    "properties": {
+                      "largerThanMb": {
+                        "type": "number"
+                      },
+                      "olderThanDays": {
+                        "type": "number"
+                      },
+                      "seen": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "folder": {
+                    "type": "string"
+                  },
+                  "uidValidity": {
+                    "type": "number"
+                  },
+                  "uids": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "criteria",
+                  "folder",
+                  "uidValidity",
+                  "uids"
+                ]
               }
             }
           },
@@ -3090,7 +3512,74 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "attachments": {
+                    "items": {
+                      "properties": {
+                        "contentBase64": {
+                          "type": "string"
+                        },
+                        "contentType": {
+                          "type": "string"
+                        },
+                        "filename": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "bcc": {
+                    "type": "string"
+                  },
+                  "cc": {
+                    "type": "string"
+                  },
+                  "expectedDraft": {
+                    "properties": {
+                      "revision": {
+                        "type": "string"
+                      },
+                      "uid": {
+                        "type": "number"
+                      },
+                      "uidValidity": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "expectedIdentityRevision": {
+                    "type": "string"
+                  },
+                  "html": {
+                    "type": "string"
+                  },
+                  "identityId": {
+                    "type": "string"
+                  },
+                  "requestReadReceipt": {
+                    "type": "boolean"
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "bcc",
+                  "cc",
+                  "subject",
+                  "text",
+                  "to"
+                ]
               }
             }
           },
@@ -3186,7 +3675,86 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "actions": {
+                    "items": {
+                      "properties": {
+                        "target": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "examples": [
+                            "discard",
+                            "fileinto",
+                            "keep",
+                            "mark-read",
+                            "redirect",
+                            "reject",
+                            "stop"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "conditions": {
+                    "items": {
+                      "properties": {
+                        "comparator": {
+                          "examples": [
+                            "contains",
+                            "is",
+                            "matches",
+                            "over",
+                            "under"
+                          ],
+                          "type": "string"
+                        },
+                        "field": {
+                          "examples": [
+                            "body",
+                            "from",
+                            "header",
+                            "size",
+                            "subject",
+                            "to"
+                          ],
+                          "type": "string"
+                        },
+                        "headerName": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "matchAll": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "actions",
+                  "conditions",
+                  "enabled",
+                  "matchAll",
+                  "name"
+                ]
               }
             }
           },
@@ -3240,7 +3808,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "orderedIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "orderedIds"
+                ]
               }
             }
           },
@@ -3294,7 +3877,32 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "message": {
+                    "properties": {
+                      "body": {
+                        "type": "string"
+                      },
+                      "from": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "number"
+                      },
+                      "subject": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "message"
+                ]
               }
             }
           },
@@ -3359,7 +3967,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -3421,7 +4037,82 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "actions": {
+                    "items": {
+                      "properties": {
+                        "target": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "examples": [
+                            "discard",
+                            "fileinto",
+                            "keep",
+                            "mark-read",
+                            "redirect",
+                            "reject",
+                            "stop"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "conditions": {
+                    "items": {
+                      "properties": {
+                        "comparator": {
+                          "examples": [
+                            "contains",
+                            "is",
+                            "matches",
+                            "over",
+                            "under"
+                          ],
+                          "type": "string"
+                        },
+                        "field": {
+                          "examples": [
+                            "body",
+                            "from",
+                            "header",
+                            "size",
+                            "subject",
+                            "to"
+                          ],
+                          "type": "string"
+                        },
+                        "headerName": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "matchAll": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "enabled"
+                ]
               }
             }
           },
@@ -3517,7 +4208,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "parent": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "name",
+                  "parent"
+                ]
               }
             }
           },
@@ -3572,7 +4278,26 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirm": {
+                    "properties": {
+                      "folder": {
+                        "type": "string"
+                      },
+                      "messages": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "folder": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "folder"
+                ]
               }
             }
           },
@@ -3626,7 +4351,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "folder",
+                  "name"
+                ]
               }
             }
           },
@@ -3680,7 +4417,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  },
+                  "subscribed": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "folder",
+                  "subscribed"
+                ]
               }
             }
           },
@@ -3776,7 +4525,26 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "destinations": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "keepCopy": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "destinations",
+                  "expectedRevision",
+                  "keepCopy"
+                ]
               }
             }
           },
@@ -3872,7 +4640,35 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "displayName": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "htmlSignature": {
+                    "type": "string"
+                  },
+                  "isDefault": {
+                    "type": "boolean"
+                  },
+                  "replyTo": {
+                    "type": "string"
+                  },
+                  "textSignature": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "displayName",
+                  "email",
+                  "htmlSignature",
+                  "isDefault",
+                  "replyTo",
+                  "textSignature"
+                ]
               }
             }
           },
@@ -3937,7 +4733,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -3999,7 +4797,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "displayName": {
+                    "type": "string"
+                  },
+                  "htmlSignature": {
+                    "type": "string"
+                  },
+                  "isDefault": {
+                    "type": "boolean"
+                  },
+                  "replyTo": {
+                    "type": "string"
+                  },
+                  "textSignature": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "isDefault"
+                ]
               }
             }
           },
@@ -4170,7 +4988,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "uidValidity": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "uidValidity"
+                ]
               }
             }
           },
@@ -4348,7 +5174,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "flagged": {
+                    "type": "boolean"
+                  },
+                  "folder": {
+                    "type": "string"
+                  },
+                  "uidValidity": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "flagged",
+                  "folder",
+                  "uidValidity"
+                ]
               }
             }
           },
@@ -4412,7 +5254,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  },
+                  "targetFolder": {
+                    "type": "string"
+                  },
+                  "uidValidity": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "folder",
+                  "targetFolder",
+                  "uidValidity"
+                ]
               }
             }
           },
@@ -4476,7 +5334,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "classification": {
+                    "type": "string"
+                  },
+                  "folder": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "uidValidity": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "classification",
+                  "folder",
+                  "reason",
+                  "uidValidity"
+                ]
               }
             }
           },
@@ -4572,7 +5450,35 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "addresses": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "alertKnownRanges": {
+                    "type": "boolean"
+                  },
+                  "loginAlerts": {
+                    "type": "boolean"
+                  },
+                  "plusFolders": {
+                    "examples": [
+                      "create",
+                      "existing",
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "addresses",
+                  "alertKnownRanges",
+                  "loginAlerts",
+                  "plusFolders"
+                ]
               }
             }
           },
@@ -4776,7 +5682,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "subscribed": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "subscribed"
+                ]
               }
             }
           },
@@ -5148,7 +6066,49 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "dateFormat": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "examples": [
+                          "local",
+                          "utc"
+                        ],
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "density": {
+                    "examples": [
+                      "comfortable",
+                      "compact"
+                    ],
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "messagesPerPage": {
+                    "type": "number"
+                  },
+                  "replyIdentityId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "dateFormat",
+                  "density",
+                  "expectedRevision",
+                  "messagesPerPage",
+                  "replyIdentityId"
+                ]
               }
             }
           },
@@ -5386,7 +6346,60 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "attachments": {
+                    "items": {
+                      "properties": {
+                        "contentBase64": {
+                          "type": "string"
+                        },
+                        "contentType": {
+                          "type": "string"
+                        },
+                        "filename": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "bcc": {
+                    "type": "string"
+                  },
+                  "cc": {
+                    "type": "string"
+                  },
+                  "expectedIdentityRevision": {
+                    "type": "string"
+                  },
+                  "html": {
+                    "type": "string"
+                  },
+                  "identityId": {
+                    "type": "string"
+                  },
+                  "requestReadReceipt": {
+                    "type": "boolean"
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "bcc",
+                  "cc",
+                  "subject",
+                  "text",
+                  "to"
+                ]
               }
             }
           },
@@ -5483,7 +6496,52 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "addHeaderScore": {
+                    "type": "number"
+                  },
+                  "allowlist": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "autoDeleteScore": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "blocklist": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "inherit": {
+                    "type": "boolean"
+                  },
+                  "spamBoxEnabled": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "addHeaderScore",
+                  "allowlist",
+                  "autoDeleteScore",
+                  "blocklist",
+                  "enabled",
+                  "expectedRevision",
+                  "inherit",
+                  "spamBoxEnabled"
+                ]
               }
             }
           },
@@ -5624,7 +6682,49 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "endDate": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "htmlBody": {
+                    "type": "string"
+                  },
+                  "replyIntervalHours": {
+                    "type": "number"
+                  },
+                  "startDate": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "subject": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "body",
+                  "enabled",
+                  "endDate",
+                  "expectedRevision",
+                  "htmlBody",
+                  "replyIntervalHours",
+                  "startDate",
+                  "subject"
+                ]
               }
             }
           },

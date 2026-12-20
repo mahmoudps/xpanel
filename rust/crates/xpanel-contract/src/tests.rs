@@ -276,6 +276,38 @@ fn published(surface: Surface) -> std::path::PathBuf {
         .join(format!("{}.json", surface.as_str()))
 }
 
+#[test]
+fn a_change_names_the_fields_the_interface_sends() {
+    let op = |path: &str, method: &str| {
+        operations(Surface::Server)
+            .iter()
+            .find(|o| o.path == path && o.method == method)
+            .unwrap()
+    };
+    let waf = op("/api/server/sec/waf", "PUT").body();
+    assert_eq!(
+        waf["properties"]["policy"]["properties"]["modsecurity"]["type"],
+        "boolean"
+    );
+    assert_eq!(
+        waf["x-xpanel-always-sent"],
+        serde_json::json!(["expectedRevision", "policy"])
+    );
+    // The path parameter keeps its own name in the contract.
+    let hook = op("/api/plans/{id}", "PATCH").body();
+    assert!(
+        hook["properties"]
+            .as_object()
+            .is_some_and(|p| !p.is_empty())
+    );
+    let described = Surface::ALL
+        .iter()
+        .flat_map(|s| operations(*s))
+        .filter(|o| o.body()["properties"].is_object())
+        .count();
+    assert!(described >= 440, "{described}");
+}
+
 /// The SDK is generated from these files; `XPANEL_WRITE_OPENAPI=1` rewrites them.
 #[test]
 fn the_published_openapi_documents_are_current() {

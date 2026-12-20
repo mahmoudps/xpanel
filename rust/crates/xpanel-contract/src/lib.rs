@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use xpanel_cli::commands::XWHMAPI_COMMANDS;
 use xpanel_cli::functions::{CliApiCommand, CliApiFunction, XMAIL_FUNCTIONS, functions_for};
 use xpanel_core::authz::{self, RoutePolicy};
@@ -234,6 +235,34 @@ impl Operation {
         self.path
             .strip_prefix("/api/accounts/{")
             .is_some_and(|rest| rest.contains('}'))
+    }
+
+    /// JSON Schema of the request body: the fields the interface sends to this operation, and under
+    /// `x-xpanel-always-sent` those it never leaves out. A plain object when the interface does not
+    /// call it with a typed body.
+    pub fn body(&self) -> Value {
+        static BODIES: OnceLock<Map<String, Value>> = OnceLock::new();
+        let bodies = BODIES.get_or_init(|| {
+            serde_json::from_str(include_str!("request_bodies.json"))
+                .expect("the embedded request bodies are valid JSON")
+        });
+        let path: String = self
+            .path
+            .split('{')
+            .enumerate()
+            .map(|(i, part)| match part.split_once('}') {
+                Some((_, rest)) if i > 0 => format!("{{param}}{rest}"),
+                _ => part.to_owned(),
+            })
+            .collect();
+        match bodies.get(&format!("{} {path}", self.method)) {
+            Some(known) => json!({
+                "type": "object",
+                "properties": known["properties"],
+                "x-xpanel-always-sent": known["always"],
+            }),
+            None => json!({ "type": "object" }),
+        }
     }
 
     /// The scope resource, `domains` of `domains:write`.

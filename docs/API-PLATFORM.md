@@ -115,10 +115,15 @@ removed, a signed-in owner can still revoke a known token with `POST /api/auth/a
 - Served live at the three contract paths above, and published in the repository as
   `packages/sdk/openapi/account.json`, `packages/sdk/openapi/server.json` and `packages/sdk/openapi/mailbox.json`.
 - Each operation has `operationId` (`module_function`), the path parameters, a JSON body for changes and the
-  RFC 9457 problem as its error. Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
+  RFC 9457 problem as its error. The body lists the fields the interface sends to that operation
+  (`rust/crates/xpanel-contract/src/request_bodies.json`, written by `pnpm --filter @xpanel/ui request-bodies` from the
+  typed calls of the interface), known values as `examples`, and under `x-xpanel-always-sent` the fields it never leaves
+  out. An operation the interface does not call with a typed body is a plain object: send it once and read the problem,
+  which names the fields it accepts. Extensions: `x-xpanel-function`, `x-xpanel-scope`, `x-xpanel-roles`,
   `x-xpanel-effect`, `x-xpanel-idempotent`, `x-xpanel-reseller-acl`, `x-xpanel-root-only`, `x-xpanel-features`.
 - After a route change: `XPANEL_WRITE_OPENAPI=1 cargo test -p xpanel-contract`, then
-  `pnpm --filter @xpanel/sdk generate`. Both tests fail while either file is stale.
+  `pnpm --filter @xpanel/sdk generate`. After a change to what the interface sends: the `request-bodies` command above
+  first. The type check and both tests fail while a file is stale.
 
 The API keeps no version numbers before launch: a change is a clean cutover of the contract, the SDK and the UI
 together. Errors are RFC 9457 problems with a stable `code`, `detail`, `fields` for validation, `stateChanged: false`
@@ -141,7 +146,7 @@ for await (const page of api.pages('audit.get', { query: { limit: 100 } })) cons
 - Idempotent calls (`GET`, `PUT`, `DELETE`) are retried, after 429, 502, 503, 504 or a network failure,
   honouring `Retry-After`. A `POST` or `PATCH` is repeated only with an `idempotencyKey`; without one, read the state
   after an unknown outcome.
-- `pages()` follows `nextCursor`. Bodies are typed `unknown`: the contract has no field schemas yet.
+- `pages()` follows `nextCursor`. Bodies are typed `unknown`; their fields are in the OpenAPI files.
 - `pnpm --filter @xpanel/sdk typecheck` and `pnpm --filter @xpanel/sdk test` run in the fast lane.
 
 The Python client (`packages/sdk-python`, standard library only) has the same operation ids, errors, retries and pages:
@@ -247,5 +252,5 @@ direction checks on local fixtures.
 
 ## 8. Left for later
 
-- Field schemas for request and response bodies, so the SDKs and MCP can type bodies.
+- Field schemas for replies, and for the changes the interface does not make itself.
 - Published npm and PyPI packages of the SDKs (both live in the repository today).

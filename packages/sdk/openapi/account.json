@@ -272,7 +272,38 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "appId": {
+                    "type": "string"
+                  },
+                  "domainId": {
+                    "type": "string"
+                  },
+                  "expectedCatalogRevision": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "action",
+                  "appId",
+                  "domainId",
+                  "expectedCatalogRevision",
+                  "expectedRevision",
+                  "path"
+                ]
               }
             }
           },
@@ -327,7 +358,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domainId": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domainId",
+                  "path"
+                ]
               }
             }
           },
@@ -425,7 +468,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -545,7 +590,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -666,7 +713,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -859,7 +918,31 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "color": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "color",
+                  "expectedRevision",
+                  "mailbox",
+                  "name",
+                  "timezone"
+                ]
               }
             }
           },
@@ -927,7 +1010,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "mailbox"
+                ]
               }
             }
           },
@@ -992,7 +1087,31 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "color": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "color",
+                  "expectedRevision",
+                  "mailbox",
+                  "name",
+                  "timezone"
+                ]
               }
             }
           },
@@ -1092,7 +1211,34 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "maxRuntimeSec": {
+                    "type": "number"
+                  },
+                  "schedule": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "command",
+                  "comment",
+                  "enabled",
+                  "expectedRevision",
+                  "schedule"
+                ]
               }
             }
           },
@@ -1190,7 +1336,31 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailto": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mode": {
+                    "examples": [
+                      "always",
+                      "failures",
+                      "never"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "mailto",
+                  "mode"
+                ]
               }
             }
           },
@@ -1245,7 +1415,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "count": {
+                    "type": "number"
+                  },
+                  "schedule": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "count",
+                  "schedule"
+                ]
               }
             }
           },
@@ -1311,7 +1493,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -1374,7 +1568,30 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "maxRuntimeSec": {
+                    "type": "number"
+                  },
+                  "schedule": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "enabled"
+                ]
               }
             }
           },
@@ -1439,7 +1656,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -1594,7 +1823,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -1694,7 +1925,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -1794,7 +2027,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "owner": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "name",
+                  "owner"
+                ]
               }
             }
           },
@@ -1860,7 +2105,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation"
+                ]
               }
             }
           },
@@ -1926,7 +2179,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "expectedTrashedAt": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation",
+                  "expectedTrashedAt"
+                ]
               }
             }
           },
@@ -1991,7 +2256,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "expectedTrashedAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation",
+                  "expectedTrashedAt"
+                ]
               }
             }
           },
@@ -2046,7 +2326,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "name",
+                  "password"
+                ]
               }
             }
           },
@@ -2112,7 +2404,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation"
+                ]
               }
             }
           },
@@ -2177,7 +2477,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "password"
+                ]
               }
             }
           },
@@ -2320,7 +2628,48 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "action": {
+                    "anyOf": [
+                      {
+                        "examples": [
+                          "add"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "examples": [
+                          "edit"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "examples": [
+                          "remove"
+                        ],
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "replacement": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "action",
+                  "expectedRevision",
+                  "host"
+                ]
               }
             }
           },
@@ -2582,7 +2931,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "operation": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "operation"
+                ]
               }
             }
           },
@@ -2767,7 +3124,44 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domainId": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "headers": {
+                    "items": {},
+                    "type": "array"
+                  },
+                  "hostHeader": {
+                    "examples": [
+                      "client",
+                      "upstream"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "websocket": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domainId",
+                  "expectedRevision",
+                  "headers",
+                  "hostHeader",
+                  "path",
+                  "target",
+                  "websocket"
+                ]
               }
             }
           },
@@ -2833,7 +3227,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "path"
+                ]
               }
             }
           },
@@ -2949,7 +3355,50 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "headers": {
+                    "items": {
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "hostHeader": {
+                    "examples": [
+                      "client",
+                      "upstream"
+                    ],
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "websocket": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "headers",
+                  "hostHeader",
+                  "path",
+                  "target",
+                  "websocket"
+                ]
               }
             }
           },
@@ -3004,7 +3453,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmCurrentDomain": {
+                    "type": "string"
+                  },
+                  "keepOldAsAlias": {
+                    "type": "boolean"
+                  },
+                  "newDomain": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmCurrentDomain",
+                  "keepOldAsAlias",
+                  "newDomain"
+                ]
               }
             }
           },
@@ -3190,7 +3655,21 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "code": {
+                    "type": "number"
+                  },
+                  "to": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "to"
+                ]
               }
             }
           },
@@ -3288,7 +3767,35 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "hostname": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "examples": [
+                      "A",
+                      "AAAA"
+                    ],
+                    "type": "string"
+                  },
+                  "zone": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "description",
+                  "expectedRevision",
+                  "hostname",
+                  "type",
+                  "zone"
+                ]
               }
             }
           },
@@ -3354,7 +3861,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -3420,7 +3935,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -3518,7 +4041,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "op"
+                ]
               }
             }
           },
@@ -3721,7 +4256,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "mailbox": {
+                    "type": "string"
+                  },
+                  "preset": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "mailbox",
+                  "preset"
+                ]
               }
             }
           },
@@ -3821,7 +4368,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "file"
+                ]
               }
             }
           },
@@ -3876,7 +4431,31 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "destination": {
+                    "examples": [
+                      "in-place",
+                      "new-folder",
+                      "replace"
+                    ],
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "paths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "destination",
+                  "file",
+                  "paths"
+                ]
               }
             }
           },
@@ -3932,7 +4511,35 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "destination": {
+                    "examples": [
+                      "in-place",
+                      "new-folder",
+                      "replace"
+                    ],
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "paths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "destination",
+                  "expectedRevision",
+                  "file",
+                  "paths"
+                ]
               }
             }
           },
@@ -4030,7 +4637,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "uploads": {
+                    "type": "boolean"
+                  },
+                  "welcome": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "enabled",
+                  "expectedRevision",
+                  "uploads",
+                  "welcome"
+                ]
               }
             }
           },
@@ -4175,7 +4802,13 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "target": {}
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "target"
+                ]
               }
             }
           },
@@ -4273,7 +4906,61 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "branch": {
+                    "anyOf": [
+                      {},
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "expectedHead": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "examples": [
+                          "deploy",
+                          "remove",
+                          "webhook-rotate"
+                        ],
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "targetCommit": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {}
+                    ]
+                  },
+                  "url": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {}
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "op",
+                  "path"
+                ]
               }
             }
           },
@@ -4417,7 +5104,40 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "format": {
+                    "type": "string"
+                  },
+                  "height": {
+                    "type": "number"
+                  },
+                  "heightPercent": {
+                    "type": "number"
+                  },
+                  "keepAs": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "op": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "width": {
+                    "type": "number"
+                  },
+                  "widthPercent": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "op",
+                  "path"
+                ]
               }
             }
           },
@@ -4515,7 +5235,21 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "add": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "remove": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -4614,7 +5348,41 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "folder": {
+                    "properties": {
+                      "alertEmail": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "disableUsers": {
+                        "type": "boolean"
+                      },
+                      "maxLogins": {
+                        "type": "number"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "redirectUrl": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "remove": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -4813,7 +5581,30 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "settings": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "archive": {
+                            "type": "boolean"
+                          },
+                          "removePrevious": {
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "settings"
+                ]
               }
             }
           },
@@ -5077,7 +5868,44 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "policy": {
+                    "properties": {
+                      "domains": {
+                        "items": {
+                          "properties": {
+                            "domain": {
+                              "type": "string"
+                            },
+                            "incoming": {
+                              "type": "boolean"
+                            },
+                            "mailbox": {
+                              "type": "string"
+                            },
+                            "outgoing": {
+                              "type": "boolean"
+                            },
+                            "retentionDays": {
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "policy"
+                ]
               }
             }
           },
@@ -5133,7 +5961,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domain": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domain",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -5233,7 +6073,78 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "addressBooks": {
+                    "items": {
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "isDefault": {
+                          "type": "boolean"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "defaultCalendar": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "descriptions": {
+                    "type": "object"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  },
+                  "taskLists": {
+                    "items": {
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "isDefault": {
+                          "type": "boolean"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "addressBooks",
+                  "defaultCalendar",
+                  "descriptions",
+                  "expectedRevision",
+                  "mailbox",
+                  "taskLists"
+                ]
               }
             }
           },
@@ -5333,7 +6244,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domains": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domains"
+                ]
               }
             }
           },
@@ -5433,7 +6355,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domains": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domains",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -5535,7 +6472,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -5591,7 +6536,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "direction": {
+                    "examples": [
+                      "ham",
+                      "spam"
+                    ],
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "direction",
+                  "expectedRevision",
+                  "mailbox"
+                ]
               }
             }
           },
@@ -5691,7 +6656,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -6201,7 +7174,37 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "examples": [
+                          "install",
+                          "reinstall",
+                          "remove",
+                          "update"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "query": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "op"
+                ]
               }
             }
           },
@@ -6299,7 +7302,24 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "action": {
+                    "examples": [
+                      "install",
+                      "reinstall",
+                      "uninstall"
+                    ],
+                    "type": "string"
+                  },
+                  "module": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "action",
+                  "module"
+                ]
               }
             }
           },
@@ -6445,7 +7465,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation",
+                  "expectedRevision",
+                  "fingerprint",
+                  "op"
+                ]
               }
             }
           },
@@ -6541,7 +7581,41 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "algorithm": {
+                    "examples": [
+                      "ed25519",
+                      "rsa3072"
+                    ],
+                    "type": "string"
+                  },
+                  "armor": {
+                    "type": "string"
+                  },
+                  "days": {
+                    "type": "number"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "type": "string"
+                  },
+                  "passphrase": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "op"
+                ]
               }
             }
           },
@@ -6696,7 +7770,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domainId": {
+                    "type": "string"
+                  },
+                  "ini": {
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domainId",
+                  "ini"
+                ]
               }
             }
           },
@@ -6751,7 +7837,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domainId": {
+                    "type": "string"
+                  },
+                  "ini": {
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domainId",
+                  "ini"
+                ]
               }
             }
           },
@@ -6949,7 +8047,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "contactEmail": {
+                    "type": "string"
+                  },
+                  "currentPassword": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "contactEmail",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -7046,7 +8159,62 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "cache": {
+                    "type": "boolean"
+                  },
+                  "domains": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "gzip": {
+                    "type": "boolean"
+                  },
+                  "hostHeader": {
+                    "examples": [
+                      "client",
+                      "upstream"
+                    ],
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "ssl": {
+                    "type": "boolean"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "websocket": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "cache",
+                  "domains",
+                  "expectedRevision",
+                  "gzip",
+                  "hostHeader",
+                  "name",
+                  "note",
+                  "path",
+                  "ssl",
+                  "target",
+                  "websocket"
+                ]
               }
             }
           },
@@ -7112,7 +8280,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -7228,7 +8404,42 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "cache": {
+                    "type": "boolean"
+                  },
+                  "domains": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "gzip": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "ssl": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "cache",
+                  "domains",
+                  "expectedRevision",
+                  "gzip",
+                  "name",
+                  "note",
+                  "ssl"
+                ]
               }
             }
           },
@@ -7542,7 +8753,125 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "app": {
+                    "properties": {
+                      "domainId": {
+                        "type": "string"
+                      },
+                      "env": {
+                        "properties": {},
+                        "type": "object"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "root": {
+                        "type": "string"
+                      },
+                      "runtime": {
+                        "examples": [
+                          "node",
+                          "python",
+                          "ruby"
+                        ],
+                        "type": "string"
+                      },
+                      "startup": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "container": {
+                    "properties": {
+                      "env": {
+                        "properties": {},
+                        "type": "object"
+                      },
+                      "image": {
+                        "type": "string"
+                      },
+                      "mounts": {
+                        "items": {
+                          "properties": {
+                            "readOnly": {
+                              "type": "boolean"
+                            },
+                            "source": {
+                              "type": "string"
+                            },
+                            "target": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "publish": {
+                        "properties": {
+                          "containerPort": {
+                            "type": "number"
+                          }
+                        },
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "memoryMb": {
+                    "type": "number"
+                  },
+                  "mode": {
+                    "examples": [
+                      "all",
+                      "default",
+                      "disabled",
+                      "types"
+                    ],
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "type": "string"
+                  },
+                  "service": {
+                    "examples": [
+                      "memcached",
+                      "redis"
+                    ],
+                    "type": "string"
+                  },
+                  "types": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "op"
+                ]
               }
             }
           },
@@ -7682,7 +9011,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domain": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domain"
+                ]
               }
             }
           },
@@ -7825,7 +9162,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domain": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "modsecurity": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domain",
+                  "expectedRevision",
+                  "modsecurity"
+                ]
               }
             }
           },
@@ -7971,7 +9324,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "fingerprint"
+                ]
               }
             }
           },
@@ -8067,7 +9432,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "key"
+                ]
               }
             }
           },
@@ -8232,7 +9609,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRecordsRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRecordsRevision"
+                ]
               }
             }
           },
@@ -8297,7 +9682,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRecordsRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRecordsRevision"
+                ]
               }
             }
           },
@@ -8362,7 +9755,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRecordsRevision": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRecordsRevision",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -8427,7 +9832,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -8524,7 +9931,54 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "contactEmail": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "expiresAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "expiryReason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "notes": {
+                    "type": "string"
+                  },
+                  "roles": {
+                    "items": {
+                      "examples": [
+                        "administrator",
+                        "database",
+                        "email",
+                        "web"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "username": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "contactEmail",
+                  "expectedRevision",
+                  "expiresAt",
+                  "expiryReason",
+                  "notes",
+                  "roles",
+                  "username"
+                ]
               }
             }
           },
@@ -8633,7 +10087,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmUsername": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmUsername",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -8695,7 +10161,50 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "contactEmail": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "expiresAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "expiryReason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "notes": {
+                    "type": "string"
+                  },
+                  "roles": {
+                    "items": {
+                      "examples": [
+                        "administrator",
+                        "database",
+                        "email",
+                        "web"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "contactEmail",
+                  "expectedRevision",
+                  "expiresAt",
+                  "expiryReason",
+                  "notes",
+                  "roles"
+                ]
               }
             }
           },
@@ -8759,7 +10268,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -8823,7 +10340,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -8888,7 +10413,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -9039,7 +10575,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -9140,7 +10678,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "ip": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "ip"
+                ]
               }
             }
           },
@@ -9239,7 +10789,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {},
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -9379,7 +10931,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "revision": {
+                    "type": "string"
+                  },
+                  "sites": {
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "revision",
+                  "sites"
+                ]
               }
             }
           },
@@ -9550,7 +11114,40 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "databases": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "domainId": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "notify": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "op": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domainId",
+                  "op"
+                ]
               }
             }
           },
@@ -9710,7 +11307,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "certificateId": {
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domain",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -9775,7 +11387,41 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "caBundlePem": {
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "number"
+                  },
+                  "fullchainPem": {
+                    "anyOf": [
+                      {},
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "privateKeyPem": {
+                    "anyOf": [
+                      {},
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "storeCertificateId": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domain",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -9850,7 +11496,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -11505,7 +13159,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedPlanDigest": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedPlanDigest",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -11603,7 +13269,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "expectedRunsRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "expectedRunsRevision"
+                ]
               }
             }
           },
@@ -11797,7 +13475,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "name"
+                ]
               }
             }
           },
@@ -12048,7 +13734,38 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "databaseId": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {}
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "privileges": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      {}
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "name",
+                  "password"
+                ]
               }
             }
           },
@@ -12179,7 +13896,32 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "databaseId": {
+                    "type": "string"
+                  },
+                  "expectedPrivileges": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "privileges": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "databaseId",
+                  "expectedPrivileges",
+                  "privileges"
+                ]
               }
             }
           },
@@ -12244,7 +13986,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "password"
+                ]
               }
             }
           },
@@ -12309,7 +14059,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "database": {
+                    "type": "string"
+                  },
+                  "engine": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "examples": [
+                      "check",
+                      "repair"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "database",
+                  "engine",
+                  "operation"
+                ]
               }
             }
           },
@@ -12613,7 +14383,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "path"
+                ]
               }
             }
           },
@@ -12678,7 +14456,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "name"
+                ]
               }
             }
           },
@@ -12744,7 +14530,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "expectedTrashedAt": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation",
+                  "expectedTrashedAt"
+                ]
               }
             }
           },
@@ -12809,7 +14607,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "expectedTrashedAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmation",
+                  "expectedTrashedAt"
+                ]
               }
             }
           },
@@ -12865,7 +14678,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "dryRun": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "dryRun"
+                ]
               }
             }
           },
@@ -12920,7 +14741,16 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domains": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
@@ -13073,7 +14903,28 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "accountId": {
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "template": {
+                    "examples": [
+                      "simple",
+                      "standard",
+                      "virtualftp"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "accountId",
+                  "domain",
+                  "template"
+                ]
               }
             }
           },
@@ -13184,7 +15035,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedZoneRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedZoneRevision"
+                ]
               }
             }
           },
@@ -13247,7 +15106,116 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "accountId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "expectedZoneRevision": {
+                    "anyOf": [
+                      {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "records": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "items": {
+                          "properties": {
+                            "content": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "priority": {
+                              "type": "null"
+                            },
+                            "ttl": {
+                              "type": "number"
+                            },
+                            "type": {
+                              "type": "string"
+                            },
+                            "zone": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "items": {
+                          "properties": {
+                            "content": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "priority": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "ttl": {
+                              "type": "number"
+                            },
+                            "type": {
+                              "examples": [
+                                "A",
+                                "AAAA",
+                                "CAA",
+                                "CNAME",
+                                "MX",
+                                "NS",
+                                "SRV",
+                                "TXT"
+                              ],
+                              "type": "string"
+                            },
+                            "zone": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedZoneRevision",
+                  "records"
+                ]
               }
             }
           },
@@ -13483,7 +15451,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "text"
+                ]
               }
             }
           },
@@ -13636,7 +15612,33 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domainIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domainIds",
+                  "enabled",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -13756,7 +15758,45 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "properties": {
+                      "allowEmptyReferrer": {
+                        "type": "boolean"
+                      },
+                      "allowedHosts": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "extensions": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "redirectUrl": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "model"
+                ]
               }
             }
           },
@@ -13874,7 +15914,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "content": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "content",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -13936,7 +15988,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "content": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "content",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -14321,7 +16385,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "confirmName": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "confirmName",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -14384,7 +16460,84 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "docRoot": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    ]
+                  },
+                  "php": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "fpm": {
+                            "properties": {
+                              "maxChildren": {
+                                "type": "number"
+                              },
+                              "maxRequests": {
+                                "type": "number"
+                              },
+                              "maxSpareServers": {
+                                "type": "number"
+                              },
+                              "minSpareServers": {
+                                "type": "number"
+                              },
+                              "mode": {
+                                "examples": [
+                                  "dynamic",
+                                  "ondemand",
+                                  "static"
+                                ],
+                                "type": "string"
+                              },
+                              "processIdleTimeoutSec": {
+                                "type": "number"
+                              },
+                              "startServers": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "handler": {
+                            "examples": [
+                              "cgi",
+                              "fpm",
+                              "lsphp",
+                              "suphp"
+                            ],
+                            "type": "string"
+                          },
+                          "ini": {
+                            "type": "object"
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {}
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -14566,7 +16719,34 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "apacheInclude": {
+                    "type": "string"
+                  },
+                  "cacheBypassPaths": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "customHeaders": {
+                    "type": "object"
+                  },
+                  "nginxInclude": {
+                    "type": "string"
+                  },
+                  "userIni": {
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "apacheInclude",
+                  "cacheBypassPaths",
+                  "customHeaders",
+                  "nginxInclude",
+                  "userIni"
+                ]
               }
             }
           },
@@ -14685,7 +16865,105 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "docRoot": {
+                    "type": "string"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "expiresAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "pathQuotaMb": {},
+                  "site": {
+                    "properties": {
+                      "category": {
+                        "type": "string"
+                      },
+                      "denyRules": {
+                        "items": {
+                          "properties": {
+                            "directory": {
+                              "type": "string"
+                            },
+                            "extensions": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "expiryReminder": {
+                        "properties": {
+                          "address": {
+                            "type": "string"
+                          },
+                          "days": {
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "isolated": {
+                        "type": "boolean"
+                      },
+                      "runDirectory": {
+                        "type": "string"
+                      },
+                      "stoppedByOwner": {
+                        "type": "boolean"
+                      },
+                      "stoppedMessage": {
+                        "type": "string"
+                      },
+                      "traffic": {
+                        "properties": {
+                          "ipConnections": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "rateKbPerConnection": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "siteConnections": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "visitorLogOff": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "suspended": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -15348,7 +17626,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "destination": {
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "examples": [
+                      "discard",
+                      "forward",
+                      "reject"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "domain",
+                  "kind"
+                ]
               }
             }
           },
@@ -15500,7 +17798,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "sourceDomain": {
+                    "type": "string"
+                  },
+                  "targetDomain": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "sourceDomain",
+                  "targetDomain"
+                ]
               }
             }
           },
@@ -15661,7 +17971,61 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "actions": {
+                    "items": {},
+                    "type": "array"
+                  },
+                  "conditions": {
+                    "items": {},
+                    "type": "array"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "anyOf": [
+                      {},
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "matchAll": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "anyOf": [
+                      {
+                        "examples": [
+                          "global"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "examples": [
+                          "mailbox"
+                        ],
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "actions",
+                  "conditions",
+                  "enabled",
+                  "matchAll",
+                  "name",
+                  "scope"
+                ]
               }
             }
           },
@@ -15713,7 +18077,47 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "anyOf": [
+                      {},
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "orderedIds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "scope": {
+                    "anyOf": [
+                      {
+                        "examples": [
+                          "global"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "examples": [
+                          "mailbox"
+                        ],
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "orderedIds",
+                  "scope"
+                ]
               }
             }
           },
@@ -15765,7 +18169,54 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "mailbox": {
+                    "anyOf": [
+                      {},
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "message": {
+                    "properties": {
+                      "body": {
+                        "type": "string"
+                      },
+                      "from": {
+                        "type": "string"
+                      },
+                      "subject": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "scope": {
+                    "anyOf": [
+                      {
+                        "examples": [
+                          "global"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "examples": [
+                          "mailbox"
+                        ],
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "message",
+                  "scope"
+                ]
               }
             }
           },
@@ -15828,7 +18279,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -15888,7 +18347,32 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "actions": {
+                    "items": {},
+                    "type": "array"
+                  },
+                  "conditions": {
+                    "items": {},
+                    "type": "array"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "matchAll": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "enabled"
+                ]
               }
             }
           },
@@ -16037,7 +18521,28 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "destinations": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "rejectMessage": {
+                    "type": "string"
+                  },
+                  "sourceAddress": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "action",
+                  "sourceAddress"
+                ]
               }
             }
           },
@@ -16158,7 +18663,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "csv": {
+                    "type": "string"
+                  },
+                  "dryRun": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "csv",
+                  "dryRun"
+                ]
               }
             }
           },
@@ -16310,7 +18827,47 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "archiveEnabled": {
+                    "type": "boolean"
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "members": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "moderation": {
+                    "examples": [
+                      "members",
+                      "moderated",
+                      "open"
+                    ],
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "selfSubscription": {
+                    "examples": [
+                      "closed",
+                      "open"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "archiveEnabled",
+                  "domain",
+                  "members",
+                  "moderation",
+                  "name",
+                  "selfSubscription"
+                ]
               }
             }
           },
@@ -16494,7 +19051,56 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "moderation": {
+                    "examples": [
+                      "members",
+                      "moderated",
+                      "open"
+                    ],
+                    "type": "string"
+                  },
+                  "policy": {
+                    "properties": {
+                      "blockAutomated": {
+                        "type": "boolean"
+                      },
+                      "maxMessageBytes": {
+                        "type": "number"
+                      },
+                      "moderatedMembers": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "moderators": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "selfSubscription": {
+                    "examples": [
+                      "closed",
+                      "open"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "moderation",
+                  "policy",
+                  "selfSubscription"
+                ]
               }
             }
           },
@@ -16559,7 +19165,43 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "args": {
+                    "anyOf": [
+                      {
+                        "properties": {},
+                        "type": "object"
+                      },
+                      {
+                        "properties": {
+                          "action": {
+                            "examples": [
+                              "approve",
+                              "discard",
+                              "reject"
+                            ],
+                            "type": "string"
+                          },
+                          "ids": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "op": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "args",
+                  "op"
+                ]
               }
             }
           },
@@ -16624,7 +19266,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "password"
+                ]
               }
             }
           },
@@ -16726,7 +19376,37 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "locator": {
+                    "properties": {
+                      "mailboxGuid": {
+                        "type": "string"
+                      },
+                      "messageGuid": {
+                        "type": "string"
+                      },
+                      "uid": {
+                        "type": "number"
+                      },
+                      "uidValidity": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "locator",
+                  "mailbox"
+                ]
               }
             }
           },
@@ -16783,7 +19463,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "beforeUid": {
+                    "type": "number"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "mailbox"
+                ]
               }
             }
           },
@@ -16839,7 +19534,37 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "locator": {
+                    "properties": {
+                      "mailboxGuid": {
+                        "type": "string"
+                      },
+                      "messageGuid": {
+                        "type": "string"
+                      },
+                      "uid": {
+                        "type": "number"
+                      },
+                      "uidValidity": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "locator",
+                  "mailbox"
+                ]
               }
             }
           },
@@ -16938,7 +19663,57 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "addHeaderScore": {
+                    "type": "number"
+                  },
+                  "allowlist": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "autoDeleteScore": {
+                    "type": "number"
+                  },
+                  "autoDeleteSpam": {
+                    "type": "boolean"
+                  },
+                  "blocklist": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "greylistScore": {
+                    "type": "number"
+                  },
+                  "rejectScore": {
+                    "type": "number"
+                  },
+                  "rewriteSubjectScore": {
+                    "type": "number"
+                  },
+                  "spamBoxEnabled": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "addHeaderScore",
+                  "allowlist",
+                  "autoDeleteScore",
+                  "autoDeleteSpam",
+                  "blocklist",
+                  "enabled",
+                  "greylistScore",
+                  "rejectScore",
+                  "rewriteSubjectScore",
+                  "spamBoxEnabled"
+                ]
               }
             }
           },
@@ -17033,7 +19808,53 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "domainId": {
+                    "type": "string"
+                  },
+                  "ftpDir": {
+                    "type": "string"
+                  },
+                  "localPart": {
+                    "type": "string"
+                  },
+                  "login": {
+                    "type": "string"
+                  },
+                  "mailboxQuotaMb": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {}
+                    ]
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "services": {
+                    "properties": {
+                      "email": {
+                        "type": "boolean"
+                      },
+                      "ftp": {
+                        "type": "boolean"
+                      },
+                      "webdisk": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "webdiskReadOnly": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "password",
+                  "services"
+                ]
               }
             }
           },
@@ -17156,7 +19977,41 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "ftpDir": {
+                    "type": "string"
+                  },
+                  "mailboxQuotaMb": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {}
+                    ]
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "services": {
+                    "properties": {
+                      "email": {
+                        "type": "boolean"
+                      },
+                      "ftp": {
+                        "type": "boolean"
+                      },
+                      "webdisk": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "webdiskReadOnly": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": []
               }
             }
           },
