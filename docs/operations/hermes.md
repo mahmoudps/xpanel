@@ -25,6 +25,46 @@ and [operations catalogue](../OPERATIONS.md#xpanel-ops-assistant) first.
    resume when a grant returns. Suspend unwanted operations in xWHM before enabling
    the corresponding grant. Keep an independent administrative session for recovery.
 
+### Check the native runtime on Enterprise Linux
+
+Run the model executable as an unprivileged user with the unit's library
+path on the target distribution before activation. A host can provide the
+required glibc and still lack a C++ symbol. For example, an engine that
+requires `GLIBCXX_3.4.30` needs a compatible `libstdc++.so.6`. Use a build
+for that host or provision a verified, compatible library and its notices
+in the add-on's private `lib/` directory. Leave the host loader and its
+system libraries unchanged.
+
+```sh
+base=/usr/local/lib/xpanel-hermes
+runuser -u xpanel -- env -i LD_LIBRARY_PATH="$base/lib" "$base/llama-server" --version
+readlink -f "$base/venv/bin/python"
+matchpathcon "$base/python/bin/python3.14" "$base/llama-server"
+```
+
+Check the resolved interpreter path for the installed build. On an enforcing
+host, executables under a library directory can inherit `lib_t`. A process
+left in the service manager's domain can fail to connect even to its own
+private loopback listener. Check the site's normal service executable type
+and existing local mappings before registering any new file contexts.
+The following example assumes the resolved interpreter shown above, no
+existing local mappings for these paths, and the standard `bin_t` service
+executable type. Back up the local context configuration first.
+
+```sh
+semanage fcontext -a -f f -t bin_t '/usr/local/lib/xpanel-hermes/python/bin/python3\.14'
+semanage fcontext -a -f f -t bin_t '/usr/local/lib/xpanel-hermes/llama-server'
+restorecon "$base/python/bin/python3.14" "$base/llama-server"
+matchpathcon -V "$base/python/bin/python3.14" "$base/llama-server"
+```
+
+Keep the model and libraries at their original labels. Verify the process
+domain, unit restrictions, socket ownership, private network, and a real
+turn with synthetic data. A health response does not test inference.
+If retiring the installation, remove only mappings that were created for
+it with `semanage fcontext -d -f f` and the same exact expressions, then
+run `restorecon` on those files if retained.
+
 ## Activate a reviewed scope
 
 Run the following as root only after reviewing the three named grants. Replace the
