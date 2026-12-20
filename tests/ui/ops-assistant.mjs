@@ -203,12 +203,12 @@ async function openDemo(browser, {
   } else if (hermes) {
     await expect(main.getByText('Root disk', { exact: true })).toBeVisible()
     await expect(main).toContainText(responses[api].explanation)
-    await expect(addon).toContainText(hermes === 'unavailable' ? 'Model readiness unconfirmed' : 'Local model ready')
+    const readiness = { unavailable: 'Model readiness unconfirmed', hostile: 'AI provider configured' }
+    await expect(addon).toContainText(readiness[hermes] ?? 'Local model ready')
     await expect(addon).toContainText('Recent data sources')
     if (hermes === 'no-result') await expect(addon.getByRole('button', { name: 'Request a review' })).toBeDisabled()
     if (hermes === 'unavailable') await expect(addon.getByRole('button', { name: 'Request a review' })).toHaveCount(0)
     if (hermes === 'hostile') {
-      await expect(addon).toContainText('AI provider configured')
       await expect(addon).toContainText('DeepSeek V4.1 Flash')
       await expect(addon).toContainText('Written by Local model')
       await expect(addon).toContainText('Check the key and the balance.')
