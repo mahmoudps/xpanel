@@ -117,6 +117,7 @@ pub mod service_detail;
 pub mod shell_jail;
 pub mod site_applications;
 pub mod site_expiry;
+mod site_health;
 pub mod site_publisher;
 pub mod site_software;
 pub mod ssh_autoban;

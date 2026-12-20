@@ -5601,10 +5601,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 }
             }
         }
-        "account.site_health" => {
-            let aid = req_str_param(params, "accountId", "accountId is required")?;
-            workspace_views::build_account_site_health(store, aid)?
-        }
         "dav.connection_info" => {
             let aid = aid_param.unwrap_or("global");
             workspace_views::build_dav_connection_info(store, aid)?

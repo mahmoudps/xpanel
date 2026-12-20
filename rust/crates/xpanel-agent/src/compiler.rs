@@ -537,7 +537,7 @@ pub(crate) fn to_os_domain(dom: &DomainRecord) -> Domain {
     }
 }
 
-fn to_os_certificates(certs: &[crate::ports::CertificateRecord]) -> Vec<Certificate> {
+pub(crate) fn to_os_certificates(certs: &[crate::ports::CertificateRecord]) -> Vec<Certificate> {
     certs
         .iter()
         .map(|c| Certificate {

@@ -10245,6 +10245,7 @@ async fn account_site_health(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
@@ -10258,8 +10259,25 @@ async fn account_site_health(
     state
         .assert_account_features(&caller, &account, &["account-health-overview"])
         .await?;
+    let query =
+        ensure_allowed_single_query(q.as_deref(), &["fresh"], "site health accepts only fresh")?;
+    let suffix = match query.get("fresh").map(String::as_str) {
+        None => "",
+        Some("true") => "?fresh=true",
+        Some(_) => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "fresh accepts only true",
+            ));
+        }
+    };
     let res = state
-        .store_read("account.site_health", json!({ "accountId": account.id }))
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/site-health{suffix}", account.username),
+            None,
+        )
         .await?;
     Ok(json_response(res))
 }

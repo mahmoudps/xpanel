@@ -811,41 +811,7 @@ impl EditorHost for NativeHost<'_> {
         )
     }
     async fn probe(&self, t: &Target) -> Result<u16> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let unavailable = || {
-            fail(
-                ErrorCode::PreconditionFailed,
-                "the trusted Apache site probe is unavailable",
-            )
-        };
-        if t.backend_port == 0
-            || xpanel_core::validation::validate_domain_name(&t.domain_name)
-                .ok()
-                .as_deref()
-                != Some(t.domain_name.as_str())
-        {
-            return Err(unavailable());
-        }
-        let request = format!(
-            "GET /?xpanel_htaccess_check={} HTTP/1.1\r\nHost: {}\r\nX-Forwarded-Proto: https\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-            uuid::Uuid::new_v4().simple(),
-            t.domain_name
-        );
-        let exchange = async {
-            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", t.backend_port)).await?;
-            s.write_all(request.as_bytes()).await?;
-            let mut buf = vec![0u8; 64];
-            let n = s.read(&mut buf).await?;
-            Ok::<_, std::io::Error>(String::from_utf8_lossy(&buf[..n]).into_owned())
-        };
-        let head = tokio::time::timeout(std::time::Duration::from_secs(3), exchange)
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
-        head.strip_prefix("HTTP/1.")
-            .and_then(|r| r.get(2..5))
-            .and_then(|c| c.parse().ok())
-            .ok_or_else(unavailable)
+        probe_site(&t.domain_name, t.backend_port).await
     }
     fn history(&self, t: &Target) -> Result<Option<History>> {
         crate::state_store::read_json_if_exists(&history_path(t))
@@ -856,6 +822,45 @@ impl EditorHost for NativeHost<'_> {
     fn now(&self) -> String {
         crate::schedulers::iso(time::OffsetDateTime::now_utc())
     }
+}
+
+/// The HTTP status `domain` answers `GET /` with on loopback port `port`; only the status line
+/// is read.
+pub(crate) async fn probe_site(domain: &str, port: u16) -> Result<u16> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let unavailable = || {
+        fail(
+            ErrorCode::PreconditionFailed,
+            "the local site probe is unavailable",
+        )
+    };
+    if port == 0
+        || xpanel_core::validation::validate_domain_name(domain)
+            .ok()
+            .as_deref()
+            != Some(domain)
+    {
+        return Err(unavailable());
+    }
+    let request = format!(
+        "GET /?xpanel_site_check={} HTTP/1.1\r\nHost: {domain}\r\nX-Forwarded-Proto: https\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        uuid::Uuid::new_v4().simple(),
+    );
+    let exchange = async {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        s.write_all(request.as_bytes()).await?;
+        let mut buf = vec![0u8; 64];
+        let n = s.read(&mut buf).await?;
+        Ok::<_, std::io::Error>(String::from_utf8_lossy(&buf[..n]).into_owned())
+    };
+    let head = tokio::time::timeout(std::time::Duration::from_secs(3), exchange)
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    head.strip_prefix("HTTP/1.")
+        .and_then(|r| r.get(2..5))
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(unavailable)
 }
 
 fn history_path(t: &Target) -> PathBuf {

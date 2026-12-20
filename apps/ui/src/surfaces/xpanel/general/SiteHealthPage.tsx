@@ -121,8 +121,8 @@ function causeLabel(cause: string, detail: Record<string, unknown>, locale: Loca
       return bi(locale, 'Site target could not be resolved', 'تعذر تحديد هدف الموقع')
     case 'inactive_site':
       return bi(locale, 'Site is currently inactive or suspended', 'الموقع غير نشط أو معلّق حالياً')
-    case 'engine':
-      return bi(locale, 'Non-Apache engine uses custom upstream probe', 'محرك غير Apache يستخدم توجيهاً مخصصاً')
+    case 'proxied_site':
+      return bi(locale, 'Another server answers for this site, so its response is not checked here', 'خادم آخر يجيب عن هذا الموقع، لذلك لا تُفحص استجابته من هنا')
     case 'probe_failed':
       return bi(locale, 'Local backend probe could not connect', 'تعذر الاتصال بالخادم المحلي')
     case 'missing':
@@ -153,6 +153,12 @@ function causeLabel(cause: string, detail: Record<string, unknown>, locale: Loca
       const ver = typeof detail.version === 'string' ? `PHP ${detail.version}` : 'PHP'
       return bi(locale, `${ver} is not in supported host versions`, `إصدار ${ver} غير مدعوم على الخادم`)
     }
+    case 'not_installed': {
+      const ver = typeof detail.version === 'string' ? `PHP ${detail.version}` : 'PHP'
+      return bi(locale, `${ver} is selected but not installed on this server`, `إصدار ${ver} محدد للموقع لكنه غير مثبّت على الخادم`)
+    }
+    case 'runtime_unread':
+      return bi(locale, 'The PHP runtime on this server could not be read', 'تعذرت قراءة إصدار PHP المثبّت على الخادم')
     default:
       return cause
   }
@@ -185,7 +191,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
   const runHealthCheck = async () => {
     setChecking(true)
     try {
-      const healthRes = await apiGet<SiteHealthView>('/api/account/site-health')
+      const healthRes = await apiGet<SiteHealthView>('/api/account/site-health?fresh=true')
       await reload()
       const problems = healthRes.domains.reduce(
         (sum, d) => sum + d.checks.filter(c => c.state === 'problem').length,
@@ -424,7 +430,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">HTTP</dt>
                   <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
-                    {bi(locale, 'Probes the local web backend without modifying content or configuration.', 'يفحص الخادم المحلي دون تعديل الملفات أو الإعدادات.')}
+                    {bi(locale, 'Requests each site once on this server without changing its content or settings.', 'يطلب كل موقع مرة واحدة على هذا الخادم دون تعديل محتواه أو إعداداته.')}
                   </dd>
                 </div>
                 <div>
@@ -436,7 +442,7 @@ export function SiteHealthPage({ surface, section, page }: WorkspacePageProps) {
                 <div>
                   <dt className="text-[12px] leading-[18px] font-semibold text-text">PHP</dt>
                   <dd className="mt-1 text-[13px] leading-[20px] text-text-2">
-                    {bi(locale, 'Validates saved PHP version against supported runtime versions on this host.', 'يتحقق من توافق إصدار PHP المحفوظ مع الإصدارات المدعومة على الخادم.')}
+                    {bi(locale, 'Checks that the saved PHP version of each site is installed on this server.', 'يتحقق من أن إصدار PHP المحفوظ لكل موقع مثبّت على هذا الخادم.')}
                   </dd>
                 </div>
               </dl>

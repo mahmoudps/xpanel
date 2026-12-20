@@ -1419,39 +1419,6 @@ pub(crate) fn build_developer_surface(
     }))
 }
 
-/// Canonical payload for `GET /api/account/site-health` (`SiteHealthView`).
-pub(crate) fn build_account_site_health(
-    store: &StateStore,
-    aid: &str,
-) -> xpanel_core::Result<Value> {
-    let domains = store.list_domains(Some(aid))?;
-    let total = domains.len();
-    let domain_rows: Vec<Value> = domains
-        .into_iter()
-        .map(|d| {
-            json!({
-                "domainId": d.id,
-                "name": d.name,
-                "kind": d.kind,
-                "checks": [],
-            })
-        })
-        .collect();
-    Ok(json!({
-        "context": { "accountId": aid },
-        "checkedAt": now_iso_utc(),
-        "domains": domain_rows,
-        "total": total,
-        "truncated": false,
-        "scope": {
-            "dns": "unavailable",
-            "http": "unavailable",
-            "certificate": "unavailable",
-            "php": "unavailable",
-        },
-    }))
-}
-
 /// Canonical payload for `GET /api/account/web-disk` (`WebDiskView`).
 pub(crate) fn build_account_web_disk(store: &StateStore, aid: &str) -> xpanel_core::Result<Value> {
     let acc = store

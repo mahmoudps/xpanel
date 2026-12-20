@@ -663,6 +663,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(account_server_info_handler),
         )
         .route(
+            "/accounts/{username}/site-health",
+            get(account_site_health_handler),
+        )
+        .route(
             "/accounts/{username}/traffic-monitor",
             get(account_traffic_monitor_handler),
         )
@@ -3602,6 +3606,30 @@ async fn account_server_info_handler(
         &info,
     );
     Ok(json_response(StatusCode::OK, &payload))
+}
+
+/// `?fresh=true` runs new checks instead of answering the last ones.
+async fn account_site_health_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "site_health",
+    )
+    .await?;
+    let payload = crate::site_health::view(&state, &acc, uri.query() == Some("fresh=true"))
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &payload))
 }
 
 async fn account_traffic_monitor_handler(
