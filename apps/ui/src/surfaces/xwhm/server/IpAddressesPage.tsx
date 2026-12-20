@@ -24,6 +24,7 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { AccountAddresses } from './AccountAddresses.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -114,6 +115,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
 
   const [deleteTarget, setDeleteTarget] = useState<ServerIpEntry | null>(null)
   const [rangeCidr, setRangeCidr] = useState('')
+  const [rangeTarget, setRangeTarget] = useState<Ipv6Range | null>(null)
 
   const natHint = bi(
     locale,
@@ -208,8 +210,7 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
     setSubmitting(true)
     try {
       const added: Ipv6Range = { id: crypto.randomUUID(), cidr: rangeCidr.trim(), ownerKind: 'root', ownerId: null, notes: '' }
-      const next = [...overview.ipv6Ranges, added]
-      await apiPut('/api/ips/ranges', { ranges: next })
+      await apiPut('/api/ips/ranges', { ranges: [...overview.ipv6Ranges, added] })
       setRangeCidr('')
       pushToast({ title: bi(locale, 'IPv6 range saved', 'تم حفظ نطاق IPv6'), tone: 'ok' })
       await loadAll()
@@ -320,7 +321,24 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
       cell: row => <span className="text-text-2">{row.notes || '—'}</span>,
       mobileRole: 'secondary',
     },
-  ], [locale])
+    {
+      id: 'actions',
+      header: t('common.actions'),
+      align: 'end',
+      mobileRole: 'actions',
+      cell: row => (
+        <ActionMenu
+          items={[{
+            id: 'delete',
+            label: t('common.delete'),
+            icon: <Trash2 className="size-4" />,
+            destructive: true,
+            onSelect: () => setRangeTarget(row),
+          }]}
+        />
+      ),
+    },
+  ], [locale, t])
 
   return (
     <div className="space-y-6">
@@ -379,6 +397,11 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
                   emptyTitle={bi(locale, 'No IP addresses in pool', 'لا توجد عناوين IP في المجمع')}
                 />
               ),
+            },
+            {
+              value: 'accounts',
+              label: bi(locale, 'Accounts', 'الحسابات'),
+              content: <AccountAddresses pool={overview?.ipPool ?? []} ranges={overview?.ipv6Ranges ?? []} onChanged={loadAll} />,
             },
             {
               value: 'ipv6',
@@ -522,6 +545,24 @@ export default function IpAddressesPage(props: WorkspacePageProps) {
           if (!deleteTarget) return
           await apiDelete(`/api/ips/${deleteTarget.id}`)
           pushToast({ title: bi(locale, 'IP address deleted', 'تم حذف عنوان IP'), tone: 'ok' })
+          await loadAll()
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(rangeTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRangeTarget(null)
+        }}
+        title={bi(locale, 'Remove IPv6 range', 'حذف نطاق IPv6')}
+        description={bi(locale, 'New addresses are no longer taken from this range. Addresses already assigned stay in the pool.', 'لن تُؤخذ عناوين جديدة من هذا النطاق، وتبقى العناوين المخصصة سابقًا في المجمع.')}
+        targetLabel={rangeTarget?.cidr}
+        destructive
+        confirmLabel={t('common.delete')}
+        onConfirm={async () => {
+          if (!overview || !rangeTarget) return
+          await apiPut('/api/ips/ranges', { ranges: overview.ipv6Ranges.filter(range => range.id !== rangeTarget.id) })
+          pushToast({ title: bi(locale, 'IPv6 range removed', 'تم حذف نطاق IPv6'), tone: 'ok' })
           await loadAll()
         }}
       />

@@ -758,6 +758,21 @@ impl IpState {
     }
 }
 
+/// The first address of an IPv6 range no pool entry or account uses, after its subnet-router address.
+/// shortcut: looks at 65536 addresses, enough for one server's accounts; more needs an index.
+fn next_range_address(cidr: &str, used: &BTreeSet<String>) -> Option<String> {
+    let range = parse_cidr_str(cidr).filter(|c| c.version == 6)?;
+    let last = u128::MAX.checked_shr(u32::from(range.prefix)).unwrap_or(0);
+    (1..=last.min(65_536))
+        .map(|offset| {
+            format_ip(ParsedIp {
+                version: 6,
+                value: range.value + offset,
+            })
+        })
+        .find(|address| !used.contains(address))
+}
+
 fn file_list(files: BTreeMap<String, (Value, u32)>) -> Vec<FileWrite> {
     files
         .into_iter()
@@ -1616,5 +1631,17 @@ mod tests {
         assert!(!is_private_address("203.0.113.10"));
         assert!(hosting_address("127.0.0.1").is_err() && hosting_address("fe80::1").is_err());
         assert!(hosting_address("203.0.113.10").is_ok());
+    }
+
+    #[test]
+    fn the_next_range_address_skips_the_router_and_used_addresses() {
+        let used = BTreeSet::from(["2001:db8:0:1::1".to_owned()]);
+        assert_eq!(
+            next_range_address("2001:db8:0:1::/64", &used).as_deref(),
+            Some("2001:db8:0:1::2")
+        );
+        let full = BTreeSet::from(["2001:db8::1".to_owned()]);
+        assert_eq!(next_range_address("2001:db8::/127", &full), None);
+        assert_eq!(next_range_address("2001:db8::/128", &BTreeSet::new()), None);
     }
 }

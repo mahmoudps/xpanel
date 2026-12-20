@@ -6679,20 +6679,12 @@ fn dispatch_store_mutate(
         ),
         "ips.change_many" => account_moves::change_many(store, body, &opts),
         "ips.migrate" => account_moves::migrate(store, body, &opts),
-        "accounts.ipv6" => {
-            let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let mut acc = store
-                .get_account_by_id(aid)?
-                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-            acc.ipv6 = body.get("ipv6").and_then(Value::as_str).map(str::to_owned);
-            store.write_json(
-                &xpanel_state::paths::account_file(&acc.username),
-                &acc,
-                0o600,
-                &opts,
-            )?;
-            Ok(json!({ "account": Account::from(&acc) }))
-        }
+        "accounts.ipv6" => account_moves::assign_ipv6(
+            store,
+            req_str_param(params, "accountId", "accountId is required")?,
+            body,
+            &opts,
+        ),
         "accounts.limits" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             let mut acc = store

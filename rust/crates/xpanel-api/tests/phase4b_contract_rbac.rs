@@ -16154,6 +16154,54 @@ async fn site_ip_changes_follow_the_assignment_rules_and_move_every_reference() 
     .await;
     assert_eq!(st, StatusCode::CONFLICT, "the new address is in use: {res}");
 
+    // IPv6 comes from a saved range, never from the request, and needs a plan that allows it.
+    let range_id = Uuid::new_v4().to_string();
+    store
+        .save_ipv6_ranges(
+            &[xpanel_state::Ipv6Range {
+                id: range_id.clone(),
+                cidr: "2001:db8:0:1::/64".into(),
+                owner_kind: IpOwnerKind::Root,
+                owner_id: None,
+                notes: String::new(),
+            }],
+            &MutationOptions::default(),
+        )
+        .unwrap();
+    let (st, res) = root(
+        "/api/accounts/alice/ipv6",
+        json!({ "ipv6": "2001:db8::bad" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+    let assign = json!({ "rangeId": range_id });
+    let (st, res) = root("/api/accounts/alice/ipv6", assign.clone()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{res}");
+    let dedicated = |allowed| {
+        store
+            .update_plan(
+                &alice.plan_id,
+                &xpanel_state::PlanPatch {
+                    dedicated_ip: Some(allowed),
+                    ..Default::default()
+                },
+                &MutationOptions::default(),
+            )
+            .unwrap();
+    };
+    dedicated(true);
+    let (st, res) = root("/api/accounts/alice/ipv6", assign).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["account"]["ipv6"], "2001:db8:0:1::1");
+    let zone = store.get_zone("alice.example.test").unwrap().unwrap();
+    assert!(zone.records.iter().any(|r| {
+        r.r#type == xpanel_state::DnsRecordType::Aaaa && r.content == "2001:db8:0:1::1"
+    }));
+    let (st, res) = root("/api/accounts/alice/ip", json!({ "ipv6": null })).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["held"], json!(["2001:db8:0:1::1"]));
+    dedicated(false);
+
     // The create-account allocation preview, and the reseller boundary.
     let plan = &fix.global_plan_id;
     let (st, res) = authed_request(
