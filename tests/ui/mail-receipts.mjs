@@ -88,6 +88,8 @@ async function checkMail(browser, language, theme) {
   }
   const writes = []
   const unexpected = []
+  const opened = []
+  let delivered = false
   let reads = 0
   let allowed = null
   try {
@@ -107,7 +109,7 @@ async function checkMail(browser, language, theme) {
         if (Object.hasOwn(responses, path)) return route.fulfill({ json: responses[path] })
         const folder = url.searchParams.get('folder')
         if (Object.hasOwn(messages, folder) && !url.searchParams.has('remoteImages')) {
-          const rows = messages[folder]
+          const rows = folder === 'INBOX' && !delivered ? messages.INBOX.slice(1) : messages[folder]
           if (path === '/api/webmail/inbox') {
             return route.fulfill({ json: {
               mailbox, folder, complete: true, capabilities: { move: true, flag: true },
@@ -115,7 +117,10 @@ async function checkMail(browser, language, theme) {
             } })
           }
           const row = rows.find(item => path === `/api/webmail/inbox/${item.uid}`)
-          if (row) return route.fulfill({ json: readMessage(folder, row) })
+          if (row) {
+            opened.push(row.subject)
+            return route.fulfill({ json: readMessage(folder, row) })
+          }
         }
       }
       if (url.origin === origin && request.method() === 'POST' && path === allowed) {
@@ -132,6 +137,7 @@ async function checkMail(browser, language, theme) {
     })
 
     const page = await context.newPage()
+    await page.clock.install()
     page.setDefaultTimeout(5000)
     page.on('pageerror', error => unexpected.push(error.name))
     await page.goto(origin + '/mail/compose?requestReadReceipt=true')
@@ -185,12 +191,22 @@ async function checkMail(browser, language, theme) {
     const title = ar ? 'وصل تقرير عرض' : 'New display report'
     const matched = ar ? 'تطابق مع نسخة في المُرسَلات' : 'Sent copy matched'
     const toast = page.locator('[aria-live="polite"] [role="status"]').filter({ hasText: title })
+    await expect(page.locator('[data-row-select]')).toHaveCount(4)
+    await expect(toast).toHaveCount(0)
+    assert.deepEqual(opened, [])
+    // The local WebSocket remains connected without sending any mail events.
+    delivered = true
+    await page.clock.fastForward(31_000)
     await expect(toast).toHaveCount(1)
     await expect(toast).toBeVisible()
     await expect(toast).toContainText('1.')
     await expect(toast).not.toContainText(recipient)
     const notice = page.locator('#mail-receipt-notice')
     const pane = page.locator('article')
+    await expect(pane).toHaveCount(0)
+    assert.deepEqual(opened, [])
+    await open('Matched report')
+    assert.deepEqual(opened, ['Matched report'])
     await expect(notice).toContainText(matched)
     for (const token of [recipient, originalMessageId]) {
       await expect(notice.locator('bdi[dir="ltr"]').filter({ hasText: token })).toBeVisible()
@@ -201,7 +217,7 @@ async function checkMail(browser, language, theme) {
     await checkLayout(page, '#mail-receipt-notice, article [role="note"], [aria-live="polite"] [role="status"], section [role="group"]', `inbox ${language} ${theme}`)
     await page.setViewportSize({ width: 320, height: 844 })
     async function open(subject) {
-      await page.locator('li button').filter({ hasText: subject }).click()
+      await page.locator('li button').filter({ has: page.getByText(subject, { exact: true }) }).click()
       await expect(pane).toHaveAccessibleName(subject)
     }
     await page.getByRole('button', { name: ar ? 'تقارير العرض' : 'Display reports', exact: true }).click()
@@ -222,7 +238,10 @@ async function checkMail(browser, language, theme) {
     await expect(notice).toContainText(ar ? 'فتح الرسالة لا يرسل أي ردّ' : 'Opening this message sends no reply')
     await expect(pane.locator('img')).toHaveCount(0)
     await page.locator('#xmail-mobile-folder').selectOption('Sent')
-    await expect(pane).toHaveAccessibleName('Requested')
+    await expect(page.locator('[data-row-select]')).toHaveCount(2)
+    await expect(pane).toHaveCount(0)
+    assert.ok(!opened.includes('Requested'))
+    await open('Requested')
     await expect(notice).toContainText(ar ? 'طلبت إشعارًا بالقراءة' : 'You requested a read receipt')
     await checkLayout(page, '#mail-receipt-notice', `sent ${language} ${theme}`)
     await open('Plain')

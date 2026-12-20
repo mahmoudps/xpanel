@@ -52,18 +52,20 @@ export interface LiveRefreshOptions {
   readonly visibility?: VisibilitySource
   readonly debounceMs?: number
   readonly offlineIntervalMs?: number
+  /** Keep one visibility-aware interval for sources with changes outside the event stream. */
+  readonly pollWhileConnected?: boolean
 }
 
 /**
  * Decides when a live view refetches: on matching events (debounced, coalesced while a refetch
  * runs, deferred while the tab is hidden), when the tab becomes visible again, when the event
- * socket reconnects, and on a modest interval while the socket is not connected.
+ * socket reconnects, and on a modest interval while disconnected or explicitly opted in.
  */
 export class LiveRefreshController {
   readonly #opts: LiveRefreshOptions
   readonly #visibility: VisibilitySource
   #debounceTimer: ReturnType<typeof setTimeout> | null = null
-  #offlineTimer: ReturnType<typeof setInterval> | null = null
+  #pollTimer: ReturnType<typeof setInterval> | null = null
   #inFlight = false
   #rerun = false
   #status: WsConnectionStatus | null = null
@@ -90,7 +92,7 @@ export class LiveRefreshController {
       offStatus()
       offVisibility()
       if (this.#debounceTimer !== null) clearTimeout(this.#debounceTimer)
-      this.#stopOfflineInterval()
+      this.#stopPolling()
     }
   }
 
@@ -103,22 +105,19 @@ export class LiveRefreshController {
     const previous = this.#status
     this.#status = status
     if (status === 'connected') {
-      this.#stopOfflineInterval()
       // Events sent while the socket was down are lost: catch up once.
       if (previous !== null && previous !== 'connected') this.#onChange()
-      return
+      if (!this.#opts.pollWhileConnected) return this.#stopPolling()
     }
-    if (this.#offlineTimer === null) {
-      this.#offlineTimer = setInterval(() => {
-        if (this.#visibility.isVisible()) void this.#run()
-      }, this.#opts.offlineIntervalMs ?? LIVE_OFFLINE_INTERVAL_MS)
+    if (this.#pollTimer === null) {
+      this.#pollTimer = setInterval(() => void this.#run(), this.#opts.offlineIntervalMs ?? LIVE_OFFLINE_INTERVAL_MS)
     }
   }
 
-  #stopOfflineInterval(): void {
-    if (this.#offlineTimer !== null) {
-      clearInterval(this.#offlineTimer)
-      this.#offlineTimer = null
+  #stopPolling(): void {
+    if (this.#pollTimer !== null) {
+      clearInterval(this.#pollTimer)
+      this.#pollTimer = null
     }
   }
 
@@ -132,7 +131,7 @@ export class LiveRefreshController {
   }
 
   async #run(): Promise<void> {
-    if (this.#stopped) return
+    if (this.#stopped || !this.#visibility.isVisible()) return
     if (this.#inFlight) {
       this.#rerun = true
       return

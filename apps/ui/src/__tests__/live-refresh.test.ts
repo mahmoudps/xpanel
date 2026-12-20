@@ -202,6 +202,33 @@ describe('LiveRefreshController', () => {
     stop()
   })
 
+  it('checks a visible Inbox on silent connections and keeps one timer through reconnects', async () => {
+    const source = new FakeSource()
+    const visibility = new FakeVisibility()
+    const refresh = vi.fn(async () => {})
+    const stop = new LiveRefreshController({
+      source, visibility, refresh, topics: ['mail.received'], pollWhileConnected: true,
+    }).start()
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(refresh).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    source.emit({ type: 'mail.received' })
+    visibility.set(false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    visibility.set(true)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    source.setStatus('offline')
+    source.setStatus('connected')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(refresh).toHaveBeenCalledTimes(4)
+    stop()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(refresh).toHaveBeenCalledTimes(4)
+  })
+
   it('stops refetching once stopped', async () => {
     const { source, refresh, stop } = setup()
     stop()
