@@ -1,5 +1,24 @@
 [
   {
+    "version": "0.1.217",
+    "notes": [
+      "Saved host controls take effect: process limits, compiler access, disabled PHP functions, account isolation over SSH, WebDisk certificates, cron mail, automatic panel updates, DNS secondaries and allowed proxy targets.",
+      "Accounts can move to another home directory, take IPv4 and IPv6 addresses from saved ranges, use a demo mode and change in bulk with a result for each one.",
+      "Root can run lifecycle hooks, scheduled tasks, scripts, webhooks and daemons, install firewall rule vendors, and manage swap, host names, time zone, PEAR packages and frp tunnels.",
+      "Cloudflare records are edited from the panel and zones are compared with secondary name servers.",
+      "BoxTrapper, web statistics, server mailing lists, plugins, security questions, external sign-in identities and the root password have their pages.",
+      "Maintenance mode applies to everyone except root.",
+      "System updates and the restart state are read on Rocky Linux and AlmaLinux too."
+    ]
+  },
+  {
+    "version": "0.1.216",
+    "notes": [
+      "The local operations model gets enough time for a whole review and releases its memory between reviews.",
+      "A cancelled package job leaves the live list as soon as it ends."
+    ]
+  },
+  {
     "version": "0.1.31",
     "notes": [
       "A native upgrade retires its previous release after a healthy switch.",
@@ -8,7 +27,9 @@
   },
   {
     "version": "0.1.30",
-    "notes": ["The upgrade health check waits for the whole held account request."]
+    "notes": [
+      "The upgrade health check waits for the whole held account request."
+    ]
   },
   {
     "version": "0.1.29",

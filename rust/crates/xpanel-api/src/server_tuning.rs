@@ -766,7 +766,7 @@ fn swap_and_logs(b: &mut Builder, f: &Facts) {
             None => memory_unknown(),
         },
         false,
-        None,
+        Some("/whm/server/setup"),
     );
     let rec = f
         .root_total_mib
