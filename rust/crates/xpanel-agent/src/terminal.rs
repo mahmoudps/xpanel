@@ -44,7 +44,12 @@ pub const TERMINAL_EXIT_GRACE_MS: u64 = 3000;
 #[allow(clippy::large_enum_variant)]
 pub enum TerminalTarget {
     Root,
-    Account { account: AccountRecord },
+    Account {
+        account: AccountRecord,
+        /// Shell Fork Bomb Protection is on: the session starts without PAM, so it carries the
+        /// limits itself.
+        fork_bomb: bool,
+    },
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -171,7 +176,7 @@ impl TerminalSessionManager {
         let started_at = now_iso_utc();
         let account_id = match &target {
             TerminalTarget::Root => None,
-            TerminalTarget::Account { account } => {
+            TerminalTarget::Account { account, .. } => {
                 if account.account.shell != ShellAccess::Jailed {
                     return Err(xpanel_err_detail(
                         ErrorCode::Forbidden,
@@ -536,8 +541,11 @@ fn build_terminal_systemd_argv(
                 "-l".to_string(),
             ]);
         }
-        TerminalTarget::Account { account } => {
+        TerminalTarget::Account { account, fork_bomb } => {
             let acc = &account.account;
+            if *fork_bomb {
+                argv.extend(crate::fork_bomb::systemd_properties());
+            }
             argv.extend([
                 format!("--property=User={}", acc.username),
                 format!("--property=Group={}", acc.username),

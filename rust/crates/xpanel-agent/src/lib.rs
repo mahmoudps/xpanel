@@ -48,6 +48,7 @@ pub mod dynamic_dns;
 pub mod error;
 pub mod executor;
 pub mod firewall_services;
+pub mod fork_bomb;
 pub mod ftp_sessions;
 pub mod host_composer;
 pub mod host_databases;

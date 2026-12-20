@@ -4304,6 +4304,17 @@ kernel.kptr_restrict = 2\n",
     pre_actions.extend(page_dirs);
     if let Some(ref settings) = server_settings {
         files.push(render_jailshell());
+        if state_root
+            .map(crate::fork_bomb::enabled)
+            .transpose()?
+            .unwrap_or(false)
+        {
+            let accounts: Vec<Account> =
+                active_accounts.iter().map(|a| a.account.clone()).collect();
+            files.push(crate::fork_bomb::render(&crate::fork_bomb::shell_accounts(
+                &accounts,
+            )));
+        }
         files.extend(page_files);
         files.push(render_logrotate_file(
             settings.engine,

@@ -65,7 +65,32 @@ interface CompilerAccessResponse {
 
 interface ForkBombResponse {
   readonly revision: string
-  readonly policy: { readonly enabled: boolean } | null
+  readonly policy: { readonly enabled: boolean }
+  readonly observation: {
+    readonly application: 'applied' | 'off' | 'drift' | 'pam_missing'
+    readonly expectedUsers: number
+    readonly limitedUsers: number
+    readonly slices: { readonly capped: number; readonly total: number } | null
+  }
+}
+
+/** One switch with what the host enforces for it now. */
+function BoundarySwitch({
+  status,
+  ...control
+}: {
+  readonly checked: boolean
+  readonly onCheckedChange: (value: boolean) => void
+  readonly label: string
+  readonly description?: string
+  readonly status?: { readonly tone: StatusTone; readonly label: string } | null
+}) {
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <Switch {...control} className="w-full" />
+      {status && <StatusBadge {...status} />}
+    </div>
+  )
 }
 
 interface PhpFunctionsResponse {
@@ -145,7 +170,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
             hiddenHomes: jailResp?.policy.hiddenHomes ?? true,
             systemView: jailResp?.policy.systemView ?? true,
             compilerRestricted: compilerResp?.policy?.restricted ?? true,
-            forkBombEnabled: forkBombResp?.policy?.enabled ?? true,
+            forkBombEnabled: forkBombResp?.policy.enabled ?? false,
             jailRevision: jailResp?.revision ?? '',
             compilerRevision: compilerResp?.revision ?? '',
             forkBombRevision: forkBombResp?.revision ?? '',
@@ -158,7 +183,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     hiddenHomes: true,
     systemView: true,
     compilerRestricted: true,
-    forkBombEnabled: true,
+    forkBombEnabled: false,
     jailRevision: '',
     compilerRevision: '',
     forkBombRevision: '',
@@ -203,7 +228,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
           },
         })
       }
-      if (forkBombResp?.policy) {
+      if (forkBombResp && forkBombEnabled !== forkBombResp.policy.enabled) {
         await apiPut('/api/server/sec/fork-bomb', {
           expectedRevision: boundariesForm.values.forkBombRevision,
           policy: { enabled: forkBombEnabled },
@@ -223,6 +248,28 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       })
     } finally {
       setSaving(false)
+    }
+  }
+
+  const forkBombStatus = (seen: ForkBombResponse['observation']): { readonly tone: StatusTone; readonly label: string } => {
+    switch (seen.application) {
+      case 'applied':
+        return {
+          tone: 'ok',
+          label: text('Limits apply to {count} shell accounts', 'الحدود مطبّقة على {count} من حسابات الصدفة', { count: formatNum(seen.limitedUsers) }),
+        }
+      case 'off':
+        return { tone: 'neutral', label: text('Off', 'متوقف') }
+      case 'pam_missing':
+        return { tone: 'warn', label: text('SSH logins do not read the limits (pam_limits is off)', 'لا تقرأ جلسات SSH هذه الحدود (pam_limits متوقف)') }
+      default:
+        return {
+          tone: 'warn',
+          label: text('{matching} of {count} shell accounts are limited', '{matching} من {count} من حسابات الصدفة محدودة', {
+            matching: formatNum(seen.limitedUsers),
+            count: formatNum(seen.expectedUsers),
+          }),
+        }
     }
   }
 
@@ -457,10 +504,20 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                       onCheckedChange={setCompilerRestricted}
                       label={text('Restrict C/C++ compilers (gcc, cc, as, ld) to root', 'تقييد المترجمات (gcc, cc, as, ld) لـ root')}
                     />
-                    <Switch
+                    <BoundarySwitch
                       checked={forkBombEnabled}
                       onCheckedChange={setForkBombEnabled}
                       label={text('Enable shell fork-bomb protection (RLIMIT_NPROC)', 'تفعيل الحماية من انفجار العمليات في الصدفة')}
+                      status={forkBombResp && forkBombStatus(forkBombResp.observation)}
+                      description={[
+                        text('A shell may run 35 processes and open 100 files.', 'يمكن للصدفة تشغيل 35 عملية وفتح 100 ملف.'),
+                        forkBombResp?.observation.slices
+                          ? text('The plan caps all processes of {capped} of {total} shell accounts.', 'تحدّ الباقة كل عمليات {capped} من {total} من حسابات الصدفة.', {
+                              capped: formatNum(forkBombResp.observation.slices.capped),
+                              total: formatNum(forkBombResp.observation.slices.total),
+                            })
+                          : text('The plan process caps could not be read.', 'تعذّرت قراءة حدود العمليات في الباقات.'),
+                      ].join(' ')}
                     />
                   </div>
                 </CardBody>

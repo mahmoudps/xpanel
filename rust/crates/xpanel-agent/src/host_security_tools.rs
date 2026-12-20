@@ -12,6 +12,7 @@ use xpanel_os::validate::PHP_EXCEPTION_FUNCTIONS;
 use crate::crypto_util::sha256_hex;
 use crate::dns_transfer;
 use crate::error::xpanel_err;
+use crate::fork_bomb;
 use crate::php_functions;
 use crate::ports::now_iso_utc;
 use crate::routes::AgentAppState;
@@ -168,9 +169,7 @@ pub async fn dispatch_security_tools(
         ),
         "outbound-spam" => handle_outbound_spam(state, method, body),
         "autossl" => handle_autossl(state, method, body).await,
-        "fork-bomb" => {
-            handle_simple_policy(state, method, "fork-bomb", body, json!({ "enabled": true }))
-        }
+        "fork-bomb" => handle_fork_bomb(state, method, body, actor).await,
         "php-functions" => handle_php_functions(state, method, body, actor).await,
         "antivirus" => crate::antivirus::read(state).await,
         "antivirus/scan" if method == "POST" => crate::antivirus::scan(state, body, actor).await,
@@ -828,6 +827,51 @@ async fn handle_php_functions(
         "available": PHP_EXCEPTION_FUNCTIONS,
         "alwaysDisabled": php_functions::always_disabled(),
         "observation": observation,
+    }))
+}
+
+/// Process limits for the accounts with a shell, off until root turns them on. The answer reads
+/// the limits file, the PAM session and the account slices.
+async fn handle_fork_bomb(
+    state: &AgentAppState,
+    method: &str,
+    body: &Value,
+    actor: &str,
+) -> Result<Value> {
+    let key = fork_bomb::STATE_KEY;
+    let mut enabled = fork_bomb::enabled(state.store.root_dir())?;
+    let revision = |on: bool| compute_rev(key, &json!({ "enabled": on }));
+    if matches!(method, "PUT" | "POST") {
+        require_revision(
+            body,
+            &revision(enabled),
+            "fork-bomb policy changed; reload before saving",
+        )?;
+        let next = body["policy"]["enabled"].as_bool().ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "policy.enabled must be true or false",
+            )
+        })?;
+        let previous = read_tool_state(state, key)?;
+        save_and_apply(
+            state,
+            key,
+            previous.as_ref(),
+            &json!({ "enabled": next, "updatedAt": now_iso_utc() }),
+            actor,
+            "The host refused the shell limits; the previous setting stays active",
+            "shell_limits_refused",
+        )
+        .await?;
+        enabled = next;
+    }
+    Ok(json!({
+        "revision": revision(enabled),
+        "policy": { "enabled": enabled },
+        "observation": fork_bomb::observe(
+            state.executor.as_ref(), enabled, &saved_accounts(state)?,
+        ).await,
     }))
 }
 

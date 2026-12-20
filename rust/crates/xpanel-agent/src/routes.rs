@@ -4695,13 +4695,18 @@ async fn terminal_open_handler(
                 .map(ToString::to_string)
         })
     });
+    let fork_bomb = crate::fork_bomb::enabled(state.store.root_dir())
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     let target = match username_hint.as_deref() {
         Some(uname) => {
             let acc = resolve_account_by_username(&state, uname, &uri)?;
             assert_account_caller(&caller, &acc, state.db.as_ref(), "terminal.open")
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
-            TerminalTarget::Account { account: acc }
+            TerminalTarget::Account {
+                account: acc,
+                fork_bomb,
+            }
         }
         None => {
             if caller.role != CallerRole::Root || parsed.kind.as_deref() == Some("account") {
@@ -4724,7 +4729,10 @@ async fn terminal_open_handler(
                 assert_account_caller(&caller, &acc, state.db.as_ref(), "terminal.open")
                     .await
                     .map_err(|e| RouteError::from_err(e, &uri))?;
-                TerminalTarget::Account { account: acc }
+                TerminalTarget::Account {
+                    account: acc,
+                    fork_bomb,
+                }
             } else {
                 TerminalTarget::Root
             }
