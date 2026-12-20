@@ -1,8 +1,8 @@
 # Retain a hosting account
 
 In xWHM, open **Accounts**, choose **Move to trash** in the account menu
-and type the exact username. Use **Account trash** in the same toolbar for
-restoration. A direct root session or the local root CLI is required.
+and confirm with one click. Use **Account trash** in the same toolbar for
+restoration, which starts at once. A direct root session or the local root CLI is required.
 Resellers, impersonated sessions, API tokens and tenants cannot use this
 workflow. Existing termination operations are destructive and separate.
 Never use termination or discard an import as a substitute for retention.

@@ -276,8 +276,8 @@ sections of section 7 came on 2026-12-20.
   Keep the source authoritative. Verify the previous job has stopped, preserve any new destination mail,
   and compare the home, mailbox and databases with a verified pre-sync copy. Reverse any partial changes
   before retrying. Replaying a partial copy can duplicate imported messages or overwrite newer data.
-  If recovery cannot be verified, do not retry or cut over. In **Review before retry**, type the displayed
-  target to confirm recovery. Root can also submit `PATCH /api/transfers/cpanel-imports/{id}` with
+  If recovery cannot be verified, do not retry or cut over. **Review before retry** states this risk, and
+  **Retry sync** starts the retry. Root can also submit `PATCH /api/transfers/cpanel-imports/{id}` with
   `action: "sync"`, the current `expectedRevision` and `reviewedPartial: true` only for that reviewed record.
   This retries from the last successful cutoff. It does not mark the interrupted attempt successful.
 - A PHP version keeps working: each domain runs the PHP version it ran on the source when this server has PHP-FPM

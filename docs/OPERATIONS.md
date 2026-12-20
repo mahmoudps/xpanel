@@ -321,6 +321,24 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - **Service passwords.** Mailbox, FTP and Web Disk passwords are stored as `{SHA512-CRYPT}` hashes, the one scheme every supported Dovecot and Pure-FTPd reads (EL 9 Dovecot has no `ARGON2ID`). Panel sign-ins stay Argon2id. Hashes saved as `{ARGON2ID}` before this still verify in the panel and on Dovecot builds with libsodium; a new password replaces them.
 - **Directory Privacy.** The folder's `.htaccess` gets a `# BEGIN xPanel directory-privacy` block and the users go to `~/.htpasswds/<folder>/passwd` as SHA-512-crypt hashes. Both files are written by the confined account file helper, as the account and beneath its home, never by root. A hand-edited block, other access rules at the same level or an unknown password file line stop the save until reviewed.
 
+### Web application firewall
+
+ModSecurity runs in nginx, in front of every hosted website. Requests to the panels, the Web Disk and
+the status pages never pass the rules.
+
+1. Install **ModSecurity** in xWHM → Software → Packages. The panel writes its settings and reloads
+   nginx when the package job ends.
+2. Open xWHM → Security → Web application firewall. Start with **Detect only**, read the detections,
+   then choose **Block requests**. A website can be left out, or a single rule switched off.
+3. On Debian and Ubuntu the OWASP Core Rule Set comes with the package. On Enterprise Linux add a rule
+   set by its address. Two sets that use the same rule numbers cannot run together: nginx would refuse
+   the configuration, so the panel refuses the second set and names both. When your own set is there
+   before you install the package, the packaged set starts switched off.
+
+The engine reads the first part of a large request body and lets the rest pass, so an upload is not
+refused for its size. The rules take about 25 MB of memory in the nginx master process, up to 70 MB
+after a reload. To remove the package, switch the firewall off first.
+
 ## Server tools
 
 Each tool saves one file under `/var/lib/xpanel/state/server/` and shows what the host reports after the change. A change that would leave root code on the server (tasks, scripts, triggers, webhooks, daemons, saved commands) or make an account an administrator needs a signed-in root session; API tokens are refused.
@@ -354,8 +372,8 @@ and discarding archives are separate, destructive actions.
 
 Open **Server health → xPanel Ops Assistant** in xWHM at
 `/whm/monitoring/health/ops-assistant`. Use the existing xWHM installation and release procedure.
-The assistant is built into the SPA and Rust API. For local inference,
-see [Hermes activation and recovery](operations/hermes.md).
+The assistant is built into the SPA and Rust API. For reviews by an AI provider,
+see [Hermes](operations/hermes.md).
 
 ### Enable, delegate and revoke
 
@@ -367,8 +385,8 @@ see [Hermes activation and recovery](operations/hermes.md).
    the managed release path and refresh xWHM. The comma-separated list accepts at most
    96 exact names. A wildcard, empty element or unknown action disables the whole list.
 3. In **Modules and policies**, use **Autonomy** for all granted actions or open
-   **Individual policies** to adjust one action. Review the affected operations and type
-   `all` for a global change or the action ID for a single change.
+   **Individual policies** to adjust one action. A wider change shows its effect once, with
+   one button. The previous policy stays in **History** and can be restored.
    A policy change invalidates related reviews. A stale policy revision cannot overwrite a
    later choice. A denied action cannot run or be used as an inverse.
 4. To suspend all activity, choose **Deny** under **Autonomy**. Removing grants at startup blocks those actions
@@ -435,7 +453,7 @@ enables scheduled checks and conditional proposals across the grant list.
 | Policy | API mode | What the assistant can do |
 |---|---|---|
 | Automatic | `automatic` | Run an eligible action without another approval, subject to its trigger, cooldown and host checks. |
-| Approval | `approval` | Prepare a review. Execution requires a valid approval and a fresh check of the plan. |
+| Approval | `approval` | The action runs only when you run it or approve a proposal. Running it yourself shows its effect once, with one button. The plan is checked again before it runs. |
 | Suggest only | `suggestion` | Let a separately authorized Hermes review recommend the action in History. The action cannot be queued, approved, executed or used as a rollback. |
 | Denied | `denied` | Exclude the action from the model's choices and block all assistant requests to run it. |
 
@@ -478,7 +496,7 @@ script, network target, file path or model response becomes an operation.
 | Mail | Scheduled `mail-check` reads queue counts. Conditional `mail-retry` attempts delivery of one deferred message from a complete queue snapshot. An attempt does not establish delivery. |
 | TLS and DNS | Scheduled `panel-certificate` reads configured listeners. Conditional `renew-panel-tls` submits the existing management renewal unit for a matching certificate expiring within 14 days on all three listeners. Verify issuance independently. On request, `tls-check` and `dns-check` review the native workspaces. `autossl` starts a run only under an enabled policy and active scheduler. |
 | Accounts | Scheduled `review-accounts` aggregates the latest resource sweep. On request, `accounts-check` reads account health counts. Neither grants authority to suspend tenants. |
-| Predictive | Scheduled `hermes-review` invokes the optional local model. A selection can record a suggestion, request approval or execute one eligible action under that action's own policy. |
+| Predictive | Scheduled `hermes-review` asks the connected AI provider. A selection can record a suggestion, request approval or execute one eligible action under that action's own policy. |
 | Predictive | Scheduled `forecast-capacity` projects disk usage one hour ahead by linear regression. It requires six or more observations spanning at least five minutes and rejects gaps over five minutes. Treat the result as an estimate. |
 | Changes | Scheduled `audit-changes` counts recognized changes, failures and approvals. On request, `rebuild-index` rebuilds local search from saved state. |
 
@@ -537,9 +555,9 @@ The following POST operations are relative to that path.
 |---|---|
 | `policy` | For one action, send the action, mode, current revision and exact action ID in `confirm`. Only conditional actions entering or remaining in `approval` accept the optional boolean `scheduleProposals`. Keeping a saved mode requires an explicit change to that flag. |
 | `preview`, `reject` | Queue by action or reject a preview ID. A new review replaces that session's earlier review of the same action. At most 64 reviews can wait. |
-| `execute` | Submit a preview ID and type the action ID in `confirm`. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
+| `execute` | Submit a preview ID and send the action ID in `confirm`. xWHM fills it in. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
 | `run`, `cycle` | Run an automatic action at its current policy revision or evaluate eligible policies once with an empty object. |
-| `rollback` | Request a reviewed inverse using the history ID. Both the original and inverse actions must permit execution. Confirm the inverse through `execute` even in automatic mode. |
+| `rollback` | Request a reviewed inverse using the history ID. Both the original and inverse actions must permit execution. Run the inverse through `execute` even in automatic mode. |
 | `acknowledge` | After independent verification, submit the history ID and exact action ID. This records the operator's review without asserting success or confirming a firewall change. |
 
 For a global `POST /policy` change, send `mode`, `confirm: "all"` and a
@@ -584,26 +602,21 @@ Disk or memory at 90% calls for attention. Disk at 98%, a confirmed outage or an
 certificate is critical. Agent readiness uses the listening Unix socket independently
 of an on-demand process. Only successful regular backup audit events count for backup age.
 
-### Optional local Hermes Agent
+### Hermes
 
-Follow the [add-on guide](../addons/hermes/README.md) for private local inference.
-The add-on is off unless explicitly granted and provisioned. One possible test grant
-set is `XPANEL_OPS_ACTIONS=linux-health,hermes-review,analyze-logs,restart:chronyd.service`.
-For a manual trial, activate with `--default-mode approval` and verify the saved
-policies before invoking Hermes. Review Linux health first. An automatic policy
-on `hermes-review` permits periodic inference.
-Setting `hermes-review` itself to **Suggest only** disables inference. Permission
-to run an operation always comes from its own policy.
-
-A connected AI provider can write the review instead. Turn on **Hermes asks this provider first**
-in **Server assistant → Settings**. The [decision record](decisions/ai-server-assistant.md#hermes)
-lists what leaves the server, the budget and the return to the local model.
+Hermes needs the `hermes-review` grant and an AI provider in **Server assistant → Settings**.
+See [Hermes](operations/hermes.md) for both steps. One possible test grant set is
+`XPANEL_OPS_ACTIONS=linux-health,hermes-review,analyze-logs,restart:chronyd.service`.
+An automatic policy on `hermes-review` permits periodic reviews within the provider's daily
+budget. Setting it to **Suggest only** or **Denied** stops them. Permission to run an operation
+always comes from that operation's own policy.
 
 A review sends the health summary, recent authorized numeric observations, the language
 and permitted action names with their effects. It sends no raw logs, credentials,
-customer records, addresses or command parameters. A policy change after preview
-invalidates the original scope. The model may return no action. The service accepts only
-an index into the supplied list. Text is inert. Each chosen operation still checks
+customer records, addresses or command parameters. The
+[decision record](decisions/ai-server-assistant.md#hermes) lists what leaves the server.
+A policy change after preview invalidates the original scope. The model may choose no action. The API
+accepts only a name from the supplied list. Text is inert. Each chosen operation still checks
 its own revision, cooldown, outstanding approvals, authorization and applicable trigger.
 For a suggestion-only choice, History records `advice.decision` as `suggested`.
 No child action or request for approval follows.
@@ -614,11 +627,10 @@ one session-bound action. Consider the effects of every automatic grant before e
 it. Model advice may be incorrect. The history distinguishes the review from the
 separate child outcome. The action may still need independent verification.
 
-If the add-on is absent, invalid or times out, the review reports unavailable and the
-local health results and other rules remain available. Deny `hermes-review` to stop
-future use, then remove its startup grant and stop the optional service through normal
-management procedures. Disabling an action separately blocks it for both the model
-and manual assistant requests.
+Without a provider the timer records no review and a requested one is refused. When the
+provider does not answer, the review is recorded as unavailable with its reason. The local
+health results and the other rules continue in both cases. Disabling an action separately blocks it
+for both the model and manual assistant requests.
 
 ### Local verification
 
@@ -634,6 +646,6 @@ to check Stage access, foreign Origin refusal and concurrent approval consumptio
 Two isolated loopback fixtures run their first timer interval in parallel.
 One checks an explicit
 automatic grant. The other checks startup grants, a first-tick audit and preservation
-of **Denied**, **Suggest only** and **Approval** overrides. Neither requires a model worker or
+of **Denied**, **Suggest only** and **Approval** overrides. Neither requires an AI provider or
 contacts an installed Stage server. Host-specific operations still need a
 separately authorized isolated host test.

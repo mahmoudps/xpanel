@@ -130,7 +130,7 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 | `--with-dns --dns-address=IP` | PowerDNS with the BIND backend on an address assigned to this host |
 | `--with-ftp` | Pure-FTPd |
 | `--with-mariadb` | MariaDB with protected local administrator access |
-| `--with-modsecurity` | ModSecurity with the OWASP Core Rule Set |
+| `--with-modsecurity` | ModSecurity for nginx, with the OWASP Core Rule Set on Debian and Ubuntu. On Enterprise Linux add a rule set under xWHM → Security → Web application firewall. The software center installs the same package later. |
 | `--management-hostname`, `--management-address`, `--acme-email`, `--accept-acme-terms` | The management TLS step: a Let's Encrypt certificate for the three management names and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
 
 The installer runs in numbered phases and records each one in `/var/lib/xpanel/install-journal.json.log`. It:
