@@ -35,7 +35,7 @@ fn device(path: &str) -> Option<u64> {
 
 fn free_kb(path: &str) -> Option<u64> {
     let fs = nix::sys::statvfs::statvfs(path).ok()?;
-    Some(u64::from(fs.blocks_available()) * u64::from(fs.fragment_size()) / 1024)
+    Some(fs.blocks_available() * fs.fragment_size() / 1024)
 }
 
 /// `/home` and every `/homeN` that is a directory only root can change.
