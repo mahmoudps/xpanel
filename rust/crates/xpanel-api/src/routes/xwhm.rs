@@ -8758,14 +8758,19 @@ async fn transfers_source_package_artifact(
             "source package artifact not found",
         ));
     }
+    let mut agent_path = format!("/transfers/packages/{id}/{artifact}");
+    // Only `bytes=N-`, the rest of an interrupted download; any other range gets the whole file.
+    if let Some(from) = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes=")?.strip_suffix('-'))
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+    {
+        agent_path.push_str(&format!("?from={from}"));
+    }
     state
-        .forward_agent_raw(
-            Some(&caller),
-            Method::GET,
-            &format!("/transfers/packages/{id}/{artifact}"),
-            None,
-            None,
-        )
+        .forward_agent_raw(Some(&caller), Method::GET, &agent_path, None, None)
         .await
 }
 

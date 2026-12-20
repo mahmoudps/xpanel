@@ -81,8 +81,13 @@ The pasted root API token stays for sources that are not linked.
   priority.
 - Progress is written through the state store so every change publishes a `state.changed` event; the page subscribes
   as every live view does.
-- The session file is the run's checkpoint. The first session listing after an API restart marks an interrupted
-  run as failed. Completed accounts stay in place. Review unfinished accounts before requesting a retry.
+- The session file is the run's checkpoint. After an API restart the panel goes on with the interrupted run by itself:
+  moved accounts stay, what the interrupted account left here is removed, and it moves again. It does so at most three
+  times per run, and never when someone asked the run to stop or an account reached the freeze of a live move; then the
+  run is recorded as failed and waits for a review.
+- An interrupted package download goes on from the bytes already here (`Range: bytes=N-`), with growing pauses that
+  outlast a panel restart on the source. The signed size and digest are checked on the whole file.
+- Every account keeps its own log: each phase with its time, and each failure, earlier attempts included.
 - Before asking the source to freeze, the destination saves the copy's account ID with `recoveryRequired`.
   The guard survives an interruption during the freeze, final sync, verification or switch. A live switch
   requires the host to confirm the final configuration (`applied` or `noop`) and the source to confirm cutover.
@@ -140,11 +145,19 @@ first. Both passes require complete coverage and matching results before cutover
 
 The source exposes its portable sections read-only to a granted node (`GET /api/server/nodes/peer/config/export`).
 This server shows a per-module diff, applies the chosen modules through the same validators as the configuration
-cluster, keeps the previous content and offers an exact rollback. Batch 1 sections: tweak settings, update preferences,
-maintenance schedule, sign-in policy, plans and feature lists, PHP defaults per version, mail server settings, spam
-and greylisting settings, security lists (blocked and allowed addresses appended, never replaced), backup schedule and
-retention (destinations need their own credentials re-entered), branding and default theme. Anything naming one
-server's address, certificate or credential is not portable and is listed as such.
+cluster, keeps the previous content and offers an exact rollback. The sections are one table,
+`xpanel-api/src/portable_settings.rs`: tweak settings, update preferences, maintenance schedule, sign-in policy,
+feature lists, plans, PHP defaults (version, `php.ini` values per version, pool values), web server defaults, mail and
+spam settings, backup schedule and retention, branding with its images and default theme.
+
+- Feature lists and plans join by name: the source's row replaces the row of the same name and the rest stay. A plan is
+  refused when its feature list is neither here nor chosen with it.
+- Sections the host renders are applied before the answer. When the host refuses them, every chosen section goes back to
+  what it held and the host is applied again.
+- Not portable: the mail relay and its password, mail certificates, per-domain routing, greylisting and sender limits,
+  backup destinations and account selections. The schedule keeps this server's own destinations and accounts.
+- Firewall rules and address lists travel with the firewall page's export and import, because every change there waits
+  for a confirmation and reverts without one.
 
 ## 8. Later batches
 
@@ -152,7 +165,7 @@ server's address, certificate or credential is not portable and is listed as suc
   per source with many accounts; packages and feature lists; WHM settings read from the source's own files and
   mapped setting by setting (section 12), unmapped settings listed as not transferred.
 - **Batch 3, other panels** (DirectAdmin, Plesk, HestiaCP, CyberPanel): one archive reader each, the same import
-  record, review, build and restore (section 13).
+  record, review, build and restore (section 13), from an uploaded backup or over SSH (section 11).
 
 ## 9. Tests
 
@@ -175,16 +188,15 @@ Built and covered by feature tests in `rust/crates/xpanel-api/tests/phase4b_cont
   entries, retry of the accounts not moved after a failure or stop. A live move does not cut over a failed check.
 - Verification: files, databases, mailboxes and DNS zones against what was copied, and the primary domain requested
   from this server and through public DNS; a check that cannot run is `unverified`.
-- Server settings: the four portable sections (panel settings, update preferences, maintenance schedule, sign-in
-  policy) compared section by section, taken only when the source is unchanged since the preview, through the
-  configuration cluster validators, with an exact rollback of the last take.
+- Server settings: the portable sections (section 5) compared one by one, taken only when the source is unchanged
+  since the preview, through the configuration cluster validators, with an exact rollback of the last take.
 
 Each account of a run shows its package size once it is exported and when its current phase began. While it copies,
 the agent's fetch task reports the bytes written so far (`received`), the run records them as `copied`, and the page
 shows the copied share and the time left at the speed so far.
 
-A transfer interrupted by an API restart still needs review before retry. The per-account log and further
-settings sections listed in section 7 remain open. The next batch added overlapping downloads and restores.
+The next batch added overlapping downloads and restores. Automatic resume, the log per account and the settings
+sections of section 7 came on 2026-12-20.
 
 ## 11. Delivered in batch 2, first part (2026-12-19)
 
@@ -199,7 +211,13 @@ settings sections listed in section 7 remain open. The next batch added overlapp
   without a fingerprint only scans keys. `POST .../ssh/accounts` with `host`, `port` and `hostKeyFingerprint` reads
   the operating system, panel, tools, free space and account inventory over pinned SSH. A cPanel source supplies
   domain, plan, disk and suspension through `whmapi1 listaccts`. An xPanel source uses the server transfer tab.
-  For DirectAdmin, Plesk, HestiaCP or CyberPanel use a supported account backup.
+- A DirectAdmin, Plesk, HestiaCP or CyberPanel source lists its own accounts (a subscription on Plesk, a website on
+  CyberPanel). Each is exported with that panel's own backup tool (`directadmin admin-backup`, `pleskbackup`,
+  `v-backup-user`, `cyberpanel createBackup`), moved out of the panel's backup folder, copied, and read by the same
+  archive reader as an uploaded backup (section 13). `user` is the name the account gets here, made from its login or
+  its domain. `sourceAccount` is its name on the source. HestiaCP deletes its oldest backup at the package's limit, and
+  may send backups to another host, so an account at the limit, suspended, or on a server with remote backups blocks
+  the review (`panelBackup`). These panels only make whole backups, so there is no **Sync changes** for them.
 - Changing the host or SSH port clears the trusted key, discovered accounts, packages and settings. A new scan
   requires fresh key confirmation. Changing the fingerprint or inspecting the source again clears the previous
   selection and review, even if the usernames match. The source controls stay locked during a request. A missing

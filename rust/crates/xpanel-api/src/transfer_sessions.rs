@@ -183,7 +183,7 @@ pub(crate) struct Session {
 
 /// One account of a run: pending, exporting, copying, importing, reconciling, then for a live
 /// transfer freezing, syncing and cutting-over, and done or failed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Progress {
     pub target_username: String,
@@ -198,6 +198,36 @@ pub(crate) struct Progress {
     /// The bytes of the package copied here so far, while it copies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied: Option<u64>,
+    /// What happened to this account, oldest first, earlier attempts included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Step {
+    pub at: String,
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// About six attempts of a live move.
+const MAX_STEPS: usize = 60;
+
+impl Progress {
+    pub(crate) fn enter(&mut self, phase: &str, error: Option<String>) {
+        let at = crate::session::now_iso_utc();
+        self.history.push(Step {
+            at: at.clone(),
+            phase: phase.to_owned(),
+            error: error.clone(),
+        });
+        let extra = self.history.len().saturating_sub(MAX_STEPS);
+        self.history.drain(..extra);
+        self.phase = phase.to_owned();
+        self.phase_started_at = Some(at);
+        self.error = error;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1102,8 +1132,7 @@ pub(crate) fn fail_unfinished(s: &mut Session) {
                     p.phase.as_str(),
                     "freezing" | "syncing" | "verifying" | "cutting-over"
                 ));
-        p.phase = "failed".to_owned();
-        p.error = Some(if recovery {
+        let why = if recovery {
             let result = s.results.entry(name.clone()).or_default();
             if !result.is_object() {
                 *result = json!({});
@@ -1113,21 +1142,44 @@ pub(crate) fn fail_unfinished(s: &mut Session) {
         } else {
             "The transfer stopped before completion. Review this account before retrying."
                 .to_owned()
-        });
+        };
+        p.enter("failed", Some(why));
     }
 }
 
-/// The sessions newest first. A run this process no longer drives (the API restarted) is
-/// recorded as failed, with each account it was moving named for review.
-pub(crate) fn list(store: &StateStore) -> Result<Vec<Value>> {
+/// Times one run goes on by itself after a restart; a run that keeps stopping the API waits
+/// for a person.
+const MAX_RESUMES: usize = 3;
+
+/// The interrupted run can go on by itself: nobody asked it to stop, no account reached a step
+/// that needs a check of both servers, and it did not go on too often already.
+pub(crate) fn resumable(s: &Session) -> bool {
+    s.state == "failed"
+        && s.stop_requested_at.is_none()
+        && !requires_recovery(s)
+        && s.log.iter().filter(|e| e.event == "resume").count() < MAX_RESUMES
+        && s.progress.values().any(|p| p.phase != "done")
+}
+
+/// Records each run this process no longer drives (the API restarted) as failed, with each
+/// account it was moving named for review; answers their ids.
+pub(crate) fn settle_interrupted(store: &StateStore) -> Result<Vec<String>> {
     let _guard = lock()?;
     let mut sessions = read_all(store)?;
-    let mut interrupted = false;
-    for s in &mut sessions {
+    let settled = settle(&mut sessions);
+    if !settled.is_empty() {
+        write_all(store, &sessions)?;
+    }
+    Ok(settled)
+}
+
+fn settle(sessions: &mut [Session]) -> Vec<String> {
+    let mut settled = Vec::new();
+    for s in sessions {
         if s.state != "applying" || crate::transfer_runs::is_running(&s.id) {
             continue;
         }
-        interrupted = true;
+        settled.push(s.id.clone());
         s.state = "failed".to_owned();
         fail_unfinished(s);
         s.error = Some(if requires_recovery(s) {
@@ -1138,9 +1190,13 @@ pub(crate) fn list(store: &StateStore) -> Result<Vec<Value>> {
             "the transfer was interrupted by a restart; review the accounts it reached".to_owned()
         });
     }
-    if interrupted {
-        write_all(store, &sessions)?;
-    }
+    settled
+}
+
+/// The sessions newest first.
+pub(crate) fn list(store: &StateStore) -> Result<Vec<Value>> {
+    settle_interrupted(store)?;
+    let mut sessions = read_all(store)?;
     sessions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(sessions.iter().map(project).collect())
 }
@@ -1730,15 +1786,30 @@ mod tests {
                 Progress {
                     target_username: "alice".into(),
                     phase: phase.into(),
-                    error: None,
-                    phase_started_at: None,
-                    bytes: None,
-                    copied: None,
+                    ..Progress::default()
                 },
             );
             fail_unfinished(&mut session);
             assert_eq!(session.progress["alice"].phase, "failed");
+            let last = session.progress["alice"].history.last().unwrap();
+            assert_eq!(
+                (last.phase.as_str(), &last.error),
+                ("failed", &session.progress["alice"].error)
+            );
             assert_eq!(requires_recovery(&session), blocked);
+            session.state = "failed".into();
+            assert_eq!(resumable(&session), !blocked);
+            session.stop_requested_at = Some("2026-01-01T00:00:00.000Z".into());
+            assert!(!resumable(&session), "a person asked it to stop");
+            session.stop_requested_at = None;
+            for _ in 0..MAX_RESUMES {
+                session.log.push(LogEntry {
+                    at: String::new(),
+                    event: "resume".into(),
+                    detail: String::new(),
+                });
+            }
+            assert!(!resumable(&session), "it went on too often");
             assert_eq!(session.results["alice"]["createdAccountId"], "copy");
         }
     }

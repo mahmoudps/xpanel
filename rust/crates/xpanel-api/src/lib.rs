@@ -53,6 +53,7 @@ mod monitoring_alerts;
 mod nginx_proxy;
 mod notification_templates;
 mod ops_assistant;
+mod portable_settings;
 pub use ops_assistant::ops_action_ids;
 mod panel_branding;
 mod panel_languages;
@@ -77,9 +78,10 @@ pub mod terminal_ws;
 pub(crate) mod test_dir;
 mod theme_packages;
 mod token_access;
+pub(crate) mod token_calls;
 mod transfer_preflight;
 pub(crate) mod transfer_runs;
-pub(crate) mod transfer_sessions;
+mod transfer_sessions;
 mod transfer_verify;
 mod tweak_settings;
 pub(crate) mod web_stats;
@@ -849,6 +851,7 @@ impl AppState {
                     impersonator: None,
                     cli_peer: false,
                 };
+                token_calls::admit(&tok.id)?;
                 self.authorize_token_subject(&mut caller, &tok, path, method.as_str())
                     .await?;
                 let db_c3 = db.clone();
@@ -4395,6 +4398,7 @@ fn default_server_settings() -> ServerSettings {
         ftp: None,
         ssh: None,
         default_ttl: Some(3600),
+        host_tuning: None,
     }
 }
 
@@ -11648,6 +11652,10 @@ pub fn build_router(state: AppState) -> Router {
     let inner = routes::router().with_state(state.clone());
     Router::new()
         .fallback_service(inner)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            token_calls::once,
+        ))
         .layer(middleware::from_fn(localize_problem))
         .layer(middleware::from_fn_with_state(
             state,
@@ -11835,6 +11843,7 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         .clone()
         .spawn_event_subscriber(base_state.hub.clone(), shutdown_rx.clone());
     spawn_job_watch(base_state.clone(), shutdown_rx.clone());
+    tokio::spawn(transfer_runs::resume_interrupted(base_state.clone()));
     ops_assistant::spawn(base_state.clone(), shutdown_rx.clone()).await;
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);

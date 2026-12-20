@@ -404,6 +404,7 @@ mod tests {
                 phase_started_at: None,
                 bytes: None,
                 copied: None,
+                history: Vec::new(),
             },
         );
         assert_eq!(

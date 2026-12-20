@@ -12,6 +12,31 @@ pub(super) enum Method<'a> {
         domain: &'a str,
         databases: Vec<&'a str>,
     },
+    /// The source panel's own account backup; `account` is its name there.
+    Panel {
+        panel: &'a str,
+        account: &'a str,
+    },
+}
+
+/// The panels whose own backup tool is run. cPanel and plain servers have their own methods.
+pub(super) const BACKUP_PANELS: [&str; 4] = ["directadmin", "plesk", "hestia", "cyberpanel"];
+
+/// Plesk and CyberPanel name an account by its domain; the others have logins.
+pub(super) fn named_by_domain(panel: &str) -> bool {
+    matches!(panel, "plesk" | "cyberpanel")
+}
+
+/// Whether `name` can be an account of `panel`.
+pub(super) fn is_panel_account(panel: &str, name: &str) -> bool {
+    if named_by_domain(panel) {
+        return xpanel_os::validate::is_domain_name(name);
+    }
+    (1..=32).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
 }
 
 impl<'a> Method<'a> {
@@ -49,6 +74,20 @@ impl<'a> Method<'a> {
                     domain,
                     databases,
                 })
+            }
+            Some("panel") if sync => Err(invalid(
+                "this panel only makes whole account backups; transfer the account again to a new import",
+            )),
+            Some("panel") => {
+                let panel = body["panel"]
+                    .as_str()
+                    .filter(|p| BACKUP_PANELS.contains(p))
+                    .ok_or_else(|| invalid("the source panel is invalid"))?;
+                let account = body["sourceAccount"]
+                    .as_str()
+                    .filter(|a| is_panel_account(panel, a))
+                    .ok_or_else(|| invalid("the source account is invalid"))?;
+                Ok(Self::Panel { panel, account })
             }
             // A final sync always sends the delta, even after a full archive or rsync.
             None | Some("pkgacct" | "rsync" | "tar") if sync => Ok(Self::Tar),
@@ -94,6 +133,58 @@ for db in "$@"; do
     test -s "$top/mysql/$db.sql"
 done
 tar --create --gzip --file="$top.tar.gz" -- "$top"
+"#;
+
+/// Runs the source panel's own backup of one account and moves the archive to the private export
+/// folder. The archive's reader tells its packing from its bytes, so one name serves all.
+///
+/// HestiaCP has one backup folder and drops its oldest archive at the package's limit: an account
+/// at that limit is refused, and the record of the moved archive is removed again. CyberPanel
+/// writes below the site's home, which its owner controls, so the file is checked after the move.
+pub(super) const PANEL_EXPORT: &str = r#"
+set -eu
+umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+panel=$1 account=$2 dir=$3 out=$4
+made=$dir/export
+mkdir "$made"
+: > "$dir/start"
+one() {
+    [ "$#" -eq 1 ] || { echo "the panel made $# archives" >&2; exit 1; }
+    mv -- "$1" "$out"
+}
+newer() { find "$1" -maxdepth 1 -type f -name "$2" -newer "$dir/start"; }
+case "$panel" in
+directadmin)
+    /usr/local/directadmin/directadmin admin-backup "--destination=$made" "--user=$account" >&2
+    one "$made"/*
+    ;;
+plesk)
+    /usr/sbin/plesk bin pleskbackup --domains-name "$account" "--output-file=$made/export.tar" >&2
+    one "$made"/*
+    ;;
+cyberpanel)
+    /usr/bin/cyberpanel createBackup --domainName "$account" >&2
+    one $(newer "/home/$account/backup" "backup-$account-*.tar.gz")
+    ;;
+hestia)
+    export HESTIA=/usr/local/hestia
+    kept() { find /backup -maxdepth 1 -type f -name "$account.[0-9]*.tar" | wc -l; }
+    limit=$(sed -n "s/^BACKUPS='\([0-9]*\)'.*/\1/p" "$HESTIA/data/users/$account/user.conf")
+    records=$(grep -c "^BACKUP='" "$HESTIA/data/users/$account/backup.conf" || :)
+    grep -q "^BACKUP_SYSTEM='local'" "$HESTIA/conf/hestia.conf"
+    if [ "$(kept)" -ge "$limit" ] || [ "${records:-0}" -ge "$limit" ]; then
+        echo "the account is at its backup limit" >&2
+        exit 1
+    fi
+    "$HESTIA/bin/v-backup-user" "$account" no >&2
+    archive=$(newer /backup "$account.[0-9]*.tar")
+    one $archive
+    "$HESTIA/bin/v-delete-user-backup" "$account" "${archive##*/}" >&2
+    ;;
+*) exit 1 ;;
+esac
+[ -f "$out" ] && [ ! -L "$out" ] && [ -s "$out" ]
 "#;
 
 // Receive in a per-job service, never in the account's live home. The private temporary
@@ -195,6 +286,30 @@ mod tests {
         body["site"]["domain"] = json!("bob.test;id");
         assert!(Method::parse("bob", &body, false).is_err());
         assert!(Method::parse("bob", &json!({}), false).is_err());
+    }
+
+    #[test]
+    fn a_panel_backup_names_its_account_as_the_panel_does() {
+        let body = |panel: &str, account: &str| json!({"method":"panel", "panel":panel, "sourceAccount":account});
+        for (panel, account) in [
+            ("hestia", "bob.smith"),
+            ("directadmin", "bob"),
+            ("plesk", "shop.example.test"),
+            ("cyberpanel", "shop.example.test"),
+        ] {
+            assert!(Method::parse("bob", &body(panel, account), false).is_ok());
+            assert!(Method::parse("bob", &body(panel, account), true).is_err());
+            assert!(PANEL_EXPORT.contains(&format!("\n{panel})\n")));
+        }
+        for (panel, account) in [
+            ("cpanel", "bob"),
+            ("hestia", "--all"),
+            ("directadmin", "bob;id"),
+            ("plesk", "bob"),
+            ("cyberpanel", "shop.example.test$(id)"),
+        ] {
+            assert!(Method::parse("bob", &body(panel, account), false).is_err());
+        }
     }
 
     #[test]

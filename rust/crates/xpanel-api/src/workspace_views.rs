@@ -966,6 +966,17 @@ fn backup_schedule_wire(
     }))
 }
 
+/// The save request for `next`, with this server's own destinations and accounts.
+pub(crate) fn backup_schedule_body(store: &StateStore, next: &Value) -> xpanel_core::Result<Value> {
+    let current = store.server_settings().get_backup_schedule()?;
+    let destinations = store.server_settings().list_backup_destinations()?;
+    let mut body = next.clone();
+    body["expectedRevision"] = json!(backups_workspace_revision(&destinations, &current));
+    body["destinationIds"] = json!(current.destination_ids);
+    body["selectedAccounts"] = backup_schedule_wire(store, &current)?["selectedAccounts"].clone();
+    Ok(body)
+}
+
 /// `PUT /api/backups/workspace/schedule`: saves the schedule the agent's scheduler runs.
 pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_core::Result<Value> {
     let invalid = |m: &str| XpanelError::new(ErrorCode::Validation, m);

@@ -885,6 +885,30 @@ fn tuning_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, S
             .ok()?;
         std::io::Write::write_all(&mut f, line.as_bytes()).ok()
     };
+    // The running Redis limit: unlimited until an apply sets one.
+    let redis_file = drop_log.with_file_name("redis-max-bytes");
+    let redis_max: u64 = std::fs::read_to_string(&redis_file)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if head.starts_with("POST /host/databases/services/redis/memory ") {
+        let body: Value = serde_json::from_str(head.split("\r\n\r\n").nth(1)?).ok()?;
+        log(&format!(
+            "POST redis/memory {} to {}\n",
+            body["expectedBytes"], body["maxMemoryBytes"]
+        ))?;
+        if body["expectedBytes"] != json!(redis_max) {
+            return Some((
+                409,
+                json!({ "code": "CONFLICT", "message": "changed" }).to_string(),
+            ));
+        }
+        std::fs::write(&redis_file, body["maxMemoryBytes"].to_string()).ok()?;
+        return Some((
+            200,
+            json!({ "saved": true, "maxMemoryBytes": body["maxMemoryBytes"] }).to_string(),
+        ));
+    }
     if head.starts_with("GET /host/tuning/profile ") {
         let content = if revision == "rev-after" {
             "[mysqld]\ninnodb_buffer_pool_size = 805306368\nslow_query_log = 1\n"
@@ -898,7 +922,9 @@ fn tuning_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, S
                 "memory": { "totalBytes": 4_294_967_296u64, "availableBytes": 3_000_000_000u64, "swapTotalBytes": 0 },
                 "disks": { "root": { "mount": "/", "totalBytes": 85_899_345_920u64, "availableBytes": 64_424_509_440u64, "type": "ssd" } },
                 "os": { "name": "Test Linux", "kernel": "6.8.0", "virtualization": "kvm" },
-                "services": { "nginx": "active", "apache": "active", "mariadb": "active", "redis": "not-installed" },
+                "services": { "nginx": "active", "apache": "active", "mariadb": "active", "redis": "active" },
+                "opcache": { "memoryMib": 64, "files": 10000 },
+                "redis": { "maxMemoryBytes": redis_max, "usedMemoryBytes": 1_048_576, "policy": "noeviction" },
                 "sysctl": { "vm.swappiness": 60, "net.core.somaxconn": 4096, "fs.file-max": 9_223_372_036_854_775_807u64 },
                 "journal": { "read": true, "systemMaxUse": null },
                 "database": {
@@ -27739,6 +27765,28 @@ fn node_settings_export() -> Value {
     let sections = json!({
         "maintenance-schedule": { "updater": "*/30 4 * * 1" },
         "sign-in-policy": null, "tweak-settings": null, "update-preferences": null,
+        "feature-lists": [{ "name": "Away tools", "disabled": ["file-manager"] }],
+        "plans": [{
+            "name": "Away plan", "featureList": "Away tools", "dedicatedIp": false, "shell": "none",
+            "defaultMailboxQuotaMb": 1024,
+            "resources": { "diskMb": 5000, "bandwidthMbMonth": 50000, "ioReadBps": null, "ioWriteBps": null,
+                           "ioReadIops": null, "ioWriteIops": null, "memoryMb": 1024, "maxProcesses": 100,
+                           "cpuPercent": 100 },
+            "caps": { "addonDomains": 3, "aliasDomains": 3, "subdomains": 10, "mailboxes": 10, "forwarders": 10,
+                      "mailingLists": 2, "ftpAccounts": 5, "databases": 5, "phpWorkers": 5 },
+        }],
+        "mail-policy": {
+            "spam": { "enabled": true, "rejectScore": 12, "headerScore": 6, "greylistScore": 4, "blockedDomains": [] },
+            "bcc": { "alwaysBcc": null, "recipient": [], "sender": [] },
+            "marketing": { "messageRateLimit": 0, "recipientRateLimit": 0, "recipientsPerMessage": 1000,
+                           "destinationRateDelay": 0, "destinationConcurrency": 20, "rateWindow": 60 },
+            "server": { "postfix": {}, "dovecot": {}, "rbl": null,
+                        "certificates": { "smtp": null, "submission": null, "imap": null } },
+            "spamd": { "allowedIps": ["127.0.0.1", "::1"], "maxConnPerChild": 200, "children": 1,
+                       "timeoutTcp": 30, "timeoutChild": 300 },
+            "country": { "blocked": [] },
+            "advanced": { "postfix": {} },
+        },
     });
     let pairs: Vec<Value> = sections
         .as_object()
@@ -27840,7 +27888,61 @@ async fn server_settings_come_from_a_granting_source_and_roll_back_exactly() {
     assert_eq!(st, StatusCode::OK);
     let (st, res, _) = bearer_request(&whm, Method::GET, export, &link_token, None).await;
     assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["sections"].as_object().unwrap().len(), 4);
+    let offered = res["sections"].as_object().unwrap();
+    assert_eq!(offered.len(), 11);
+    // What names this server or its credentials stays here.
+    assert!(offered["backup-schedule"].get("destinationIds").is_none());
+    assert!(offered["mail-policy"].get("relay").is_none());
+}
+
+#[tokio::test]
+async fn plans_and_mail_settings_join_what_this_server_has_and_go_back() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let root = whm_root(&fix).await;
+    linked_node_token(&fix, &whm, "edge.example.test").await;
+    let (_, view) = root(Method::GET, "/api/server/nodes".into(), None).await;
+    let id = view["config"]["nodes"][0]["id"].as_str().unwrap();
+    let path = format!("/api/transfers/server-settings/{id}");
+    let store = &fix.base_state.store;
+    let names = || -> Vec<String> {
+        let plans = store.list_plans(Some(None)).unwrap();
+        plans.into_iter().map(|p| p.name).collect()
+    };
+    let before = names();
+    let (_, preview) = root(Method::GET, path.clone(), None).await;
+    let take = |sections: Value| json!({ "sections": sections, "digest": preview["digest"] });
+
+    // A plan needs its feature list, so alone it is refused and nothing stays.
+    let (st, res) = root(Method::POST, path.clone(), Some(take(json!(["plans"])))).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
+    assert_eq!(names(), before);
+
+    let chosen = json!(["plans", "mail-policy", "feature-lists"]);
+    let (st, taken) = root(Method::POST, path.clone(), Some(take(chosen))).await;
+    assert_eq!(st, StatusCode::OK, "{taken}");
+    assert_eq!(names().len(), before.len() + 1);
+    assert!(before.iter().all(|n| names().contains(n)));
+    let away = store.list_plans(Some(None)).unwrap();
+    let away = away.iter().find(|p| p.name == "Away plan").unwrap();
+    let list = store.get_feature_list(&away.feature_list_id).unwrap();
+    assert_eq!(list.unwrap().disabled, ["file-manager"]);
+    assert_eq!(
+        saved_json(&fix, "server/mailx/spam.json")["policy"]["rejectScore"],
+        json!(12)
+    );
+    assert!(agent_log(&fix).contains("/state/apply"));
+
+    let back = json!({ "version": taken["version"], "overwrite": false });
+    let (st, res) = root(Method::DELETE, path.clone(), Some(back)).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(names(), before);
+    let lists = store.list_feature_lists(Some(None)).unwrap();
+    assert!(lists.iter().all(|l| l.name != "Away tools"));
+    assert_eq!(
+        saved_json(&fix, "server/mailx/spam.json")["policy"]["rejectScore"],
+        json!(15)
+    );
 }
 
 /// The migration token this server last handed a node over the pinned channel.
@@ -28964,7 +29066,12 @@ async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
     assert_eq!(row("nginx.workerConnections")["recommended"], json!(2048));
     assert_eq!(row("nginx.workerConnections")["state"], json!("change"));
     assert_eq!(row("db.innodbBufferPool")["recommended"], json!(768));
-    assert_eq!(row("kernel.swappiness")["state"], json!("advisory"));
+    assert_eq!(row("kernel.swappiness")["state"], json!("change"));
+    assert_eq!(row("swap.size")["state"], json!("advisory"));
+    assert_eq!(
+        row("cache.redisMaxmemory")["reason"]["key"],
+        json!("tuning.reason.redisNoEviction")
+    );
     let revision = plan["revision"].clone();
 
     // A row that is only advice, a stale plan and a bad goal are refused before any change.
@@ -28988,7 +29095,7 @@ async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = apply(json!(["kernel.swappiness"]), revision.clone()).await;
+    let (st, _) = apply(json!(["swap.size"]), revision.clone()).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = apply(json!(["nginx.workerConnections"]), json!("stale")).await;
     assert_eq!(st, StatusCode::CONFLICT);
@@ -29000,13 +29107,17 @@ async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
         json!([
             "nginx.workerConnections",
             "php.maxChildren",
+            "php.opcacheMemory",
+            "kernel.swappiness",
+            "logs.journalMaxUse",
+            "cache.redisMaxmemory",
             "db.innodbBufferPool"
         ]),
         revision,
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{run}");
-    assert_eq!(run["items"].as_array().unwrap().len(), 3);
+    assert_eq!(run["items"].as_array().unwrap().len(), 7);
     let saved = test_store(&fix)
         .get_server_settings()
         .unwrap()
@@ -29018,7 +29129,26 @@ async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
         "a row not chosen keeps its value"
     );
     assert_eq!(saved.php_pool_defaults.as_ref().unwrap().max_children, 2);
+    let host = saved.host_tuning.unwrap();
+    assert_eq!(
+        (
+            host.swappiness,
+            host.opcache_memory_mib,
+            host.journal_max_use_mib
+        ),
+        (Some(10), Some(128), Some(2048))
+    );
+    assert_eq!(
+        (host.somaxconn, host.file_max, host.opcache_files),
+        (None, None, None),
+        "a row not chosen stays the system's own"
+    );
     let log = agent_log(&fix);
+    let redis_bytes = row("cache.redisMaxmemory")["recommended"].as_u64().unwrap() * 1024 * 1024;
+    assert!(
+        log.contains(&format!("POST redis/memory 0 to {redis_bytes}")),
+        "{log}"
+    );
     assert!(log.contains("POST /state/apply"));
     // The drop-in keeps its other rows and gets the chosen one.
     assert!(
@@ -29044,7 +29174,19 @@ async fn server_tuning_plans_applies_the_chosen_rows_and_reverts_them() {
         .settings;
     assert_eq!(saved.nginx.worker_connections, 1024);
     assert_eq!(saved.php_pool_defaults.as_ref().unwrap().max_children, 4);
-    assert!(agent_log(&fix).contains("POST /host/databases/tuning/rollback"));
+    // The kernel keeps a value until it is written again, so the revert writes the old one.
+    let host = saved.host_tuning.unwrap();
+    assert_eq!(
+        (
+            host.swappiness,
+            host.opcache_memory_mib,
+            host.journal_max_use_mib
+        ),
+        (Some(60), None, None)
+    );
+    let log = agent_log(&fix);
+    assert!(log.contains(&format!("POST redis/memory {redis_bytes} to 0")));
+    assert!(log.contains("POST /host/databases/tuning/rollback"));
     let (st, _) = call(
         Method::POST,
         "/api/server/tuning/revert",
@@ -29202,6 +29344,69 @@ async fn account_and_workspace_reads_stay_inside_the_callers_accounts() {
             assert_eq!(st, expected, "{resource}");
         }
     }
+}
+
+#[tokio::test]
+async fn an_idempotency_key_runs_a_token_change_once() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (st, made) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({ "name": "billing", "scopes": ["*"], "expiresInDays": 30 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let token = made["token"].as_str().unwrap().to_owned();
+    let send = |key: &'static str, name: &'static str, token: String| {
+        let whm = whm.clone();
+        async move {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/api/feature-lists")
+                .header(
+                    header::HOST,
+                    origin_for(EntryPoint::Xwhm)
+                        .strip_prefix("https://")
+                        .unwrap(),
+                )
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+                .header("x-forwarded-proto", "https")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", key)
+                .body(Body::from(
+                    json!({ "name": name, "disabled": [] }).to_string(),
+                ))
+                .unwrap();
+            let resp = whm.oneshot(request).await.unwrap();
+            let replayed = resp.headers().contains_key("idempotency-replayed");
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            (status, replayed, body)
+        }
+    };
+    let lists = || fix.base_state.store.list_feature_lists(None).unwrap().len();
+    let before = lists();
+
+    let (st, replayed, first) = send("order-1", "Orders", token.clone()).await;
+    assert_eq!((st, replayed), (StatusCode::CREATED, false), "{first}");
+    let (st, replayed, again) = send("order-1", "Orders", token.clone()).await;
+    assert_eq!((st, replayed), (StatusCode::CREATED, true), "{again}");
+    assert_eq!(again, first);
+    let (st, _, other) = send("order-1", "Something else", token.clone()).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{other}");
+    assert_eq!(lists(), before + 1);
+
+    // A refused change gives its key back for the corrected request.
+    let (st, _, refused) = send("order-2", "Orders", token.clone()).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{refused}");
+    let (st, _, fixed) = send("order-2", "More orders", token.clone()).await;
+    assert_eq!(st, StatusCode::CREATED, "{fixed}");
+    let (st, _, _) = send("order-1", "Orders", "xp_unknown".to_owned()).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

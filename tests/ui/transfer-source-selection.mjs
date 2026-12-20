@@ -15,7 +15,7 @@ async function checkSelection(browser, language) {
   const auth = { surface: 'xwhm', entryPoint: 'xwhm', mfaMode: 'disabled' }
   const imports = ['pendingmail', 'retrymail'].map((targetUsername, index) => ({
     id: `00000000-0000-4000-8000-00000000000${index}`, filename: `cpmove-${targetUsername}.tar.gz`,
-    origin: 'ssh', targetUsername, state: 'imported', revision: `review-${index}`, conflicts: [], unmapped: [],
+    origin: 'ssh', sourceFetchedAt: 1797760000, targetUsername, state: 'imported', revision: `review-${index}`, conflicts: [], unmapped: [],
     syncReviewRequired: index === 0, syncError: index === 0 ? 'Comparison failed' : 'Mailbox quota',
   }))
   const syncs = []

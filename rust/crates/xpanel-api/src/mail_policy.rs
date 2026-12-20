@@ -227,6 +227,21 @@ fn admit(store: &StateStore, section: &str, p: &Value) -> Result<()> {
     }
 }
 
+/// Saves a section whose policy came from another server; the caller applies the generation.
+pub(crate) fn save(store: &StateStore, section: &str, p: &Value) -> Result<()> {
+    let parsed = policy::parse(section, p).map_err(|f| invalid(&f))?;
+    admit(store, section, &parsed)?;
+    let next = json!({
+        "section": section,
+        "policy": parsed,
+        "updatedAt": now_iso_utc(),
+        "updatedBy": null,
+    });
+    store
+        .server_settings()
+        .write_json_with_mode(&policy::section_path(section), &next, 0o640)
+}
+
 /// `PUT /api/server/mailx/{section}`: validates, checks the revision and saves the section.
 /// The caller applies the generation afterwards.
 pub fn put(

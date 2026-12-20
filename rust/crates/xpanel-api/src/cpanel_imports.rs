@@ -425,7 +425,10 @@ pub(crate) fn fetch_create(
                 "ssh": source, "sourceFetchedAt": null, "lastSync": null, "syncError": null,
                 "actor": caller.username(), "createdAt": now, "updatedAt": now,
                 "state": if n < workers { "fetching" } else { "queued" },
-                "targetUsername": target, "bytes": null, "sha256": null, "plan": null,
+                // Another panel's account name may not be one this server takes.
+                "targetUsername": target.clone().or_else(|| (source["method"] == "panel")
+                    .then(|| source["cpanelUser"].as_str().unwrap_or_default().to_owned())),
+                "bytes": null, "sha256": null, "plan": null,
                 "conflicts": [], "unmapped": [], "result": null, "error": null, "createdAccountId": null,
             })
         })
@@ -1480,7 +1483,8 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
     }
     let rec = update(store, &id, |rec| {
         rec["state"] = json!("imported");
-        if rec["ssh"].is_object() {
+        // Without a source clock there is no sync: another panel only makes whole backups.
+        if rec["ssh"].is_object() && rec["ssh"]["method"] != "panel" {
             rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
         }
         rec["result"]["certificates"] = json!(bound);

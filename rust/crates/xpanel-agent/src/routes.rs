@@ -11106,13 +11106,34 @@ async fn transfers_package_artifact_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     uuid_path(&id, &uri)?;
-    let (file, len) = crate::transfer_tasks::open_artifact(
+    let (mut file, len) = crate::transfer_tasks::open_artifact(
         &crate::transfer_tasks::default_root(),
         &id,
         &artifact,
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
+    // `?from=N`: the rest of a download the destination holds the first N bytes of.
+    let from = uri
+        .query()
+        .and_then(|q| q.strip_prefix("from="))
+        .map_or(Some(0), |n| n.parse::<u64>().ok())
+        .filter(|from| *from == 0 || *from < len)
+        .ok_or_else(|| {
+            RouteError::from_err(
+                xpanel_err(
+                    ErrorCode::Validation,
+                    "from is past the end of the artifact",
+                ),
+                &uri,
+            )
+        })?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(from)).map_err(|_| {
+        RouteError::from_err(
+            xpanel_err(ErrorCode::ServiceUnavailable, "artifact not readable"),
+            &uri,
+        )
+    })?;
     let stream = futures::stream::unfold(tokio::fs::File::from_std(file), |mut f| async move {
         let mut buf = vec![0u8; 64 * 1024];
         match tokio::io::AsyncReadExt::read(&mut f, &mut buf).await {
@@ -11124,12 +11145,24 @@ async fn transfers_package_artifact_handler(
             Err(e) => Some((Err(e), f)),
         }
     });
-    Response::builder()
-        .status(StatusCode::OK)
+    let mut response = Response::builder()
+        .status(if from == 0 {
+            StatusCode::OK
+        } else {
+            StatusCode::PARTIAL_CONTENT
+        })
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(header::CONTENT_LENGTH, len)
+        .header(header::CONTENT_LENGTH, len - from)
+        .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "no-store")
-        .header("x-content-type-options", "nosniff")
+        .header("x-content-type-options", "nosniff");
+    if from > 0 {
+        response = response.header(
+            header::CONTENT_RANGE,
+            format!("bytes {from}-{}/{len}", len - 1),
+        );
+    }
+    response
         .body(axum::body::Body::from_stream(stream))
         .map_err(|_| {
             RouteError::from_err(

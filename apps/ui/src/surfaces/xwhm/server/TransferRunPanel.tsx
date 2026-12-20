@@ -18,7 +18,7 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { formatBytes, formatDuration, formatPercent } from '../../../lib/formatters.ts'
 import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
-import type { TransferRevertImpact, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
+import type { TransferAccountProgress, TransferRevertImpact, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
 
 // Final states of a run; a session in one of them can be removed.
 export const TRANSFER_FINAL_STATES = ['completed', 'failed', 'cancelled']
@@ -80,6 +80,26 @@ function Verification({ locale, verification }: { readonly locale: LocaleCode; r
         </li>
       ))}
     </ul>
+  )
+}
+
+/** What happened to one account, earlier attempts included. */
+function AccountLog({ locale, steps }: { readonly locale: LocaleCode; readonly steps: NonNullable<TransferAccountProgress['history']> }) {
+  return (
+    <details className="text-[12px]">
+      <summary className="cursor-pointer text-accent">
+        {bi(locale, 'Log', 'السجل')} <Bdi>{formatCount(steps.length, locale)}</Bdi>
+      </summary>
+      <ol className="mt-2 space-y-1 p-0 list-none">
+        {steps.map((s, i) => (
+          <li key={s.at + i}>
+            <span className="text-muted"><Bdi>{formatTimestamp(s.at, locale)}</Bdi></span>
+            {' · '}{stateLabel(locale, s.phase)}
+            {s.error && <p className="text-bad">{s.error}</p>}
+          </li>
+        ))}
+      </ol>
+    </details>
   )
 }
 
@@ -230,6 +250,9 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
               <Button size="sm" variant="secondary" disabled={busy} onClick={() => void previewRevert(row.source)}>
                 {bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
               </Button>
+            )}
+            {row.progress?.history && row.progress.history.length > 0 && (
+              <AccountLog locale={locale} steps={row.progress.history} />
             )}
           </div>
         )

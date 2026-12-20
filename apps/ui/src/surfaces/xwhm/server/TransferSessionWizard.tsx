@@ -28,6 +28,7 @@ export interface TransferAccountProgress {
   readonly phaseStartedAt?: string
   readonly bytes?: number
   readonly copied?: number
+  readonly history?: readonly { readonly at: string; readonly phase: string; readonly error?: string }[]
 }
 
 // An unresolved live move or reversal protects the destination from another attempt.

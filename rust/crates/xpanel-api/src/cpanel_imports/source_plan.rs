@@ -147,7 +147,10 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
     let tools = source["tools"].as_array().ok_or_else(bad)?;
     let has = |tool: &str| tools.iter().any(|name| name == tool);
     let plain = source["panel"] == "linux";
-    if !plain && source["panel"] != "cpanel" {
+    let own_backup = ["directadmin", "plesk", "hestia", "cyberpanel"]
+        .iter()
+        .any(|p| source["panel"] == *p);
+    if !plain && !own_backup && source["panel"] != "cpanel" {
         return Err(unchanged(
             ErrorCode::PreconditionFailed,
             "use an account archive or a linked server for this panel",
@@ -173,7 +176,8 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         .iter()
         .all(|t| has(t))
         || (plain && !has("runuser"))
-        || (!plain && (!has("pkgacct") || !has("whmapi1")))
+        || (own_backup && !has("account-backup"))
+        || (!plain && !own_backup && (!has("pkgacct") || !has("whmapi1")))
     {
         blocking.insert("tools");
     }
@@ -220,6 +224,15 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
             domain = site["domain"].clone();
             job["site"] = site;
             "site"
+        } else if own_backup {
+            job["panel"] = source["panel"].clone();
+            job["sourceAccount"] = row["sourceAccount"].clone();
+            if row["exportable"] != true {
+                blocking.insert("panelBackup");
+            }
+            // The panel gathers the account first and packs it afterwards.
+            export_bytes = bytes.unwrap_or_default().saturating_mul(2);
+            "panel"
         } else if let Some(size) = bytes.filter(|n| {
             *n > 0 && *n <= FULL_LIMIT && n.saturating_mul(2) <= free.saturating_sub(RESERVE)
         }) {
@@ -255,7 +268,7 @@ pub(crate) fn review(selection: Selection, inventory: &Value) -> Result<Review> 
         total = total.saturating_add(bytes.unwrap_or(limit));
         largest_export = largest_export.max(export_bytes);
         job["method"] = json!(method);
-        let entry = json!({"user": user, "domain": domain, "diskBytes": bytes, "method":method, "databases":job["site"]["databases"], "suspended": row["suspended"]});
+        let entry = json!({"user": user, "domain": domain, "diskBytes": bytes, "method":method, "databases":job["site"]["databases"], "suspended": row["suspended"], "sourceAccount": row["sourceAccount"]});
         entries.push((entry, job));
     }
     if largest_export > free.saturating_sub(RESERVE) {
@@ -421,6 +434,38 @@ mod tests {
     }
 
     #[test]
+    fn another_panel_exports_through_its_own_backup() {
+        let mut request = request();
+        let mut inventory = inventory();
+        request["cpanelUsers"] = json!(["bobsmith"]);
+        inventory["source"]["panel"] = json!("hestia");
+        inventory["source"]["tools"] = json!([
+            "tar",
+            "gzip",
+            "nice",
+            "ionice",
+            "sha256sum",
+            "account-backup"
+        ]);
+        inventory["accounts"] = json!([{"user":"bobsmith","sourceAccount":"bob.smith","domain":"bob.example.test",
+            "plan":"default","diskBytes":5_000_000u64,"suspended":false,"exportable":true}]);
+        let plan = |inv: &Value| review(Selection::parse(&request).unwrap(), inv).unwrap();
+        let ready = plan(&inventory);
+        assert_eq!(ready.view["blocking"], json!([]));
+        let job = &ready.queue["sources"][0];
+        assert_eq!(job["method"], "panel");
+        assert_eq!(job["panel"], "hestia");
+        assert_eq!(job["sourceAccount"], "bob.smith");
+        inventory["accounts"][0]["exportable"] = json!(false);
+        assert_eq!(plan(&inventory).view["blocking"], json!(["panelBackup"]));
+        inventory["source"]["tools"] = json!(["tar", "gzip", "nice", "ionice", "sha256sum"]);
+        assert_eq!(
+            plan(&inventory).view["blocking"],
+            json!(["panelBackup", "tools"])
+        );
+    }
+
+    #[test]
     fn missing_checks_and_unknown_panels_cannot_start() {
         let mut inventory = inventory();
         inventory["source"]["tools"] = json!(["tar"]);
@@ -432,7 +477,7 @@ mod tests {
             json!(["sourceSpace", "stagingSpace", "tools"])
         );
         assert!(plan.confirm(&plan.view["digest"]).is_err());
-        inventory["source"]["panel"] = json!("directadmin");
+        inventory["source"]["panel"] = json!("xpanel");
         assert!(review(Selection::parse(&request()).unwrap(), &inventory).is_err());
         let mut bad = request();
         bad["method"] = json!("tar");

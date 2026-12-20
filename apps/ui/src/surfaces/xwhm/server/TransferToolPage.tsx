@@ -55,6 +55,8 @@ interface CpanelImportRecord {
   readonly source: string | null
   readonly state: 'uploading' | 'queued' | 'fetching' | 'inspecting' | 'review' | 'importing' | 'imported' | 'syncing' | 'failed'
   readonly targetUsername: string | null
+  /** Set once the account can be synced; another panel only makes whole backups. */
+  readonly sourceFetchedAt?: number | null
   readonly lastSync?: { readonly at: string } | null
   readonly syncError?: string | null
   readonly syncReviewRequired?: boolean
@@ -1285,7 +1287,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       mobileRole: 'actions',
       cell: row => (
         <div className="flex flex-wrap justify-end gap-2">
-          {row.origin === 'ssh' && row.state === 'imported' && (
+          {row.sourceFetchedAt && row.state === 'imported' && (
             <Button
               variant="secondary"
               size="sm"

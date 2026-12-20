@@ -793,15 +793,18 @@ pub(crate) async fn start(
         }
         for a in &review.accounts {
             if !done.contains(&a.source) {
+                let history = s
+                    .progress
+                    .remove(&a.source)
+                    .map(|p| p.history)
+                    .unwrap_or_default();
                 s.progress.insert(
                     a.source.clone(),
                     Progress {
                         target_username: a.target.clone(),
                         phase: "pending".to_owned(),
-                        error: None,
-                        phase_started_at: None,
-                        bytes: None,
-                        copied: None,
+                        history,
+                        ..Progress::default()
                     },
                 );
             }
@@ -833,6 +836,83 @@ pub(crate) async fn start(
         set_running(&id, false);
     });
     Ok(out)
+}
+
+/// Goes on with a run that an API restart interrupted: the moved accounts stay, and what the
+/// interrupted account left is removed before it moves again.
+pub(crate) async fn resume_interrupted(state: AppState) {
+    let store = &state.store;
+    let Ok(ids) = sessions::settle_interrupted(store) else {
+        return;
+    };
+    for id in ids {
+        let Some((session, caller)) = resume_caller(&state, &id).await else {
+            continue;
+        };
+        if !sessions::resumable(&session) {
+            continue;
+        }
+        let digest = session.review_digest.clone();
+        let logged = change(store, &id, |s| {
+            log(s, "resume", "after a restart");
+            Ok(())
+        });
+        let Ok(view) = logged else { continue };
+        let body =
+            json!({ "action": "retry", "digest": digest, "expectedRevision": view["revision"] });
+        // The host agent and the network may come up after this process.
+        for _ in 0..RESUME_TRIES {
+            match start(&state, &caller, &id, &body).await {
+                Err(e) if e.status == axum::http::StatusCode::SERVICE_UNAVAILABLE => {
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                }
+                Err(e) => {
+                    tracing::warn!(session = %id, "the interrupted transfer did not go on: {}", e.message);
+                    break;
+                }
+                Ok(_) => break,
+            }
+        }
+    }
+}
+
+const RESUME_TRIES: usize = 10;
+
+/// The session and the root sign-in that started it; `None` when that sign-in is gone.
+async fn resume_caller(state: &AppState, id: &str) -> Option<(sessions::Session, CallerContext)> {
+    let session = sessions::get(&state.store, id).ok()?;
+    let db = state.db.clone()?;
+    let actor = session.actor.clone();
+    let root = tokio::task::spawn_blocking(move || {
+        xpanel_db::repos::principals::find_principal_by_username(&db, &actor)
+    })
+    .await
+    .ok()?
+    .ok()??;
+    if root.disabled || root.kind != xpanel_db::repos::principals::PrincipalKind::Root {
+        return None;
+    }
+    let caller = CallerContext {
+        principal: xpanel_core::Principal::Root {
+            id: root.id,
+            username: root.username,
+        },
+        team: None,
+        session_id: None,
+        api_token_id: None,
+        scopes: vec!["*".to_owned()],
+        token_accounts: Vec::new(),
+        token_domains: Vec::new(),
+        mailbox_user_id: None,
+        mfa_verified: true,
+        force_password_change: false,
+        totp_enabled: false,
+        is_mailbox: false,
+        mailbox: None,
+        impersonator: None,
+        cli_peer: false,
+    };
+    Some((session, caller))
 }
 
 /// `stop`: the running transfer ends after its current account.
@@ -1067,9 +1147,7 @@ async fn set_phase(
                 "the account is not part of this transfer",
             )
         })?;
-        p.phase = phase.to_owned();
-        p.error.clone_from(&error);
-        p.phase_started_at = Some(crate::session::now_iso_utc());
+        p.enter(phase, error.clone());
         if let Some(r) = result {
             s.results.insert(source.to_owned(), r);
         }
