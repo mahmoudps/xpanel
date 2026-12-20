@@ -2,6 +2,7 @@
 //! with `SO_PEERCRED` peer verification, host reconciler, metrics, backups, PTY sessions,
 //! confined account file runner, and socket-activated `xpanel-lifecycle` upgrade coordinator.
 
+mod account_database_insights;
 pub mod account_files;
 pub mod account_git;
 pub mod account_health;

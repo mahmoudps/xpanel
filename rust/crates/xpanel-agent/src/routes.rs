@@ -9069,12 +9069,10 @@ async fn account_database_insights_handler(
         "db.insights",
     )
     .await?;
-    let _ = state
-        .store
-        .list_databases(&acc.account.id)
+    let payload = crate::account_database_insights::view(&state, &acc)
+        .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let payload = crate::account_views::build_account_db_insights(&state.store, &acc);
-    Ok(json_response(StatusCode::OK, &payload))
+    Ok(json_no_store(StatusCode::OK, &payload))
 }
 
 async fn account_databases_inspect_handler(

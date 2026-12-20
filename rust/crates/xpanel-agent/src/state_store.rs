@@ -633,24 +633,7 @@ impl FileDesiredStateStore {
                     xpanel_state::paths::DatabaseEngine::Postgresql,
                 ),
             ))?);
-            database_users.extend(read_collection_dir::<DatabaseUserRecord>(&self.root.join(
-                xpanel_state::paths::account_database_users_dir(
-                    &user,
-                    xpanel_state::paths::DatabaseEngine::Mariadb,
-                ),
-            ))?);
-            let mut pg_users: Vec<DatabaseUserRecord> = read_collection_dir(&self.root.join(
-                xpanel_state::paths::account_database_users_dir(
-                    &user,
-                    xpanel_state::paths::DatabaseEngine::Postgresql,
-                ),
-            ))?;
-            for u in &mut pg_users {
-                if u.engine.is_empty() {
-                    u.engine = "postgresql".to_string();
-                }
-            }
-            database_users.extend(pg_users);
+            database_users.extend(self.list_database_users(&user)?);
             if let Some(crons) = read_json_if_exists::<Vec<CronJobRecord>>(
                 &self.root.join(xpanel_state::paths::account_cron(&user)),
             )? {
@@ -916,6 +899,23 @@ impl FileDesiredStateStore {
             );
         }
         out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    /// One account's database users: MariaDB users, then PostgreSQL roles.
+    pub fn list_database_users(&self, username: &str) -> Result<Vec<DatabaseUserRecord>> {
+        use xpanel_state::paths::DatabaseEngine;
+        let mut out = Vec::new();
+        for engine in [DatabaseEngine::Mariadb, DatabaseEngine::Postgresql] {
+            let dir = xpanel_state::paths::account_database_users_dir(username, engine);
+            let mut users: Vec<DatabaseUserRecord> = read_collection_dir(&self.root.join(dir))?;
+            for u in &mut users {
+                if u.engine.is_empty() && engine == DatabaseEngine::Postgresql {
+                    u.engine = "postgresql".to_string();
+                }
+            }
+            out.extend(users);
+        }
         Ok(out)
     }
 

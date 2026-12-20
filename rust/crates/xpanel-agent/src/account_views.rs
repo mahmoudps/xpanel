@@ -160,54 +160,6 @@ fn read_kernel_release() -> String {
         .unwrap_or_else(|_| "linux".to_owned())
 }
 
-/// Canonical payload for `/accounts/{username}/database-insights` (`DatabaseInsightsResponse`).
-pub fn build_account_db_insights(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
-    let dbs = store.list_databases(&acc.account.id).unwrap_or_default();
-    let users: Vec<_> = store
-        .read_snapshot()
-        .map(|s| s.database_users)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|u| u.account_id == acc.account.id)
-        .collect();
-    let db_rows: Vec<Value> = dbs
-        .iter()
-        .map(|d| {
-            json!({
-                "name": d.name,
-                "server": Value::Null,
-                "tables": Value::Null,
-            })
-        })
-        .collect();
-    let user_rows: Vec<Value> = users
-        .iter()
-        .map(|u| {
-            json!({
-                "name": u.name,
-                "server": Value::Null,
-                "hosts": Value::Null,
-            })
-        })
-        .collect();
-    json!({
-        "context": {
-            "accountId": acc.account.id,
-            "username": acc.account.username,
-        },
-        "state": "unavailable",
-        "observedAt": now_iso_millis_utc(),
-        "limits": {
-            "maxDatabases": 100,
-            "maxUsers": 100,
-            "tablesPerDatabase": 200,
-        },
-        "omitted": { "databases": 0, "users": 0 },
-        "databases": db_rows,
-        "users": user_rows,
-    })
-}
-
 /// Canonical payload for `/accounts/{username}/traffic-monitor` (`TrafficMonitorView`).
 pub fn build_account_traffic_view(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
     let domains: Vec<String> = store
