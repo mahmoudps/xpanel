@@ -423,7 +423,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Support | Support |
 | Networking Setup (hostname, resolvers) | Networking, Trusted proxies |
 | Security Center (brute-force protection, host access, root SSH keys, ModSecurity, password strength, security advisor, two-factor, compiler and traceroute access) | Security advisor, Password and authenticator, SSH, Panel access, Firewall, Intrusion detection, Flood protection, Web application firewall, Account isolation, Antivirus, Audit log |
-| Server Contacts (contact manager, system mail preferences) | Notifications |
+| Server Contacts (contact manager, system mail preferences) | Notifications (with System mail) |
 | Resellers | Resellers, Reseller privileges, IPs & nameservers |
 | Service Configuration (Apache, mail server, FTP, nameserver selection, service SSL certificates, service manager) | Services, Web server, Default index files, NGINX reverse proxy, Mail server, FTP server, FTP log analysis, DNS server, Service certificates, Configuration health |
 | Locales | Languages, My preferences |

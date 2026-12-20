@@ -25,6 +25,8 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { SystemMailCard } from './SystemMailCard.tsx'
+import { TemplateActions } from './TemplateActions.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -555,6 +557,15 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                     </div>
                   </CardBody>
                   <CardFooter>
+                    <TemplateActions
+                      event={selectedTemplateEvent}
+                      revision={templateForm.values.revision}
+                      dirty={templateForm.dirty}
+                      onReset={async () => {
+                        templateForm.markSaved()
+                        await loadAll()
+                      }}
+                    />
                     <Button
                       variant="primary"
                       leadingIcon={<Save className="size-4" />}
@@ -567,6 +578,11 @@ export default function NotificationsPage(props: WorkspacePageProps) {
                   </CardFooter>
                 </Card>
               ),
+            },
+            {
+              value: 'system-mail',
+              label: bi(locale, 'System mail', 'بريد النظام'),
+              content: <SystemMailCard />,
             },
           ]}
         />
