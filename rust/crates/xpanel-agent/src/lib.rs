@@ -10,6 +10,7 @@ pub mod account_pgp;
 pub mod account_repair;
 pub mod account_runtime;
 pub mod account_software;
+mod account_traffic;
 pub mod account_views;
 pub mod addon_files;
 pub mod alerts;

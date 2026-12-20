@@ -10300,8 +10300,21 @@ async fn traffic_monitor_get(
     state
         .assert_account_features(&caller, &account, &["traffic-monitor"])
         .await?;
-    let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
-    let res = state
+    let query = ensure_allowed_single_query(
+        q.as_deref(),
+        &["domain"],
+        "traffic monitor accepts only an optional domain selector",
+    )?;
+    let suffix = match query.get("domain") {
+        None => String::new(),
+        Some(name) => {
+            let name = xpanel_core::validation::validate_domain_name(name).map_err(|_| {
+                ApiError::unchanged(ErrorCode::Validation, "domain must be a valid hostname")
+            })?;
+            format!("?domain={name}")
+        }
+    };
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -10309,22 +10322,27 @@ async fn traffic_monitor_get(
             None,
         )
         .await?;
-    let mut res = res;
-    // The block action saves into the IP Blocker: hand out its revision and count.
+    // The block action saves into the IP Blocker: hand out its revision and what it covers.
     let available = state
         .assert_account_features(&caller, &account, &["ip-blocker"])
         .await
         .is_ok();
-    if available {
-        let blocker = state
-            .store_read("account.ip_blocker.get", json!({ "accountId": account.id }))
-            .await?;
-        res["ipBlocker"] = json!({
-            "available": true,
-            "revision": blocker["revision"],
-            "blockedCount": blocker["entries"].as_array().map_or(0, Vec::len),
-        });
+    let blocker = state
+        .store_read("account.ip_blocker.get", json!({ "accountId": account.id }))
+        .await?;
+    let entries: Vec<&str> = blocker["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["entry"].as_str())
+        .collect();
+    for row in res["topClientIps"].as_array_mut().into_iter().flatten() {
+        let ip = row["ip"].as_str().unwrap_or_default();
+        row["blocked"] = json!(crate::ip_blocker::covers(&entries, ip));
     }
+    res["ipBlocker"] = json!({
+        "available": available, "revision": blocker["revision"], "blockedCount": entries.len(),
+    });
     Ok(json_response(res))
 }
 

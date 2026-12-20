@@ -38,7 +38,8 @@ interface TrafficMonitorView {
   readonly observedAt: string
   readonly summary: {
     readonly totalRequests: number
-    readonly uniqueVisitors: number
+    /** Null when the site's log keeps no addresses. */
+    readonly uniqueVisitors: number | null
     readonly totalBytes: number
     readonly error5xx: number
     readonly truncated: boolean
@@ -47,7 +48,7 @@ interface TrafficMonitorView {
   } | null
   readonly dailyVisitors: readonly {
     readonly date: string
-    readonly uniqueVisitors: number
+    readonly uniqueVisitors: number | null
     readonly requests: number
     readonly bytes: number
   }[]
@@ -97,7 +98,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
   const stats = useMemo<StatItem[]>(() => {
     const summary = data?.summary
     const dailyReqs = (data?.dailyVisitors ?? []).map(d => d.requests)
-    const dailyUnique = (data?.dailyVisitors ?? []).map(d => d.uniqueVisitors)
+    const dailyUnique = (data?.dailyVisitors ?? []).flatMap(d => d.uniqueVisitors ?? [])
     return [
       {
         id: 'requests',
@@ -108,7 +109,7 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       {
         id: 'visitors',
         label: tr(locale, 'Unique visitors', 'الزوار الفريدون'),
-        value: summary ? formatNumber(summary.uniqueVisitors, locale) : '0',
+        value: summary?.uniqueVisitors == null ? '—' : formatNumber(summary.uniqueVisitors, locale),
         sparkline: dailyUnique.length > 0 ? dailyUnique : undefined,
       },
       {
@@ -264,8 +265,8 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'uniqueVisitors',
       header: tr(locale, 'Unique visitors', 'الزوار الفريدون'),
-      cell: row => formatNumber(row.uniqueVisitors, locale),
-      sortValue: row => row.uniqueVisitors,
+      cell: row => row.uniqueVisitors === null ? '—' : formatNumber(row.uniqueVisitors, locale),
+      sortValue: row => row.uniqueVisitors ?? -1,
       numeric: true,
       mobileRole: 'metric',
     },

@@ -3638,6 +3638,7 @@ async fn account_traffic_monitor_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(username): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
@@ -3649,8 +3650,11 @@ async fn account_traffic_monitor_handler(
         "traffic",
     )
     .await?;
-    let _ = state.bandwidth.report().await;
-    let payload = crate::account_views::build_account_traffic_view(&state.store, &acc);
+    let st = state.clone();
+    let payload = run_blocking(&uri, move || {
+        crate::account_traffic::view(&st, &acc, query.get("domain").map(String::as_str))
+    })
+    .await?;
     Ok(json_no_store(StatusCode::OK, &payload))
 }
 

@@ -3,7 +3,6 @@
 use serde_json::{Value, json};
 use xpanel_core::Limit;
 
-use crate::crypto_util::sha256_hex;
 use crate::ports::{AccountRecord, PlanRecord, now_iso_millis_utc};
 use crate::state_store::FileDesiredStateStore;
 
@@ -158,32 +157,6 @@ fn read_kernel_release() -> String {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|_| "linux".to_owned())
-}
-
-/// Canonical payload for `/accounts/{username}/traffic-monitor` (`TrafficMonitorView`).
-pub fn build_account_traffic_view(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
-    let domains: Vec<String> = store
-        .list_domains(Some(&acc.account.id))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| d.name)
-        .collect();
-    let rev = sha256_hex(format!("traffic:{}", acc.account.id).as_bytes());
-    json!({
-        "context": {
-            "username": acc.account.username,
-            "domain": domains.first().cloned(),
-            "domains": domains,
-        },
-        "state": "unavailable",
-        "observedAt": Value::Null,
-        "summary": Value::Null,
-        "dailyVisitors": [],
-        "recentRequests": [],
-        "topUserAgents": [],
-        "topClientIps": [],
-        "ipBlocker": { "available": false, "revision": rev, "blockedCount": 0 },
-    })
 }
 
 /// One `xpanel_metrics` line of a site access log, as the log view shows it.

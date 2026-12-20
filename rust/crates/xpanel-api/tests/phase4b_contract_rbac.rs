@@ -409,6 +409,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains(" /accounts/alice/website-backups")
                     || head.contains(" /host/web-stats/")
                     || head.starts_with("GET /accounts/alice/web-stats")
+                    || head.starts_with("GET /accounts/alice/site-health")
+                    || head.starts_with("GET /accounts/alice/traffic-monitor")
                     || head.contains(" /host/nodes/")
                     || head.starts_with("POST /host/mail/queue/drain ")
                     || head.starts_with("POST /generations/7/resolve-failed ");
@@ -454,6 +456,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"archives":[{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","bytes":10,"integrity":"unverified"}]}"#
                     } else if head.starts_with("GET /accounts/alice/backups ") {
                         r#"{"backups":[{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","bytes":10}]}"#
+                    } else if head.starts_with("GET /accounts/alice/traffic-monitor") {
+                        r#"{"state":"read","topClientIps":[{"ip":"203.0.113.3","requests":2},{"ip":"198.51.100.4","requests":1}]}"#
                     } else if head.starts_with("POST /generations/7/resolve-failed ") {
                         r#"{"generationId":7,"previousGenerationId":6,"checkedFiles":3}"#
                     } else if head.starts_with("POST /host/identity/root-password ") {
@@ -9638,6 +9642,42 @@ async fn ip_blocker_saves_canonical_blocks_and_applies_them() {
         applies_before + 1,
         "the blocks reach the sites through one apply"
     );
+
+    // The traffic monitor marks the visitors these blocks cover.
+    let traffic = |path: &'static str| {
+        let (router, cookie) = (router.clone(), cookie.clone());
+        async move {
+            authed_request(
+                &router,
+                EntryPoint::Xpanel,
+                Method::GET,
+                path,
+                &cookie,
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    let (st, seen) = traffic("/api/account/traffic-monitor?domain=Alice.example.test").await;
+    assert_eq!(st, StatusCode::OK, "{seen}");
+    let seen = data(seen);
+    assert_eq!(seen["topClientIps"][0]["blocked"], json!(true));
+    assert_eq!(seen["topClientIps"][1]["blocked"], json!(false));
+    assert_eq!(seen["ipBlocker"]["blockedCount"], json!(4));
+    assert!(
+        agent_log(&fix).contains("GET /accounts/alice/traffic-monitor?domain=alice.example.test ")
+    );
+    for refused in [
+        "/api/account/traffic-monitor?domain=../x",
+        "/api/account/traffic-monitor?other=1",
+        "/api/account/site-health?fresh=1",
+    ] {
+        assert_eq!(traffic(refused).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (st, _) = traffic("/api/account/site-health?fresh=true").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(agent_log(&fix).contains("GET /accounts/alice/site-health?fresh=true "));
 
     // A stale revision, loopback and a duplicate are refused without a save.
     let (st, _) =
