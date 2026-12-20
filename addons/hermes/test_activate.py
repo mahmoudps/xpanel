@@ -11,6 +11,18 @@ import activate
 
 
 class DirectoryTests(unittest.TestCase):
+    def test_worker_mounts_only_its_socket_directory_from_the_host_run_tree(self):
+        lines = Path(__file__).with_name(activate.UNIT.name).read_text().splitlines()
+        mounts = [line for line in lines if line.startswith(
+            ("TemporaryFileSystem=", "BindPaths=", "BindReadOnlyPaths="))]
+        self.assertCountEqual(mounts, ["TemporaryFileSystem=/run:ro",
+                                       "BindPaths=" + str(activate.SOCKET.parent)])
+        self.assertIn("RuntimeDirectory=" + activate.SOCKET.parent.name, lines)
+        self.assertIn("PrivateNetwork=yes", lines)
+        for line in lines:
+            if line.startswith("InaccessiblePaths="):
+                self.assertNotIn("/run/", line)
+
     def test_creates_missing_directory_and_checks_every_ancestor(self):
         with tempfile.TemporaryDirectory() as root:
             target = Path(root) / "xpanel-api.service.d" / "70-xpanel-hermes.conf"

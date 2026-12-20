@@ -43,6 +43,13 @@ inside that namespace. The only application endpoint shared with the host is
 `/run/xpanel-hermes/agent.sock`. The directory mode is 0750 and the socket mode
 is 0660. Both sides check peer credentials.
 
+The worker receives a private read-only filesystem at `/run` with its socket
+directory bound back in. This hides the host system bus, system manager and
+panel sockets without mounting over individual socket nodes. Such mounts can
+fail at service start with `226/NAMESPACE` on enforcing hosts. Check the
+worker's mount namespace and probe the endpoint as the API user. Keep SELinux
+enforcing. Use the retirement procedure before replacing an installed unit.
+
 The installer refuses existing integration files. It installs the worker unit,
 checks the effective service identity and isolation, starts the worker and
 probes readiness as the API user. It then activates the API drop-in. The
