@@ -12,7 +12,7 @@ admitting, because showcase credentials are often public. Mail, FTP and SSH do n
 **Hooks.** Only root-owned files in `/usr/local/libexec/xpanel/hooks` register, and their SHA-256 is pinned. Each run
 re-checks ownership, mode and digest, runs as `nobody` through `setpriv --no-new-privs` with an argv array, gets a timeout
 and is audited. Runs are serialized with a queue of 16, so a burst never starts parallel children on one vCPU. The events
-(account create, suspend, unsuspend, terminate) need no root, so no root hook exists. A pre-stage blocking hook that fails
+(account create, suspend, unsuspend, trash, restore, terminate; service restart, failure, recovery) need no root, so no root hook exists. A pre-stage blocking hook that fails
 stops its action, and a registry that cannot be verified refuses the action, because it could hide a blocking hook.
 
 **Account enhancements** stay as saved entitlements. Their consumer is the hook event: `enhancements` holds the effective

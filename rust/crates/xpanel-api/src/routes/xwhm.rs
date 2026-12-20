@@ -16910,7 +16910,7 @@ async fn server_hooks_list(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -16919,8 +16919,57 @@ async fn server_hooks_list(
         "server.hooks.read",
     )
     .await?;
-    let res = state.store_read("server.hooks.list", json!({})).await?;
+    let mut res = state.store_read("server.hooks.list", json!({})).await?;
+    // Whether each program still is the reviewed one; unknown while the host does not answer.
+    let observed = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/lifecycle-hooks", None)
+        .await;
+    res["observation"] = observed.map_or(Value::Null, |seen| seen["hooks"].clone());
     Ok(json_response(res))
+}
+
+/// The host reviews the program; only one it accepts is registered, by the digest it saw.
+async fn reviewed_hook_digest(
+    state: &AppState,
+    caller: &CallerContext,
+    executable: &Value,
+) -> Result<Value, ApiError> {
+    let seen = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/lifecycle-hooks/inspect",
+            Some(json!({ "executable": executable })),
+        )
+        .await?;
+    if seen["state"] == "reviewed" && seen["sha256"].is_string() {
+        return Ok(seen["sha256"].clone());
+    }
+    let mut refused = ApiError::unchanged(
+        ErrorCode::PreconditionFailed,
+        "the program must be a root-owned file in the reviewed hooks folder that everyone can read and run and only root can change",
+    );
+    refused
+        .detail
+        .insert("reason".to_owned(), seen["reason"].clone());
+    Err(refused)
+}
+
+async fn audit_hook_change(state: &AppState, caller: &CallerContext, action: &str, id: &str) {
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: action.to_owned(),
+                target: format!("hook:{id}"),
+                detail: Default::default(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await;
 }
 
 async fn server_hooks_create(
@@ -16938,10 +16987,20 @@ async fn server_hooks_create(
         "server.hooks.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
+    let mut parsed = parse_json_object(&body)?;
+    let program = parsed.get("executable").cloned().unwrap_or(Value::Null);
+    parsed.insert(
+        "sha256".to_owned(),
+        reviewed_hook_digest(&state, &caller, &program).await?,
+    );
     let res = state
-        .store_mutate(&caller, "server.hooks.create", Value::Object(parsed))
+        .store_mutate(&caller, "server.hooks.create", json!({ "body": parsed }))
         .await?;
+    let id = res["hooks"]
+        .as_array()
+        .and_then(|hooks| hooks.last()?["id"].as_str())
+        .unwrap_or("");
+    audit_hook_change(&state, &caller, "server.hook.registered", id).await;
     Ok(json_status(res, StatusCode::CREATED))
 }
 
@@ -16969,6 +17028,7 @@ async fn server_hooks_patch(
             json!({ "id": id, "body": parsed }),
         )
         .await?;
+    audit_hook_change(&state, &caller, "server.hook.updated", &id).await;
     Ok(json_response(res))
 }
 
@@ -16977,6 +17037,7 @@ async fn server_hooks_delete(
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -16987,9 +17048,15 @@ async fn server_hooks_delete(
         "server.hooks.write",
     )
     .await?;
+    let parsed = parse_json_object(&body)?;
     let res = state
-        .store_mutate(&caller, "server.hooks.delete", json!({ "id": id }))
+        .store_mutate(
+            &caller,
+            "server.hooks.delete",
+            json!({ "id": id, "body": parsed }),
+        )
         .await?;
+    audit_hook_change(&state, &caller, "server.hook.deleted", &id).await;
     Ok(json_response(res))
 }
 
@@ -17017,6 +17084,7 @@ async fn server_hooks_move(
             json!({ "id": id, "body": parsed }),
         )
         .await?;
+    audit_hook_change(&state, &caller, "server.hook.reordered", &id).await;
     Ok(json_response(res))
 }
 

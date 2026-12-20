@@ -417,6 +417,10 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean.starts_with("/transfers/cpanel-imports/") {
         return Some(Duration::from_secs(4 * 3600));
     }
+    // The hooks of one event run in turn, each up to its own limit.
+    if clean == "/host/lifecycle-hooks/run" {
+        return Some(Duration::from_secs(290));
+    }
     if clean == "/reconcile"
         || clean == "/state/apply"
         || clean.starts_with("/generations/")
@@ -425,6 +429,8 @@ fn route_timeout(path: &str) -> Option<Duration> {
         || clean.starts_with("/transfers/")
         || clean.ends_with("/certificates/issue")
         || clean == "/host/domain-forwards/certificate"
+        // Hooks that may stop a service restart run before it.
+        || (clean.starts_with("/host/services/") && clean.ends_with("/restart"))
         // A container change or policy save reconciles, which starts units that pull images.
         || clean == "/host/software/containers/op"
         || clean == "/host/software/containers/policy"

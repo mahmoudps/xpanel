@@ -77,6 +77,7 @@ pub mod identity_provider;
 pub mod integrations;
 pub mod leech_protection;
 pub mod lifecycle_client;
+mod lifecycle_hooks;
 pub mod listener;
 mod log_cleanup;
 pub mod log_rotation;

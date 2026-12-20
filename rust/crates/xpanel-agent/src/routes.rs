@@ -2180,7 +2180,7 @@ async fn host_services_sub_post_handler(
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let payload = parse_json_value(&body, &uri)?;
     if rest == "openlitespeed/action" {
         let out = crate::service_detail::openlitespeed_action(
@@ -2194,10 +2194,17 @@ async fn host_services_sub_post_handler(
     }
     if let Some(id) = service_restart_target(&rest) {
         let id = id.to_string();
-        return with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        // A hook that may stop the restart runs first and has its own time limit.
+        let wait = state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS);
+        return with_route_timeout(wait, uri.path().to_string(), async move {
+            let fail = |e| RouteError::from_err(e, &uri);
+            crate::lifecycle_hooks::before_service_restart(&state, &id, &caller.actor)
+                .await
+                .map_err(fail)?;
             let service = restart_host_service(&state.executor, &id, &state.os)
                 .await
-                .map_err(|e| RouteError::from_err(e, &uri))?;
+                .map_err(fail)?;
+            crate::lifecycle_hooks::service_event(&state, "service.restart", &id, &caller.actor);
             Ok(json_response(
                 StatusCode::OK,
                 &serde_json::json!({

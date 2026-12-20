@@ -35,6 +35,7 @@ pub mod handoff;
 pub mod ingress_gate;
 mod integrations;
 pub(crate) mod ip_blocker;
+mod lifecycle_hooks;
 mod live_transfer;
 mod mail_filters;
 mod mail_import;
@@ -2126,6 +2127,8 @@ impl AppState {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
+        // Hooks that come before an account change may stop it; nothing is saved then.
+        let hooks = lifecycle_hooks::AccountChange::before(self, caller, op, &params).await?;
         match self.save_store_mutation(caller, op, params).await {
             Ok(mut res) => {
                 if let Some(obj) = res.as_object_mut() {
@@ -2144,6 +2147,9 @@ impl AppState {
                     }
                 }
                 self.publish_state_change(caller, op, &account_ids);
+                if let Some(hooks) = hooks {
+                    hooks.after(self, caller, &account_ids);
+                }
                 Ok(res)
             }
             Err(err) => {
@@ -5726,9 +5732,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 "links": links,
             })
         }
-        "server.hooks.list" => store
-            .server_settings()
-            .read_or_default("hooks.json", json!({ "hooks": [] }))?,
+        "server.hooks.list" => lifecycle_hooks::view(store)?,
         "server.integrations.get" => integrations::webhooks_view(store)?,
         "server.metrics_export.get" => integrations::metrics_export_view(store)?,
         "server.monitoring_alerts.get" | "server.monitoring_alerts.sub" => {
@@ -9966,27 +9970,8 @@ fn dispatch_store_mutate(
         | "server.hooks.update"
         | "server.hooks.delete"
         | "server.hooks.move" => {
-            let rel = "hooks.json";
-            let mut cur = store
-                .server_settings()
-                .read_or_default(rel, json!({ "hooks": [] }))?;
-            if op == "server.hooks.create" {
-                let mut item = body.clone();
-                if let Some(obj) = item.as_object_mut() {
-                    obj.entry("id".to_owned())
-                        .or_insert_with(|| Value::String(Uuid::new_v4().to_string()));
-                }
-                if let Some(arr) = cur.get_mut("hooks").and_then(Value::as_array_mut) {
-                    arr.push(item);
-                }
-            } else if op == "server.hooks.delete" {
-                let id = req_str_param(params, "id", "hook id is required")?;
-                if let Some(arr) = cur.get_mut("hooks").and_then(Value::as_array_mut) {
-                    arr.retain(|h| h.get("id").and_then(Value::as_str) != Some(id));
-                }
-            }
-            store.server_settings().write_json(rel, &cur)?;
-            Ok(cur)
+            let id = opt_str_param(params, "id").unwrap_or_default();
+            lifecycle_hooks::change(store, op, &id, body)
         }
         "server.themes.install" => theme_packages::install(store, body, caller.username()),
         "server.themes.clone" => theme_packages::clone(

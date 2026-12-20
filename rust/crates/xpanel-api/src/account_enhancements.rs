@@ -417,6 +417,22 @@ pub(crate) fn view(store: &StateStore, reseller_id: Option<&str>) -> Result<Valu
     }))
 }
 
+/// What an account holds: its plan's values, replaced by its own. Null when the saved document
+/// cannot be verified, so a hook never takes it for "none".
+pub(crate) fn effective(store: &StateStore, account_id: &str, plan_id: &str) -> Value {
+    let Ok(document) = saved(store).map(|d| d.unwrap_or_else(empty)) else {
+        return Value::Null;
+    };
+    let mut held = Map::new();
+    for values in [
+        &document["planAssignments"][plan_id],
+        &document["accountAssignments"][account_id],
+    ] {
+        held.extend(values.as_object().cloned().unwrap_or_default());
+    }
+    Value::Object(held)
+}
+
 /// Root replaces the whole document under the observed revision.
 pub(crate) fn put_document(store: &StateStore, body: &Value) -> Result<Value> {
     let body = body

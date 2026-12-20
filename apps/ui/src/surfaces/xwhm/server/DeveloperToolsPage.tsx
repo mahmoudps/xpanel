@@ -27,6 +27,7 @@ import {
   type ParsedErrorInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { LifecycleHooks } from './LifecycleHooks.tsx'
 
 interface ApiShellFunction {
   readonly module: string
@@ -310,6 +311,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                 </Card>
               ),
             },
+            { value: 'hooks', label: bi(locale, 'Lifecycle hooks', 'خطافات دورة الحياة'), content: <LifecycleHooks /> },
           ]}
         />
       )}

@@ -408,7 +408,7 @@ fn alert_text(id: &str, step: &str, restarts: usize) -> (String, String) {
     }
 }
 
-async fn alert_root(st: &AgentAppState, subject: &str, text: &str) {
+pub(crate) async fn alert_root(st: &AgentAppState, subject: &str, text: &str) {
     let host = st
         .store
         .get_server_settings()
@@ -452,7 +452,11 @@ fn active_pools(st: &AgentAppState) -> Result<BTreeSet<(String, String)>> {
 }
 
 /// One run over the due services and pools.
-pub async fn tick(st: &AgentAppState, state_path: &Path, at: i64) -> Result<String> {
+pub async fn tick(
+    st: &std::sync::Arc<AgentAppState>,
+    state_path: &Path,
+    at: i64,
+) -> Result<String> {
     let root = st.store.root_dir();
     let watchdog = read_watchdog(root);
     let guardian = read_guardian(root);
@@ -569,6 +573,20 @@ pub async fn tick(st: &AgentAppState, state_path: &Path, at: i64) -> Result<Stri
         })?;
     }
     atomic_write_json(state_path, &state, 0o600)?;
+    let stamp = iso_ms(at);
+    for event in state.events.iter().filter(|e| e.at == stamp) {
+        let point = match event.kind.as_str() {
+            "failure" => "service.failure",
+            "recovered" => "service.recovery",
+            _ => continue,
+        };
+        if WATCHED_SERVICES
+            .iter()
+            .any(|(id, _, _)| *id == event.target)
+        {
+            crate::lifecycle_hooks::service_event(st, point, &event.target, "watchdog");
+        }
+    }
     Ok(format!("{failing} failing"))
 }
 

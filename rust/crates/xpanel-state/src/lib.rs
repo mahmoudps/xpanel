@@ -105,6 +105,7 @@ pub mod generation;
 pub mod integrations;
 pub mod layout_move;
 pub mod lifecycle_admission;
+pub mod lifecycle_hooks;
 pub mod lock;
 pub mod mail_marketing;
 pub mod mail_outbound;
