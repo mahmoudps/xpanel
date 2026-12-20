@@ -136,8 +136,22 @@ impl Evidence {
             let Some(entry) = book.history.iter().find(|e| e.action == *action) else {
                 continue;
             };
-            let age = now.saturating_sub(entry.at);
+            // Running the analysis does not reset the source's five-minute lifetime.
+            let observed = if matches!(action.as_str(), "performance-check" | "assess-performance")
+            {
+                let Some(at) = entry.metrics["performanceAt"]
+                    .as_i64()
+                    .filter(|at| *at <= entry.at)
+                else {
+                    continue;
+                };
+                at
+            } else {
+                entry.at
+            };
+            let age = now.saturating_sub(observed);
             if entry.status != "completed"
+                || entry.at > now
                 || entry.revision != *revision
                 || entry.mode != *mode
                 || !(0..=300).contains(&age)
@@ -168,6 +182,33 @@ impl Evidence {
 mod tests {
     use super::*;
     use crate::ops_assistant::{Entry, Rule};
+
+    #[test]
+    fn reanalyzing_old_performance_never_refreshes_the_model_evidence() {
+        for action in ["performance-check", "assess-performance"] {
+            let mut book = Ledger::default();
+            let rule = Rule {
+                revision: 1,
+                mode: Mode::Automatic,
+                operator: "grantor".into(),
+                locale: xpanel_core::Locale::En,
+            };
+            let mut event = Entry::new(action, &rule, "completed");
+            event.at = 390;
+            event.metrics = json!({"samples":4,"performanceAt":100,"peakCpuPercent":12.5});
+            book.record(event).unwrap();
+            let scopes = [(action.into(), Mode::Automatic, 1)];
+            assert_eq!(
+                Evidence::collect(&book, &scopes, None, 400).signals[action]["ageSeconds"],
+                300
+            );
+            assert_eq!(Evidence::collect(&book, &scopes, None, 401).count(), 0);
+            for time in [Value::Null, json!(391)] {
+                book.history[0].metrics["performanceAt"] = time;
+                assert_eq!(Evidence::collect(&book, &scopes, None, 400).count(), 0);
+            }
+        }
+    }
 
     #[test]
     fn only_complete_log_counts_and_current_traffic_cross_the_boundary() {

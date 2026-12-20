@@ -30,7 +30,7 @@ export interface TransferAccountProgress {
   readonly copied?: number
 }
 
-// A finished account carries the copy counts; a failed one only its rollback outcome.
+// An unresolved live move or reversal protects the destination from another attempt.
 export interface TransferAccountResult {
   readonly domains?: readonly string[]
   readonly droppedDomains?: readonly string[]
@@ -44,6 +44,8 @@ export interface TransferAccountResult {
   readonly createdAccountId?: string | null
   readonly rolledBack?: boolean
   readonly rollbackFailed?: boolean
+  readonly recoveryRequired?: boolean
+  readonly sourceRevertConfirmed?: boolean
   readonly live?: TransferLiveResult
   readonly verification?: TransferVerification
 }
@@ -51,6 +53,7 @@ export interface TransferAccountResult {
 // The checks a moved account passed here before it counted as moved.
 export interface TransferVerification {
   readonly state: 'passed' | 'differs' | 'unverified' | 'failed'
+  readonly webCoverage?: { readonly total: number; readonly probed: number; readonly passed: number }
   readonly checks: readonly { readonly name: string; readonly state: string; readonly detail: string }[]
   readonly checkedAt: string
 }
@@ -69,9 +72,11 @@ interface Preflight {
   readonly checkedAt: string
 }
 
-// What a revert of a live cutover drops here; a category this server could not read is 'unknown'.
-export interface TransferRevertLoss {
+// What stays in account trash after a confirmed reversal; a category this server could not read is 'unknown'.
+export interface TransferRevertImpact {
   readonly account: string
+  readonly destination: string
+  readonly destinationId: string
   readonly cutoverAt: string
   readonly mail: readonly { readonly mailbox: string; readonly messages: number }[] | 'unknown'
   readonly files: number | 'unknown'
@@ -85,7 +90,7 @@ export interface TransferLiveResult {
   readonly cutoverAt: string
   readonly zones: number
   readonly revertedAt: string | null
-  readonly lost?: TransferRevertLoss
+  readonly retained?: TransferRevertImpact
 }
 
 interface SourceAccount {

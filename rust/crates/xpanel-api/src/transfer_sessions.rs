@@ -29,6 +29,7 @@ const DOC: &str = "transfers/sessions.json";
 const CREDENTIALS: &str = "transfers/credentials.json";
 const MAX_SESSIONS: usize = 500;
 const MAX_ACCOUNTS: usize = 5000;
+pub(crate) const MAX_DOMAINS: usize = 5000;
 const MAX_LOG: usize = 5000;
 
 static DOC_LOCK: Mutex<()> = Mutex::new(());
@@ -368,7 +369,7 @@ fn check_source_account(a: &SourceAccount) -> Result<()> {
     if !is_domain(&a.primary_domain) {
         return Err(invalid(format!("invalid primary domain of {who}")));
     }
-    if a.domains.len() > 5000 || !a.domains.contains(&a.primary_domain) {
+    if a.domains.len() > MAX_DOMAINS || !a.domains.contains(&a.primary_domain) {
         return Err(invalid(format!("invalid domains for {who}")));
     }
     if a.domains.iter().any(|d| !is_domain(d)) {
@@ -1079,6 +1080,43 @@ pub(crate) fn project(s: &Session) -> Value {
     })
 }
 
+pub(crate) const LIVE_REVIEW: &str = "Live transfer unconfirmed. The destination was kept. Check DNS, mail and new writes on both servers before starting a new transfer.";
+
+pub(crate) fn requires_recovery(s: &Session) -> bool {
+    s.live && s.results.values().any(|r| r["recoveryRequired"] == true)
+}
+
+/// A durable freeze checkpoint protects both the source and the destination across
+/// restarts. A failed final write must leave the same guard in force.
+pub(crate) fn fail_unfinished(s: &mut Session) {
+    for (name, p) in &mut s.progress {
+        if matches!(p.phase.as_str(), "pending" | "done" | "failed") {
+            continue;
+        }
+        let recovery = s.live
+            && (s
+                .results
+                .get(name)
+                .is_some_and(|r| r["recoveryRequired"] == true)
+                || matches!(
+                    p.phase.as_str(),
+                    "freezing" | "syncing" | "verifying" | "cutting-over"
+                ));
+        p.phase = "failed".to_owned();
+        p.error = Some(if recovery {
+            let result = s.results.entry(name.clone()).or_default();
+            if !result.is_object() {
+                *result = json!({});
+            }
+            result["recoveryRequired"] = json!(true);
+            LIVE_REVIEW.to_owned()
+        } else {
+            "The transfer stopped before completion. Review this account before retrying."
+                .to_owned()
+        });
+    }
+}
+
 /// The sessions newest first. A run this process no longer drives (the API restarted) is
 /// recorded as failed, with each account it was moving named for review.
 pub(crate) fn list(store: &StateStore) -> Result<Vec<Value>> {
@@ -1091,20 +1129,14 @@ pub(crate) fn list(store: &StateStore) -> Result<Vec<Value>> {
         }
         interrupted = true;
         s.state = "failed".to_owned();
-        s.error = Some(if s.live {
+        fail_unfinished(s);
+        s.error = Some(if requires_recovery(s) {
+            LIVE_REVIEW.to_owned()
+        } else if s.live {
             "the transfer was interrupted by a restart; review the accounts it reached, here and on the source, where one may stay suspended for its move".to_owned()
         } else {
             "the transfer was interrupted by a restart; review the accounts it reached".to_owned()
         });
-        for p in s.progress.values_mut() {
-            if !matches!(p.phase.as_str(), "pending" | "done" | "failed") {
-                p.phase = "failed".to_owned();
-                p.error = Some(format!(
-                    "Interrupted by a restart; a retry removes what it left of {} and moves it again.",
-                    p.target_username
-                ));
-            }
-        }
     }
     if interrupted {
         write_all(store, &sessions)?;
@@ -1676,6 +1708,38 @@ mod tests {
             results: BTreeMap::new(),
             stop_requested_at: None,
             live: false,
+        }
+    }
+
+    #[test]
+    fn interrupted_live_transfer_preserves_destination_identity_and_blocks_retry() {
+        for (live, phase, blocked) in [
+            (true, "cutting-over", true),
+            (true, "syncing", true),
+            (true, "verifying", true),
+            (true, "copying", false),
+            (false, "verifying", false),
+        ] {
+            let mut session = created();
+            session.live = live;
+            session
+                .results
+                .insert("alice".into(), json!({"createdAccountId":"copy"}));
+            session.progress.insert(
+                "alice".into(),
+                Progress {
+                    target_username: "alice".into(),
+                    phase: phase.into(),
+                    error: None,
+                    phase_started_at: None,
+                    bytes: None,
+                    copied: None,
+                },
+            );
+            fail_unfinished(&mut session);
+            assert_eq!(session.progress["alice"].phase, "failed");
+            assert_eq!(requires_recovery(&session), blocked);
+            assert_eq!(session.results["alice"]["createdAccountId"], "copy");
         }
     }
 

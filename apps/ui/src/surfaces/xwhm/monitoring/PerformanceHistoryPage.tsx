@@ -36,11 +36,11 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
       .map(p => p.values[metric]?.avg ?? null)
       .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
 
-  const latestOf = (metric: PerformanceMetric): number | null => {
+  const latestOf = (metric: PerformanceMetric) => {
     const pts = history?.points ?? []
     for (let i = pts.length - 1; i >= 0; i--) {
-      const val = pts[i]?.values[metric]?.avg
-      if (typeof val === 'number' && Number.isFinite(val)) return val
+      const value = pts[i]?.values[metric]
+      if (value && Number.isFinite(value.avg)) return value
     }
     return null
   }
@@ -54,30 +54,37 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
     const lastMem = latestOf('memoryMb')
     const lastLoad = latestOf('load1')
     const lastProcs = latestOf('processes')
+    const measured = (at?: string) => at && at !== history?.observedAt
+      ? <>{pick(locale, 'Measured', 'وقت القياس')} <Bdi>{formatDateTime(at, locale)}</Bdi></>
+      : undefined
 
     return [
       {
         id: 'cpu',
         label: pick(locale, 'CPU utilization', 'استخدام المعالج'),
-        value: lastCpu !== null ? formatPercent(lastCpu, locale, 1) : '—',
+        value: lastCpu ? formatPercent(lastCpu.avg, locale, 1) : '—',
+        helper: measured(lastCpu?.observedAt),
         sparkline: cpu,
       },
       {
         id: 'memory',
         label: pick(locale, 'Memory used (MiB)', 'الذاكرة المستخدمة (MiB)'),
-        value: lastMem !== null ? formatNumber(lastMem, locale, { maximumFractionDigits: 0 }) : '—',
+        value: lastMem ? formatNumber(lastMem.avg, locale, { maximumFractionDigits: 0 }) : '—',
+        helper: measured(lastMem?.observedAt),
         sparkline: mem,
       },
       {
         id: 'load',
         label: pick(locale, 'Load average (1m)', 'متوسط الحمل (1 د)'),
-        value: lastLoad !== null ? formatNumber(lastLoad, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—',
+        value: lastLoad ? formatNumber(lastLoad.avg, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—',
+        helper: measured(lastLoad?.observedAt),
         sparkline: load,
       },
       {
         id: 'processes',
         label: pick(locale, 'Processes', 'العمليات'),
-        value: lastProcs !== null ? formatNumber(lastProcs, locale, { maximumFractionDigits: 0 }) : '—',
+        value: lastProcs ? formatNumber(lastProcs.avg, locale, { maximumFractionDigits: 0 }) : '—',
+        helper: measured(lastProcs?.observedAt),
         sparkline: procs,
       },
     ]
@@ -164,11 +171,13 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
         statusPill={
           history ? (
             <StatusBadge
-              tone={history.state === 'read' ? 'ok' : 'neutral'}
+              tone={history.truncated ? 'warn' : history.state === 'read' && history.samples ? 'ok' : 'neutral'}
               label={
-                history.state === 'read'
-                  ? pick(locale, '{count} samples', '{count} عينة').replace('{count}', formatNumber(history.samples, locale))
-                  : t('states.unavailable')
+                history.truncated
+                  ? pick(locale, 'Partial history', 'السجل غير مكتمل')
+                  : history.state === 'read'
+                    ? pick(locale, '{count} samples', '{count} عينة').replace('{count}', formatNumber(history.samples, locale))
+                    : t('states.unavailable')
               }
             />
           ) : undefined
@@ -209,7 +218,10 @@ export default function PerformanceHistoryPage(props: WorkspacePageProps) {
             <Card>
               <CardHeader
                 title={pick(locale, 'Trend overview', 'نظرة عامة على الاتجاه')}
-                subtitle={pick(locale, 'Bucket interval: {dur}', 'الفاصل الزمني للفترة: {dur}').replace('{dur}', formatDuration(history.bucketSeconds, locale))}
+                subtitle={<>
+                  {pick(locale, 'Interval', 'مدة الفترة')} <Bdi>{formatDuration(history.bucketSeconds, locale)}</Bdi>
+                  {history.observedAt && <> · {pick(locale, 'Last measurement', 'آخر قياس')} <Bdi>{formatDateTime(history.observedAt, locale)}</Bdi></>}
+                </>}
               />
               <CardBody className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-2">

@@ -821,7 +821,12 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                             serde_json::from_str(head.split("\r\n\r\n").nth(1).unwrap_or_default())
                                 .unwrap_or_default();
                         let renewed = drop_log.with_file_name("node-cert-renewed").exists();
-                        Box::leak(node_peer_reply(&sent, renewed).to_string().into_boxed_str())
+                        let uncertain = drop_log.with_file_name("unconfirmed-cutover").exists();
+                        Box::leak(
+                            node_peer_reply(&sent, renewed, uncertain)
+                                .to_string()
+                                .into_boxed_str(),
+                        )
                     } else if head.starts_with("GET /host/nodes/certificate ") {
                         Box::leak(
                             json!({ "fingerprint": NODE_SELF_PIN.repeat(64) })
@@ -25138,8 +25143,12 @@ async fn transfer_source_packages_need_a_scoped_root_token_and_sign_their_manife
     assert!(agent_log(&fix).contains(&format!("DELETE /transfers/tasks/{id} ")));
 }
 
+// The API has one transfer slot across all routers in this process.
+static TRANSFER_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
+    let _slot = TRANSFER_RUN.lock().await;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     seed_server_settings(&fix);
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
@@ -27184,7 +27193,7 @@ fn node_peer_identity(host: &str) -> Value {
 
 /// What the agent's pinned call to a linked node reports: nothing is answered on another pin,
 /// and `down.example.test` cannot be told to unlink.
-fn node_peer_reply(sent: &Value, renewed: bool) -> Value {
+fn node_peer_reply(sent: &Value, renewed: bool, uncertain: bool) -> Value {
     let url = sent["url"].as_str().unwrap_or_default();
     let host = url
         .trim_start_matches("https://")
@@ -27230,10 +27239,18 @@ fn node_peer_reply(sent: &Value, renewed: bool) -> Value {
         ("POST", "/api/server/nodes/peer/live/carol/freeze") => {
             json!({ "frozen": true, "repeated": false })
         }
+        ("POST", "/api/server/nodes/peer/live/carol/cutover") if uncertain => {
+            return json!({ "outcome": "node_unreachable" });
+        }
         ("POST", "/api/server/nodes/peer/live/carol/cutover") => {
             json!({ "cutover": true, "repeated": false, "zones": 1 })
         }
-        ("POST", "/api/server/nodes/peer/live/carol/revert") => json!({ "reverted": true }),
+        ("POST", "/api/server/nodes/peer/live/carol/revert") if uncertain => {
+            json!({ "reverted": false })
+        }
+        ("POST", "/api/server/nodes/peer/live/carol/revert") => {
+            json!({ "reverted": true, "stage":"cutover" })
+        }
         _ => {
             return json!({ "outcome": "answered", "status": 404, "body": { "code": "NOT_FOUND" } });
         }
@@ -28231,12 +28248,10 @@ async fn live_transfer_source_steps_freeze_cut_over_and_revert_for_the_linked_no
     assert_eq!(body["reverted"], json!(true));
 }
 
-#[tokio::test]
-async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_preview() {
-    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
-    seed_server_settings(&fix);
+async fn run_live_transfer(fix: &TestFixture) -> (String, Value) {
+    seed_server_settings(fix);
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let root = whm_root(&fix).await;
+    let root = whm_root(fix).await;
     let token = format!("xp_{}", "Ab1-".repeat(10) + "Zz_");
     let (_, creds) = root(Method::GET, "/api/transfers/credentials".into(), None).await;
     let (_, creds) = root(
@@ -28255,7 +28270,7 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
     .await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{body}");
     assert_eq!(body["details"]["reason"], json!("node_not_linked"));
-    linked_node_token(&fix, &whm, "old.example.net").await;
+    linked_node_token(fix, &whm, "old.example.net").await;
     let (st, created) = root(
         Method::POST,
         "/api/transfers/sessions".into(),
@@ -28311,6 +28326,78 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    (item, session)
+}
+
+#[tokio::test]
+async fn live_transfer_uncertain_cutover_keeps_destination_and_refuses_retry() {
+    let _slot = TRANSFER_RUN.lock().await;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    fs::write(fix._sandbox.root.join("unconfirmed-cutover"), "").unwrap();
+    let (item, session) = run_live_transfer(&fix).await;
+    let s = &session["session"];
+    assert_eq!(s["state"], "failed");
+    assert_eq!(s["progress"]["carol"]["phase"], "failed");
+    let result = &s["results"]["carol"];
+    assert_eq!(result["recoveryRequired"], true);
+    assert_eq!(result["sourceRevertConfirmed"], false);
+    assert_eq!(result["rolledBack"], false);
+    let store = test_store(&fix);
+    let copy = store
+        .get_account("carol")
+        .unwrap()
+        .expect("destination retained");
+    assert_eq!(result["createdAccountId"], copy.id);
+    assert!(agent_log(&fix).contains("/api/server/nodes/peer/live/carol/revert"));
+    let root = whm_root(&fix).await;
+    let (status, body) = root(
+        Method::PATCH, item,
+        Some(json!({"action":"retry","expectedRevision":session["revision"],"digest":session["digest"]})),
+    ).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["message"].as_str().is_some_and(|s| s.contains("DNS")));
+    assert_eq!(store.get_account("carol").unwrap().unwrap().id, copy.id);
+    assert!(!agent_log(&fix).contains("/host/accounts/carol/cleanup"));
+}
+
+#[tokio::test]
+async fn live_transfer_revert_without_source_confirmation_keeps_the_reviewed_copy() {
+    let _slot = TRANSFER_RUN.lock().await;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let (item, session) = run_live_transfer(&fix).await;
+    let original = &session["session"]["results"]["carol"];
+    assert!(original["live"]["cutoverAt"].is_string());
+    let root = whm_root(&fix).await;
+    let (_, preview) = root(
+        Method::PATCH,
+        item.clone(),
+        Some(json!({"action":"revert-preview","account":"carol"})),
+    )
+    .await;
+    fs::write(fix._sandbox.root.join("unconfirmed-cutover"), "").unwrap();
+    let revert =
+        json!({"action":"revert","account":"carol","confirmation":preview["preview"]["digest"]});
+    let (status, body) = root(Method::PATCH, item.clone(), Some(revert.clone())).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(body["details"]["reason"], "live_step_unconfirmed");
+    let (_, ws) = root(Method::GET, "/api/transfers/sessions".into(), None).await;
+    let saved = &ws["sessions"][0]["session"]["results"]["carol"];
+    assert_eq!(saved["recoveryRequired"], true);
+    assert_eq!(saved["live"]["revertedAt"], Value::Null);
+    let (status, _) = root(Method::PATCH, item, Some(revert)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let copy = test_store(&fix).get_account("carol").unwrap().unwrap();
+    assert_eq!(original["createdAccountId"], copy.id);
+    assert!(!agent_log(&fix).contains("/host/accounts/carol/cleanup"));
+}
+
+#[tokio::test]
+async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_preview() {
+    let _slot = TRANSFER_RUN.lock().await;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let (item, session) = run_live_transfer(&fix).await;
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let root = whm_root(&fix).await;
     let s = &session["session"];
     assert_eq!(s["state"], json!("completed"), "{session}");
     assert_eq!(s["progress"]["carol"]["phase"], json!("done"), "{session}");
@@ -28356,6 +28443,12 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
     let result = &s["results"]["carol"];
     assert_eq!(result["initialVerification"]["state"], "passed");
     assert_eq!(result["verification"]["state"], "passed");
+    for pass in ["initialVerification", "verification"] {
+        assert_eq!(
+            result[pass]["webCoverage"],
+            json!({"total":2,"probed":2,"passed":2})
+        );
+    }
     assert_eq!(result["syncedHome"]["compared"], true);
     assert!(log[cutover..].contains(&format!(r#""ipv4":"{}""#, carol.ipv4)));
 
@@ -28373,7 +28466,7 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // Revert needs the preview of what it drops, confirmed by its digest.
+    // Revert requires a digest-bound preview of what stays on the destination.
     let (st, body) = root(
         Method::PATCH,
         item.clone(),
@@ -28416,7 +28509,12 @@ async fn live_transfer_run_freezes_syncs_cuts_over_and_reverts_with_a_confirmed_
     assert_eq!(st, StatusCode::OK, "{reverted}");
     let live = &reverted["session"]["results"]["carol"]["live"];
     assert!(live["revertedAt"].is_string(), "{reverted}");
-    assert_eq!(live["lost"], *preview);
+    assert_eq!(live["retained"], *preview);
+    assert_eq!(preview["destinationId"], carol.id);
+    let retained = store.get_account("carol").unwrap().expect("copy retained");
+    assert_eq!(retained.id, carol.id);
+    assert!(retained.trash.is_some());
+    assert!(!agent_log(&fix).contains("/host/accounts/carol/cleanup"));
     assert!(live.get("zoneSerials").is_none());
     assert!(agent_log(&fix).contains(r#""path":"/api/server/nodes/peer/live/carol/revert""#));
     let (st, body) = root(

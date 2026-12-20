@@ -1581,7 +1581,7 @@ async fn server_overview(
         "generationId": active_val.as_ref().and_then(|g| g.get("id")).cloned().unwrap_or(Value::Null),
         "generationActivatedAt": active_val.as_ref().and_then(|g| g.get("activatedAt")).cloned().unwrap_or(Value::Null),
         "rollbackGenerationId": rollback_val.as_ref().and_then(|g| g.get("id")).cloned().unwrap_or(Value::Null),
-        "performanceHistory": perf_res.ok().unwrap_or(Value::Null),
+        "performanceHistory": perf_res.as_ref().ok().map(crate::workspace_views::performance::overview),
         "recentAudit": audit_res.ok().and_then(|v| v.get("entries").cloned()).unwrap_or_else(|| json!([])),
         "serverSettings": server_settings,
     })))
@@ -2597,6 +2597,22 @@ async fn account_trash(
         ));
     }
     let parsed = parse_json_object(&body)?;
+    Ok(json_response(
+        change_account_trash(&state, &caller, parsed).await?,
+    ))
+}
+
+pub(crate) async fn change_account_trash(
+    state: &AppState,
+    caller: &CallerContext,
+    parsed: serde_json::Map<String, Value>,
+) -> Result<Value, ApiError> {
+    if !caller.is_root() || !caller.in_person() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "a direct root session is required",
+        ));
+    }
     reject_unknown_keys(
         &parsed,
         &["action", "accountId", "confirmUsername", "expectedRevision"],
@@ -2659,14 +2675,13 @@ async fn account_trash(
     .await
     .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "account job check failed"))?
     .map_err(ApiError::from_xpanel)?;
-    let result = state
+    state
         .store_mutate(
-            &caller,
+            caller,
             op,
             json!({"caller":caller, "accountId":aid,"body":parsed}),
         )
-        .await?;
-    Ok(json_response(result))
+        .await
 }
 
 async fn accounts_list(
@@ -12465,17 +12480,15 @@ async fn server_monitoring_get(
     )
     .await?;
     if rest == "performance" {
-        let query_str = q.unwrap_or_default();
+        let query = ensure_allowed_single_query(
+            q.as_deref(),
+            &["window"],
+            crate::workspace_views::performance::WINDOW_ERROR,
+        )?;
         let res = state
-            .db_op(
-                Some(&caller),
-                "metrics.host_performance",
-                json!({ "query": query_str }),
-            )
+            .db_op(Some(&caller), "metrics.host_performance", json!(query))
             .await?;
-        let formatted =
-            crate::workspace_views::build_monitoring_performance_history(&res, &query_str);
-        return Ok(json_response(formatted));
+        return Ok(json_response(res));
     }
     let suffix = q
         .as_deref()

@@ -110,7 +110,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       if (typeof n === 'boolean' || key.endsWith('Sustained') || ['enabled', 'archive', 'removePrevious'].includes(key)) value = n ? text('Yes', 'نعم') : text('No', 'لا')
       else if (n === 0 && (key.endsWith('Limit') || ['webConnections', 'previousWebConnections', 'retentionDays'].includes(key))) value = text('Unlimited', 'بلا حد')
       else if (n === 0 && ['pingPerSecond', 'newConnectionsPerSecond', 'newConnectionsBurst'].includes(key)) value = text('No new limit', 'بلا حد جديد')
-      else if (key === 'expiresAt' || key === 'trafficAt') value = time(n)
+      else if (key === 'expiresAt' || key === 'trafficAt' || key === 'performanceAt') value = time(n)
       else if (key === 'listeners') value = ['xPanel', 'xWHM', 'xMail'].filter((_, i) => n & (1 << i)).join(', ')
       return [{ key, label: metrics[key] ?? key, value }]
     })

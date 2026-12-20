@@ -422,7 +422,7 @@ export type PerformanceMetric = 'cpuPercent' | 'memoryMb' | 'load1' | 'processes
 export interface PerformancePoint {
   readonly at: string
   readonly samples: number
-  readonly values: Readonly<Record<PerformanceMetric, { readonly avg: number; readonly max: number } | null>>
+  readonly values: Readonly<Record<PerformanceMetric, { readonly avg: number; readonly max: number; readonly observedAt: string } | null>>
 }
 
 export interface PerformanceHistory {
@@ -430,6 +430,7 @@ export interface PerformanceHistory {
   readonly window: PerformanceWindow
   readonly from: string
   readonly to: string
+  readonly observedAt: string | null
   readonly bucketSeconds: number
   readonly samples: number
   readonly truncated: boolean

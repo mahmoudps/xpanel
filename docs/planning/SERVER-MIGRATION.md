@@ -81,10 +81,23 @@ The pasted root API token stays for sources that are not linked.
   priority.
 - Progress is written through the state store so every change publishes a `state.changed` event; the page subscribes
   as every live view does.
-- The session file is the run's checkpoint. On start the API resumes any session saved as `applying`: accounts `done`
-  stay, an account mid-move is rolled back with its existing rollback and run again.
-- A step that cannot know its outcome (agent restart, network drop after a request) is recorded as `unknown` and
-  re-checked against the destination before the account is counted; it is never reported as done.
+- The session file is the run's checkpoint. The first session listing after an API restart marks an interrupted
+  run as failed. Completed accounts stay in place. Review unfinished accounts before requesting a retry.
+- Before asking the source to freeze, the destination saves the copy's account ID with `recoveryRequired`.
+  The guard survives an interruption during the freeze, final sync, verification or switch. A live switch
+  requires the host to confirm the final configuration (`applied` or `noop`) and the source to confirm cutover.
+- A failed live move asks the source to revert. Only an acknowledged reversal from the frozen stage before
+  any cutover request allows automatic removal of the partial copy. After a cutover request, traffic may
+  have reached the destination even if a reversal was confirmed. A missing or ambiguous reply also protects
+  the copy. The result records `sourceRevertConfirmed` when the worker observed a reversal outcome.
+- A manual revert requires a direct root session and a reviewed impact preview. The destination records the pending revert before
+  sending it and requires `reverted: true` with `stage: "cutover"` before moving the destination to [Account trash](../operations/account-trash.md). The retained copy keeps changes that were never copied back to the source. An interrupted or
+  unconfirmed reversal retains the recovery guard and blocks repeated confirmation.
+
+While recovery is required, the session cannot retry. Check the source's suspension, authoritative DNS,
+cached addresses, mail delivery and the destination's account ID. Preserve both sides, compare files,
+databases and new mail, and reconcile any writes before starting a new transfer. An absent reply cannot
+establish which server received traffic.
 
 ## 6. Verification per account
 
@@ -109,13 +122,19 @@ missing TTL. These are stored configuration checks. They do not prove external D
 
 Both copies are checked before a live switch. The initial web responses from the source stay in memory while it
 is suspended. After the final sync and host apply, the destination is probed again against those responses.
-A mismatch or incomplete check blocks cutover and uses the existing recovery path. The result retains
+A mismatch or incomplete check blocks cutover. A successful live transfer retains
 the first verification and reports the final one separately. Archive comparison covers restored members,
 including changed members in the final archive. The database check compares the reported loaded names with
 the saved, non-trashed destination databases. The mail check compares expected logins with email-enabled
 service users. The DNS check compares imported zones and their A, AAAA and MX records after address mapping.
 Missing reads are unverified even for empty lists. These checks do not test database sign-in or table
 contents, count messages or query public DNS.
+
+Web probes run sequentially, primary domain first, for every imported domain (up to 5,000 per account).
+Each pass has a 300-second budget per account. A timeout leaves the remaining domains unverified. A source
+redirect URL longer than 4,096 bytes is also unverified. Each report includes `webCoverage.total`,
+`webCoverage.probed` and `webCoverage.passed`. It saves at most ten individual site details with problems
+first. Both passes require complete coverage and matching results before cutover.
 
 ## 7. Server settings
 
@@ -282,10 +301,10 @@ settings sections listed in section 7 remain open. The next batch added overlapp
   names it.
 - cPanel internals (the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the empty `psql` folder,
   `addons`) are skipped. The archive review lists the source panel directories that can be moved to Trash.
-- A move between xPanel servers cut off by a panel restart is read back as failed. Its retry removes what the stopped
-  move saved here, only when that account still has the id the run recorded, and moves the account again; an account
-  of that name with another id is never touched and the retry refuses it.
-- After a move, up to ten sites of the account, the primary first, are asked for `http://<site>/`, their redirects followed, on this server and on the source
+- A move between xPanel servers cut off by a panel restart is read back as failed. A retry of an ordinary partial
+  copy removes it only when the account still has the ID the run recorded. A live copy requiring recovery blocks
+  the retry as described in section 5.
+- The verifier requests `http://<site>/` for each imported domain, following redirects on this server and on the source
   server itself (by its panel host, whatever the names point at now). Each is `passed` only with the same status,
   the same final address after redirects, the same title and a size within half to twice the source's; otherwise it
   `differs`, and an error here `fails`.

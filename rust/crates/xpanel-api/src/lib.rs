@@ -116,7 +116,6 @@ use xpanel_db::repos::{
     generations::{latest_active_generation, list_generations, previous_generation},
     jobs::{JobStatus, get_job, list_jobs},
     mailbox_sessions::get_mailbox_session,
-    metrics::{MetricsScope, list_metrics_history_page},
     principals::{
         CreatePrincipalInput, PrincipalKind, consume_totp_step, create_reseller_principal,
         find_principal_by_account_id, find_principal_by_username, get_principal,
@@ -10998,27 +10997,11 @@ fn dispatch_db_op(
         "generations.latest_active" => Ok(json!({ "generation": latest_active_generation(db)? })),
         "generations.previous" => Ok(json!({ "generation": previous_generation(db)? })),
         "generations.workspace" => Ok(json!({ "generations": list_generations(db, Some(25))? })),
-        "metrics.host_performance" => {
-            let limit = params
-                .get("limit")
-                .and_then(Value::as_u64)
-                .map(|n| n.clamp(1, 500) as usize);
-            let page = list_metrics_history_page(db, MetricsScope::Host, None, None, limit, None)?;
-            let cpu_percent: Vec<f64> = page.items.iter().map(|s| s.cpu_percent).collect();
-            let memory_mb: Vec<f64> = page.items.iter().map(|s| s.memory_mb).collect();
-            let from = page.items.first().map(|s| s.at.clone());
-            let to = page.items.last().map(|s| s.at.clone());
-            Ok(json!({
-                "from": from,
-                "to": to,
-                "cpuPercent": cpu_percent,
-                "memoryMb": memory_mb,
-                "samples": page.items,
-                "items": page.items,
-                "nextCursor": page.next_cursor,
-                "hasMore": page.has_more,
-            }))
-        }
+        "metrics.host_performance" => workspace_views::performance::history(
+            db,
+            params["window"].as_str().unwrap_or("24h"),
+            session::now_ms(),
+        ),
         "sessions.list" | "sessions.list_for_principal" => {
             let pid = params
                 .get("principalId")

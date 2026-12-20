@@ -11,7 +11,7 @@
 //! source packages it, the manifest is verified, the host downloads every artifact and checks its
 //! signed size and digest, the account is rebuilt here from the bundle under the review's
 //! resolutions (new name, plan, dropped domains, a fresh uid), the host restores the home and
-//! loads each database. A failure after the account exists removes that account. A stop request
+//! loads each database. A failed copy is retained if a live switch is uncertain. A stop request
 //! ends the run after the current account. A live session adds the freeze, final sync and cutover
 //! of `live_transfer` after the first copy.
 
@@ -713,6 +713,9 @@ pub(crate) async fn start(
     let retry = body["action"] == "retry";
     // The pre-flight runs again at the start: a problem found since the review stops the run.
     let session = sessions::get(&state.store, id).map_err(api)?;
+    if retry && sessions::requires_recovery(&session) {
+        return Err(api(fail(ErrorCode::Conflict, sessions::LIVE_REVIEW)));
+    }
     let preflight = crate::transfer_preflight::check(state, caller, &session).await;
     if let Some(first) = preflight["blocking"].as_array().and_then(|b| b.first()) {
         return Err(api(precondition(format!(
@@ -777,7 +780,7 @@ pub(crate) async fn start(
         s.state = "applying".to_owned();
         s.error = None;
         s.stop_requested_at = None;
-        // An account a stopped run saved here but did not take back is that run's to remove.
+        // A live copy that may have served traffic can never become a retry's leftover.
         for (k, r) in std::mem::take(&mut s.results) {
             if done.contains(&k) {
                 s.results.insert(k, r);
@@ -855,22 +858,29 @@ pub(crate) fn stop(store: &StateStore, id: &str, body: &Value) -> Result<Value> 
     })
 }
 
-/// Changes the saved result of `account` in session `id`; the session as the page reads it.
+/// Claim or finish a reviewed revert under the session lock. A second confirmation
+/// cannot reach the source while the first one has an unresolved outcome.
 pub(crate) fn save_result(
     store: &StateStore,
     id: &str,
     account: &str,
-    edit: impl FnOnce(&mut Value),
+    expected: &Value,
+    result: Value,
 ) -> Result<Value> {
     change(store, id, |s| {
-        let r = s.results.get_mut(account).ok_or_else(|| {
-            fail(
-                ErrorCode::NotFound,
-                "the account is not part of this transfer",
-            )
-        })?;
-        edit(r);
-        log(s, "revert", account);
+        if s.state == "applying" || is_running(id) || s.results.get(account) != Some(expected) {
+            return Err(fail(
+                ErrorCode::Conflict,
+                "transfer session changed; read it again",
+            ));
+        }
+        let event = if result["recoveryRequired"] == true {
+            "revert-requested"
+        } else {
+            "revert"
+        };
+        s.results.insert(account.to_owned(), result);
+        log(s, event, account);
         Ok(())
     })
 }
@@ -1049,22 +1059,24 @@ async fn set_phase(
     phase: &str,
     error: Option<String>,
     result: Option<Value>,
-) {
-    let saved = change(&state.store, id, |s| {
-        if let Some(p) = s.progress.get_mut(source) {
-            p.phase = phase.to_owned();
-            p.error.clone_from(&error);
-            p.phase_started_at = Some(crate::session::now_iso_utc());
-        }
+) -> Result<()> {
+    change(&state.store, id, |s| {
+        let p = s.progress.get_mut(source).ok_or_else(|| {
+            fail(
+                ErrorCode::NotFound,
+                "the account is not part of this transfer",
+            )
+        })?;
+        p.phase = phase.to_owned();
+        p.error.clone_from(&error);
+        p.phase_started_at = Some(crate::session::now_iso_utc());
         if let Some(r) = result {
             s.results.insert(source.to_owned(), r);
         }
         log(s, "progress", format!("{source} {phase}"));
         Ok(())
-    });
-    if saved.is_ok() {
-        state.publish_state_change(caller, "transfers.sessions.progress", &[]);
-    }
+    })?;
+    state.publish_state_change(caller, "transfers.sessions.progress", &[]);
     if matches!(phase, "done" | "failed") {
         let target = format!("transfer:{id}:{source}");
         let detail = json!({ "session": id, "account": source, "error": error });
@@ -1078,6 +1090,7 @@ async fn set_phase(
         )
         .await;
     }
+    Ok(())
 }
 
 pub(crate) async fn audit(
@@ -1181,8 +1194,20 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
     }
     .await;
     let _ = change(store, id, |s| {
-        let failed = s.progress.values().filter(|p| p.phase == "failed").count();
+        // A failed terminal write must not turn a partially recorded run into a success.
+        sessions::fail_unfinished(s);
+        let failed = s
+            .progress
+            .values()
+            .filter(|p| {
+                p.phase == "failed" || (p.phase == "pending" && s.stop_requested_at.is_none())
+            })
+            .count();
         match &outcome {
+            _ if sessions::requires_recovery(s) => {
+                s.state = "failed".to_owned();
+                s.error = Some(sessions::LIVE_REVIEW.to_owned());
+            }
             Ok(()) if failed > 0 => {
                 s.state = "failed".to_owned();
                 s.error = Some(format!(
@@ -1216,8 +1241,24 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
     state.publish_state_change(caller, "transfers.sessions.progress", &[]);
 }
 
+fn require_applied(outcome: &Value) -> Result<()> {
+    if matches!(outcome["status"].as_str(), Some("applied" | "noop"))
+        && outcome["verificationRequired"] != true
+        && outcome["rolledBack"] != true
+    {
+        return Ok(());
+    }
+    Err(precondition(
+        "the destination did not confirm the final transfer configuration",
+    ))
+}
+
 fn require_verified(checks: &Value) -> Result<()> {
+    let coverage = &checks["webCoverage"];
     if checks["state"] == "passed"
+        && coverage["total"].as_u64().is_some_and(|n| n > 0)
+        && coverage["probed"] == coverage["total"]
+        && coverage["passed"] == coverage["total"]
         && checks["checks"]
             .as_array()
             .is_some_and(|items| !items.is_empty() && items.iter().all(|c| c["state"] == "passed"))
@@ -1238,9 +1279,8 @@ fn require_verified(checks: &Value) -> Result<()> {
 }
 
 /// One account: package, verify, copy, build here, restore; a live transfer then freezes the
-/// source, copies what changed since and cuts it over. A failure after the account exists removes
-/// it, and after a freeze releases the source; the source packages and the copied files are
-/// removed either way.
+/// source, copies what changed since and cuts it over. The destination can receive writes as
+/// soon as cutover is requested, even if the request times out. Never discard such a copy.
 #[allow(clippy::too_many_arguments)]
 async fn run_account(
     state: &AppState,
@@ -1258,6 +1298,7 @@ async fn run_account(
     let mut fetches: Vec<String> = Vec::new();
     let mut created: Option<xpanel_state::StoredAccount> = None;
     let mut frozen: Option<Value> = None;
+    let mut cutover_requested = false;
     let steps: std::result::Result<Value, ApiError> = async {
         if let Some(existing) = store.get_account(&account.target).map_err(api)? {
             turn = Some(build.lock().await);
@@ -1282,7 +1323,7 @@ async fn run_account(
             true => Some(crate::live_transfer::source_node(store, &src.url).map_err(api)?),
             false => None,
         };
-        set_phase(state, caller, id, source, "exporting", None, None).await;
+        set_phase(state, caller, id, source, "exporting", None, None).await.map_err(api)?;
         let live = json!({ "live": true });
         let manifest = package_on_source(
             state,
@@ -1306,12 +1347,12 @@ async fn run_account(
             }
             Ok(())
         });
-        set_phase(state, caller, id, source, "copying", None, None).await;
+        set_phase(state, caller, id, source, "copying", None, None).await.map_err(api)?;
         let fid = fetch_package(state, caller, id, src, account, &manifest, &mut fetches).await?;
         if turn.is_none() {
             turn = Some(build.lock().await);
         }
-        set_phase(state, caller, id, source, "importing", None, None).await;
+        set_phase(state, caller, id, source, "importing", None, None).await.map_err(api)?;
         let create_plan = review.plans.iter().any(|p| p.target == account.plan && p.action != "map");
         let imported = state
             .store_mutate(
@@ -1326,7 +1367,7 @@ async fn run_account(
         created = store.get_account(&account.target).map_err(api)?;
         let imported = imported?;
         if let Some(acc) = &created {
-            set_phase(state, caller, id, source, "reconciling", None, Some(json!({ "createdAccountId": acc.id }))).await;
+            set_phase(state, caller, id, source, "reconciling", None, Some(json!({ "createdAccountId": acc.id }))).await.map_err(api)?;
         }
         let map: Vec<Value> = list(&manifest["bundle"]["databases"])
             .iter()
@@ -1353,7 +1394,7 @@ async fn run_account(
             api(precondition("the imported account could not be read for verification"))
         })?;
         let mut pages = crate::transfer_verify::SourcePages::default();
-        set_phase(state, caller, id, source, "verifying", None, None).await;
+        set_phase(state, caller, id, source, "verifying", None, None).await.map_err(api)?;
         result["verification"] = pages.verify(
             state, caller, acc, &imported["result"], &restored, &manifest["bundle"], Some(&source_host(&src.url)),
         ).await;
@@ -1361,11 +1402,14 @@ async fn run_account(
             return Ok(result);
         };
         require_verified(&result["verification"]).map_err(api)?;
-        set_phase(state, caller, id, source, "freezing", None, None).await;
-        // From the request on the source may be frozen: a failure releases it.
+        // Persist the recovery guard before any request can change the source. It survives
+        // a restart or failure to write the final result, including after a successful switch.
+        set_phase(state, caller, id, source, "freezing", None,
+            Some(json!({"createdAccountId":acc.id, "recoveryRequired":true}))).await.map_err(api)?;
+        // From this request on the source may be frozen. A failure requests a reversal.
         frozen = Some(node.clone());
         crate::live_transfer::step(state, &node, source, "freeze", json!({ "session": id })).await?;
-        set_phase(state, caller, id, source, "syncing", None, None).await;
+        set_phase(state, caller, id, source, "syncing", None, None).await.map_err(api)?;
         let delta = json!({ "live": true, "base": pid });
         let last = package_on_source(state, caller, src, source, Some(&delta), &mut packages[1]).await?;
         if crate::live_transfer::state_digest(&last["bundle"])
@@ -1384,10 +1428,11 @@ async fn run_account(
         .await?;
         fetches.clear();
         // The final sync set the home to the source's: what this server keeps in it comes back.
-        state
+        let outcome = state
             .forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})))
             .await?;
-        set_phase(state, caller, id, source, "verifying", None, None).await;
+        require_applied(&outcome).map_err(api)?;
+        set_phase(state, caller, id, source, "verifying", None, None).await.map_err(api)?;
         let checks = pages.verify(
             state, caller, acc, &imported["result"], &synced, &last["bundle"], None,
         ).await;
@@ -1395,7 +1440,14 @@ async fn run_account(
         result["initialVerification"] = result["verification"].take();
         result["verification"] = checks;
         result["syncedHome"] = synced["home"].clone();
-        set_phase(state, caller, id, source, "cutting-over", None, None).await;
+        let serials: serde_json::Map<String, Value> = store
+            .list_zones(Some(&acc.id))
+            .map_err(api)?
+            .into_iter()
+            .map(|z| (z.name, json!(z.serial)))
+            .collect();
+        set_phase(state, caller, id, source, "cutting-over", None, None).await.map_err(api)?;
+        cutover_requested = true;
         let cut = crate::live_transfer::step(
             state,
             &node,
@@ -1404,28 +1456,22 @@ async fn run_account(
             json!({ "session": id, "ipv4": acc.ipv4 }),
         )
         .await?;
-        let serials: serde_json::Map<String, Value> = store
-            .list_zones(Some(&acc.id))
-            .map_err(api)?
-            .into_iter()
-            .map(|z| (z.name, json!(z.serial)))
-            .collect();
         result["live"] = json!({
             "cutoverAt": crate::session::now_iso_utc(),
-            "zones": cut["zones"].as_u64().unwrap_or(0),
+            "zones": cut["zones"],
             "revertedAt": null,
             "zoneSerials": serials,
         });
         Ok(result)
     }
     .await;
-    match steps {
+    let _ = match steps {
         Ok(result) => set_phase(state, caller, id, source, "done", None, Some(result)).await,
         Err(e) => {
             let why: String = e.message.chars().take(300).collect();
-            let released = match &frozen {
-                None => String::new(),
-                Some(node) => match crate::live_transfer::step(
+            let reverted = match &frozen {
+                None => None,
+                Some(node) => crate::live_transfer::step(
                     state,
                     node,
                     source,
@@ -1433,12 +1479,21 @@ async fn run_account(
                     json!({ "session": id }),
                 )
                 .await
-                {
-                    Ok(_) => " The source account was released and serves as before.".to_owned(),
-                    Err(_) => " The source could not be released; its account stays suspended until it is reviewed there.".to_owned(),
-                },
+                .ok(),
+            };
+            let preserve = frozen.is_some()
+                && (cutover_requested || reverted.as_ref().is_none_or(|r| r["stage"] != "frozen"));
+            let released = if reverted.is_some() {
+                " The source confirmed the reversal."
+            } else {
+                ""
             };
             let (message, rolled_back, rollback_failed) = match &created {
+                Some(_) if preserve => (
+                    format!("{why}. {}{released}", sessions::LIVE_REVIEW),
+                    false,
+                    false,
+                ),
                 None => (
                     format!("{why}. Nothing was changed here.{released}"),
                     false,
@@ -1466,6 +1521,12 @@ async fn run_account(
                     }
                 }
             };
+            let mut result = json!({ "rolledBack": rolled_back, "rollbackFailed": rollback_failed,
+                "createdAccountId": created.as_ref().filter(|_| rollback_failed || preserve).map(|a| &a.id) });
+            if preserve {
+                result["recoveryRequired"] = json!(true);
+                result["sourceRevertConfirmed"] = json!(reverted.is_some());
+            }
             set_phase(
                 state,
                 caller,
@@ -1473,12 +1534,11 @@ async fn run_account(
                 source,
                 "failed",
                 Some(message),
-                Some(json!({ "rolledBack": rolled_back, "rollbackFailed": rollback_failed,
-                             "createdAccountId": created.as_ref().filter(|_| rollback_failed).map(|a| &a.id) })),
+                Some(result),
             )
-            .await;
+            .await
         }
-    }
+    };
     for fid in fetches {
         let _ = state
             .forward_agent_json(
@@ -1578,13 +1638,35 @@ mod tests {
     }
 
     #[test]
+    fn live_transfer_requires_the_destination_to_confirm_the_final_apply() {
+        for outcome in [
+            Value::Null,
+            json!({"status":"unknown"}),
+            json!({"status":"noop","verificationRequired":true}),
+            json!({"status":"applied","rolledBack":true}),
+        ] {
+            assert!(require_applied(&outcome).is_err());
+        }
+        for status in ["applied", "noop"] {
+            assert!(require_applied(&json!({"status":status})).is_ok());
+        }
+    }
+
+    #[test]
     fn both_live_checks_must_pass_before_cutover() {
         for state in ["failed", "unverified", "differs", ""] {
             assert!(require_verified(&json!({"state": state})).is_err());
         }
         assert!(require_verified(&Value::Null).is_err());
         assert!(require_verified(&json!({"state":"passed"})).is_err());
-        assert!(require_verified(&json!({"state":"passed","checks":[{"state":"passed"}]})).is_ok());
+        let mut result = json!({"state":"passed","checks":[{"state":"passed"}]});
+        assert!(require_verified(&result).is_err());
+        result["webCoverage"] = json!({"total":11,"probed":10,"passed":10});
+        assert!(require_verified(&result).is_err());
+        result["webCoverage"]["probed"] = json!(11);
+        assert!(require_verified(&result).is_err());
+        result["webCoverage"]["passed"] = json!(11);
+        assert!(require_verified(&result).is_ok());
     }
 
     #[test]

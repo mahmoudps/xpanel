@@ -1,5 +1,7 @@
 //! Canonical workspace JSON builders aligning `xpanel-api` store reads with UI contracts.
 
+pub(crate) mod performance;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
@@ -1807,71 +1809,6 @@ pub(crate) fn cron_preview(body: &Value) -> xpanel_core::Result<Value> {
         "timezone": host_time_zone(),
         "stateChanged": false,
     }))
-}
-
-/// Canonical payload for `GET /api/server/monitoring/performance` (`PerformanceHistory`).
-pub(crate) fn build_monitoring_performance_history(raw: &Value, query: &str) -> Value {
-    let window = query
-        .split('&')
-        .filter_map(|p| p.split_once('='))
-        .find(|(k, _)| *k == "window")
-        .map(|(_, v)| v)
-        .filter(|w| matches!(*w, "1h" | "6h" | "24h" | "7d" | "30d"))
-        .unwrap_or("24h");
-    let now = now_iso_utc();
-    let from = raw
-        .get("from")
-        .and_then(Value::as_str)
-        .unwrap_or(now.as_str())
-        .to_owned();
-    let to = raw
-        .get("to")
-        .and_then(Value::as_str)
-        .unwrap_or(now.as_str())
-        .to_owned();
-    let items = raw
-        .get("items")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let points: Vec<Value> = items
-        .iter()
-        .map(|s| {
-            let cpu = s.get("cpuPercent").and_then(Value::as_f64);
-            let mem = s.get("memoryMb").and_then(Value::as_f64);
-            let load1 = s.get("load1").and_then(Value::as_f64);
-            let procs = s.get("processes").and_then(Value::as_f64);
-            let disk = s.get("diskMb").and_then(Value::as_f64);
-            let mut vals = Map::new();
-            let mut insert_metric = |k: &str, v: Option<f64>| {
-                if let Some(n) = v {
-                    vals.insert(k.to_owned(), json!({ "avg": n, "max": n }));
-                } else {
-                    vals.insert(k.to_owned(), Value::Null);
-                }
-            };
-            insert_metric("cpuPercent", cpu);
-            insert_metric("memoryMb", mem);
-            insert_metric("load1", load1);
-            insert_metric("processes", procs);
-            insert_metric("diskMb", disk);
-            json!({
-                "at": s.get("at").cloned().unwrap_or_else(|| json!(now)),
-                "samples": 1,
-                "values": Value::Object(vals),
-            })
-        })
-        .collect();
-    json!({
-        "state": "read",
-        "window": window,
-        "from": from,
-        "to": to,
-        "bucketSeconds": 300,
-        "samples": points.len(),
-        "truncated": raw.get("hasMore").and_then(Value::as_bool).unwrap_or(false),
-        "points": points,
-    })
 }
 
 /// Canonical payload for `GET /api/server/default-site` (`DefaultSiteConfigResponse`).

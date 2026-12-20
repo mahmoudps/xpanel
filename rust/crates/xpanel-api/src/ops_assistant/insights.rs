@@ -351,7 +351,8 @@ fn host(db: &Db, action: Analysis, now: i64) -> Result<Value, ApiError> {
         let mean = points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64;
         let peak = points.iter().map(|p| p.1).fold(0.0_f64, f64::max);
         return Ok(
-            json!({"samples":points.len(),"avgCpuPercent":rounded(mean),"peakCpuPercent":rounded(peak)}),
+            json!({"samples":points.len(),"avgCpuPercent":rounded(mean),"peakCpuPercent":rounded(peak),
+                "performanceAt":latest.div_euclid(1000)}),
         );
     }
     let span = latest - points[points.len() - 1].0;
@@ -553,7 +554,7 @@ mod tests {
         );
         assert_eq!(
             report(&db, "assess-performance", NOW).unwrap(),
-            json!({"samples":5,"avgCpuPercent":4.0,"peakCpuPercent":8.0})
+            json!({"samples":5,"avgCpuPercent":4.0,"peakCpuPercent":8.0,"performanceAt":NOW / 1000})
         );
         for action in ["forecast-capacity", "assess-performance"] {
             assert_missing(report(&db, action, NOW + FRESH + 1), "stale_evidence");
