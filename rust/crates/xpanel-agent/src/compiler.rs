@@ -5203,62 +5203,27 @@ server {{\n\
                     .auth_plugin
                     .as_deref()
                     .unwrap_or("mysql_native_password");
-                let mut hosts = vec!["localhost".to_string()];
-                for r in acc.extra.database_remote_access.iter().flatten() {
-                    if let Some(h) = crate::mariadb_grants::mariadb_host(r.host.trim())
-                        && !hosts.contains(&h)
-                    {
-                        hosts.push(h);
-                    }
-                }
-                for host in &hosts {
+                for want in crate::mariadb_grants::desired(acc, dbu, &dbs_by_id, &db_quota_locks) {
                     // CREATE USER IF NOT EXISTS leaves an existing user's password alone, so the
                     // stored hash is set explicitly to make a password change take effect.
                     let user_sql = if plugin == "ed25519" {
-                        os_db::ed25519_user(&dbu.name, host, auth_str)
+                        os_db::ed25519_user(&dbu.name, &want.host, auth_str)
                     } else {
-                        os_db::create_user(&dbu.name, host, auth_str, true).and_then(|mut v| {
-                            v.extend(os_db::set_user_password(&dbu.name, host, auth_str, true)?);
-                            Ok(v)
-                        })
+                        os_db::create_user(&dbu.name, &want.host, auth_str, true).and_then(
+                            |mut v| {
+                                v.extend(os_db::set_user_password(
+                                    &dbu.name, &want.host, auth_str, true,
+                                )?);
+                                Ok(v)
+                            },
+                        )
                     };
                     // SHOW GRANTS needs the user to exist; a hash that does not render makes none.
                     let Ok(user_sql) = user_sql else {
                         continue;
                     };
                     sql_statements.extend(user_sql);
-                    let mut grants = BTreeMap::new();
-                    for grant in &dbu.grants {
-                        // Retain every desired grant, but converge to no effective grants
-                        // on any host until the account itself is restored.
-                        if acc.extra.trash.is_none()
-                            && let Some(target_db) = dbs_by_id.get(grant.database_id.as_str())
-                            && target_db.trashed_at.is_none()
-                            && let Ok(pattern) =
-                                xpanel_os::validate::db_grant_pattern(&target_db.name)
-                            && let Ok(privs) = os_db::normalize_privileges(
-                                (!grant.privileges.is_empty())
-                                    .then_some(grant.privileges.as_slice()),
-                            )
-                        {
-                            let privs: Vec<String> =
-                                privs.iter().map(|p| (*p).to_string()).collect();
-                            // A database over its size limit keeps only the rights to read and shrink it.
-                            let privs = if db_quota_locks.contains(&target_db.name) {
-                                crate::db_quota::kept_privileges(privs)
-                            } else {
-                                privs
-                            };
-                            if !privs.is_empty() {
-                                grants.insert(pattern, privs);
-                            }
-                        }
-                    }
-                    grant_sync.push(crate::mariadb_grants::UserGrants {
-                        user: dbu.name.clone(),
-                        host: host.clone(),
-                        grants,
-                    });
+                    grant_sync.push(want);
                 }
             }
         }

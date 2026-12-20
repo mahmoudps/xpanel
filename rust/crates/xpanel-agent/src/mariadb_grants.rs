@@ -7,7 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use xpanel_os::db::{MARIADB_PRIVILEGES, quote_ident, quote_string};
+use xpanel_os::db::{MARIADB_PRIVILEGES, normalize_privileges, quote_ident, quote_string};
+use xpanel_os::validate::db_grant_pattern;
+
+use crate::ports::{AccountRecord, DatabaseRecord, DatabaseUserRecord};
 
 /// The privileges one user at one host should hold, keyed by database grant pattern
 /// (the database name with `_` escaped, as MariaDB reports it).
@@ -17,6 +20,56 @@ pub struct UserGrants {
     pub user: String,
     pub host: String,
     pub grants: BTreeMap<String, Vec<String>>,
+}
+
+/// What a saved user of `acc` should hold, for each host it signs in from: this server and the
+/// account's remote-access entries. `dbs` are the account's MariaDB databases by id.
+pub fn desired(
+    acc: &AccountRecord,
+    user: &DatabaseUserRecord,
+    dbs: &BTreeMap<&str, &DatabaseRecord>,
+    quota_locks: &BTreeSet<String>,
+) -> Vec<UserGrants> {
+    let mut hosts = vec!["localhost".to_owned()];
+    for r in acc.extra.database_remote_access.iter().flatten() {
+        if let Some(h) = mariadb_host(r.host.trim())
+            && !hosts.contains(&h)
+        {
+            hosts.push(h);
+        }
+    }
+    let mut grants = BTreeMap::new();
+    for grant in &user.grants {
+        // Retain every desired grant, but converge to no effective grants on any host until the
+        // account itself is restored.
+        if acc.extra.trash.is_none()
+            && let Some(db) = dbs.get(grant.database_id.as_str())
+            && db.trashed_at.is_none()
+            && let Ok(pattern) = db_grant_pattern(&db.name)
+            && let Ok(privs) = normalize_privileges(
+                (!grant.privileges.is_empty()).then_some(grant.privileges.as_slice()),
+            )
+        {
+            let privs: Vec<String> = privs.iter().map(|p| (*p).to_string()).collect();
+            // A database over its size limit keeps only the rights to read and shrink it.
+            let privs = if quota_locks.contains(&db.name) {
+                crate::db_quota::kept_privileges(privs)
+            } else {
+                privs
+            };
+            if !privs.is_empty() {
+                grants.insert(pattern, privs);
+            }
+        }
+    }
+    hosts
+        .into_iter()
+        .map(|host| UserGrants {
+            user: user.name.clone(),
+            host,
+            grants: grants.clone(),
+        })
+        .collect()
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -99,6 +152,25 @@ fn parse_show_grants(output: &str) -> BTreeMap<(String, String), HeldGrants> {
         slot.1 |= grant_option;
     }
     held
+}
+
+/// What each `(user, host)` holds, by database name; `*` stands for a right over every database.
+pub fn held_by_user(
+    show_grants: &str,
+) -> BTreeMap<(String, String), BTreeMap<String, Vec<String>>> {
+    parse_show_grants(show_grants)
+        .into_iter()
+        .map(|(user, held)| {
+            let everywhere = held.global.then(|| ("*".to_owned(), Vec::new()));
+            let databases = held
+                .databases
+                .into_iter()
+                .map(|(pattern, (privileges, _))| {
+                    (pattern.replace('\\', ""), privileges.into_iter().collect())
+                });
+            (user, everywhere.into_iter().chain(databases).collect())
+        })
+        .collect()
 }
 
 /// The database grants one user holds at one host, for adopting a server-only user. `None` when
@@ -200,17 +272,20 @@ pub fn grant_changes(desired: &[UserGrants], show_grants: &str) -> Vec<String> {
     stmts
 }
 
+/// The statement that reports what one user holds at one host.
+pub fn show_grants_statement(user: &str, host: &str) -> Option<String> {
+    Some(format!(
+        "SHOW GRANTS FOR {}@{};",
+        quote_string(user).ok()?,
+        quote_string(host).ok()?
+    ))
+}
+
 /// The query that reports every user's current grants.
 pub fn show_grants_query(desired: &[UserGrants]) -> Vec<String> {
     desired
         .iter()
-        .filter_map(|u| {
-            Some(format!(
-                "SHOW GRANTS FOR {}@{};",
-                quote_string(&u.user).ok()?,
-                quote_string(&u.host).ok()?
-            ))
-        })
+        .filter_map(|u| show_grants_statement(&u.user, &u.host))
         .collect()
 }
 
@@ -338,6 +413,17 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn held_grants_are_named_by_database() {
+        let held = held_by_user(&format!(
+            "{HELD}\nGRANT ALL PRIVILEGES ON *.* TO `ops`@`%` WITH GRANT OPTION"
+        ));
+        let alice = &held[&("alice_u".to_owned(), "localhost".to_owned())];
+        assert_eq!(alice["alice_app"], ["INSERT", "SELECT", "UPDATE"]);
+        assert!(alice.contains_key("alice_old") && !alice.contains_key("*"));
+        assert!(held[&("ops".to_owned(), "%".to_owned())].contains_key("*"));
     }
 
     #[test]
