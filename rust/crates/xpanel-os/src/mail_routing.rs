@@ -1065,6 +1065,8 @@ mod tests {
         let rules = plan.list_gates[0].rules("/home/a/mail/a.test/board/listgate");
         assert_eq!(rules["maxMessageKb"], 512);
         assert_eq!(rules["members"], json!(["m3@remote.test"]));
+        // The gate program refuses an incomplete file, and then holds every post.
+        serde_json::from_value::<xpanel_host_programs::list_gate::ListGateRules>(rules).unwrap();
         let boxes: BTreeSet<String> = ["info@a.test".to_owned()].into();
         let m = domain_maps("a.test", &boxes, false, plan.domains.get("a.test"));
         assert_eq!(m.aliases["team@a.test"], "m1@remote.test,m2@remote.test");

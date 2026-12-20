@@ -148,6 +148,11 @@ pub async fn tick(st: &AgentAppState, now_ms: i64) -> Result<String> {
                 "The website {} is set to stop on {when}. Change or clear the date on its Site settings page to keep it running.\n",
                 r.name
             );
+            let (subject, text) = crate::alerts::in_panel_language(
+                &st.store.root_dir().join(xpanel_state::paths::SERVER_DIR),
+                &subject,
+                &text,
+            );
             if crate::schedulers::send_alert(
                 &st.executor,
                 &format!("xpanel@{host}"),

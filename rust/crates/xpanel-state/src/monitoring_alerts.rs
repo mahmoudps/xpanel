@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::{ErrorCode, Locale, Result, XpanelError};
 
 /// Extended-state files, relative to `<state root>/server`.
 pub const ALERT_RULES_FILE: &str = "monitoring/alerts.json";
@@ -257,6 +257,8 @@ pub struct Channels {
     pub critical_only_email: bool,
     /// Bot token and chat id.
     pub telegram: Option<(Option<String>, String)>,
+    /// The language of the messages, the default one of the panel.
+    pub locale: Locale,
 }
 
 impl Channels {
@@ -306,6 +308,7 @@ pub fn channels_of(raw: &Value, key: Option<&Value>) -> Channels {
                 text(&raw["telegram"]["chatId"]).map(|c| (text(&raw["telegram"]["botToken"]), c))
             })
             .flatten(),
+        locale: Locale::En,
     }
 }
 

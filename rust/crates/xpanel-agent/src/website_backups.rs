@@ -689,6 +689,11 @@ pub async fn mutate(
                 .and_then(|d| d.into_iter().find(|d| d.id == domain_id))
                 .map_or_else(|| domain_id.clone(), |d| d.name);
             let (subject, text) = notice(&name, result.is_ok(), &now_iso_utc());
+            let (subject, text) = crate::alerts::in_panel_language(
+                &state.store.root_dir().join(xpanel_state::paths::SERVER_DIR),
+                &subject,
+                &text,
+            );
             let sender = format!("xpanel@{}", crate::alerts::server_name(&state));
             let sent =
                 crate::schedulers::send_alert(&state.executor, &sender, to, &subject, &text).await;

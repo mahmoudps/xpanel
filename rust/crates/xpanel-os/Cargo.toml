@@ -21,3 +21,6 @@ xpanel-core.workspace = true
 [features]
 # Builders of small fixture files (a GeoIP database) for other crates' tests.
 test-support = []
+
+[dev-dependencies]
+xpanel-host-programs.workspace = true

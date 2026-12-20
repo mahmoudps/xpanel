@@ -417,12 +417,17 @@ pub(crate) async fn alert_root(st: &AgentAppState, subject: &str, text: &str) {
         .map(|s| s.hostname)
         .unwrap_or_default();
     if !host.is_empty() {
+        let (subject, text) = crate::alerts::in_panel_language(
+            &st.store.root_dir().join(xpanel_state::paths::SERVER_DIR),
+            subject,
+            text,
+        );
         let _ = crate::schedulers::send_alert(
             &st.executor,
             &format!("xpanel@{host}"),
             &format!("root@{host}"),
-            subject,
-            text,
+            &subject,
+            &text,
         )
         .await;
     }

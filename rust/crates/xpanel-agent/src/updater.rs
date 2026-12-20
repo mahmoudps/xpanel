@@ -121,23 +121,20 @@ fn finished(job: &DurableJobRecord, at: &str) -> Option<RunResult> {
 /// The administrator's mail about a result: its subject and text.
 fn message(result: &RunResult, current: &str) -> (String, String) {
     let version = result.version.as_deref().unwrap_or_default();
-    let reason = result
-        .reason
-        .as_deref()
-        .unwrap_or("No reason was recorded.");
+    let reason = result.reason.as_deref().unwrap_or("no reason was recorded");
     let running = format!("The running version is {current}.");
     match result.outcome {
         Outcome::Updated => (format!("xPanel was updated to {version}"), running),
         Outcome::Refused => (
             format!("The automatic update to {version} could not start"),
             format!(
-                "{reason}\n{running} It is tried again until one hour after the scheduled time, then at the next one."
+                "{reason}\n{running}\nIt is tried again until one hour after the scheduled time, then at the next one."
             ),
         ),
         _ => (
             format!("The automatic update to {version} did not finish"),
             format!(
-                "{reason}\n{running} It is not tried again automatically. Review it on the Upgrade page and start it there."
+                "{reason}\n{running}\nIt is not tried again automatically. Review it on the Upgrade page and start it there."
             ),
         ),
     }
@@ -145,6 +142,11 @@ fn message(result: &RunResult, current: &str) -> (String, String) {
 
 async fn tell(st: &AgentAppState, ledger: &mut UpdaterLedger, result: &RunResult) {
     let (subject, text) = message(result, &st.lifecycle.current_version);
+    let (subject, text) = crate::alerts::in_panel_language(
+        &st.store.root_dir().join(xpanel_state::paths::SERVER_DIR),
+        &subject,
+        &text,
+    );
     ledger.mail_error = crate::alerts::admin_mail(st, &subject, &text)
         .await
         .err()

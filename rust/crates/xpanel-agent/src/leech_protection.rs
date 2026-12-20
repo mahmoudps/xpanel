@@ -550,7 +550,16 @@ struct HostNotify<'a> {
 impl Notify for HostNotify<'_> {
     async fn alert(&self, to: &str, subject: &str, text: &str) -> Result<()> {
         let sender = format!("xpanel@{}", crate::alerts::server_name(self.st));
-        crate::schedulers::send_alert(&self.st.executor, &sender, to, subject, text).await
+        let (subject, text) = crate::alerts::in_panel_language(
+            &self
+                .st
+                .store
+                .root_dir()
+                .join(xpanel_state::paths::SERVER_DIR),
+            subject,
+            text,
+        );
+        crate::schedulers::send_alert(&self.st.executor, &sender, to, &subject, &text).await
     }
     async fn audit(&self, path: &str, users: &[String], disabled: bool, alert: &str) {
         let detail = [

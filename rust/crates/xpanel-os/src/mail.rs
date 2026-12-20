@@ -1,8 +1,7 @@
 //! Mail service configuration renderers of the account-home model: the Dovecot conf.d files,
-//! the managed Postfix main.cf and master.cf blocks with their outbound IP transports, the Sieve
-//! check of staged scripts, and the BoxTrapper and list gate rule documents.
+//! the managed Postfix main.cf and master.cf blocks with their outbound IP transports, and the
+//! Sieve check of staged scripts.
 
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use xpanel_core::Result;
 
@@ -634,74 +633,6 @@ pub fn sieve_config_test() -> ConfigTest {
             SIEVE_CHECK_DIR.to_string(),
         ],
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoxTrapperTemplate {
-    pub subject: String,
-    pub body: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoxTrapperTemplates {
-    pub verify: BoxTrapperTemplate,
-    pub released: BoxTrapperTemplate,
-    pub failed: BoxTrapperTemplate,
-    pub deny: BoxTrapperTemplate,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoxTrapperRules {
-    pub mailbox: String,
-    pub store: String,
-    pub extra_addresses: Vec<String>,
-    pub display_name: String,
-    pub retention_days: u32,
-    pub spam_bypass: Option<i32>,
-    pub auto_allow_sent: bool,
-    pub allow_by_association: bool,
-    pub daily_notices: u32,
-    pub templates: BoxTrapperTemplates,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ListPostingAction {
-    Hold,
-    Reject,
-    Discard,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ListPostingPolicy {
-    Open,
-    Members,
-    Moderated,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListGateRules {
-    pub address: String,
-    pub store: String,
-    pub members: Vec<String>,
-    pub moderators: Vec<String>,
-    pub moderated_members: Vec<String>,
-    pub posting: ListPostingPolicy,
-    pub non_member_action: ListPostingAction,
-    pub member_action: ListPostingAction,
-    pub accept_senders: Vec<String>,
-    pub hold_senders: Vec<String>,
-    pub reject_senders: Vec<String>,
-    pub discard_senders: Vec<String>,
-    pub max_message_kb: u64,
-    pub notify_moderators: bool,
-    pub notify_sender: bool,
-    pub retention_days: u32,
 }
 
 pub fn is_valid_autoreply_address(addr: &str) -> bool {

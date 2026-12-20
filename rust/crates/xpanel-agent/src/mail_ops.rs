@@ -2466,6 +2466,35 @@ fn default_boxtrapper_templates() -> serde_json::Value {
     })
 }
 
+/// What the delivery program reads. A notice without its own text gets the one the page shows as
+/// the default: the program refuses an incomplete file, and mail then skips the hold.
+pub(crate) fn boxtrapper_rules(
+    mailbox: &str,
+    store: &str,
+    config: &serde_json::Value,
+) -> serde_json::Value {
+    let standard = default_boxtrapper_config();
+    let mut templates = default_boxtrapper_templates();
+    for (name, text) in templates.as_object_mut().into_iter().flatten() {
+        if let Some(own) = config["templates"].get(name).filter(|t| t.is_object()) {
+            *text = own.clone();
+        }
+    }
+    let field = |name: &str| config.get(name).unwrap_or(&standard[name]);
+    serde_json::json!({
+        "mailbox": mailbox,
+        "store": store,
+        "extraAddresses": field("extraAddresses"),
+        "displayName": field("displayName"),
+        "retentionDays": field("retentionDays"),
+        "spamBypass": field("spamBypass"),
+        "autoAllowSent": field("autoAllowSent"),
+        "allowByAssociation": field("allowByAssociation"),
+        "dailyNotices": 100,
+        "templates": templates,
+    })
+}
+
 fn default_boxtrapper_config() -> serde_json::Value {
     serde_json::json!({
         "enabled": false,
@@ -3587,6 +3616,39 @@ mod tests {
         list_gate_address, render_dav_mobileconfig, sanitize_signature_html, split_vcards,
     };
     use xpanel_core::ErrorCode;
+
+    /// Mail of a stranger reached the inbox when the saved settings had no notice text of their own.
+    #[test]
+    fn default_boxtrapper_settings_hold_the_mail_of_a_stranger() {
+        use xpanel_host_programs::{boxtrapper, sendmail};
+        struct Sent(Vec<String>);
+        impl sendmail::SendmailRunner for Sent {
+            fn send(&mut self, args: &[String], _: sendmail::SendmailInput<'_>) -> bool {
+                self.0.push(args.join(" "));
+                true
+            }
+        }
+        let dir = crate::test_dir::TestDir::new("xpanel-boxtrapper");
+        let store = dir.join("boxtrapper").display().to_string();
+        let mut own = super::default_boxtrapper_config();
+        own["templates"]["deny"] = serde_json::json!({ "subject": "No", "body": "No mail\n" });
+        let saved = super::boxtrapper_rules("info@a.test", &store, &own);
+        assert_eq!(saved["templates"]["deny"]["subject"], "No");
+        let rules = dir.join("rules.json");
+        std::fs::write(&rules, saved.to_string()).unwrap();
+        let mail = "From: ann@b.test\r\nTo: info@a.test\r\nSubject: Hello\r\n\r\nHi\r\n";
+        let env = [("SENDER".to_owned(), "ann@b.test".to_owned())].into();
+        let mut sent = Sent(Vec::new());
+        let answer = boxtrapper::filter(
+            &rules,
+            &mut mail.as_bytes(),
+            &env,
+            &mut sent,
+            time::OffsetDateTime::now_utc(),
+        );
+        assert_eq!(answer.unwrap(), "hold");
+        assert_eq!(sent.0.len(), 1, "the sender is asked to confirm");
+    }
 
     #[test]
     fn list_gate_address_is_deterministic_invalid_domain() {
