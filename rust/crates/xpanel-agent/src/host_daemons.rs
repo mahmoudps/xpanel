@@ -469,8 +469,9 @@ mod tests {
         );
         assert!(check(&of(vec![daemon("a", "bob")]), &none, &accounts).is_err());
         assert!(check(&of(vec![daemon("../a", "root")]), &none, &accounts).is_err());
-        let saved = of(vec![daemon("a", "bob")]);
-        let more = of(vec![daemon("a", "bob"), daemon("b", "root")]);
+        let kept = daemon("a", "bob");
+        let saved = of(vec![kept.clone()]);
+        let more = of(vec![kept, daemon("b", "root")]);
         check(&more, &saved, &accounts).unwrap();
         let mut relative = daemon("a", "root");
         relative.command = "worker".to_owned();
