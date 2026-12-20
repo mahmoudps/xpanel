@@ -73,9 +73,12 @@ pub(crate) fn account_command(
     }
     let mut argv = vec![SYSTEMD_RUN.to_owned(), "--quiet".to_owned()];
     match &run.unit {
+        // Collected when it ends, so a failed run never stays a failed unit of the host; its
+        // outcome is read back from the journal (`unit_state`).
         Some(unit) => argv.extend([
             format!("--unit={unit}"),
             "--no-block".to_owned(),
+            "--collect".to_owned(),
             "--property=Type=oneshot".to_owned(),
             format!("--property=TimeoutStartSec={}s", run.max_secs),
         ]),
@@ -178,7 +181,26 @@ fn require_active(acc: &AccountRecord) -> Result<()> {
     }
 }
 
-/// `inactive`, `activating` or `failed` of one unit; `None` when systemd cannot be read.
+/// systemd's journal message ids for a unit that ended in failure and one that ended cleanly.
+const UNIT_FAILED_MESSAGE: &str = "d9b373ed55a64feb8242e02dbe79a49c";
+const UNIT_DEACTIVATED_MESSAGE: &str = "7ad2d189f7e94e70a38c781354912448";
+
+/// `failed` when the latest run of a collected unit ended in failure, from its journal lines
+/// in `--output=json`; `none` when it ended cleanly or never ran.
+fn last_run_result(journal: &str) -> &'static str {
+    journal
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|entry| match entry["MESSAGE_ID"].as_str() {
+            Some(UNIT_FAILED_MESSAGE) => Some("failed"),
+            Some(UNIT_DEACTIVATED_MESSAGE) => Some("none"),
+            _ => None,
+        })
+        .unwrap_or("none")
+}
+
+/// `running`, `failed` or `none` of one unit; `None` when systemd cannot be read.
 async fn unit_state(state: &AgentAppState, unit: &str) -> Option<&'static str> {
     if !Path::new(SYSTEMCTL).exists() {
         return None;
@@ -204,7 +226,20 @@ async fn unit_state(state: &AgentAppState, unit: &str) -> Option<&'static str> {
             .to_owned()
     };
     Some(if value("LoadState=") != "loaded" {
-        "none"
+        let argv = [
+            "/usr/bin/journalctl".to_owned(),
+            format!("--unit={unit}"),
+            "--lines=50".to_owned(),
+            "--output=json".to_owned(),
+            "--output-fields=MESSAGE_ID".to_owned(),
+            "--no-pager".to_owned(),
+            "--quiet".to_owned(),
+        ];
+        let journal = state.executor.run_command(&argv).await.ok()?;
+        if !journal.ok {
+            return None;
+        }
+        last_run_result(&journal.stdout)
     } else {
         match value("ActiveState=").as_str() {
             "activating" => "running",
@@ -745,6 +780,21 @@ pub async fn perl_modules(
             "the CPAN client {CPANM} or {MAKE} is not installed on this server"
         )));
     }
+    if action == "uninstall"
+        && !perl_inventory(state, acc)
+            .await?
+            .iter()
+            .any(|m| m["name"].as_str() == Some(module))
+    {
+        return Err(xpanel_err_detail(
+            ErrorCode::NotFound,
+            "the module is not installed in this account's Perl library",
+            &[
+                ("stateChanged", json!(false)),
+                ("reason", json!("module_not_installed")),
+            ],
+        ));
+    }
     if unit_state(state, &unit).await == Some("running") {
         return Err(xpanel_err_detail(
             ErrorCode::Conflict,
@@ -1195,6 +1245,7 @@ pub(crate) mod tests {
         assert_confined(&argv);
         assert_eq!(argv[2], "--unit=xpanel-perl-alice.service");
         assert!(argv.contains(&"--no-block".to_owned()));
+        assert!(argv.contains(&"--collect".to_owned()));
         assert!(argv.contains(&"--property=Type=oneshot".to_owned()));
         assert!(argv.contains(&"--property=TimeoutStartSec=900s".to_owned()));
         assert_eq!(
@@ -1208,6 +1259,23 @@ pub(crate) mod tests {
                 "JSON::Tiny"
             ]
         );
+    }
+
+    #[test]
+    fn a_collected_unit_reports_the_result_of_its_latest_run() {
+        let failed = format!(r#"{{"MESSAGE_ID":"{UNIT_FAILED_MESSAGE}"}}"#);
+        let clean = format!(r#"{{"MESSAGE_ID":"{UNIT_DEACTIVATED_MESSAGE}"}}"#);
+        let output = r#"{"MESSAGE":"cpanm output"}"#;
+        assert_eq!(
+            last_run_result(&format!("{clean}\n{output}\n{failed}\n{output}")),
+            "failed"
+        );
+        assert_eq!(
+            last_run_result(&format!("{failed}\n{output}\n{clean}")),
+            "none"
+        );
+        assert_eq!(last_run_result(&format!("{output}\nnot json")), "none");
+        assert_eq!(last_run_result(""), "none");
     }
 
     #[test]

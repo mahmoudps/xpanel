@@ -204,6 +204,13 @@ from `GET /api/jobs/{id}/log`. The agent omits free-form installer output and re
 receives an interrupt and can finish a critical transaction. Check the final job status and
 installed versions before retrying. Cancellation does not undo changes already made.
 
+An account's **Perl Modules** change runs `cpanm` as the account in the transient unit
+`xpanel-perl-<user>.service`. systemd removes the unit when it ends, so a failed run never
+stays a failed unit of the host; the page reads the outcome of the latest run from the
+unit's journal and shows **Last operation failed** until the next change. Removing a module
+that is not in the account's `~/perl5` library is refused with `module_not_installed`
+before any unit starts.
+
 ## Account limits
 
 Every apply sets each account's plan disk limit as a kernel quota on the filesystem that holds the
