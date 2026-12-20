@@ -11,6 +11,7 @@ import {
   Settings2,
   SlidersHorizontal,
   Trash2,
+  Upload,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
@@ -34,6 +35,7 @@ import { ApiError, apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { AddressImport } from './AddressImport.tsx'
 import {
   CopyButton,
   EmailPageShell,
@@ -114,6 +116,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
 
   // Create mailbox drawer
   const [createOpen, setCreateOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [createLocalPart, setCreateLocalPart] = useState('')
   const [createDomainChoice, setCreateDomainId] = useState('')
   const createDomainId = createDomainChoice || (domains[0]?.id ?? '')
@@ -568,6 +571,13 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       }}
       secondaryActions={[
         {
+          id: 'import',
+          label: tx('Import addresses', 'استيراد العناوين'),
+          icon: <Upload className="size-4" />,
+          disabled: domains.length === 0,
+          onSelect: () => setImportOpen(true),
+        },
+        {
           id: 'refresh',
           label: t('common.refresh'),
           icon: <RefreshCw className="size-4" />,
@@ -1015,6 +1025,8 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           </div>
         ) : null}
       </Drawer>
+
+      <AddressImport open={importOpen} onOpenChange={setImportOpen} onImported={loadData} />
 
       {/* Delete Confirmation */}
       <ConfirmDialog

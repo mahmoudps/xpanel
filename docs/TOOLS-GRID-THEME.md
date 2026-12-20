@@ -233,7 +233,7 @@ page. Site health and Resources & quotas move from General to Metrics, where sit
 | Email | Global Email Filters | Email filters |
 | Email | Email Filters | Email filters; per mailbox in xMail Email filters |
 | Email | Email Deliverability | Deliverability |
-| Email | Address Importer | Not provided |
+| Email | Address Importer | Email accounts → Import addresses |
 | Email | Spam Filters | Spam filters |
 | Email | Encryption | Email encryption |
 | Email | BoxTrapper | Spam filters → BoxTrapper; per mailbox in xMail Spam |
