@@ -24,7 +24,7 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 interface ServerInformationPayload {
   readonly context: { readonly accountId: string }
   readonly plan: string
-  readonly hostname: string
+  readonly hostname: string | null
   readonly panelVersion: string | null
   readonly os: {
     readonly id: string
@@ -221,6 +221,11 @@ export function ServerInfoPage({ surface, section, page }: WorkspacePageProps) {
                   <FactItem label={bi(locale, 'Perl path', 'مسار Perl')} value={serverInfo?.paths.perl} mono />
                 </dl>
 
+                {serverInfo && !serverInfo.services && (
+                  <p className="pt-4 border-t border-line text-[13px] leading-(--ds-lh-13) text-text-2">
+                    {bi(locale, 'The server did not report its services.', 'لم يُبلغ الخادم عن خدماته.')}
+                  </p>
+                )}
                 {serverInfo?.services && serverInfo.services.length > 0 && (
                   <div className="pt-4 border-t border-line space-y-3">
                     <h3 className="text-[14px] leading-[22px] font-semibold text-text">

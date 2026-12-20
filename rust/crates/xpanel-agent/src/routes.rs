@@ -3601,15 +3601,13 @@ async fn account_server_info_handler(
         "server_info",
     )
     .await?;
-    let info = build_host_info(&state.executor, &state.store)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
     let payload = crate::account_views::build_account_server_info(
+        &state.executor,
         &state.store,
         &acc,
         &format!("{:?}", state.os.id),
-        &info,
-    );
+    )
+    .await;
     Ok(json_response(StatusCode::OK, &payload))
 }
 
