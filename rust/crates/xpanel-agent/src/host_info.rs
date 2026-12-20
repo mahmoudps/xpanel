@@ -1000,6 +1000,18 @@ async fn read_host_disk_inventory(
     )
 }
 
+/// The panel release this server runs, as `/opt/xpanel/current` and its `VERSION` file name it.
+pub(crate) fn installed_release() -> Option<String> {
+    release_at(Path::new("/opt/xpanel/current"))
+}
+
+fn release_at(current: &Path) -> Option<String> {
+    let root = std::fs::canonicalize(current).ok()?;
+    let version = std::fs::read_to_string(root.join("VERSION")).ok()?;
+    let version = version.trim();
+    (root.file_name()?.to_str()? == version).then(|| version.to_owned())
+}
+
 pub(crate) fn uptime_seconds(text: &str) -> Option<u64> {
     let secs: f64 = text.split_whitespace().next()?.parse().ok()?;
     (0.0..u64::MAX as f64)
@@ -1076,15 +1088,8 @@ async fn read_host_identity(
             map.insert("model".into(), serde_json::json!(model));
         }
     }
-    if let Ok(Some(ver)) = executor.read_file("/opt/xpanel/VERSION").await {
-        let v = ver.trim();
-        if !v.is_empty() {
-            map.insert("version".into(), serde_json::json!(v));
-        }
-    } else if let Ok(v) = std::env::var("XPANEL_VERSION")
-        && !v.trim().is_empty()
-    {
-        map.insert("version".into(), serde_json::json!(v.trim()));
+    if let Some(version) = installed_release() {
+        map.insert("version".into(), serde_json::json!(version));
     }
     for path in [
         "/sys/fs/cgroup/xpanel.slice/cgroup.subtree_control",
@@ -2661,6 +2666,20 @@ pub async fn read_account_live_resources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_release_is_the_folder_and_version_current_names() {
+        let dir = std::env::temp_dir().join(format!("xpanel-release-{}", uuid::Uuid::new_v4()));
+        let (release, current) = (dir.join("0.1.9"), dir.join("current"));
+        std::fs::create_dir_all(&release).unwrap();
+        std::os::unix::fs::symlink(&release, &current).unwrap();
+        assert_eq!(release_at(&current), None);
+        std::fs::write(release.join("VERSION"), "0.1.9\n").unwrap();
+        assert_eq!(release_at(&current).as_deref(), Some("0.1.9"));
+        std::fs::write(release.join("VERSION"), "0.1.8\n").unwrap();
+        assert_eq!(release_at(&current), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_default_ipv4_is_the_route_source_address() {

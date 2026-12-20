@@ -26,105 +26,16 @@ fn scope_key(reseller_id: Option<&str>) -> &str {
     reseller_id.unwrap_or("root")
 }
 
-/// Canonical payload for `GET /api/server/support` (`SupportSummaryPayload`).
-pub(crate) fn build_server_support(store: &StateStore) -> xpanel_core::Result<Value> {
-    let saved = store
-        .server_settings()
-        .read_or_default("support.json", json!({}))?;
-    let tickets = saved.get("tickets").cloned().unwrap_or_else(|| json!([]));
-    let contact = saved
-        .get("contact")
-        .cloned()
-        .unwrap_or_else(|| json!({ "state": "not-configured" }));
-    let os_release = read_os_release_fields();
-    let release_state = if os_release.0.is_some() {
-        "read"
+/// The support contact saved in Branding.
+pub(crate) fn support_contact(store: &StateStore) -> xpanel_core::Result<Value> {
+    let saved = store.get_panel_branding()?.branding.unwrap_or_default();
+    let filled = |s: String| (!s.trim().is_empty()).then_some(s);
+    let (url, email) = (filled(saved.support_url), filled(saved.support_email));
+    Ok(if url.is_some() || email.is_some() {
+        json!({ "state": "configured", "url": url, "email": email })
     } else {
-        "unavailable"
-    };
-    Ok(json!({
-        "summary": {
-            "observedAt": now_iso_utc(),
-            "host": "unavailable",
-            "versions": {
-                "panel": {
-                    "state": "read",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "releasePath": Value::Null,
-                },
-                "node": "none (pure-rust)",
-            },
-            "os": {
-                "profile": {
-                    "id": os_release.0.as_deref().unwrap_or("linux"),
-                    "versionId": os_release.1.as_deref().unwrap_or(""),
-                    "family": "debian",
-                },
-                "release": {
-                    "state": release_state,
-                    "id": os_release.0,
-                    "versionId": os_release.1,
-                    "prettyName": os_release.2,
-                },
-            },
-            "uptime": { "state": "unavailable", "seconds": Value::Null },
-            "services": { "state": "unavailable", "items": [] },
-            "generation": {
-                "state": "none",
-                "id": Value::Null,
-                "status": Value::Null,
-                "createdAt": Value::Null,
-                "testedAt": Value::Null,
-                "activatedAt": Value::Null,
-                "checksum": Value::Null,
-            },
-            "drift": {
-                "state": "none",
-                "generationId": Value::Null,
-                "manifestMissing": Value::Null,
-                "count": Value::Null,
-                "byReason": {},
-            },
-            "failedJobs": { "state": "read", "items": [] },
-        },
-        "manifest": {
-            "id": "support-bundle",
-            "schemaVersion": 1,
-            "format": "tar.gz",
-            "sections": [
-                { "id": "versions", "text": "Panel runtime and OS metadata" },
-                { "id": "services", "text": "System service health summary" },
-                { "id": "generations", "text": "Latest desired-state generation" },
-            ],
-            "excluded": [
-                { "id": "secrets", "text": "Tokens, private keys, password hashes" },
-            ],
-        },
-        "contact": contact,
-        "tickets": tickets,
-    }))
-}
-
-fn read_os_release_fields() -> (Option<String>, Option<String>, Option<String>) {
-    let Ok(raw) = std::fs::read_to_string("/etc/os-release") else {
-        return (None, None, None);
-    };
-    let mut id = None;
-    let mut version_id = None;
-    let mut pretty = None;
-    for line in raw.lines() {
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let clean = v.trim().trim_matches('"').to_owned();
-        match k.trim() {
-            "ID" => id = Some(clean),
-            "VERSION_ID" => version_id = Some(clean),
-            "PRETTY_NAME" => pretty = Some(clean),
-            _ => {}
-        }
-    }
-    (id, version_id, pretty)
+        json!({ "state": "not-configured" })
+    })
 }
 
 /// Canonical payload for `GET /api/accounts/preflight` (`PreflightResult`).

@@ -297,62 +297,34 @@ export interface MonitoringAlertsView {
 export interface SupportSummaryPayload {
   readonly summary: {
     readonly observedAt: string
-    readonly host: 'read' | 'unavailable'
-    readonly versions: {
-      readonly panel: { readonly state: 'read' | 'unavailable'; readonly version: string | null; readonly releasePath: string | null }
-      readonly node: string
-    }
-    readonly os: {
-      readonly profile: { readonly id: string; readonly versionId: string; readonly family: string }
-      readonly release: { readonly state: 'read' | 'unavailable'; readonly id: string | null; readonly versionId: string | null; readonly prettyName: string | null }
-    }
-    readonly uptime: { readonly state: 'read' | 'unavailable'; readonly seconds: number | null }
+    readonly release: string | null
+    readonly os: { readonly id: string; readonly versionId: string; readonly family: 'debian' | 'rhel'; readonly prettyName: string | null }
+    readonly uptimeSeconds: number | null
     readonly services: {
       readonly state: 'read' | 'unavailable'
       readonly items: readonly { readonly id: string; readonly label: string; readonly unit: string | null; readonly state: string }[]
     }
-    readonly generation: {
-      readonly state: 'read' | 'none' | 'unavailable'
-      readonly id: number | null
-      readonly status: string | null
-      readonly createdAt: string | null
-      readonly testedAt: string | null
-      readonly activatedAt: string | null
-      readonly checksum: string | null
-    }
-    readonly drift: {
-      readonly state: 'read' | 'none' | 'unavailable'
-      readonly generationId: number | null
-      readonly manifestMissing: boolean | null
-      readonly count: number | null
-      readonly byReason: Readonly<Record<string, number>>
-    }
+    readonly generation: { readonly state: 'read' | 'none' | 'unavailable'; readonly id?: number; readonly activatedAt?: string | null }
+    readonly drift: { readonly state: 'read' | 'none' | 'unavailable'; readonly count?: number }
     readonly failedJobs: {
       readonly state: 'read' | 'unavailable'
       readonly items: readonly {
         readonly id: string
         readonly referenceCode: string | null
         readonly kind: string
-        readonly failureClass: string | null
-        readonly createdAt: string
-        readonly startedAt: string | null
-        readonly finishedAt: string | null
+        readonly failedAt: string
         readonly error: string | null
-        readonly steps: readonly { readonly id: string; readonly state: string; readonly exitCode: number | null }[]
       }[]
     }
-  } | null
+  }
   readonly manifest: {
     readonly id: string
-    readonly schemaVersion: number
-    readonly format: string
     readonly sections: readonly { readonly id: string; readonly text: string }[]
     readonly excluded: readonly { readonly id: string; readonly text: string }[]
   }
   readonly contact:
     | { readonly state: 'configured'; readonly url: string | null; readonly email: string | null }
     | { readonly state: 'not-configured' }
-    | { readonly state: 'unavailable' }
 }
 
 export interface RepairDiagnostic {

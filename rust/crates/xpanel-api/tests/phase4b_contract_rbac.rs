@@ -410,6 +410,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains(" /host/web-stats/")
                     || head.starts_with("GET /accounts/alice/web-stats")
                     || head.starts_with("GET /accounts/alice/site-health")
+                    || head.starts_with("GET /host/support ")
+                    || head.starts_with("GET /host/support/bundle?")
                     || head.starts_with("GET /accounts/alice/traffic-monitor")
                     || head.contains(" /host/nodes/")
                     || head.starts_with("POST /host/mail/queue/drain ")
@@ -6642,6 +6644,47 @@ async fn server_database_pages_are_root_only() {
         !agent_log(&fix).contains("/host/databases/"),
         "nothing reached the host"
     );
+}
+
+#[tokio::test]
+async fn support_is_for_root_and_a_bundle_download_names_its_manifest() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let get = async |user: &str, path: &str| {
+        let (_, cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, user);
+        let cookie = cookie.unwrap();
+        authed_request(
+            &router,
+            EntryPoint::Xwhm,
+            Method::GET,
+            path,
+            &cookie,
+            None,
+            None,
+        )
+        .await
+    };
+    let bundle = "/api/server/support/bundle";
+    let named = format!("{bundle}?manifest=0123456789abcdef");
+    for path in ["/api/server/support", named.as_str()] {
+        assert_eq!(get("resellera", path).await.0, StatusCode::FORBIDDEN);
+    }
+    for path in [bundle.to_owned(), format!("{bundle}?manifest=../etc")] {
+        assert_eq!(get("root", &path).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert!(!agent_log(&fix).contains("/host/support"));
+
+    let (st, view) = get("root", "/api/server/support").await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    assert!(view.get("contact").is_some(), "{view}");
+    assert_eq!(get("root", &named).await.0, StatusCode::OK);
+    assert!(agent_log(&fix).contains("GET /host/support/bundle?manifest=0123456789abcdef "));
+    let db = fix.base_state.db.as_ref().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    let downloads = audit
+        .iter()
+        .filter(|e| e.action == "server.support.bundle_downloaded");
+    assert_eq!(downloads.count(), 1);
 }
 
 #[tokio::test]

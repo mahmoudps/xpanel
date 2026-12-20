@@ -15696,8 +15696,11 @@ async fn server_support_get(
         "server.support.read",
     )
     .await?;
-    let res = state
-        .store_read("server.support.get", json!({ "caller": caller }))
+    let mut res = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/support", None)
+        .await?;
+    res["contact"] = state
+        .store_read("server.support.contact", json!({}))
         .await?;
     Ok(json_response(res))
 }
@@ -15717,16 +15720,46 @@ async fn server_support_bundle(
         "server.support.bundle",
     )
     .await?;
-    let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
-    state
+    let query = ensure_allowed_single_query(
+        q.as_deref(),
+        &["manifest"],
+        "the support bundle accepts only its manifest id",
+    )?;
+    let manifest = query
+        .get("manifest")
+        .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Validation,
+                "name the bundle manifest you reviewed",
+            )
+        })?;
+    let res = state
         .forward_agent_raw(
             Some(&caller),
             Method::GET,
-            &format!("/host/support/bundle{suffix}"),
+            &format!("/host/support/bundle?manifest={manifest}"),
             None,
             None,
         )
-        .await
+        .await?;
+    if res.status().is_success() {
+        state
+            .emit_audit(
+                xpanel_db::NewAuditEntry {
+                    actor: caller.username().to_owned(),
+                    action: "server.support.bundle_downloaded".to_owned(),
+                    target: "server:support".to_owned(),
+                    detail: [("manifest".to_owned(), json!(manifest))].into(),
+                    outcome: xpanel_core::AuditOutcome::Ok,
+                    principal_id: Some(caller.principal_id().to_owned()),
+                    ip: None,
+                },
+                None,
+            )
+            .await?;
+    }
+    Ok(res)
 }
 
 async fn server_metrics_export_get(

@@ -130,6 +130,7 @@ pub mod ssh_login_alarm;
 pub mod ssl_store;
 pub mod staging;
 pub mod state_store;
+mod support_summary;
 pub mod system_updates;
 pub mod terminal;
 #[cfg(test)]

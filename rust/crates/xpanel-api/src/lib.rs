@@ -5808,7 +5808,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         "server.remote_service_ips.get" => server_network::remote_ips_view(store)?,
         "server.root_password.get" => json!({ "canChange": true }),
         "server.site_software.get" => site_software::offer_view(store)?,
-        "server.support.get" => workspace_views::build_server_support(store)?,
+        "server.support.contact" => workspace_views::support_contact(store)?,
         "server.web_stats.get" => web_stats::server_view(store)?,
         "server.sec.dispatch" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");

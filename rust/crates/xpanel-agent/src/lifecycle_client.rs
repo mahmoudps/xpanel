@@ -133,7 +133,8 @@ impl LifecycleClient {
         executor: Arc<LinuxHostExecutor>,
         backups: Arc<BackupRunController>,
     ) -> Self {
-        let current_version = read_current_panel_version().unwrap_or_else(|| "0.1.71".to_string());
+        let current_version = crate::host_info::installed_release()
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         Self {
             upgrade_sock,
             operator_sock,
@@ -1225,28 +1226,6 @@ fn read_lock_state() -> LifecycleLockState {
         .ok()
         .flatten()
         .unwrap_or_default()
-}
-
-fn read_current_panel_version() -> Option<String> {
-    for candidate in [
-        "/opt/xpanel/package.json",
-        "/opt/xpanel/VERSION",
-        "/etc/xpanel/version",
-    ] {
-        if let Ok(text) = fs::read_to_string(candidate) {
-            let trimmed = text.trim();
-            if candidate.ends_with(".json") {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
-                    && let Some(ver) = val.get("version").and_then(|v| v.as_str())
-                {
-                    return Some(ver.to_string());
-                }
-            } else if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
 }
 
 fn read_os_summary() -> serde_json::Value {

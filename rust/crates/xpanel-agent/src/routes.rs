@@ -587,6 +587,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/software-center/{*rest}",
             get(host_software_center_sub_handler).post(host_software_center_sub_handler),
         )
+        .route("/host/support", get(host_support_handler))
         .route("/host/support/bundle", get(host_support_bundle_handler))
         .route(
             "/host/updates/{action}",
@@ -7983,6 +7984,24 @@ async fn host_software_center_sub_handler(
     .await
 }
 
+async fn host_support_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    Ok(json_no_store(
+        StatusCode::OK,
+        &serde_json::json!({
+            "summary": crate::support_summary::summary(&state).await,
+            "manifest": crate::support_summary::manifest(),
+        }),
+    ))
+}
+
+/// `?manifest=<id>` names the manifest the administrator read before the download.
 async fn host_support_bundle_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -7991,17 +8010,20 @@ async fn host_support_bundle_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let info = build_host_info(&state.executor, &state.store)
-        .await
-        .unwrap_or_else(|_| serde_json::json!({}));
-    let drift = state.reconciler.check_drift().await.ok();
+    let manifest = crate::support_summary::manifest();
+    let reviewed = uri.query().and_then(|q| q.strip_prefix("manifest="));
+    if reviewed != manifest["id"].as_str() {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::Conflict,
+                "the bundle's contents changed; review them again before downloading",
+            ),
+            &uri,
+        ));
+    }
     Ok(json_no_store(
         StatusCode::OK,
-        &serde_json::json!({
-            "generatedAt": now_iso_millis_utc(),
-            "info": info,
-            "drift": drift,
-        }),
+        &crate::support_summary::bundle(&state).await,
     ))
 }
 
