@@ -12196,7 +12196,7 @@ mod tests {
         assert_eq!(missing.detail["reason"], "token_missing");
         assert_eq!(prov["accounts"].as_array().unwrap().len(), 1);
 
-        // isolation verify for seeded alice
+        // The seeded alice has no login shell, so there is no login to prove anything through.
         let iso = crate::host_security_tools::dispatch_security_tools(
             &state,
             "root",
@@ -12207,7 +12207,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(iso["checks"].as_array().unwrap().len() >= 2);
+        assert_eq!(iso["checks"].as_array().unwrap().len(), 1);
+        assert_eq!(iso["checks"][0]["state"], "unavailable");
 
         // 2. monitoring endpoints & init PID protection
         assert!(

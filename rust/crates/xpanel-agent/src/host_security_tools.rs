@@ -18,6 +18,7 @@ use crate::fork_bomb;
 use crate::php_functions;
 use crate::ports::now_iso_utc;
 use crate::routes::AgentAppState;
+use crate::shell_jail;
 use crate::state_store::{read_json_if_exists, write_state_setting};
 
 /// `security-tools/<key>.json` in the server scope.
@@ -191,7 +192,7 @@ pub async fn dispatch_security_tools(
         "ssh-autoban" => handle_ssh_autoban(state, method, body).await,
         "ssh-autoban/unban" if method == "POST" => handle_ssh_unban(state, body).await,
         "isolation" => handle_isolation_get(state, q.get("account").map(String::as_str)).await,
-        "isolation/policy" => handle_isolation_policy(state, method, body),
+        "isolation/policy" => handle_isolation_policy(state, method, body, actor).await,
         "isolation/verify" if method == "POST" => {
             let account = body
                 .get("account")
@@ -199,8 +200,18 @@ pub async fn dispatch_security_tools(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| xpanel_err(ErrorCode::Validation, "account is required"))?;
-            let report = build_isolation_report(state, account).await?;
-            Ok(json!({ "checks": report["checks"] }))
+            let accounts = saved_accounts(state)?;
+            let account = accounts
+                .iter()
+                .find(|a| a.username == account)
+                .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "account not found"))?;
+            let policy = shell_jail::read(state.store.root_dir())?;
+            Ok(json!({
+                "observedAt": now_iso_utc(),
+                "checks": shell_jail::verify(
+                    state.executor.as_ref(), &policy, account, &accounts,
+                ).await,
+            }))
         }
         "webdisk-tls" => handle_webdisk_tls(state, method, body),
         "waf-rules" => handle_waf_rules(state, method, body),
@@ -1350,28 +1361,59 @@ fn bind_guard_check(abi: Option<i64>) -> Value {
     json!({ "id": "tcp-bind-guard", "state": state, "expected": expected, "observed": observed })
 }
 
-fn handle_isolation_policy(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_policy = json!({
-        "privateTmp": true,
-        "hiddenHomes": true,
-        "systemView": true,
-        "exceptions": [],
-    });
-    let mut policy = read_tool_state(state, "isolation-policy")?.unwrap_or(default_policy);
-    let mut rev = compute_rev("isolation-policy", &policy);
+/// What an account's SSH login shell sees. Every other process of an account always runs in its own
+/// view, so these switches reach login shells only, and none is on until root turns it on.
+async fn handle_isolation_policy(
+    state: &AgentAppState,
+    method: &str,
+    body: &Value,
+    actor: &str,
+) -> Result<Value> {
+    let key = shell_jail::STATE_KEY;
+    let mut policy = shell_jail::read(state.store.root_dir())?;
+    let accounts = saved_accounts(state)?;
     if matches!(method, "PUT" | "POST") {
-        check_expected_revision(body, &rev, "isolation policy changed; reload before saving")?;
-        let src = body.get("policy").unwrap_or(body);
-        policy = json!({
-            "privateTmp": src.get("privateTmp").and_then(Value::as_bool).unwrap_or(true),
-            "hiddenHomes": src.get("hiddenHomes").and_then(Value::as_bool).unwrap_or(true),
-            "systemView": src.get("systemView").and_then(Value::as_bool).unwrap_or(true),
-            "exceptions": src.get("exceptions").cloned().unwrap_or_else(|| json!([])),
-        });
-        write_tool_state(state, "isolation-policy", &policy)?;
-        rev = compute_rev("isolation-policy", &policy);
+        require_revision(
+            body,
+            &compute_rev(key, &json!(policy)),
+            "isolation policy changed; reload before saving",
+        )?;
+        let next = shell_jail::parse(&body["policy"])?;
+        if let Some(e) = next
+            .exceptions
+            .iter()
+            .find(|e| !accounts.iter().any(|a| a.username == e.username))
+        {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                format!("account {} does not exist", e.username),
+            ));
+        }
+        shell_jail::require_host(&next, |p| Path::new(p).exists())?;
+        let previous = read_tool_state(state, key)?;
+        save_and_apply(
+            state,
+            &tool_state_rel(key)?,
+            previous.as_ref(),
+            &json!(next),
+            actor,
+            "The host refused this login shell view; the previous one stays active",
+            "shell_view_refused",
+        )
+        .await?;
+        policy = next;
     }
-    Ok(json!({ "policy": policy, "revision": rev }))
+    Ok(json!({
+        "revision": compute_rev(key, &json!(policy)),
+        "policy": policy,
+        "observation": {
+            "application": shell_jail::application(
+                &policy,
+                &shell_jail::home_bases(accounts.iter()),
+                |p| fs::read_to_string(p).ok(),
+            ),
+        },
+    }))
 }
 
 fn handle_webdisk_tls(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {

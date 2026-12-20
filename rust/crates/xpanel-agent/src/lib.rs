@@ -114,6 +114,7 @@ pub mod schedulers;
 pub mod server_health;
 pub mod server_network;
 pub mod service_detail;
+pub mod shell_jail;
 pub mod site_applications;
 pub mod site_expiry;
 pub mod site_publisher;

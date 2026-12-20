@@ -292,20 +292,37 @@ mod tests {
         assert_eq!(account_slice_name("alice").unwrap(), "xpanel-alice.slice");
         let slice_file = render_account_slice(&acct, &lim, None, None).unwrap();
         assert!(slice_file.content.contains("MemoryMax=1024M"));
+        let guard = ["/guard".to_string(), "--".to_string()];
         let cron = render_cron_units(
             &acct,
             &CronJobInput {
                 id: "backup".to_string(),
                 schedule: "0 2 * * *".to_string(),
-                command: "echo ok".to_string(),
+                command: "echo \"$HOME\" $(date +%F)".to_string(),
                 enabled: true,
                 description: None,
                 max_runtime_sec: Some(600),
             },
-            None,
+            "Slice=xpanel-20001.slice",
+            &guard,
         )
         .unwrap();
-        assert_eq!(cron.len(), 2);
+        assert!(cron[0].content.contains(
+            "\nExecStart=/guard -- /bin/sh -l /etc/xpanel/accounts/alice/cron/backup.command\n"
+        ));
+        assert!(cron[0].content.ends_with("\nSlice=xpanel-20001.slice\n"));
+        assert_eq!(
+            (
+                cron[2].path.as_str(),
+                cron[2].content.as_str(),
+                cron[2].mode
+            ),
+            (
+                "/etc/xpanel/accounts/alice/cron/backup.command",
+                "echo \"$HOME\" $(date +%F)\n",
+                0o640
+            )
+        );
         assert!(cron[0].content.contains("\nTimeoutStartSec=600s\n"));
         let unbounded = CronJobInput {
             id: "backup".to_string(),
@@ -315,13 +332,13 @@ mod tests {
             description: None,
             max_runtime_sec: None,
         };
-        let plain = render_cron_units(&acct, &unbounded, None).unwrap();
+        let plain = render_cron_units(&acct, &unbounded, "", &guard).unwrap();
         assert!(!plain[0].content.contains("TimeoutStartSec"));
         let too_long = CronJobInput {
             max_runtime_sec: Some(604_801),
             ..unbounded
         };
-        assert!(render_cron_units(&acct, &too_long, None).is_err());
+        assert!(render_cron_units(&acct, &too_long, "", &guard).is_err());
     }
 
     #[test]

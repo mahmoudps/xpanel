@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use xpanel_core::{Account, Limit, OsFamily, ResourceLimits, Result, ShellAccess};
 
 use crate::RenderedFile;
+use crate::account_config;
 use crate::crypto::{hex_lower, sha256};
 use crate::types::{
     AccountRef, ConfigTest, FirewallProtocol, FirewallRule, FirewallRuleKind, HostAction,
@@ -712,22 +713,6 @@ pub fn cron_unit_names(username: &str, job_id: &str) -> Result<CronUnitNames> {
     })
 }
 
-pub fn render_cron_notify_template(unit_dir: Option<&str>) -> Result<RenderedFile> {
-    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
-    let content = "# Managed by xPanel — cron failure notification template\n\
-[Unit]\n\
-Description=xPanel cron failure mailer for %i\n\n\
-[Service]\n\
-Type=oneshot\n\
-ExecStart=/usr/local/libexec/xpanel/cron-notify.sh %i\n"
-        .to_string();
-    Ok(RenderedFile {
-        path: format!("{dir}/xpanel-cron-notify@.service"),
-        content,
-        mode: 0o644,
-    })
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CronJobInput {
@@ -747,27 +732,21 @@ fn default_cron_enabled() -> bool {
     true
 }
 
+/// The service, the timer and the command file of one job. `isolation` holds the unit lines every
+/// process of the account runs under and `guard` the command prefix that goes with them. The
+/// command stays out of the unit: any user can read a unit, and systemd would expand its `%` and
+/// `$`.
 pub fn render_cron_units(
     account: &Account,
     job: &CronJobInput,
-    unit_dir: Option<&str>,
+    isolation: &str,
+    guard: &[String],
 ) -> Result<Vec<RenderedFile>> {
     assert_account(account)?;
     let names = cron_unit_names(&account.username, &job.id)?;
     let cal = cron_to_on_calendar(&job.schedule)?;
     assert_line("cron command", &job.command, 4096)?;
-    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
-    let iso = isolation(
-        &account.username,
-        &UnitIsolationOptions {
-            home: account.home.clone(),
-            writable_paths: vec![account.home.clone()],
-            read_only_paths: Vec::new(),
-            protect_home_tmpfs: false,
-            allow_execmem: true,
-        },
-    )?;
-    let q_cmd = sh_quote(&job.command, "cron command")?;
+    let command_file = account_config::cron_command(&account.username, &job.id);
     // A oneshot service is bounded by its start timeout: RuntimeMaxSec does not apply to it.
     let timeout = match job.max_runtime_sec {
         None => String::new(),
@@ -781,20 +760,18 @@ pub fn render_cron_units(
         }
     };
     let service = format!(
-        "# Managed by xPanel — isolated cron service for {}\n\
+        "# Managed by xPanel — isolated cron service for {user}\n\
 [Unit]\n\
-Description=xPanel cron {} ({})\n\
-OnFailure=xpanel-cron-notify@%N.service\n\n\
+Description=xPanel cron {id} ({user})\n\n\
 [Service]\n\
 Type=oneshot\n\
-WorkingDirectory={}\n\
-ExecStart=/bin/sh -lc {q_cmd}\n\
-{timeout}{}\n",
-        account.username,
-        job.id,
-        account.username,
-        account.home,
-        iso.join("\n")
+WorkingDirectory={home}\n\
+ExecStart={guard} /bin/sh -l {command_file}\n\
+{timeout}{isolation}\n",
+        user = account.username,
+        id = job.id,
+        home = account.home,
+        guard = guard.join(" "),
     );
     let timer = format!(
         "# Managed by xPanel — cron timer for {}\n\
@@ -810,14 +787,19 @@ WantedBy=timers.target\n",
     );
     Ok(vec![
         RenderedFile {
-            path: format!("{dir}/{}", names.service),
+            path: format!("{UNIT_DIR}/{}", names.service),
             content: service,
             mode: 0o644,
         },
         RenderedFile {
-            path: format!("{dir}/{}", names.timer),
+            path: format!("{UNIT_DIR}/{}", names.timer),
             content: timer,
             mode: 0o644,
+        },
+        RenderedFile {
+            path: command_file,
+            content: format!("{}\n", job.command),
+            mode: 0o640,
         },
     ])
 }

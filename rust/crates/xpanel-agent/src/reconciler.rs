@@ -393,7 +393,7 @@ fn infer_file_service_and_owner(path: &str, os: &SupportedOs) -> (String, String
             Part::Nginx => ("nginx", "server".to_string(), vec!["nginx.service"]),
             Part::Apache => ("apache", format!("vhost:{path}"), vec![apache_unit]),
             Part::PhpFpm => ("php-fpm", format!("fpm:{path}"), Vec::new()),
-            Part::Runtime => ("system", "server".to_string(), Vec::new()),
+            Part::Runtime | Part::Cron => ("system", "server".to_string(), Vec::new()),
         };
         return (
             service.to_string(),
@@ -3200,9 +3200,31 @@ mod tests {
             Some(&bin_dir),
         )
         .expect("compile_desired_generation_for_root");
-        assert!(compiled.files.iter().any(|f| {
-            f.path == "/etc/systemd/system/xpanel-cron-alice-22222222-2222-4222-8222-222222222222.service"
-        }));
+        let service = compiled
+            .files
+            .iter()
+            .find(|f| {
+                f.path == "/etc/systemd/system/xpanel-cron-alice-22222222-2222-4222-8222-222222222222.service"
+            })
+            .unwrap();
+        // A job runs in the account's own slice and sees no other home.
+        for line in [
+            "Slice=xpanel-1001.slice",
+            "ProtectHome=tmpfs",
+            "PrivateTmp=yes",
+        ] {
+            assert!(service.content.lines().any(|l| l == line), "{line}");
+        }
+        assert!(!service.content.contains("/usr/bin/true"));
+        let command = compiled
+            .files
+            .iter()
+            .find(|f| {
+                f.path
+                    .ends_with("/accounts/alice/cron/22222222-2222-4222-8222-222222222222.command")
+            })
+            .unwrap();
+        assert_eq!((command.mode, command.group.as_str()), (0o640, "alice"));
         assert!(compiled.files.iter().any(|f| {
             f.path == "/etc/systemd/system/xpanel-cron-alice-22222222-2222-4222-8222-222222222222.timer"
         }));

@@ -543,15 +543,21 @@ fn build_terminal_systemd_argv(
         }
         TerminalTarget::Account { account, fork_bomb } => {
             let acc = &account.account;
+            argv.extend(
+                crate::compiler::account_isolation_lines(
+                    &acc.username,
+                    acc.uid,
+                    &acc.home,
+                    "",
+                    false,
+                )
+                .lines()
+                .map(|l| format!("--property={l}")),
+            );
             if *fork_bomb {
                 argv.extend(crate::fork_bomb::systemd_properties());
             }
             argv.extend([
-                format!("--property=User={}", acc.username),
-                format!("--property=Group={}", acc.username),
-                format!("--property=Slice=xpanel-{}.slice", acc.uid),
-                "--property=NoNewPrivileges=yes".to_string(),
-                "--property=PrivateTmp=yes".to_string(),
                 "--property=TasksMax=64".to_string(),
                 format!("--working-directory={}", acc.home),
                 format!("--setenv=HOME={}", acc.home),
@@ -560,6 +566,9 @@ fn build_terminal_systemd_argv(
                 "--setenv=PATH=/usr/bin:/bin".to_string(),
                 "--setenv=TERM=xterm-256color".to_string(),
                 "--".to_string(),
+            ]);
+            argv.extend(crate::compiler::bind_guard(None));
+            argv.extend([
                 helper,
                 cols.to_string(),
                 rows.to_string(),
