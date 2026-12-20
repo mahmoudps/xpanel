@@ -102,7 +102,8 @@
     "surfaceXmail": "xMail",
     "breadcrumb": "مسار التنقل",
     "primaryNav": "التنقل الرئيسي",
-    "useToolsInterface": "التبديل إلى واجهة الأدوات"
+    "useToolsInterface": "التبديل إلى واجهة الأدوات",
+    "qualificationBanner": "وضع التأهيل مفعّل. هذا خادم اختبار، فلا تستضف عليه مواقع فعلية."
   },
   "auth": {
     "changePasswordHint": "أدخل كلمة مرورك الحالية، ثم اختر كلمة مرور جديدة.",

@@ -417,6 +417,11 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
               />
             </div>
           )}
+          {me?.qualificationMode && (
+            <div className="mb-4 rounded-card border border-warn-line bg-warn-soft px-4 py-3 text-[13px] leading-[20px] text-text" role="status">
+              {t('shell.qualificationBanner')}
+            </div>
+          )}
           {children}
         </main>
       </div>

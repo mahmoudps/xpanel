@@ -216,6 +216,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
               {t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
             </div>
           ) : null}
+          {me?.qualificationMode ? <div className="tg-banner" role="status">{t('shell.qualificationBanner')}</div> : null}
           {home ?? children}
         </main>
       </div>
