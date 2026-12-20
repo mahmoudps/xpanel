@@ -1,6 +1,7 @@
 //! Server PEAR for each PHP version. Every version keeps its own library, passed to every `pear`
 //! run, so a package never crosses versions and never touches the distribution's files.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, i18n::StoredMessage};
 use xpanel_os::profiles::profile_for_supported_os;
 use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
+use xpanel_os::web_backend::pear_library;
 
 use crate::host_call::{self as call, HostCall, invalid, refused};
 use crate::host_jobs::{JobPlan, JobStep};
@@ -23,6 +25,15 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
         .route("/host/services/pear", call::get(view))
         .route("/host/services/pear/search", call::post(search))
         .route("/host/services/pear/change", call::post(change))
+}
+
+/// The PHP versions whose sites read server PEAR packages.
+pub(crate) fn versions_with_packages() -> BTreeSet<String> {
+    SUPPORTED_PHP_VERSIONS
+        .iter()
+        .filter(|version| Path::new(&pear_library(version)).is_dir())
+        .map(|version| (*version).to_owned())
+        .collect()
 }
 
 /// One PHP version with the paths its `pear` uses.
@@ -58,10 +69,6 @@ impl Pear {
             command,
             package,
         })
-    }
-
-    fn library(&self) -> String {
-        format!("{ROOT}/{}/php", self.version)
     }
 
     fn installed(&self) -> bool {
@@ -176,7 +183,7 @@ async fn view(op: HostCall) -> Result<Value> {
         "versions": versions,
         "state": state,
         "reason": reason,
-        "library": pear.library(),
+        "library": pear_library(version),
         "requiredPackage": pear.package,
         "packages": packages,
     }))
@@ -242,7 +249,11 @@ async fn change(op: HostCall) -> Result<Value> {
         if !pear.installed() {
             return Err(not_installed());
         }
-        let argv = pear.argv(operation, Some(&name));
+        // The sites read what root installs: the agent's own umask would keep it from them.
+        let mut argv: Vec<String> = ["/bin/sh", "-c", "umask 022; exec \"$@\"", "sh"]
+            .map(str::to_owned)
+            .into();
+        argv.extend(pear.argv(operation, Some(&name)));
         let summary = match operation {
             "install" => "Install the PEAR package {name} for PHP {version}",
             "upgrade" => "Upgrade the PEAR package {name} for PHP {version}",
@@ -252,6 +263,7 @@ async fn change(op: HostCall) -> Result<Value> {
         (name, summary, step, argv, 300)
     };
     let detail = json!({ "version": pear.version, "operation": operation, "name": name });
+    let host = HostCall::internal(op.state.clone());
     let plan = JobPlan {
         kind: "php.pear".to_owned(),
         summary: StoredMessage::new(summary, detail.clone()),
@@ -264,17 +276,16 @@ async fn change(op: HostCall) -> Result<Value> {
             secs,
         )],
         on_failure: vec![],
-        verify: (operation == "setup").then(|| -> crate::host_jobs::Verify {
-            Box::new(move || {
-                Box::pin(async move {
-                    if pear.installed() {
-                        Ok(json!({ "command": pear.command }))
-                    } else {
-                        Err("PEAR is not installed for this PHP version".to_owned())
-                    }
-                })
+        verify: Some(Box::new(move || {
+            Box::pin(async move {
+                if !pear.installed() {
+                    return Err("PEAR is not installed for this PHP version".to_owned());
+                }
+                // The first package makes the library, which then enters the sites' include path.
+                host.apply().await.map_err(|e| e.message)?;
+                Ok(json!({ "command": pear.command }))
             })
-        }),
+        })),
     };
     let job = op.state.jobs.submit(plan, &op.caller.actor).await?;
     Ok(json!({ "job": job }))

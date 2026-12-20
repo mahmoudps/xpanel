@@ -726,7 +726,8 @@ pub enum CronMail {
 pub const CRON_NOTIFY_SCRIPT: &str = "/etc/xpanel/runtime/cron-notify.sh";
 
 /// The unit and the script that mail one finished run. The instance is `<username>:<job id>`; the
-/// address is in the account's runtime folder, which only root reads.
+/// address is in the account's runtime folder, which only root reads. The account itself submits
+/// the message, so its sending limits and holds apply.
 pub fn render_cron_notify() -> Vec<RenderedFile> {
     let unit = format!(
         "# Managed by xPanel: mails the output of a cron run\n\
@@ -775,7 +776,7 @@ Result: %s (exit %s)
 
 %s
 ' "$result" "$code" "$body"
-} | /usr/sbin/sendmail -i -- "$mailto"
+} | setpriv --reuid "$user" --regid "$(id -g -- "$user")" --init-groups /usr/sbin/sendmail -i -- "$mailto"
 "#
     .replace(
         "{CONF}",

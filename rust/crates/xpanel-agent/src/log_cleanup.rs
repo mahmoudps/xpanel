@@ -1,6 +1,7 @@
 //! Log cleanup: the space old logs take, and their removal by category. Only rotated files of
-//! fixed directories are removed; a live site log is emptied in place, so the web server keeps
-//! its open file. The host is read again at the moment of removal.
+//! fixed directories are removed; a live site error log is emptied in place, so the web server
+//! keeps its open file. Site access logs stay: the bandwidth meter counts them, then the rotation
+//! archives them. The host is read again at the moment of removal.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -11,6 +12,8 @@ use axum::Router;
 use serde::Serialize;
 use serde_json::{Value, json};
 use xpanel_core::Result;
+use xpanel_os::account_logs::{ACCOUNTS_ROOT, Part, part_dir_in};
+use xpanel_os::web::{XP_APACHE_LOG_DIR, XP_NGINX_LOG_DIR};
 
 use crate::host_call::{self as call, HostCall, invalid};
 use crate::ports::now_iso_millis_utc;
@@ -21,7 +24,13 @@ const FILES_SHOWN: usize = 100;
 const JOURNALCTL: &str = "/usr/bin/journalctl";
 const JOURNAL_KEPT: &str = "--vacuum-size=64M";
 const CATEGORIES: [&str; 5] = ["web", "mail", "system", "site", "journal"];
-const WEB_DIRS: [&str; 3] = ["/var/log/nginx", "/var/log/apache2", "/var/log/httpd"];
+const WEB_DIRS: [&str; 5] = [
+    XP_NGINX_LOG_DIR,
+    XP_APACHE_LOG_DIR,
+    "/var/log/nginx",
+    "/var/log/apache2",
+    "/var/log/httpd",
+];
 const MAIL_NAMES: [&str; 4] = ["mail", "maillog", "mail.err", "mail.warn"];
 const SYSTEM_NAMES: [&str; 11] = [
     "syslog",
@@ -69,8 +78,8 @@ fn is_rotated(name: &str) -> bool {
             .is_some_and(|(_, tail)| tail.len() == 8 && number(tail, 8))
 }
 
-fn is_site_log(name: &str) -> bool {
-    name.ends_with(".access.log") || name.ends_with(".error.log")
+fn is_site_error_log(name: &str) -> bool {
+    name.ends_with(".error.log")
 }
 
 /// Plain files with one name; the bytes are what the filesystem gets back.
@@ -95,7 +104,8 @@ fn list(dir: &Path, take: impl Fn(&str) -> bool, out: &mut Vec<LogFile>) {
     }
 }
 
-fn scan(category: &str, site_dir: &Path) -> Vec<LogFile> {
+/// `accounts` holds one log folder per account.
+fn scan(category: &str, accounts: &Path) -> Vec<LogFile> {
     let mut files = Vec::new();
     let named = |names: &'static [&'static str]| {
         move |name: &str| is_rotated(name) && names.iter().any(|n| name.starts_with(n))
@@ -110,7 +120,13 @@ fn scan(category: &str, site_dir: &Path) -> Vec<LogFile> {
         "mail" => list(logs, named(&MAIL_NAMES), &mut files),
         "system" => list(logs, named(&SYSTEM_NAMES), &mut files),
         "site" => {
-            list(site_dir, is_site_log, &mut files);
+            for account in fs::read_dir(accounts).into_iter().flatten().flatten() {
+                let Some(user) = account.file_name().into_string().ok() else {
+                    continue;
+                };
+                let dir = part_dir_in(accounts, &user, Part::Nginx);
+                list(&dir, is_site_error_log, &mut files);
+            }
             files.retain(|f| f.bytes > 0);
         }
         _ => {}
@@ -140,18 +156,12 @@ async fn journal_bytes(op: &HostCall) -> Option<u64> {
     parse_journal_usage(&format!("{}{}", done.stdout, done.stderr))
 }
 
-fn site_dir(op: &HostCall) -> Result<PathBuf> {
-    let os = xpanel_os::profiles::profile_for_supported_os(&op.state.os)?;
-    Ok(PathBuf::from(os.paths.nginx_log_dir))
-}
-
 async fn rows(op: &HostCall) -> Result<Vec<Value>> {
-    let dir = site_dir(op)?;
-    let mut rows: Vec<Value> = tokio::task::spawn_blocking(move || {
+    let mut rows: Vec<Value> = tokio::task::spawn_blocking(|| {
         CATEGORIES[..4]
             .iter()
             .map(|id| {
-                let files = scan(id, &dir);
+                let files = scan(id, Path::new(ACCOUNTS_ROOT));
                 json!({
                     "id": id,
                     "files": files.len(),
@@ -192,11 +202,11 @@ async fn clean(op: HostCall) -> Result<Value> {
     if chosen.is_empty() || chosen.iter().any(|id| !CATEGORIES.contains(&id.as_str())) {
         return Err(invalid("log_category", "choose at least one log category"));
     }
-    let (dir, files_of) = (site_dir(&op)?, chosen.clone());
+    let files_of = chosen.clone();
     let (mut freed, removed, mut failed) = tokio::task::spawn_blocking(move || {
         let (mut freed, mut removed, mut failed) = (0u64, 0u64, 0u64);
         for id in &files_of {
-            for file in scan(id, &dir) {
+            for file in scan(id, Path::new(ACCOUNTS_ROOT)) {
                 let done = if id == "site" {
                     empty_in_place(&file.path)
                 } else {
@@ -260,14 +270,18 @@ mod tests {
             assert!(!is_rotated(name), "{name}");
         }
         let dir = crate::test_dir::TestDir::new("log-cleanup");
-        fs::write(dir.join("a.test.access.log"), vec![b'x'; 5000]).unwrap();
-        fs::write(dir.join("a.test.access.log.1"), "old").unwrap();
-        std::os::unix::fs::symlink("/etc/hosts", dir.join("b.test.error.log")).unwrap();
+        let logs = part_dir_in(&dir, "alice", Part::Nginx);
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join("a.test.error.log"), vec![b'x'; 5000]).unwrap();
+        fs::write(logs.join("a.test.error.log.1"), "old").unwrap();
+        // The bandwidth meter has not counted this one yet.
+        fs::write(logs.join("a.test.access.log"), "GET /").unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", logs.join("b.test.error.log")).unwrap();
         let found = scan("site", &dir);
         assert_eq!(found.len(), 1);
         empty_in_place(&found[0].path).unwrap();
         assert!(scan("site", &dir).is_empty());
-        assert!(empty_in_place(&dir.join("b.test.error.log")).is_err());
+        assert!(empty_in_place(&logs.join("b.test.error.log")).is_err());
     }
 
     #[test]

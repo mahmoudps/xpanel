@@ -8,7 +8,16 @@
       "Cloudflare records are edited from the panel and zones are compared with secondary name servers.",
       "BoxTrapper, web statistics, server mailing lists, plugins, security questions, external sign-in identities and the root password have their pages.",
       "Maintenance mode applies to everyone except root.",
-      "System updates and the restart state are read on Rocky Linux and AlmaLinux too."
+      "Firewall rules can be staged, imported and reordered, and a new panel address or port runs as a trial that returns by itself.",
+      "The sign-in policy takes effect: its attempt limits, allowed and blocked addresses apply, and a rule that would shut out your own session is refused.",
+      "The service watchdog, the PHP guardian, dynamic DNS names, Perl modules, system mail forwards and settings sent to linked servers have their pages.",
+      "Mailboxes and forwarders can be imported from a table, and the file manager resizes and converts images.",
+      "System updates and the restart state are read on Rocky Linux and AlmaLinux too.",
+      "Log cleanup and the raw log list use the panel's own log folders; site access logs stay until their traffic is counted.",
+      "Private keys, certificate requests and certificates of the server are created, viewed and removed in xWHM.",
+      "Sites of a PHP version with PEAR packages can load them, and image tools accept file names in any language.",
+      "A staging copy, promotion or removal that did not finish says so, and a bulk change shows the reason for each account it skipped.",
+      "The backup check reads Zstandard archives and takes the newest archive it can read within its limits."
     ]
   },
   {

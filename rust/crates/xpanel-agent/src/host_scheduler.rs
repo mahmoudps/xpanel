@@ -416,23 +416,25 @@ async fn hook_add(op: HostCall) -> Result<Value> {
         key_hash: sha256_hex(key.as_bytes()),
         created_at: now_iso_millis_utc(),
     };
+    let port = crate::panel_binding::account_panel_port()?;
     let revision = change(&op, |all| {
         all.hooks.push(hook);
         Ok(())
     })
     .await?;
-    Ok(json!({ "id": id, "revision": revision, "key": key }))
+    Ok(json!({ "id": id, "revision": revision, "key": key, "panelPort": port }))
 }
 
 async fn hook_rotate(op: HostCall) -> Result<Value> {
     let (id, key) = (op.param("id").to_owned(), new_key());
+    let port = crate::panel_binding::account_panel_port()?;
     let revision = change(&op, |all| {
         let hook = all.hooks.iter_mut().find(|h| h.id == id);
         hook.ok_or_else(unknown)?.key_hash = sha256_hex(key.as_bytes());
         Ok(())
     })
     .await?;
-    Ok(json!({ "id": id, "revision": revision, "key": key }))
+    Ok(json!({ "id": id, "revision": revision, "key": key, "panelPort": port }))
 }
 
 async fn hook_remove(op: HostCall) -> Result<Value> {

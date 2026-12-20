@@ -12,6 +12,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use xpanel_core::{AccountStatus, ErrorCode, Result};
+use xpanel_os::web::{XP_APACHE_LOG_DIR, XP_NGINX_LOG_DIR};
 
 use crate::host_call::{self as call, HostCall, refused};
 use crate::log_rotation::{
@@ -26,10 +27,11 @@ use crate::state_store::read_json_if_exists;
 const RAW_LOG_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const RAW_LOGS_LISTED: usize = 200;
 
-/// `access.log` and `error.log` (`access_log`, `error_log` on Enterprise Linux) with the number
-/// or the date logrotate adds.
+/// The servers' own access and error logs with the number or the date logrotate adds; a site's
+/// logs are its account's.
 static RAW_LOG_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:access|error)[._]log(?:\.[1-9][0-9]?|-[0-9]{8})?(?:\.gz)?$").expect("log name")
+    Regex::new(r"^(?:(?:default\.)?access|error)\.log(?:\.[1-9][0-9]?|-[0-9]{8})?(?:\.gz)?$")
+        .expect("log name")
 });
 
 pub(crate) fn routes() -> Router<std::sync::Arc<AgentAppState>> {
@@ -39,11 +41,10 @@ pub(crate) fn routes() -> Router<std::sync::Arc<AgentAppState>> {
         .route("/host/logs/retention", call::get(retention))
 }
 
-fn raw_directory(state: &AgentAppState, server: &str) -> Result<String> {
-    let paths = xpanel_os::profiles::profile_for_supported_os(&state.os)?.paths;
+fn raw_directory(server: &str) -> Result<&'static str> {
     match server {
-        "nginx" => Ok(paths.nginx_log_dir),
-        "apache" => Ok(paths.apache_log_dir),
+        "nginx" => Ok(XP_NGINX_LOG_DIR),
+        "apache" => Ok(XP_APACHE_LOG_DIR),
         _ => Err(refused(
             ErrorCode::NotFound,
             "log_unknown",
@@ -52,14 +53,10 @@ fn raw_directory(state: &AgentAppState, server: &str) -> Result<String> {
     }
 }
 
-/// Every component is a real directory, and root owns all above the last: the web server user may
-/// own its own log directory.
+/// Every component is a real directory, never a link. The panel's own user owns the log root.
 fn is_real_directory(path: &Path) -> bool {
     path.ancestors()
-        .take_while(|at| *at != Path::new("/"))
-        .all(|at| {
-            fs::symlink_metadata(at).is_ok_and(|m| m.is_dir() && (at == path || m.uid() == 0))
-        })
+        .all(|at| fs::symlink_metadata(at).is_ok_and(|m| m.is_dir()))
 }
 
 fn modified(m: &fs::Metadata) -> String {
@@ -117,13 +114,13 @@ fn open_regular(path: &Path) -> std::io::Result<Option<(File, fs::Metadata)>> {
 
 async fn raw_list(op: HostCall) -> Result<Value> {
     let server = op.param("server");
-    let directory = raw_directory(&op.state, server)?;
-    let readable = is_real_directory(Path::new(&directory));
+    let directory = raw_directory(server)?;
+    let readable = is_real_directory(Path::new(directory));
     Ok(json!({
         "server": server,
         "directory": directory,
         "state": if readable { "read" } else { "unavailable" },
-        "files": if readable { list_raw_logs(Path::new(&directory)) } else { Vec::new() },
+        "files": if readable { list_raw_logs(Path::new(directory)) } else { Vec::new() },
         "maxBytes": RAW_LOG_MAX_BYTES,
         "observedAt": now_iso_millis_utc(),
     }))
@@ -131,12 +128,12 @@ async fn raw_list(op: HostCall) -> Result<Value> {
 
 async fn raw_download(op: HostCall) -> Result<Response> {
     let (server, name) = (op.param("server"), op.param("file"));
-    let directory = raw_directory(&op.state, server)?;
+    let directory = raw_directory(server)?;
     let missing = || refused(ErrorCode::NotFound, "log_unknown", "log file not found");
-    if !RAW_LOG_NAME.is_match(name) || !is_real_directory(Path::new(&directory)) {
+    if !RAW_LOG_NAME.is_match(name) || !is_real_directory(Path::new(directory)) {
         return Err(missing());
     }
-    let (file, info) = open_regular(&Path::new(&directory).join(name))
+    let (file, info) = open_regular(&Path::new(directory).join(name))
         .ok()
         .flatten()
         .ok_or_else(missing)?;
@@ -222,9 +219,8 @@ mod tests {
         for name in [
             "access.log",
             "error.log.2.gz",
-            "access_log-20261201",
-            "error_log",
-            "xpanel-dav.access.log",
+            "default.access.log-20261201",
+            "shop.example.access.log",
             "access.log.bak",
         ] {
             fs::write(dir.join(name), "line\n").unwrap();
@@ -240,9 +236,8 @@ mod tests {
             names,
             [
                 "access.log",
-                "access_log-20261201",
-                "error.log.2.gz",
-                "error_log"
+                "default.access.log-20261201",
+                "error.log.2.gz"
             ]
         );
         assert!(open_regular(&dir.join("error.log")).is_err());
@@ -250,8 +245,9 @@ mod tests {
         assert!(open_regular(&dir.join("absent")).unwrap().is_none());
         assert!(open_regular(&dir.join("access.log")).unwrap().is_some());
         assert!(!RAW_LOG_NAME.is_match("../access.log"));
-        // The test directory belongs to this user, so a directory under it is not trusted.
         fs::create_dir(dir.join("logs")).unwrap();
-        assert!(!is_real_directory(&dir.join("logs")) || dir.metadata().unwrap().uid() == 0);
+        std::os::unix::fs::symlink(dir.join("logs"), dir.join("linked")).unwrap();
+        assert!(is_real_directory(&dir.join("logs")));
+        assert!(!is_real_directory(&dir.join("linked")));
     }
 }

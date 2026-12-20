@@ -464,7 +464,7 @@ pub async fn tick(
         .iter()
         .filter_map(|(id, probe, port)| {
             let row = watchdog.services.get(*id).filter(|r| r.enabled)?;
-            Some((*id, *probe, *port, row))
+            installed(id).then_some((*id, *probe, *port, row))
         })
         .collect();
     if watched.is_empty() && !guardian.enabled {
@@ -594,6 +594,11 @@ fn revision<T: Serialize>(tag: &str, value: &T) -> String {
     sha256_hex(format!("{tag}:{}", json!(value)).as_bytes())
 }
 
+/// A watched service that is not on this host is neither probed nor reported as down.
+fn installed(id: &str) -> bool {
+    crate::mail_policy::unit_installed(&format!("{id}.service"))
+}
+
 /// `GET /host/watchdog`: the saved settings, every watchable service with its live probe state,
 /// and the latest events.
 pub fn watchdog_view(root: &Path, state_path: &Path, now: i64) -> Value {
@@ -609,6 +614,7 @@ pub fn watchdog_view(root: &Path, state_path: &Path, now: i64) -> Value {
             let entry = state.services.get(*id);
             json!({
                 "id": id,
+                "installed": installed(id),
                 "probe": probe,
                 "port": port,
                 "enabled": row.is_some_and(|r| r.enabled),

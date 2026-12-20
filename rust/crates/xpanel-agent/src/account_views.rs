@@ -38,7 +38,9 @@ pub fn build_account_live_resources(
     let dbs = store
         .list_databases(&acc.account.id)
         .unwrap_or_default()
-        .len();
+        .iter()
+        .filter(|d| d.engine != "postgresql" && d.trashed_at.is_none())
+        .count();
     let plan_obj = plan.map(|p| {
         let eff = acc.effective_resources(p);
         json!({

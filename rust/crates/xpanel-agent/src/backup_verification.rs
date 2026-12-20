@@ -24,12 +24,12 @@ use tokio::sync::Semaphore;
 use xpanel_core::{ErrorCode, XpanelError};
 
 const MAX_NAMES: usize = 4096;
-const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
-const MAX_STREAM: u64 = 128 * 1024 * 1024;
-const MAX_MEMBERS: usize = 10_000;
+const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
+const MAX_STREAM: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_MEMBERS: usize = 200_000;
 // The kernel's PATH_MAX, plus the terminator GNU tar stores with a long name.
 const MAX_LONG_NAME: u64 = 4097;
-const TIME_LIMIT: Duration = Duration::from_secs(10);
+const TIME_LIMIT: Duration = Duration::from_secs(60);
 static READER: Semaphore = Semaphore::const_new(1);
 
 fn unavailable() -> XpanelError {
@@ -50,10 +50,10 @@ pub(crate) async fn verify(state: &AgentAppState) -> xpanel_core::Result<Value> 
     // Keep the permit in the worker even if the request times out during a filesystem read.
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let (file, gzip) = select(&root, deadline)?;
+        let (file, compression) = select(&root, deadline)?;
         let before = fstat(&file)?;
         let input = BufReader::new((&file).take(MAX_ARCHIVE + 1));
-        let result = check(input, gzip, deadline, MAX_STREAM)?;
+        let result = check(input, compression, deadline, MAX_STREAM)?;
         let after = fstat(&file)?;
         if before.st_size != after.st_size
             || before.st_ctime != after.st_ctime
@@ -87,24 +87,20 @@ fn private_directory(dir: &Dir) -> io::Result<()> {
     Ok(())
 }
 
-fn eligible(username: &str, file: &str) -> Option<(String, bool)> {
+fn eligible(username: &str, file: &str) -> Option<(String, Compression)> {
     if !is_valid_username(username) || archive_link(username, file)? != ArchiveLink::Standalone {
         return None;
     }
-    let gzip = match Compression::of(file)? {
-        Compression::Gzip => true,
-        Compression::Uncompressed => false,
-        Compression::Zstd => return None,
-    };
+    let compression = Compression::of(file)?;
     let stamp = file
         .strip_prefix(&format!("xpanel-backup-{username}-"))?
         .get(..16)?;
-    Some((stamp.to_owned(), gzip))
+    Some((stamp.to_owned(), compression))
 }
 
 // Traverse only directories held open by descriptor. The caller supplies no path,
 // account or filename. Skip the control backup and never follow links or open devices.
-fn select(root: &Path, deadline: Instant) -> io::Result<(File, bool)> {
+fn select(root: &Path, deadline: Instant) -> io::Result<(File, Compression)> {
     if !root.is_absolute() || root == Path::new("/") {
         return Err(invalid());
     }
@@ -124,7 +120,7 @@ fn select(root: &Path, deadline: Instant) -> io::Result<(File, bool)> {
         }
         Ok(())
     };
-    let mut newest: Option<(String, File, bool)> = None;
+    let mut newest: Option<(String, File, Compression)> = None;
     let mut accounts = Dir::openat(&base, ".", directory_flags(), Mode::empty())?;
     for account in accounts.iter() {
         count()?;
@@ -144,7 +140,7 @@ fn select(root: &Path, deadline: Instant) -> io::Result<(File, bool)> {
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
-            let Some((stamp, gzip)) = eligible(user, name) else {
+            let Some((stamp, compression)) = eligible(user, name) else {
                 continue;
             };
             if newest.as_ref().is_some_and(|(best, _, _)| *best >= stamp) {
@@ -158,6 +154,10 @@ fn select(root: &Path, deadline: Instant) -> io::Result<(File, bool)> {
             {
                 return Err(invalid());
             }
+            // A larger archive is left to a restore; the newest one within the limit is read.
+            if !(1..=MAX_ARCHIVE).contains(&(stat.st_size as u64)) {
+                continue;
+            }
             let fd = openat(
                 &dir,
                 name,
@@ -168,24 +168,34 @@ fn select(root: &Path, deadline: Instant) -> io::Result<(File, bool)> {
             if (stat.st_dev, stat.st_ino) != (opened.st_dev, opened.st_ino) {
                 return Err(invalid());
             }
-            newest = Some((stamp, File::from(fd), gzip));
+            newest = Some((stamp, File::from(fd), compression));
         }
     }
-    let (_, file, gzip) = newest.ok_or_else(invalid)?;
-    if !(1..=MAX_ARCHIVE).contains(&file.metadata()?.len()) {
-        return Err(invalid());
-    }
-    Ok((file, gzip))
+    let (_, file, compression) = newest.ok_or_else(invalid)?;
+    Ok((file, compression))
 }
 
-fn check<R: BufRead>(reader: R, gzip: bool, deadline: Instant, cap: u64) -> io::Result<Value> {
-    if !gzip {
-        return stream(reader, deadline, cap);
-    }
-    let mut decoder = GzDecoder::new(reader);
-    let result = stream(&mut decoder, deadline, cap)?;
-    // Reading through EOF checks the gzip CRC. Never silently accept a second stream.
-    if !decoder.into_inner().fill_buf()?.is_empty() {
+fn check<R: BufRead>(
+    reader: R,
+    compression: Compression,
+    deadline: Instant,
+    cap: u64,
+) -> io::Result<Value> {
+    // Reading through EOF checks the checksum. Never silently accept a second stream.
+    let (result, mut rest) = match compression {
+        Compression::Uncompressed => return stream(reader, deadline, cap),
+        Compression::Gzip => {
+            let mut decoder = GzDecoder::new(reader);
+            (stream(&mut decoder, deadline, cap)?, decoder.into_inner())
+        }
+        Compression::Zstd => {
+            let mut decoder = zstd::Decoder::with_buffer(reader)?.single_frame();
+            // The largest window the ordinary levels use: an archive cannot ask for more memory.
+            decoder.window_log_max(23)?;
+            (stream(&mut decoder, deadline, cap)?, decoder.finish())
+        }
+    };
+    if !rest.fill_buf()?.is_empty() {
         return Err(invalid());
     }
     Ok(result)
@@ -386,7 +396,7 @@ mod tests {
         encoder.finish().unwrap()
     }
 
-    fn inspect(bytes: &[u8], compressed: bool) -> io::Result<Value> {
+    fn inspect(bytes: &[u8], compressed: Compression) -> io::Result<Value> {
         check(bytes, compressed, Instant::now() + TIME_LIMIT, MAX_STREAM)
     }
 
@@ -394,20 +404,16 @@ mod tests {
     fn only_standalone_account_archives_are_eligible() {
         let stamp = "20261217T020000Z";
         for (suffix, compressed) in [
-            (".tar", false),
-            (".tar.gz", true),
-            ("-000000000001.tar.gz", true),
+            (".tar", Compression::Uncompressed),
+            (".tar.gz", Compression::Gzip),
+            ("-000000000001.tar.gz", Compression::Gzip),
+            (".tar.zst", Compression::Zstd),
         ] {
             let name = format!("xpanel-backup-example-{stamp}{suffix}");
             assert_eq!(eligible("example", &name), Some((stamp.into(), compressed)));
             assert_eq!(eligible("another", &name), None);
         }
-        for suffix in [
-            ".tar.zst",
-            ".tar.part",
-            "-full.tar",
-            "-diff-20261216T020000Z.tar.gz",
-        ] {
+        for suffix in [".tar.part", "-full.tar", "-diff-20261216T020000Z.tar.gz"] {
             assert_eq!(
                 eligible("example", &format!("xpanel-backup-example-{stamp}{suffix}")),
                 None
@@ -425,10 +431,32 @@ mod tests {
             ("./empty", b'0', b""),
         ]);
         let expected = json!({"archives":1,"files":2,"directories":2,"links":0,"bytesRead":7});
-        assert_eq!(inspect(&tar, false).unwrap(), expected);
-        assert_eq!(inspect(&gzip(&tar), true).unwrap(), expected);
-        assert!(check(&tar[..], false, Instant::now(), MAX_STREAM).is_err());
-        assert!(check(&gzip(&tar)[..], true, Instant::now() + TIME_LIMIT, 2048).is_err());
+        assert_eq!(inspect(&tar, Compression::Uncompressed).unwrap(), expected);
+        assert_eq!(inspect(&gzip(&tar), Compression::Gzip).unwrap(), expected);
+        let packed = zstd::encode_all(&tar[..], 3).unwrap();
+        assert_eq!(inspect(&packed, Compression::Zstd).unwrap(), expected);
+        let cut = &packed[..packed.len() - 1];
+        assert!(inspect(cut, Compression::Zstd).is_err());
+        let twice = [packed.as_slice(), packed.as_slice()].concat();
+        assert!(inspect(&twice, Compression::Zstd).is_err());
+        assert!(
+            check(
+                &tar[..],
+                Compression::Uncompressed,
+                Instant::now(),
+                MAX_STREAM
+            )
+            .is_err()
+        );
+        assert!(
+            check(
+                &gzip(&tar)[..],
+                Compression::Gzip,
+                Instant::now() + TIME_LIMIT,
+                2048
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -442,17 +470,17 @@ mod tests {
             "a\\file",
             "bad\nname",
         ] {
-            assert!(inspect(&sample(&[(name, b'0', b"x")]), false).is_err());
+            assert!(inspect(&sample(&[(name, b'0', b"x")]), Compression::Uncompressed).is_err());
         }
         for &kind in b"12346DLKPxgS" {
             let tar = sample(&[("plain", b'0', b"x"), ("special", kind, b"")]);
-            assert!(inspect(&tar, false).is_err());
+            assert!(inspect(&tar, Compression::Uncompressed).is_err());
         }
         for paths in [["a", "./a"], ["a", "a/b"], ["./a/b", "a"]] {
             let tar = sample(&[(paths[0], b'0', b""), (paths[1], b'0', b"x")]);
-            assert!(inspect(&tar, false).is_err());
+            assert!(inspect(&tar, Compression::Uncompressed).is_err());
         }
-        assert!(inspect(&sample(&[("./", b'5', b"")]), false).is_err());
+        assert!(inspect(&sample(&[("./", b'5', b"")]), Compression::Uncompressed).is_err());
     }
 
     fn linked(entries: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
@@ -488,8 +516,14 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
         assert!(out.status.success());
         let expected = json!({"archives":1,"files":1,"directories":3,"links":2,"bytesRead":7});
-        assert_eq!(inspect(&out.stdout, false).unwrap(), expected);
-        assert_eq!(inspect(&gzip(&out.stdout), true).unwrap(), expected);
+        assert_eq!(
+            inspect(&out.stdout, Compression::Uncompressed).unwrap(),
+            expected
+        );
+        assert_eq!(
+            inspect(&gzip(&out.stdout), Compression::Gzip).unwrap(),
+            expected
+        );
     }
 
     #[test]
@@ -514,32 +548,53 @@ mod tests {
             vec![("other", b'L', "", b"one\0"), file],
             vec![file, (LONG, b'L', "", b"one\0")],
         ] {
-            assert!(inspect(&linked(&entries), false).is_err(), "{entries:?}");
+            assert!(
+                inspect(&linked(&entries), Compression::Uncompressed).is_err(),
+                "{entries:?}"
+            );
         }
         let long = vec![b'a'; MAX_LONG_NAME as usize + 1];
-        assert!(inspect(&linked(&[(LONG, b'L', "", &long), file]), false).is_err());
-        assert!(inspect(&linked(&[file, ("a", b'2', "file", b"")]), false).is_ok());
+        assert!(
+            inspect(
+                &linked(&[(LONG, b'L', "", &long), file]),
+                Compression::Uncompressed
+            )
+            .is_err()
+        );
+        assert!(
+            inspect(
+                &linked(&[file, ("a", b'2', "file", b"")]),
+                Compression::Uncompressed
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn refuses_truncation_invalid_checksums_and_unreviewed_trailing_data() {
         let tar = sample(&[("document", b'0', b"test")]);
         for length in [0, 511, 513, 1024, 1536, tar.len() - 1] {
-            assert!(inspect(&tar[..length], false).is_err());
+            assert!(inspect(&tar[..length], Compression::Uncompressed).is_err());
         }
         let mut damaged = tar.clone();
         damaged[0] ^= 1;
-        assert!(inspect(&damaged, false).is_err());
-        assert!(inspect(&[tar.as_slice(), tar.as_slice()].concat(), false).is_err());
+        assert!(inspect(&damaged, Compression::Uncompressed).is_err());
+        assert!(
+            inspect(
+                &[tar.as_slice(), tar.as_slice()].concat(),
+                Compression::Uncompressed
+            )
+            .is_err()
+        );
         let compressed = gzip(&tar);
         let mut bad_crc = compressed.clone();
         bad_crc[compressed.len() - 8] ^= 1;
-        assert!(inspect(&bad_crc, true).is_err());
-        assert!(inspect(&compressed[..compressed.len() - 1], true).is_err());
+        assert!(inspect(&bad_crc, Compression::Gzip).is_err());
+        assert!(inspect(&compressed[..compressed.len() - 1], Compression::Gzip).is_err());
         assert!(
             inspect(
                 &[compressed.as_slice(), compressed.as_slice()].concat(),
-                true
+                Compression::Gzip
             )
             .is_err()
         );

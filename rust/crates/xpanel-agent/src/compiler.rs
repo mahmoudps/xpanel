@@ -4346,10 +4346,15 @@ kernel.kptr_restrict = 2\n",
         .unwrap_or_default();
     pre_actions.extend(page_dirs);
     if let Some(ref settings) = server_settings {
-        let jail = state_root
+        let mut jail = state_root
             .map(crate::shell_jail::read)
             .transpose()?
             .unwrap_or_default();
+        // A host that lost sudo keeps its sites: the jail is left out and its screen says so.
+        if crate::shell_jail::require_host(&jail, |p| Path::new(p).exists()).is_err() {
+            tracing::warn!("sudo is missing: account shells are not isolated");
+            jail = Default::default();
+        }
         let (jail_files, jail_tests) = crate::shell_jail::render(&jail, &home_bases)?;
         files.extend(jail_files);
         tests.extend(jail_tests);
@@ -4744,6 +4749,7 @@ server {{\n\
         .map(crate::php_functions::read)
         .transpose()?
         .flatten();
+    let pear_versions = crate::pear::versions_with_packages();
     for acc in &active_accounts {
         let plan = plans_by_id.get(acc.account.plan_id.as_str()).copied();
         let res = plan
@@ -5075,7 +5081,7 @@ server {{\n\
                                     global_disabled_functions: disabled_php_functions.clone(),
                                     allowed_functions: allowed_fns.clone(),
                                     include_system_php_lib: false,
-                                    pear_library: None,
+                                    pear_versions: pear_versions.clone(),
                                 },
                                 worker_cap: plan.map(|p| p.caps.php_workers),
                                 now_ms: None,
@@ -5123,7 +5129,7 @@ server {{\n\
                                 global_disabled_functions: disabled_php_functions.clone(),
                                 allowed_functions: allowed_fns.clone(),
                                 include_system_php_lib: false,
-                                pear_library: None,
+                                pear_versions: pear_versions.clone(),
                             },
                             max_memory_mb: Some(res.memory_mb),
                             narrowable_basedir: account_domains.iter().any(|d| {

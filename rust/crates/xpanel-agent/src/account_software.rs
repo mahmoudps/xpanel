@@ -924,16 +924,16 @@ elif op == 'convert':
 print(json.dumps({'results': results}))
 "#;
 
-/// A home-relative path of at most 16 segments; no segment is `.`, `..` or starts with `-`.
+/// A home-relative path of at most 16 segments, named in any language; no segment is `.`, `..`,
+/// starts with `-`, or holds a control character or the `$` that `systemd-run` expands.
 pub fn is_home_path(v: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    v.len() <= 512
+    v.len() <= 1024
         && v.split('/').count() <= 16
         && v.split('/').all(|s| {
-            s != "."
-                && s != ".."
+            !matches!(s, "" | "." | "..")
                 && !s.starts_with('-')
-                && is_match(&RE, r"^[A-Za-z0-9._+-]{1,128}$", s)
+                && s.len() <= 255
+                && !s.contains(|c: char| c == '$' || c.is_control())
         })
 }
 
@@ -1280,6 +1280,8 @@ pub(crate) mod tests {
             json!({ "op": "read", "path": "--help.png" }),
             json!({ "op": "read", "path": "dir/-x.png" }),
             json!({ "op": "read", "path": "a.txt" }),
+            json!({ "op": "read", "path": "$HOME.png" }),
+            json!({ "op": "read", "path": "a\nb.png" }),
             json!({ "op": "thumbnail", "path": "img", "widthPercent": 0, "heightPercent": 50 }),
             json!({ "op": "scale", "path": "a.png", "width": 10001, "height": 1 }),
             json!({ "op": "convert", "path": "img", "format": "tiff" }),
@@ -1290,6 +1292,11 @@ pub(crate) mod tests {
         assert_eq!(
             image_arguments(&json!({ "op": "convert", "path": "img", "format": "webp" })).unwrap(),
             ["convert", "img", "webp"]
+        );
+        let named = "public_html/صور العيد/my photo (1).JPG";
+        assert_eq!(
+            image_arguments(&json!({ "op": "read", "path": named })).unwrap(),
+            ["read", named]
         );
     }
 

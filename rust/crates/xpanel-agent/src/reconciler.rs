@@ -21,6 +21,7 @@ use xpanel_core::{AccountStatus, AuditOutcome, ErrorCode, OsFamily, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_os::SupportedOs;
 use xpanel_os::account_config::{self, Part};
+use xpanel_state::lifecycle_hooks::HOOKS_DIRECTORY;
 use xpanel_state::{DesiredStateStore, GenerationStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -825,6 +826,20 @@ pub(crate) fn append_extended_host_generation(
 ) -> Result<bool> {
     if let Some(src_bin_dir) = bin_dir {
         append_host_binary_install_actions(src_bin_dir, pre_actions);
+    }
+    // Each level by name: a folder made on the way would take the service's umask, which the
+    // review of a hook program refuses.
+    for path in [
+        "/usr/local/libexec",
+        "/usr/local/libexec/xpanel",
+        HOOKS_DIRECTORY,
+    ] {
+        pre_actions.push(HostAction::EnsureDir {
+            path: path.to_owned(),
+            mode: 0o755,
+            owner: "root".to_owned(),
+            group: "root".to_owned(),
+        });
     }
     let boxtrapper = append_boxtrapper_generation(root, snapshot, files, pre_actions, post_actions);
     if append_host_tasks_generation(root, snapshot, os, files, pre_actions, post_actions)? {
@@ -2843,6 +2858,11 @@ mod tests {
             Some(&bin_dir),
         )
         .expect("compile_desired_generation_for_root");
+        assert!(compiled.pre_actions.iter().any(|a| matches!(
+            a,
+            HostAction::EnsureDir { path, mode: 0o755, owner, .. }
+                if path == super::HOOKS_DIRECTORY && owner == "root"
+        )));
         let service = compiled
             .files
             .iter()

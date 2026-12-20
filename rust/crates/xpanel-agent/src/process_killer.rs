@@ -136,7 +136,11 @@ fn forbidden_processes<'a>(
     let (trusted, targets): (Vec<&PsRow>, Vec<&PsRow>) = rows
         .iter()
         .filter(|row| {
-            policy.names.contains(&row.comm)
+            // The kernel keeps 15 bytes of a process name.
+            policy
+                .names
+                .iter()
+                .any(|n| n[..n.len().min(15)] == *row.comm)
                 && accounts.contains_key(&row.uid)
                 && classify_protection(row.pid, row.ppid, row.uid, &row.comm).is_none()
         })
