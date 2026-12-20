@@ -4963,6 +4963,7 @@ mod tests {
             &[],
             &ports,
             &Default::default(),
+            false,
         )
         .unwrap();
         let c = &nft.content;
@@ -4982,12 +4983,45 @@ mod tests {
             &[],
             &ports,
             &Default::default(),
+            false,
         )
         .unwrap();
         assert!(
             nft.content
                 .contains("ip6 saddr @xpanel_banned6 tcp dport { 2222, 2083, 2096, 8443 } drop")
         );
+    }
+
+    #[test]
+    fn a_saved_smtp_restriction_refuses_remote_mail_ports_to_accounts_only() {
+        let dir = crate::test_dir::TestDir::new("xpanel-smtp");
+        let compile = || {
+            let snapshot = firewall_snapshot(
+                serde_json::json!({ "enabled": false, "rules": [], "prefixLists": [] }),
+            );
+            compile_desired_generation_for_root(&snapshot, &test_os(), None, Some(&dir), None)
+        };
+        let nft = |generation: super::CompiledGeneration| {
+            let file = generation.files.into_iter();
+            file.filter(|f| f.path.ends_with("nftables.conf"))
+                .map(|f| f.content)
+                .collect::<String>()
+        };
+        let rule = "tcp dport { 25, 465, 587 } reject with tcp reset";
+        assert!(!nft(compile().unwrap()).contains(rule));
+        let file = dir.join(xpanel_state::paths::server_file(
+            "security-tools/smtp-restrictions.json",
+        ));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"enabled":true}"#).unwrap();
+        let text = nft(compile().unwrap());
+        assert!(
+            text.contains(rule) && text.contains("oif \"lo\" accept"),
+            "{text}"
+        );
+        // A damaged file never opens the ports again.
+        std::fs::write(&file, "{").unwrap();
+        assert!(compile().is_err());
     }
 
     #[test]
@@ -5021,6 +5055,7 @@ mod tests {
             &[],
             &ports,
             &Default::default(),
+            false,
         )
         .unwrap();
         assert!(
@@ -5048,6 +5083,7 @@ mod tests {
             &[],
             &ports,
             &Default::default(),
+            false,
         )
         .unwrap();
         assert!(

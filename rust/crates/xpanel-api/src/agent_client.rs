@@ -436,6 +436,15 @@ fn route_timeout(path: &str) -> Option<Duration> {
         || clean == "/host/software/containers/policy"
         // A saved host control (PHP functions, process limits, DNS peers) reconciles too.
         || clean.starts_with("/host/security-tools/")
+        // Host tools whose change applies a whole generation, and tools that ask a remote source
+        // (a rule vendor, a DNS provider, a PEAR channel, secondary name servers).
+        || clean.starts_with("/host/daemon")
+        || clean.starts_with("/host/frp-")
+        || clean.starts_with("/host/hooks")
+        || clean.starts_with("/host/scripts")
+        || clean.starts_with("/host/tasks")
+        || clean.starts_with("/host/triggers")
+        || clean.starts_with("/host/services/pear")
         // A software-center preview resolves the package manager's plan before any change.
         || clean.starts_with("/host/software-center/")
     {

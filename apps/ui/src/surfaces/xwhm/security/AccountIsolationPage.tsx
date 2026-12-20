@@ -22,6 +22,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { TracerouteCard } from './AccessPolicies.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -181,7 +182,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
   const { locale, text, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
-  const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php'>('inspect')
+  const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php' | 'traceroute'>('inspect')
   const [saving, setSaving] = useState(false)
   const [chosenAccount, setSelectedAccount] = useState<string>('')
   // What the account's own login shell answered, until another account is chosen.
@@ -521,7 +522,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     >
       <Tabs
         value={tab}
-        onValueChange={(next) => setTab(next as 'inspect' | 'boundaries' | 'php')}
+        onValueChange={(next) => setTab(next as typeof tab)}
         items={[
           {
             value: 'inspect',
@@ -747,6 +748,11 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                 </CardFooter>
               </Card>
             ),
+          },
+          {
+            value: 'traceroute',
+            label: text('Traceroute', 'Traceroute'),
+            content: <TracerouteCard />,
           },
         ]}
       />

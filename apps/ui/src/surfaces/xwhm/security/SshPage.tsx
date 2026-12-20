@@ -23,6 +23,7 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { AdminGroup } from './AccessPolicies.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import { RootPasswordDialog } from './RootPasswordDialog.tsx'
@@ -93,7 +94,7 @@ export function SshPage(props: WorkspacePageProps) {
   const { me } = useAuth()
   const [rootPasswordOpen, setRootPasswordOpen] = useState(false)
 
-  const [tab, setTab] = useState<'policy' | 'keys' | 'failures'>('policy')
+  const [tab, setTab] = useState<'policy' | 'keys' | 'failures' | 'administrators'>('policy')
   const [saving, setSaving] = useState(false)
 
   const { data, loading, error, reload: loadData } = useLiveResource(
@@ -431,7 +432,7 @@ export function SshPage(props: WorkspacePageProps) {
     >
       <Tabs
         value={tab}
-        onValueChange={(next) => setTab(next as 'policy' | 'keys' | 'failures')}
+        onValueChange={(next) => setTab(next as typeof tab)}
         items={[
           {
             value: 'policy',
@@ -616,6 +617,11 @@ export function SshPage(props: WorkspacePageProps) {
                 onRefresh={() => void loadData()}
               />
             ),
+          },
+          {
+            value: 'administrators',
+            label: text('Administrators', 'المديرون'),
+            content: <AdminGroup />,
           },
         ]}
       />

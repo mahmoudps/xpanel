@@ -11163,12 +11163,7 @@ async fn panel_access_temporary_create(
     )
     .await?;
     // A borrowed or token session never issues more sessions of the root it acts for.
-    if !caller.in_person() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "a signed-in session or the server's command line is required",
-        ));
-    }
+    require_own_session(&caller)?;
     let parsed = parse_json_object(&body)?;
     let mut res = state
         .store_mutate(
@@ -11558,6 +11553,9 @@ async fn server_sec_post(
     } else {
         format!("/host/security-tools/{rest}")
     };
+    if rest == "admin-group" {
+        require_own_session(&caller)?;
+    }
     let res = host_change(
         &state,
         &caller,
@@ -11682,7 +11680,31 @@ async fn server_sec_delete(
 /// The audit action of a security tool change, named by its path (WAF rules, deploy, discard...).
 fn security_tools_action(rest: &str) -> String {
     let sub = rest.strip_prefix("security-tools/").unwrap_or(rest);
-    format!("server.security_tools.{}", sub.replace('/', "."))
+    match sub {
+        "smtp-restrictions" | "traceroute" | "process-killer" | "waf-vendors" => {
+            format!("server.sec.{sub}.saved")
+        }
+        "process-killer/run" => "server.services.process_killer_run".to_owned(),
+        "admin-group" => "server.sec.admin_group.changed".to_owned(),
+        "waf-vendors/install" => "server.sec.waf-vendors.installed".to_owned(),
+        "waf-vendors/remove" => "server.sec.waf-vendors.removed".to_owned(),
+        "dns-providers/records/create" => "server.sec.dns-providers.record_created".to_owned(),
+        "dns-providers/records/update" => "server.sec.dns-providers.record_updated".to_owned(),
+        "dns-providers/records/remove" => "server.sec.dns-providers.record_removed".to_owned(),
+        _ => format!("server.security_tools.{}", sub.replace('/', ".")),
+    }
+}
+
+/// What root runs by itself later, and who may become root, is decided by a person at their own
+/// session: a borrowed or token session would outlive its own end through them.
+fn require_own_session(caller: &CallerContext) -> Result<(), ApiError> {
+    if caller.in_person() {
+        return Ok(());
+    }
+    Err(ApiError::unchanged(
+        ErrorCode::Forbidden,
+        "a signed-in session or the server's command line is required",
+    ))
 }
 
 async fn server_php_get(

@@ -57,6 +57,7 @@ pub mod fork_bomb;
 mod ftp_log;
 pub mod ftp_sessions;
 pub mod home_move;
+mod host_access;
 mod host_call;
 pub mod host_composer;
 pub mod host_databases;

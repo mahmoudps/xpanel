@@ -1381,6 +1381,7 @@ pub(crate) fn render_nftables_file(
     nfs_clients: &[String],
     panel_ports: &BTreeSet<u16>,
     flood: &xpanel_state::types::SecFloodPolicy,
+    smtp_restricted: bool,
 ) -> Result<(RenderedConfigFile, bool)> {
     let fw = stored_firewall(snapshot, settings)?;
     let fw_enabled = fw.enabled.unwrap_or(!fw.rules.is_empty());
@@ -1540,19 +1541,22 @@ pub(crate) fn render_nftables_file(
             ));
         }
     }
-    let output = if app_ports.is_empty() {
+    let mut rules: Vec<String> = app_ports
+        .iter()
+        .flat_map(|(port, uid, _, protocol)| {
+            let refuse = if *protocol == "tcp" { "reject with tcp reset" } else { "drop" };
+            [
+                format!("oif \"lo\" {protocol} dport {port} meta skuid != {uid} {refuse} comment \"xpanel: app port\""),
+                format!("oif \"lo\" {protocol} sport {port} meta skuid != {uid} drop comment \"xpanel: app port\""),
+            ]
+        })
+        .collect();
+    if smtp_restricted {
+        rules.extend(crate::host_access::smtp_rules());
+    }
+    let output = if rules.is_empty() {
         String::new()
     } else {
-        let rules: Vec<String> = app_ports
-            .iter()
-            .flat_map(|(port, uid, _, protocol)| {
-                let refuse = if *protocol == "tcp" { "reject with tcp reset" } else { "drop" };
-                [
-                    format!("oif \"lo\" {protocol} dport {port} meta skuid != {uid} {refuse} comment \"xpanel: app port\""),
-                    format!("oif \"lo\" {protocol} sport {port} meta skuid != {uid} drop comment \"xpanel: app port\""),
-                ]
-            })
-            .collect();
         format!(
             "\n{}",
             nft_chain(
@@ -4580,6 +4584,10 @@ server {{\n\
                 .as_ref()
                 .map(|edge| &edge.flood)
                 .unwrap_or(&Default::default()),
+            state_root
+                .map(crate::host_access::smtp_restricted)
+                .transpose()?
+                .unwrap_or(false),
         )?;
         let nft_path = nft_file.path.clone();
         files.push(nft_file);
