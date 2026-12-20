@@ -6537,6 +6537,18 @@ fn dispatch_store_mutate(
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
             let next_plan_id = opt_str_param(body, "planId");
             if let Some(ref plan_id) = next_plan_id {
+                if let Principal::Reseller { id, .. } = &caller.principal
+                    && !store.get_reseller(id)?.is_some_and(|r| {
+                        r.acl
+                            .iter()
+                            .any(|a| a == xpanel_core::authz::ResellerAcl::ChangePlan.as_str())
+                    })
+                {
+                    return Err(XpanelError::new(
+                        ErrorCode::Forbidden,
+                        "your reseller privileges do not include changing plans",
+                    ));
+                }
                 store.assert_reseller_account_quota_for_change(
                     &existing,
                     existing.owner_id.as_deref(),
@@ -6561,6 +6573,33 @@ fn dispatch_store_mutate(
                 )?;
             }
             Ok(json!({ "account": Account::from(&updated), "storedAccount": updated }))
+        }
+        "accounts.owner" => {
+            if !caller.is_root() {
+                return Err(XpanelError::new(
+                    ErrorCode::Forbidden,
+                    "only root can reassign account ownership",
+                ));
+            }
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            let mut acc = store
+                .get_account_by_id(aid)?
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
+            let owner_id = opt_str_param(body, "ownerId");
+            store.assert_reseller_account_quota_for_change(
+                &acc,
+                owner_id.as_deref(),
+                &acc.plan_id,
+                acc.limits.as_ref(),
+            )?;
+            acc.owner_id = owner_id;
+            store.write_json(
+                &xpanel_state::paths::account_file(&acc.username),
+                &acc,
+                0o600,
+                &opts,
+            )?;
+            Ok(json!({ "account": Account::from(&acc) }))
         }
         "accounts.trash" | "accounts.restore" => {
             if !caller.is_root() || !caller.in_person() {
@@ -6789,104 +6828,6 @@ fn dispatch_store_mutate(
             } else {
                 json!({ "accounts": out, "reliefThrough": day })
             })
-        }
-        "accounts.bulk.plan" => {
-            let ids = body
-                .get("accountIds")
-                .or_else(|| body.get("ids"))
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    XpanelError::new(ErrorCode::Validation, "accountIds array is required")
-                })?;
-            let plan_id = req_str_param(body, "planId", "planId is required")?;
-            let mut updated = Vec::new();
-            for v in ids {
-                if let Some(id) = v.as_str() {
-                    let mut acc = store.get_account_by_id(id)?.ok_or_else(|| {
-                        XpanelError::new(ErrorCode::NotFound, "account not found")
-                    })?;
-                    store.assert_reseller_account_quota_for_change(
-                        &acc,
-                        acc.owner_id.as_deref(),
-                        plan_id,
-                        acc.limits.as_ref(),
-                    )?;
-                    acc.plan_id = plan_id.to_owned();
-                    store.write_json(
-                        &xpanel_state::paths::account_file(&acc.username),
-                        &acc,
-                        0o600,
-                        &opts,
-                    )?;
-                    updated.push(Account::from(&acc));
-                }
-            }
-            Ok(json!({ "accounts": updated }))
-        }
-        "accounts.bulk.owner" => {
-            if !caller.is_root() {
-                return Err(XpanelError::new(
-                    ErrorCode::Forbidden,
-                    "only root can reassign account ownership",
-                ));
-            }
-            let ids = body
-                .get("accountIds")
-                .or_else(|| body.get("ids"))
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    XpanelError::new(ErrorCode::Validation, "accountIds array is required")
-                })?;
-            let owner_id = opt_str_param(body, "ownerId");
-            let mut updated = Vec::new();
-            for v in ids {
-                if let Some(id) = v.as_str() {
-                    let mut acc = store.get_account_by_id(id)?.ok_or_else(|| {
-                        XpanelError::new(ErrorCode::NotFound, "account not found")
-                    })?;
-                    store.assert_reseller_account_quota_for_change(
-                        &acc,
-                        owner_id.as_deref(),
-                        &acc.plan_id,
-                        acc.limits.as_ref(),
-                    )?;
-                    acc.owner_id = owner_id.clone();
-                    store.write_json(
-                        &xpanel_state::paths::account_file(&acc.username),
-                        &acc,
-                        0o600,
-                        &opts,
-                    )?;
-                    updated.push(Account::from(&acc));
-                }
-            }
-            Ok(json!({ "accounts": updated }))
-        }
-        "accounts.bulk.shell" => {
-            let ids = body
-                .get("accountIds")
-                .or_else(|| body.get("ids"))
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    XpanelError::new(ErrorCode::Validation, "accountIds array is required")
-                })?;
-            let shell: ShellAccess = body
-                .get("shell")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .ok_or_else(|| {
-                    XpanelError::new(ErrorCode::Validation, "valid shell is required")
-                })?;
-            let patch = AccountPatch {
-                contact_email: None,
-                shell: Some(shell),
-            };
-            let mut updated = Vec::new();
-            for v in ids {
-                if let Some(id) = v.as_str() {
-                    updated.push(Account::from(&store.update_account(id, &patch, &opts)?));
-                }
-            }
-            Ok(json!({ "accounts": updated }))
         }
         "server.account_enhancements.put" => account_enhancements::put_document(store, body),
         "accounts.enhancements.set" => account_enhancements::assign(

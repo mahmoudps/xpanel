@@ -5598,10 +5598,9 @@
       "requiredScope": "accounts:write",
       "resellerAcl": "edit-account (rootOnly when ownerId changes)",
       "featureEntitlement": [],
-      "ownershipSource": "store.accounts.ownerId per listed account, re-checked with a fresh caller before each account (allowUserSelf=false)",
+      "ownershipSource": "rootOnly",
       "allowedPrincipals": [
-        "root",
-        "reseller"
+        "root"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs (single-account use cases)"
     },

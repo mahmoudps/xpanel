@@ -3259,12 +3259,17 @@ async fn reseller_quota_caps_enforced_on_create_upgrade_and_limits() {
         "/api/accounts/bulk-actions/plan",
         &rq_cookie,
         Some(&rq_csrf),
-        Some(json!({ "accountIds": [acct1_id], "planId": upgrade_plan.id })),
+        Some(json!({
+            "operationId": Uuid::new_v4().to_string(),
+            "accounts": [{ "id": acct1_id }],
+            "planId": upgrade_plan.id,
+        })),
     )
     .await;
-    assert!(
-        bplan_st.is_client_error(),
-        "bulk plan upgrade over reseller cap must fail, got {bplan_st}: {bplan_body}"
+    assert_eq!(bplan_st, StatusCode::OK, "{bplan_body}");
+    assert_eq!(
+        bplan_body["results"][0]["outcome"], "refused",
+        "bulk plan upgrade over reseller cap must fail: {bplan_body}"
     );
 
     // 5. Account limits override exceeding bandwidth cap -> denied
@@ -3291,7 +3296,11 @@ async fn reseller_quota_caps_enforced_on_create_upgrade_and_limits() {
         "/api/accounts/bulk-actions/owner",
         &rq_cookie,
         Some(&rq_csrf),
-        Some(json!({ "accountIds": [acct1_id], "ownerId": fix.reseller_b_id })),
+        Some(json!({
+            "operationId": Uuid::new_v4().to_string(),
+            "accounts": [{ "id": acct1_id }],
+            "ownerId": fix.reseller_b_id,
+        })),
     )
     .await;
     assert_eq!(bown_st, StatusCode::FORBIDDEN);
@@ -4353,10 +4362,15 @@ async fn audit_ledger_htaccess_bulk_and_db_maintenance_routes_wired() {
         "/api/accounts/bulk-actions/shell",
         &root_cookie,
         Some(&root_csrf),
-        Some(json!({ "accountIds": [alice_acct.id], "shell": "none" })),
+        Some(json!({
+            "operationId": Uuid::new_v4().to_string(),
+            "accounts": [{ "id": alice_acct.id }],
+            "shell": "none",
+        })),
     )
     .await;
     assert_eq!(bshell_st, StatusCode::OK, "bulk shell: {bshell_body}");
+    assert_eq!(bshell_body["summary"]["applied"], 1, "{bshell_body}");
 
     let (bown_st, bown_body) = authed_request(
         &xwhm_router,
@@ -4365,10 +4379,24 @@ async fn audit_ledger_htaccess_bulk_and_db_maintenance_routes_wired() {
         "/api/accounts/bulk-actions/owner",
         &root_cookie,
         Some(&root_csrf),
-        Some(json!({ "accountIds": [alice_acct.id], "ownerId": fix.reseller_b_id })),
+        Some(json!({
+            "operationId": Uuid::new_v4().to_string(),
+            "accounts": [{ "id": alice_acct.id }],
+            "ownerId": fix.reseller_b_id,
+        })),
     )
     .await;
     assert_eq!(bown_st, StatusCode::OK, "bulk owner: {bown_body}");
+    assert_eq!(bown_body["summary"]["applied"], 1, "{bown_body}");
+    assert_eq!(
+        test_store(&fix)
+            .get_account("alice")
+            .unwrap()
+            .unwrap()
+            .owner_id
+            .as_deref(),
+        Some(fix.reseller_b_id.as_str())
+    );
 
     // databases/{id}/maintenance checks database ownership (foreign/unknown DB ID returns 404, not account lookup)
     let (dbm_st, _) = authed_request(
@@ -16231,6 +16259,52 @@ async fn bulk_suspension_reports_each_account_outcome() {
         saved_json(&fix, "accounts/alice/account.json")["status"],
         "active"
     );
+    // Every listed account is checked: no second list of targets escapes the check.
+    let plan = saved_json(&fix, "accounts/alice/account.json")["planId"].clone();
+    let operation = Uuid::new_v4().to_string();
+    let (st, res) = bulk(
+        "resellera",
+        "plan",
+        json!({ "operationId": operation, "accounts": targets, "planId": plan }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["summary"]["refused"], 2, "{res}");
+    let (st, res) = bulk(
+        "resellera",
+        "shell",
+        json!({ "operationId": operation, "accounts": targets, "ids": [alice.id], "shell": "jailed" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+
+    // Reaching an account does not include moving it to another plan.
+    let one = json!([{ "id": bob.id }]);
+    let resellers = store.list_resellers().unwrap();
+    let reseller = resellers.iter().find(|r| r.username == "resellera");
+    let reseller = &reseller.unwrap().id;
+    let (_, res) = bulk(
+        "root",
+        "owner",
+        json!({ "operationId": operation, "accounts": one, "ownerId": reseller }),
+    )
+    .await;
+    assert_eq!(res["summary"]["applied"], 1, "{res}");
+    let (_, res) = bulk(
+        "resellera",
+        "plan",
+        json!({ "operationId": operation, "accounts": one, "planId": plan }),
+    )
+    .await;
+    assert_eq!(res["summary"]["refused"], 1, "{res}");
+    assert_eq!(res["results"][0]["code"], "FORBIDDEN", "{res}");
+    let (_, res) = bulk(
+        "root",
+        "owner",
+        json!({ "operationId": operation, "accounts": one, "ownerId": null }),
+    )
+    .await;
+    assert_eq!(res["summary"]["applied"], 1, "{res}");
 
     let (st, res) = bulk(
         "root",
@@ -16262,7 +16336,8 @@ async fn bulk_suspension_reports_each_account_outcome() {
             (Some("suspended"), Some("billing"))
         );
     }
-    assert_eq!(agent_log(&fix).matches("POST /state/apply ").count(), 2);
+    // The two owner changes above and one per suspended account.
+    assert_eq!(agent_log(&fix).matches("POST /state/apply ").count(), 4);
 
     let (st, res) = bulk(
         "root",

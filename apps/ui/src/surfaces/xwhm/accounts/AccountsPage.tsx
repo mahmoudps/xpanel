@@ -26,6 +26,7 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { BulkChangeDialog, type BulkChange } from './BulkChangeDialog.tsx'
 import {
   bi,
   buildBreadcrumbs,
@@ -537,6 +538,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     plansById,
     resellersById,
     usageById,
+    isRoot,
     canEdit,
     canChangePlan,
     canChangePassword,
@@ -550,14 +552,17 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     handleImpersonate,
   ])
 
+  const [bulkChange, setBulkChange] = useState<{ readonly change: BulkChange; readonly accounts: readonly AccountRecord[] } | null>(null)
+  const canBulkTerminate = canTerminate || canTrash
   const bulkActions = useMemo<DataTableBulkAction<AccountRecord>[]>(() => {
-    if (!canSuspend) return []
+    const change = (id: BulkChange, label: string, variant: 'secondary' | 'danger' = 'secondary') =>
+      ({ id: `bulk-${id}`, label, variant, onAction: (accounts: readonly AccountRecord[]) => setBulkChange({ change: id, accounts }) })
     return [
-      {
+      ...(canSuspend ? [{
         id: 'bulk-suspend',
         label: bi(locale, 'Suspend selected', 'تعليق المحدد'),
-        variant: 'secondary',
-        onAction: (selected) => {
+        variant: 'secondary' as const,
+        onAction: (selected: readonly AccountRecord[]) => {
           setSuspendReason('')
           setSuspendTarget(selected)
         },
@@ -565,11 +570,15 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       {
         id: 'bulk-unsuspend',
         label: bi(locale, 'Unsuspend selected', 'إلغاء تعليق المحدد'),
-        variant: 'secondary',
-        onAction: (selected) => setUnsuspendTarget(selected),
-      },
+        variant: 'secondary' as const,
+        onAction: (selected: readonly AccountRecord[]) => setUnsuspendTarget(selected),
+      }] : []),
+      ...(canChangePlan ? [change('plan', bi(locale, 'Change plan', 'تغيير الخطة'))] : []),
+      ...(isRoot ? [change('owner', bi(locale, 'Change owner', 'تغيير المالك'))] : []),
+      ...(canEdit ? [change('shell', bi(locale, 'Change shell', 'تغيير الطرفية'))] : []),
+      ...(canBulkTerminate ? [change('terminate', bi(locale, 'Terminate selected', 'إنهاء المحدد'), 'danger')] : []),
     ]
-  }, [canSuspend, locale])
+  }, [canSuspend, canChangePlan, isRoot, canEdit, canBulkTerminate, locale])
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -597,7 +606,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           columns={columns}
           getRowId={row => row.id}
           getRowLabel={row => row.username}
-          selectable={canSuspend}
+          selectable={bulkActions.length > 0}
           bulkActions={bulkActions}
           searchable
           searchPlaceholder={bi(locale, 'Search username, domain, or IP...', 'ابحث باسم المستخدم أو النطاق أو IP...')}
@@ -951,6 +960,15 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           await load()
         }}
       />
+      {bulkChange && (
+        <BulkChangeDialog
+          {...bulkChange}
+          plans={plans}
+          resellers={resellers}
+          onClose={() => setBulkChange(null)}
+          onFinished={load}
+        />
+      )}
     </div>
   )
 }

@@ -1397,44 +1397,6 @@ async fn enforce_owner_scoped_catalog_mutation(
     Ok(())
 }
 
-async fn verify_bulk_account_targets(
-    state: &AppState,
-    caller: &CallerContext,
-    parsed: &Map<String, Value>,
-) -> Result<(), ApiError> {
-    if caller.is_root() {
-        return Ok(());
-    }
-    let mut targets = Vec::new();
-    for key in ["usernames", "accountIds", "accounts", "targets"] {
-        if let Some(Value::Array(arr)) = parsed.get(key) {
-            for item in arr {
-                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    targets.push(s.to_owned());
-                } else if let Some(id) = item
-                    .get("id")
-                    .or_else(|| item.get("username"))
-                    .and_then(Value::as_str)
-                {
-                    targets.push(id.to_owned());
-                }
-            }
-        }
-    }
-    if targets.is_empty() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "at least one account target is required",
-        ));
-    }
-    for t in targets {
-        let _ = state
-            .assert_can_access_account(caller, &t, "accounts.bulk", false)
-            .await?;
-    }
-    Ok(())
-}
-
 async fn server_overview(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3209,20 +3171,88 @@ fn bulk_reply(action: &str, stopped: bool, results: Vec<Value>) -> Value {
     })
 }
 
-/// WHM bulk suspend and unsuspend: each account runs the single-account change in turn under
-/// its own access check. A failure that may have changed state stops the run.
-async fn accounts_bulk_suspension(
-    state: &AppState,
-    caller: &CallerContext,
+/// The single-account operation, its access action and its body for one bulk change.
+fn bulk_change(
     action: &str,
     parsed: &Map<String, Value>,
-) -> Result<Response, ApiError> {
-    let allowed: &[&str] = if action == "suspend" {
-        &["operationId", "accounts", "reason"]
-    } else {
-        &["operationId", "accounts"]
+) -> Result<(&'static str, &'static str, Value), ApiError> {
+    let invalid = |m: &str| ApiError::unchanged(ErrorCode::Validation, m.to_owned());
+    let (field, access, op) = match action {
+        "suspend" => ("reason", "account.suspend", "accounts.suspend"),
+        "unsuspend" => ("", "account.unsuspend", "accounts.unsuspend"),
+        "plan" => ("planId", "account.update", "accounts.update"),
+        "shell" => ("shell", "account.update", "accounts.update"),
+        _ => ("ownerId", "account.update", "accounts.owner"),
     };
-    reject_unknown_keys(parsed, allowed, "bulk account suspension")?;
+    let allowed: &[&str] = if field.is_empty() {
+        &["operationId", "accounts"]
+    } else {
+        &["operationId", "accounts", field]
+    };
+    reject_unknown_keys(parsed, allowed, "bulk account change")?;
+    let value = parsed.get(field);
+    let body = match action {
+        "suspend" => match value {
+            None => json!({}),
+            Some(Value::String(r))
+                if !r.trim().is_empty()
+                    && r.chars().count() <= 512
+                    && !r.contains(['\r', '\n', '\0']) =>
+            {
+                json!({ "reason": r.trim() })
+            }
+            Some(_) => {
+                return Err(invalid(
+                    "the suspension reason must be one line of at most 512 characters",
+                ));
+            }
+        },
+        "unsuspend" => json!({}),
+        "plan" => match value.and_then(Value::as_str) {
+            Some(plan) if !plan.is_empty() => json!({ "planId": plan }),
+            _ => return Err(invalid("planId is required")),
+        },
+        "shell" => match value.and_then(Value::as_str) {
+            Some(shell @ ("none" | "jailed")) => json!({ "shell": shell }),
+            _ => return Err(invalid("shell must be none or jailed")),
+        },
+        _ => match value {
+            Some(Value::Null) => json!({ "ownerId": null }),
+            Some(Value::String(owner)) if is_canonical_uuid(owner) => json!({ "ownerId": owner }),
+            _ => return Err(invalid("ownerId must be a reseller id, or null for root")),
+        },
+    };
+    Ok((access, op, body))
+}
+
+/// WHM bulk changes (suspend, unsuspend, plan, owner, shell): each account runs the
+/// single-account change in turn under its own access check. A failure that may have changed
+/// state stops the run.
+async fn accounts_bulk_action(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if !matches!(
+        action.as_str(),
+        "suspend" | "unsuspend" | "plan" | "owner" | "shell"
+    ) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "bulk action not found",
+        ));
+    }
+    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
+    require_entry_point(&state, EntryPoint::Xwhm)?;
+    if action == "owner" && !caller.is_root() {
+        return Err(ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "only root can reassign account ownership",
+        ));
+    }
+    let parsed = parse_json_object(&body)?;
     let invalid = |m: &str| ApiError::unchanged(ErrorCode::Validation, m.to_owned());
     if !parsed
         .get("operationId")
@@ -3231,21 +3261,7 @@ async fn accounts_bulk_suspension(
     {
         return Err(invalid("operationId must be a lowercase UUID"));
     }
-    let reason = match parsed.get("reason") {
-        None => None,
-        Some(Value::String(r))
-            if !r.trim().is_empty()
-                && r.chars().count() <= 512
-                && !r.contains(['\r', '\n', '\0']) =>
-        {
-            Some(r.trim().to_owned())
-        }
-        Some(_) => {
-            return Err(invalid(
-                "the suspension reason must be one line of at most 512 characters",
-            ));
-        }
-    };
+    let (access, op, change) = bulk_change(&action, &parsed)?;
     let items = parsed
         .get("accounts")
         .and_then(Value::as_array)
@@ -3265,15 +3281,6 @@ async fn accounts_bulk_suspension(
         }
         ids.push(id.to_owned());
     }
-    let (access, op) = if action == "suspend" {
-        ("account.suspend", "accounts.suspend")
-    } else {
-        ("account.unsuspend", "accounts.unsuspend")
-    };
-    let body = match &reason {
-        Some(r) => json!({ "reason": r }),
-        None => json!({}),
-    };
     let mut results = Vec::with_capacity(ids.len());
     let mut stopped = false;
     for id in ids {
@@ -3283,20 +3290,20 @@ async fn accounts_bulk_suspension(
         }
         let outcome = async {
             let target = state
-                .assert_can_access_account(caller, &id, access, false)
+                .assert_can_access_account(&caller, &id, access, false)
                 .await?;
             state
                 .store_mutate(
-                    caller,
+                    &caller,
                     op,
-                    json!({ "caller": caller, "accountId": target.id, "body": body }),
+                    json!({ "caller": caller, "accountId": target.id, "body": change }),
                 )
                 .await
         }
         .await;
         results.push(bulk_outcome(&id, outcome, &mut stopped));
     }
-    Ok(json_response(bulk_reply(action, stopped, results)))
+    Ok(json_response(bulk_reply(&action, stopped, results)))
 }
 
 fn bulk_result(account_id: &str, outcome: &str, err: Option<&ApiError>) -> Value {
@@ -3315,39 +3322,6 @@ fn bulk_result(account_id: &str, outcome: &str, err: Option<&ApiError>) -> Value
         "code": err.map(|e| e.code.clone()),
         "reason": reason,
     })
-}
-
-async fn accounts_bulk_action(
-    State(state): State<AppState>,
-    Path(action): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    if !matches!(
-        action.as_str(),
-        "suspend" | "unsuspend" | "plan" | "owner" | "shell"
-    ) {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "bulk action not found",
-        ));
-    }
-    let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    let parsed = parse_json_object(&body)?;
-    if matches!(action.as_str(), "suspend" | "unsuspend") {
-        require_entry_point(&state, EntryPoint::Xwhm)?;
-        return accounts_bulk_suspension(&state, &caller, &action, &parsed).await;
-    }
-    verify_bulk_account_targets(&state, &caller, &parsed).await?;
-    let res = state
-        .store_mutate(
-            &caller,
-            &format!("accounts.bulk.{action}"),
-            json!({ "caller": caller, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
 }
 
 async fn accounts_operation_get(
