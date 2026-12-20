@@ -185,7 +185,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
     if (action === 'stop' || action === 'restart') {
       setConfirmAction({
         title: biTpl(locale, '{action} {unit}?', '{action} {unit}؟', { action, unit: row.unit }),
-        description: bi(locale, 'Clients connected to this add-on service may be interrupted.', 'قد تنقطع اتصالات العملاء بهذه الخدمة الإضافية.'),
+        description: bi(locale, 'Clients of this service lose their connection. You can start it again.', 'يفقد عملاء هذه الخدمة اتصالهم. يمكنك تشغيلها من جديد.'),
         targetLabel: row.unit,
         destructive: action === 'stop',
         onConfirm: run,
@@ -479,7 +479,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
   const [excludeKernel, setExcludeKernel] = useState(false)
   const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
   const [confirmApply, setConfirmApply] = useState<{
-    readonly mode: 'security' | 'all' | 'selected' | 'refresh'
+    readonly mode: 'security' | 'all' | 'selected'
     readonly packages?: readonly string[]
   } | null>(null)
 
@@ -601,16 +601,26 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
     },
   ], [excludeKernel, locale, pushToast])
 
+  const refreshLists = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await apiPost<{ job: { id: string } }>('/api/server/updates/refresh', {})
+      setJobReceipt(res.job)
+      pushToast({ title: bi(locale, 'Repository list refresh submitted.', 'تم إرسال مهمة تحديث قوائم المستودعات.'), tone: 'ok' })
+    } catch (err) {
+      setError(parseApiFailure(err, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const executeUpdateJob = async () => {
     if (!confirmApply) return
     setBusy(true)
     setError(null)
     try {
-      if (confirmApply.mode === 'refresh') {
-        const res = await apiPost<{ job: { id: string } }>('/api/server/updates/refresh', {})
-        setJobReceipt(res.job)
-        pushToast({ title: bi(locale, 'Repository list refresh submitted.', 'تم إرسال مهمة تحديث قوائم المستودعات.'), tone: 'ok' })
-      } else if (data?.plan.revision) {
+      if (data?.plan.revision) {
         const res = await apiPost<{ job: { id: string } }>('/api/server/updates/apply', {
           expectedRevision: data.plan.revision,
           mode: confirmApply.mode,
@@ -674,7 +684,7 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
             id: 'refresh-lists',
             label: bi(locale, 'Refresh package lists', 'تحديث قوائم الحزم'),
             disabled: loading || busy || stale || !data?.actions.refresh,
-            onSelect: () => setConfirmApply({ mode: 'refresh' }),
+            onSelect: () => void refreshLists(),
           },
           {
             id: 'reload',
@@ -729,20 +739,20 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setConfirmApply(null)
         }}
-        title={
-          confirmApply?.mode === 'refresh'
-            ? bi(locale, 'Refresh package lists?', 'تحديث قوائم الحزم؟')
-            : bi(locale, 'Apply system updates?', 'تطبيق تحديثات النظام؟')
+        title={bi(locale, 'Apply system updates?', 'تطبيق تحديثات النظام؟')}
+        description={bi(
+          locale,
+          'The packages are upgraded and a package may restart its own service. Kernel updates need a server reboot. This cannot be undone.',
+          'تُرقّى الحزم وقد تعيد حزمة تشغيل خدمتها. تحتاج تحديثات النواة إلى إعادة تشغيل الخادم. لا يمكن التراجع.',
+        )}
+        targetLabel={
+          confirmApply?.mode === 'security'
+            ? bi(locale, 'Security updates', 'تحديثات الأمان')
+            : confirmApply?.mode === 'all'
+              ? bi(locale, 'All updates', 'كل التحديثات')
+              : confirmApply?.packages?.join(', ')
         }
-        description={
-          confirmApply?.mode === 'refresh'
-            ? bi(locale, 'Downloads package indexes from configured repositories without installing packages.', 'ينزل فهارس الحزم من المستودعات المهيأة دون تثبيت حزم.')
-            : bi(
-                locale,
-                'Submits a verified host job. Services are not restarted automatically and kernel updates require a reboot.',
-                'يرسل مهمة خادم موثقة. لا تُعاد تشغيل الخدمات تلقائياً وتحديثات النواة تتطلب إعادة تشغيل.',
-              )
-        }
+        confirmLabel={bi(locale, 'Apply updates', 'تطبيق التحديثات')}
         onConfirm={executeUpdateJob}
       />
     </div>

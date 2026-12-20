@@ -542,11 +542,10 @@ export function EncryptionPage(props: WorkspacePageProps) {
         }}
         title={tx('Delete OpenPGP key', 'حذف مفتاح OpenPGP')}
         description={tx(
-          'Type the full fingerprint to permanently remove this key (including private material if present) from the keyring.',
-          'اكتب البصمة الكاملة لحذف هذا المفتاح (بما في ذلك المفتاح الخاص إن وجد) نهائياً من حلقة المفاتيح.',
+          'The key is deleted, with its private part if it has one. Without another copy, messages encrypted to it can no longer be read. This cannot be undone.',
+          'يُحذف المفتاح مع جزئه الخاص إن وُجد. إن لم تكن لديك نسخة أخرى فلن يمكن قراءة الرسائل المشفّرة به. لا يمكن التراجع.',
         )}
         targetLabel={deleteTarget?.fingerprint}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

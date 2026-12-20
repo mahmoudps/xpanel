@@ -176,7 +176,7 @@ export function PerlModules() {
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={tr(locale, 'Remove module', 'إزالة الوحدة')}
-        description={tr(locale, 'Scripts that use this module stop working.', 'ستتوقف السكربتات التي تستخدم هذه الوحدة.')}
+        description={tr(locale, 'Scripts that use this module stop working. You can install it again.', 'ستتوقف السكربتات التي تستخدم هذه الوحدة. يمكنك تثبيتها من جديد.')}
         targetLabel={removing ?? undefined}
         destructive
         onConfirm={async () => { if (removing) await run('uninstall', removing) }}

@@ -723,8 +723,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
         title={bi(locale, 'Remove directory protection?', 'إزالة حماية المجلد؟')}
         description={bi(
           locale,
-          'Removes the .htaccess protection block and .htpasswd users for this directory.',
-          'يزيل إعدادات الحماية من .htaccess ومستخدمي .htpasswd لهذا المجلد.',
+          'Anyone can open this folder without a password, and its users are deleted. This cannot be undone, but you can protect the folder again.',
+          'يصبح هذا المجلد متاحًا للجميع دون كلمة مرور، ويُحذف مستخدموه. لا يمكن التراجع، لكن يمكنك حماية المجلد من جديد.',
         )}
         targetLabel={removeTarget?.path}
         confirmLabel={bi(locale, 'Remove protection', 'إزالة الحماية')}

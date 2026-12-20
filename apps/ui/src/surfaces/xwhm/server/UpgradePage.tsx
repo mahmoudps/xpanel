@@ -476,7 +476,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                   : '—',
                 helper: savedPrefs?.updatesMode === 'automatic'
                   ? bi(locale, 'Automatic updates', 'تحديثات تلقائية')
-                  : bi(locale, 'Manual approval', 'موافقة يدوية'),
+                  : bi(locale, 'Manual updates', 'تحديثات يدوية'),
               },
               {
                 id: 'current-gen',
@@ -554,7 +554,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                             value={updatesMode}
                             onValueChange={(v) => setUpdatesMode(v as 'automatic' | 'manual')}
                             options={[
-                              { value: 'manual', label: bi(locale, 'Manual approval before upgrade', 'موافقة يدوية قبل الترقية') },
+                              { value: 'manual', label: bi(locale, 'Manual: you start each upgrade', 'يدوي: تبدأ كل ترقية بنفسك') },
                               { value: 'automatic', label: bi(locale, 'Automatic at the updater time', 'تلقائي في وقت المحدّث') },
                             ]}
                           />
@@ -692,14 +692,13 @@ export default function UpgradePage(props: WorkspacePageProps) {
       <ConfirmDialog
         open={confirmStartOpen}
         onOpenChange={setConfirmStartOpen}
-        title={bi(locale, 'Confirm system upgrade', 'تأكيد ترقية النظام')}
+        title={bi(locale, 'Upgrade xPanel?', 'ترقية xPanel؟')}
         description={bi(
           locale,
-          `Start upgrading xPanel to version ${targetVersion.trim()}? Host services may restart during activation.`,
-          `هل تريد بدء ترقية xPanel إلى الإصدار ${targetVersion.trim()}؟ قد تُعاد تشغيل خدمات الخادم أثناء التفعيل.`,
+          'The panel restarts and server services may restart while the new version starts. This page cannot undo the upgrade; returning to the previous version is done from the server command line.',
+          'يُعاد تشغيل اللوحة وقد تُعاد تشغيل خدمات الخادم أثناء بدء الإصدار الجديد. لا يمكن التراجع عن الترقية من هذه الصفحة؛ العودة إلى الإصدار السابق تتم من سطر أوامر الخادم.',
         )}
         targetLabel={targetVersion.trim()}
-        requireTypedTarget
         confirmLabel={bi(locale, 'Start upgrade', 'بدء الترقية')}
         destructive
         onConfirm={handleStartUpgrade}
@@ -713,9 +712,10 @@ export default function UpgradePage(props: WorkspacePageProps) {
         title={bi(locale, 'Rollback to generation', 'التراجع إلى الجيل')}
         description={bi(
           locale,
-          `Roll back the host control generation to #${rollbackTarget?.id ?? ''}?`,
-          `هل تريد التراجع إلى الجيل رقم #${rollbackTarget?.id ?? ''}؟`,
+          'The server settings return to this generation and replace the current ones. Services may restart. You can return to the current generation the same way.',
+          'تعود إعدادات الخادم إلى هذا الجيل وتحل محل الإعدادات الحالية. قد تُعاد تشغيل الخدمات. يمكنك العودة إلى الجيل الحالي بالطريقة نفسها.',
         )}
+        targetLabel={rollbackTarget ? `#${rollbackTarget.id}` : undefined}
         confirmLabel={bi(locale, 'Rollback', 'تراجع')}
         destructive
         onConfirm={handleRollback}

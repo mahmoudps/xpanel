@@ -4,7 +4,6 @@ import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -38,10 +37,9 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
   const [previewData, setPreviewData] = useState<RepairPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
-  const [acceptRemovals, setAcceptRemovals] = useState(false)
   const [runningRepair, setRunningRepair] = useState(false)
 
-  const [configTarget, setConfigTarget] = useState<{ readonly token: string; readonly path: string } | null>(null)
+  const [repairingToken, setRepairingToken] = useState<string | null>(null)
 
   const diagResource = useLiveResource<RepairReport>(
     (signal) => apiGet<RepairReport>('/api/server/repair/diagnostics', { signal }),
@@ -63,7 +61,6 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
     setPreviewTarget(diag)
     setPreviewData(null)
     setPreviewError(null)
-    setAcceptRemovals(false)
     setPreviewLoading(true)
     try {
       const res = await apiPost<RepairPreview>('/api/server/repair/preview', {
@@ -112,23 +109,34 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
     }
   }, [diagResource.data, locale, previewData, previewTarget, pushToast, runningRepair, scanAll, t])
 
-  const handleRepairConfigTarget = useCallback(async () => {
+  const handleRepairConfigTarget = useCallback(async (target: { readonly token: string; readonly path: string }) => {
     const view = configResource.data
-    if (!view || !view.revision || !view.generation || !configTarget) return
-    await apiPost('/api/server/configuration-health/repair', {
-      target: configTarget.token,
-      expectedRevision: view.revision,
-      expectedGenerationId: view.generation.id,
-      expectedGenerationChecksum: view.generation.checksum,
-      confirmation: 'REPAIR CONFIGURATION',
-    })
-    pushToast({
-      title: pick(locale, 'Configuration file repaired', 'تم إصلاح ملف الإعدادات'),
-      description: configTarget.path,
-      tone: 'ok',
-    })
-    configResource.reload()
-  }, [configResource, configTarget, locale, pushToast])
+    if (!view || !view.revision || !view.generation) return
+    setRepairingToken(target.token)
+    try {
+      await apiPost('/api/server/configuration-health/repair', {
+        target: target.token,
+        expectedRevision: view.revision,
+        expectedGenerationId: view.generation.id,
+        expectedGenerationChecksum: view.generation.checksum,
+        confirmation: 'REPAIR CONFIGURATION',
+      })
+      pushToast({
+        title: pick(locale, 'Configuration file repaired', 'تم إصلاح ملف الإعدادات'),
+        description: target.path,
+        tone: 'ok',
+      })
+      configResource.reload()
+    } catch (err) {
+      pushToast({
+        title: pick(locale, 'Could not repair the file', 'تعذّر إصلاح الملف'),
+        description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
+        tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
+      })
+    } finally {
+      setRepairingToken(null)
+    }
+  }, [configResource, locale, pushToast, t])
 
   const diagColumns = useMemo<DataTableColumn<RepairDiagnostic>[]>(() => [
     {
@@ -227,14 +235,15 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
         <Button
           variant="primary"
           size="sm"
-          disabled={!configResource.data?.canRepair}
-          onClick={() => setConfigTarget({ token: row.token, path: row.path })}
+          loading={repairingToken === row.token}
+          disabled={!configResource.data?.canRepair || repairingToken !== null}
+          onClick={() => { void handleRepairConfigTarget(row) }}
         >
           {pick(locale, 'Repair file', 'إصلاح الملف')}
         </Button>
       ),
     },
-  ], [configResource.data?.canRepair, locale, t])
+  ], [configResource.data?.canRepair, handleRepairConfigTarget, locale, repairingToken, t])
 
   const problemCount = (diagResource.data?.diagnostics ?? []).filter(d => d.state === 'problem').length
 
@@ -376,14 +385,13 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               {t('common.cancel')}
             </Button>
             <Button
-              variant="primary"
+              variant={previewData?.remove.length ? 'danger' : 'primary'}
               loading={runningRepair}
               disabled={
                 runningRepair ||
                 previewLoading ||
                 !previewData ||
-                previewData.state !== 'ready' ||
-                (previewData.remove.length > 0 && !acceptRemovals)
+                previewData.state !== 'ready'
               }
               onClick={() => {
                 void handleRunRepair()
@@ -417,22 +425,11 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               {previewData.remove.length > 0 && (
                 <div className="rounded-control border border-bad-line bg-bad-soft p-3 space-y-2">
                   <div className="font-semibold text-bad">
-                    {pick(locale, 'Packages scheduled for removal', 'حزم مجدولة للإزالة')}
+                    {pick(locale, 'This repair removes these packages', 'يزيل هذا الإصلاح هذه الحزم')}
                   </div>
                   <div className="font-mono text-[12px] text-text break-all">
                     <Bdi>{previewData.remove.join(', ')}</Bdi>
                   </div>
-                  <label className="flex items-center gap-2 cursor-pointer min-h-[44px] sm:min-h-0">
-                    <input
-                      type="checkbox"
-                      checked={acceptRemovals}
-                      onChange={(e) => setAcceptRemovals(e.target.checked)}
-                      className="size-4 accent-accent cursor-pointer"
-                    />
-                    <span className="text-text font-medium">
-                      {pick(locale, 'I have reviewed and accept these package removals.', 'لقد راجعت وأوافق على إزالة هذه الحزم.')}
-                    </span>
-                  </label>
                 </div>
               )}
 
@@ -445,23 +442,6 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
           )}
         </div>
       </Dialog>
-
-      <ConfirmDialog
-        open={configTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setConfigTarget(null)
-        }}
-        title={pick(locale, 'Repair drifted configuration file', 'إصلاح ملف الإعدادات المنحرف')}
-        description={pick(
-          locale,
-          'Type REPAIR CONFIGURATION to restore this managed file from the active verified generation.',
-          'اكتب REPAIR CONFIGURATION لاستعادة هذا الملف المدار من الجيل النشط الموثّق.',
-        )}
-        targetLabel="REPAIR CONFIGURATION"
-        requireTypedTarget
-        confirmLabel={pick(locale, 'Repair file', 'إصلاح الملف')}
-        onConfirm={handleRepairConfigTarget}
-      />
     </div>
   )
 }

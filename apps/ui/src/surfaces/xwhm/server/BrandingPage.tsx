@@ -522,8 +522,8 @@ export default function BrandingPage(props: WorkspacePageProps) {
         title={bi(locale, 'Reset panel branding', 'إعادة ضبط العلامة التجارية')}
         description={bi(
           locale,
-          'Restore all branding text, colors, and custom images back to panel defaults?',
-          'هل تريد استعادة جميع النصوص والألوان والشعارات إلى القيم الافتراضية؟',
+          'Your branding text, colors and images are deleted and the panel uses its defaults. This cannot be undone.',
+          'تُحذف نصوص علامتك وألوانها وصورها وتعود اللوحة إلى القيم الافتراضية. لا يمكن التراجع.',
         )}
         confirmLabel={bi(locale, 'Reset', 'إعادة ضبط')}
         destructive

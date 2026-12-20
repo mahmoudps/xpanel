@@ -146,7 +146,7 @@ export function ZoneCatalogCard() {
         open={confirming}
         onOpenChange={setConfirming}
         title={bi(locale, 'Remove name server leftovers', 'إزالة بقايا خادم الأسماء')}
-        description={bi(locale, 'The zone list is written again from the saved zones, and the unused zone files are removed.', 'تُكتب قائمة المناطق من جديد من المناطق المحفوظة، وتُزال ملفات المناطق غير المستخدمة.')}
+        description={bi(locale, 'The zone list is written again from the saved zones, and the unused zone files are deleted. This cannot be undone.', 'تُكتب قائمة المناطق من جديد من المناطق المحفوظة، وتُحذف ملفات المناطق غير المستخدمة. لا يمكن التراجع.')}
         destructive
         confirmLabel={bi(locale, 'Remove leftovers', 'إزالة البقايا')}
         onConfirm={async () => {

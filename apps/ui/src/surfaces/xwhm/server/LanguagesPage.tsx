@@ -470,9 +470,10 @@ export default function LanguagesPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete locale copy', 'حذف نسخة اللغة')}
         description={bi(
           locale,
-          `Delete custom locale copy "${deleteCopyTag ?? ''}" and its translation catalog?`,
-          `هل تريد حذف نسخة اللغة المخصصة "${deleteCopyTag ?? ''}"؟`,
+          'This language and all its translations are deleted. This cannot be undone.',
+          'تُحذف هذه اللغة وجميع ترجماتها، ولا يمكن التراجع.',
         )}
+        targetLabel={deleteCopyTag ?? undefined}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteCopy}

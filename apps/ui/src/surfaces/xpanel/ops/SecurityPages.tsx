@@ -25,7 +25,6 @@ import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
-import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
@@ -46,7 +45,7 @@ import {
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
 import { certExpiryTone, useSslStore, type SslCertificateItem, type SslStoreView } from '../../SslStore.tsx'
-import { ExternalIdentitiesPanel, SecurityQuestionsPanel } from '../../SignInSecurity.tsx'
+import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
 
 // ---------------------------------------------------------------------------
 // Shared Certificate & SSL types
@@ -420,7 +419,7 @@ export function SslPage({ surface, section, page }: WorkspacePageProps) {
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove certificate', 'إزالة الشهادة')}
-        description={tr(locale, 'Unbind and delete this certificate configuration.', 'فصل هذه الشهادة وحذف إعداداتها.')}
+        description={tr(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it. This cannot be undone.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها. لا يمكن التراجع.')}
         targetLabel={removeTarget?.names.join(', ')}
         confirmLabel={t('common.delete')}
         destructive
@@ -639,23 +638,6 @@ interface SessionItem {
   readonly expiresAt: string
 }
 
-interface TotpSetupReply {
-  readonly secret: string
-  readonly otpauthUrl: string
-  readonly qrCodeSvg?: string
-  readonly recoveryCodes: readonly string[]
-  readonly expiresAt: string
-}
-
-
-function parseQrSvgPaths(svg: string | undefined): { viewBox: string; path: string } | null {
-  if (!svg) return null
-  const vb = /viewBox="([^"]+)"/.exec(svg)?.[1]
-  const d = /<path[^>]*\sd="([^"]+)"/.exec(svg)?.[1]
-  if (!vb || !d) return null
-  return { viewBox: vb, path: d }
-}
-
 export function AccountSecurityPage(props: WorkspacePageProps) {
   const { principal } = useAuth()
   if (principal?.kind === 'team') {
@@ -685,13 +667,6 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
   const summary = data?.summary ?? null
   const sessions = useMemo<readonly SessionItem[]>(() => data?.sessions ?? [], [data])
 
-  // 2FA state
-  const [mfaPassword, setMfaPassword] = useState('')
-  const [setupData, setSetupData] = useState<TotpSetupReply | null>(null)
-  const [totpCode, setTotpCode] = useState('')
-  const [disableCode, setDisableCode] = useState('')
-  const [mfaBusy, setMfaBusy] = useState(false)
-
   // Password form
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -700,7 +675,6 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
 
   const mfaMode = me?.mfaMode ?? 'disabled'
   const totpEnabled = summary?.accountSecuritySummary?.totpEnabled ?? me?.totpEnabled ?? false
-  const parsedQr = useMemo(() => parseQrSvgPaths(setupData?.qrCodeSvg), [setupData?.qrCodeSvg])
 
   const stats = useMemo<StatItem[]>(() => {
     const s = summary?.accountSecuritySummary
@@ -805,153 +779,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
               {
                 value: '2fa',
                 label: tr(locale, 'Two-factor auth', 'المصادقة الثنائية'),
-                content: (
-                  <Card>
-                    <CardHeader
-                      title={tr(locale, 'Authenticator app (TOTP)', 'تطبيق المصادقة (TOTP)')}
-                      actions={
-                        <LiveReadState state={mfaMode === 'disabled' ? 'unavailable' : 'verified'} />
-                      }
-                    />
-                    <CardBody className="space-y-4">
-                      {mfaMode === 'disabled' ? (
-                        <EmptyState
-                          icon={<Shield className="size-5" />}
-                          title={tr(locale, 'Two-factor enrollment disabled in development mode', 'تفعيل المصادقة الثنائية معطل في وضع التطوير')}
-                          description={tr(locale, 'Enable optional MFA in production configuration to enroll authenticator apps.', 'فعّل وضع المصادقة الاختياري في إعدادات الإنتاج لتسجيل تطبيقات المصادقة.')}
-                        />
-                      ) : totpEnabled ? (
-                        <form
-                          className="ds-form max-w-md"
-                          onSubmit={async (e: FormEvent) => {
-                            e.preventDefault()
-                            setMfaBusy(true)
-                            try {
-                              await apiPost('/api/auth/2fa/disable', {
-                                password: mfaPassword,
-                                code: disableCode.trim(),
-                              }, { silentAuth: true })
-                              setMfaPassword('')
-                              setDisableCode('')
-                              await refreshSession()
-                              await load()
-                              pushToast({ title: tr(locale, 'Two-factor disabled', 'تم إيقاف المصادقة الثنائية'), tone: 'ok' })
-                            } catch (err) {
-                              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                            } finally {
-                              setMfaBusy(false)
-                            }
-                          }}
-                        >
-                          <Field label={t('auth.currentPasswordLabel')} required>
-                            {({ id }) => (
-                              <Input id={id} type="password" value={mfaPassword} onChange={(e) => setMfaPassword(e.target.value)} allowPasswordToggle required />
-                            )}
-                          </Field>
-                          <Field label={t('auth.totpLabel')} required>
-                            {({ id }) => (
-                              <Input id={id} value={disableCode} onChange={(e) => setDisableCode(e.target.value)} placeholder="000000" technicalLtr required />
-                            )}
-                          </Field>
-                          <div>
-                            <Button type="submit" variant="danger" loading={mfaBusy}>
-                              {tr(locale, 'Disable two-factor', 'إيقاف المصادقة الثنائية')}
-                            </Button>
-                          </div>
-                        </form>
-                      ) : setupData ? (
-                        <div className="space-y-4">
-                          <div className="flex flex-wrap gap-6 items-start">
-                            {parsedQr && (
-                              <div className="p-2 rounded-control border border-line bg-surface">
-                                <svg
-                                  width="168"
-                                  height="168"
-                                  viewBox={parsedQr.viewBox}
-                                  role="img"
-                                  aria-label={tr(locale, 'Authenticator QR code', 'رمز الاستجابة السريعة للمصادقة')}
-                                  shapeRendering="crispEdges"
-                                >
-                                  <rect width="100%" height="100%" className="fill-surface" />
-                                  <path className="fill-text" d={parsedQr.path} />
-                                </svg>
-                              </div>
-                            )}
-                            <div className="space-y-3 flex-1 min-w-[240px]">
-                              <div>
-                                <div className="text-[12px] text-muted">{tr(locale, 'Manual key', 'المفتاح اليدوي')}</div>
-                                <TechnicalCode>{setupData.secret}</TechnicalCode>
-                              </div>
-                              <div>
-                                <div className="text-[12px] text-muted">{tr(locale, 'Recovery codes (save securely)', 'رموز الاسترداد (احفظها بأمان)')}</div>
-                                <pre dir="ltr" className="mt-1 rounded-control bg-subtle border border-line p-3 font-mono text-[12px]">
-                                  {setupData.recoveryCodes.join('\n')}
-                                </pre>
-                              </div>
-                            </div>
-                          </div>
-                          <form
-                            className="ds-form max-w-sm"
-                            onSubmit={async (e: FormEvent) => {
-                              e.preventDefault()
-                              setMfaBusy(true)
-                              try {
-                                await apiPost('/api/auth/2fa/enable', { code: totpCode.trim() })
-                                setSetupData(null)
-                                setTotpCode('')
-                                await refreshSession()
-                                await load()
-                                pushToast({ title: tr(locale, 'Two-factor enabled', 'تم تفعيل المصادقة الثنائية'), tone: 'ok' })
-                              } catch (err) {
-                                pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                              } finally {
-                                setMfaBusy(false)
-                              }
-                            }}
-                          >
-                            <Field label={t('auth.totpLabel')} required>
-                              {({ id }) => (
-                                <Input id={id} value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="000000" technicalLtr required />
-                              )}
-                            </Field>
-                            <div className="flex gap-2">
-                              <Button type="submit" variant="primary" loading={mfaBusy}>{tr(locale, 'Verify & enable', 'تحقق وتفعيل')}</Button>
-                              <Button variant="secondary" onClick={() => setSetupData(null)}>{t('common.cancel')}</Button>
-                            </div>
-                          </form>
-                        </div>
-                      ) : (
-                        <form
-                          className="ds-form max-w-md"
-                          onSubmit={async (e: FormEvent) => {
-                            e.preventDefault()
-                            setMfaBusy(true)
-                            try {
-                              const res = await apiPost<TotpSetupReply>('/api/auth/2fa/setup', { password: mfaPassword }, { silentAuth: true })
-                              setSetupData(res)
-                              setMfaPassword('')
-                            } catch (err) {
-                              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                            } finally {
-                              setMfaBusy(false)
-                            }
-                          }}
-                        >
-                          <Field label={t('auth.currentPasswordLabel')} required>
-                            {({ id }) => (
-                              <Input id={id} type="password" value={mfaPassword} onChange={(e) => setMfaPassword(e.target.value)} allowPasswordToggle required />
-                            )}
-                          </Field>
-                          <div>
-                            <Button type="submit" variant="primary" loading={mfaBusy}>
-                              {tr(locale, 'Set up two-factor', 'إعداد المصادقة الثنائية')}
-                            </Button>
-                          </div>
-                        </form>
-                      )}
-                    </CardBody>
-                  </Card>
-                ),
+                content: <TwoFactorPanel onChanged={load} />,
               },
               {
                 value: 'questions',
@@ -1328,7 +1156,7 @@ export function IpBlockerPage({ surface, section, page }: WorkspacePageProps) {
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Unblock address', 'رفع الحظر')}
-        description={tr(locale, 'Allow traffic from this address again.', 'السماح بحركة المرور من هذا العنوان مجددًا.')}
+        description={tr(locale, 'This address can open your sites again. You can block it again at any time.', 'يمكن لهذا العنوان فتح مواقعك من جديد. يمكنك حظره مرة أخرى في أي وقت.')}
         targetLabel={removeTarget ?? undefined}
         confirmLabel={tr(locale, 'Unblock', 'رفع الحظر')}
         destructive
@@ -1801,7 +1629,7 @@ export function LeechProtectionSection() {
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove leech protection', 'إزالة الحماية من مشاركة الحسابات')}
-        description={tr(locale, 'Users of this folder are no longer redirected for signing in from many addresses. The folder keeps its password.', 'لن يُحوَّل مستخدمو هذا المجلد عند الدخول من عناوين كثيرة. يبقى المجلد محميًا بكلمة المرور.')}
+        description={tr(locale, 'Users of this folder are no longer redirected for signing in from many addresses. The folder keeps its password. You can turn the protection on again.', 'لن يُحوَّل مستخدمو هذا المجلد عند الدخول من عناوين كثيرة. يبقى المجلد محميًا بكلمة المرور، ويمكنك تشغيل الحماية من جديد.')}
         targetLabel={removeTarget ?? undefined}
         confirmLabel={tr(locale, 'Remove', 'إزالة')}
         destructive
@@ -2010,7 +1838,7 @@ export function SshAccessPage({ surface, section, page }: WorkspacePageProps) {
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove SSH key', 'حذف مفتاح SSH')}
-        description={tr(locale, 'Revoke access for this SSH key fingerprint.', 'إلغاء صلاحية الدخول لبصمة المفتاح هذه.')}
+        description={tr(locale, 'Whoever uses this key can no longer sign in. This cannot be undone, but you can add the key again.', 'لن يتمكن من يستخدم هذا المفتاح من الدخول. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.')}
         targetLabel={removeTarget ?? undefined}
         confirmLabel={t('common.delete')}
         destructive

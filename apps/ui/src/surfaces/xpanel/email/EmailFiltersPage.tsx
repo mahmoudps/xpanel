@@ -861,7 +861,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete filter rule', 'حذف قاعدة التصفية')}
-        description={tx('This rule will be removed from the compiled Sieve script.', 'ستتم إزالة هذه القاعدة من نص Sieve المترجم.')}
+        description={tx('New mail is no longer sorted by this rule. Delivered messages stay where they are. This cannot be undone.', 'لن يُفرز البريد الجديد بهذه القاعدة، وتبقى الرسائل المستلمة في مكانها. لا يمكن التراجع.')}
         targetLabel={deleteTarget?.name}
         destructive
         confirmLabel={t('common.delete')}

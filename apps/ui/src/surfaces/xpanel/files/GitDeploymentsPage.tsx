@@ -204,7 +204,6 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
   // Confirm Dialogs
   const [confirmOp, setConfirmOp] = useState<
     | { readonly op: 'remove'; readonly path: string }
-    | { readonly op: 'deploy'; readonly path: string }
     | { readonly op: 'rollback'; readonly path: string; readonly targetCommit: string }
     | { readonly op: 'webhook-rotate'; readonly path: string }
     | null
@@ -336,36 +335,48 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
     }
   }
 
-  const handleConfirmedOp = async () => {
-    if (!confirmOp || !gitView) return
-    const payload = confirmOp.op === 'rollback'
+  const runGitOp = async (request: NonNullable<typeof confirmOp> | { readonly op: 'deploy'; readonly path: string }) => {
+    if (!gitView) return
+    const payload = request.op === 'rollback'
       ? {
           op: 'rollback',
-          path: confirmOp.path,
-          targetCommit: confirmOp.targetCommit,
+          path: request.path,
+          targetCommit: request.targetCommit,
           expectedRevision: gitView.revision,
         }
       : {
-          op: confirmOp.op,
-          path: confirmOp.path,
+          op: request.op,
+          path: request.path,
           expectedRevision: gitView.revision,
         }
     const res = await apiPost<AccountGitView>('/api/account/git', payload)
     await syncSelectedFromView(res)
-    if (confirmOp.op === 'webhook-rotate' && res.webhook?.url) {
+    if (request.op === 'webhook-rotate' && res.webhook?.url) {
       const absUrl = new URL(res.webhook.url, window.location.origin).href
       setRotatedWebhookUrl(absUrl)
     }
     pushToast({
-      title: confirmOp.op === 'deploy'
+      title: request.op === 'deploy'
         ? bi(locale, 'Deployment succeeded', 'تم النشر بنجاح')
-        : confirmOp.op === 'rollback'
+        : request.op === 'rollback'
           ? bi(locale, 'Rollback succeeded', 'تم التراجع بنجاح')
-          : confirmOp.op === 'webhook-rotate'
+          : request.op === 'webhook-rotate'
             ? bi(locale, 'Webhook URL rotated', 'تم تدوير رابط Webhook')
             : bi(locale, 'Repository removed from list', 'تمت إزالة المستودع من القائمة'),
       tone: 'ok',
     })
+  }
+
+  const handleDeploy = async (path: string) => {
+    if (actionBusy) return
+    setActionBusy(true)
+    try {
+      await runGitOp({ op: 'deploy', path })
+    } catch (err) {
+      pushToast({ title: bi(locale, 'Deployment failed', 'فشل النشر'), description: formatApiError(err, locale).message, tone: 'bad' })
+    } finally {
+      setActionBusy(false)
+    }
   }
 
   const loadGitTree = async (dir = '') => {
@@ -731,7 +742,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                         variant="primary"
                         leadingIcon={<Rocket className="size-4" />}
                         disabled={actionBusy || selectedRepo.dirty || !selectedRepo.head}
-                        onClick={() => setConfirmOp({ op: 'deploy', path: selectedRepo.path })}
+                        onClick={() => { void handleDeploy(selectedRepo.path) }}
                       >
                         {bi(locale, 'Deploy HEAD', 'نشر الإصدار الحالي')}
                       </Button>
@@ -1173,31 +1184,32 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
         </div>
       </Dialog>
 
-      {/* Confirm Remove / Deploy / Rollback / Rotate Webhook */}
+      {/* Confirm Remove / Rollback / Rotate Webhook */}
       <ConfirmDialog
         open={confirmOp !== null}
         onOpenChange={(open) => {
           if (!open) setConfirmOp(null)
         }}
         title={
-          confirmOp?.op === 'deploy' ? bi(locale, 'Run deployment tasks?', 'تشغيل مهام النشر؟')
-            : confirmOp?.op === 'rollback' ? bi(locale, 'Rollback to release?', 'التراجع إلى هذا الإصدار؟')
-              : confirmOp?.op === 'webhook-rotate' ? bi(locale, 'Rotate webhook token?', 'تدوير رمز Webhook؟')
-                : bi(locale, 'Remove repository from list?', 'إزالة المستودع من القائمة؟')
+          confirmOp?.op === 'rollback' ? bi(locale, 'Rollback to release?', 'التراجع إلى هذا الإصدار؟')
+            : confirmOp?.op === 'webhook-rotate' ? bi(locale, 'Rotate webhook token?', 'تدوير رمز Webhook؟')
+              : bi(locale, 'Remove repository from list?', 'إزالة المستودع من القائمة؟')
         }
         description={
-          confirmOp?.op === 'deploy'
-            ? bi(locale, 'Runs deployment.tasks from .cpanel.yml at HEAD inside your account jail.', 'ينفذ مهام deployment.tasks في .cpanel.yml عند الإيداع الحالي.')
-            : confirmOp?.op === 'rollback'
-              ? bi(locale, `Redeploys commit ${confirmOp.targetCommit.slice(0, 12)} using its .cpanel.yml tasks.`, `يعيد نشر الإيداع ${confirmOp.targetCommit.slice(0, 12)}.`)
-              : confirmOp?.op === 'webhook-rotate'
-                ? bi(locale, 'Generates a new deploy webhook token. Any previous webhook URL stops working immediately.', 'يولد رمز Webhook جديداً ويتوقف الرابط السابق فوراً.')
-                : bi(locale, 'Removes this entry from the panel registry. Files on disk remain untouched.', 'يزيل المستودع من القائمة فقط مع بقاء الملفات على القرص.')
+          confirmOp?.op === 'rollback'
+            ? bi(locale, `The deployment tasks of commit ${confirmOp.targetCommit.slice(0, 12)} run again and replace the deployed files. You can deploy HEAD again to go back.`, `تُنفَّذ مهام نشر الإيداع ${confirmOp.targetCommit.slice(0, 12)} من جديد وتحل ملفاته محل الملفات المنشورة. للرجوع انشر الإصدار الحالي مرة أخرى.`)
+            : confirmOp?.op === 'webhook-rotate'
+              ? bi(locale, 'A new webhook URL is made and the old one stops working at once. The old URL cannot be brought back.', 'يُنشأ رابط Webhook جديد ويتوقف الرابط السابق فورًا، ولا يمكن إعادته.')
+              : bi(locale, 'The repository leaves this list. Its files stay on disk, and you can add it again.', 'يخرج المستودع من هذه القائمة، وتبقى ملفاته على القرص ويمكنك إضافته من جديد.')
         }
         targetLabel={confirmOp?.path}
-        confirmLabel={t('common.confirm')}
+        confirmLabel={
+          confirmOp?.op === 'rollback' ? bi(locale, 'Rollback', 'تراجع')
+            : confirmOp?.op === 'webhook-rotate' ? bi(locale, 'Rotate token', 'تدوير الرمز')
+              : bi(locale, 'Remove', 'إزالة')
+        }
         destructive={confirmOp?.op === 'remove'}
-        onConfirm={handleConfirmedOp}
+        onConfirm={() => confirmOp ? runGitOp(confirmOp) : undefined}
       />
 
       <ConfirmDialog
@@ -1206,7 +1218,7 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
           if (!open) setDeleteKeyFp(null)
         }}
         title={bi(locale, 'Remove SSH deploy key?', 'إزالة مفتاح SSH؟')}
-        description={bi(locale, 'Revokes authorization for this SSH public key.', 'يلغي صلاحية مفتاح SSH العام هذا.')}
+        description={bi(locale, 'Whoever uses this key can no longer connect. This cannot be undone, but you can add the key again.', 'لن يتمكن من يستخدم هذا المفتاح من الاتصال. لا يمكن التراجع، لكن يمكنك إضافة المفتاح من جديد.')}
         targetLabel={deleteKeyFp ?? undefined}
         confirmLabel={t('common.delete')}
         destructive

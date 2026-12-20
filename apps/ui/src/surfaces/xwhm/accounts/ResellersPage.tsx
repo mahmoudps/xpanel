@@ -87,7 +87,6 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
   const [suspendTarget, setSuspendTarget] = useState<ResellerRecord | null>(null)
   const [suspendReason, setSuspendReason] = useState('')
   const [suspending, setSuspending] = useState(false)
-  const [unsuspendTarget, setUnsuspendTarget] = useState<ResellerRecord | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ResellerRecord | null>(null)
 
   const [emailOpen, setEmailOpen] = useState(false)
@@ -210,6 +209,17 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     }
   }
 
+  const handleUnsuspend = useCallback(async (reseller: ResellerRecord) => {
+    try {
+      await apiPost(`/api/resellers/${reseller.id}/unsuspend`, {})
+      pushToast({ title: bi(locale, 'Reseller unsuspended', 'تم إلغاء تعليق الموزع'), description: reseller.username, tone: 'ok' })
+      await load()
+    } catch (err) {
+      const info = extractErrorMessage(err, locale)
+      pushToast({ title: bi(locale, 'Could not unsuspend', 'تعذر إلغاء التعليق'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    }
+  }, [load, locale, pushToast])
+
   const columns = useMemo<DataTableColumn<ResellerRecord>[]>(() => [
     {
       id: 'username',
@@ -307,7 +317,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
                   id: 'unsuspend',
                   label: bi(locale, 'Unsuspend', 'إلغاء التعليق'),
                   icon: <PlayCircle className="size-4" />,
-                  onSelect: () => setUnsuspendTarget(r),
+                  onSelect: () => { void handleUnsuspend(r) },
                 }
               : {
                   id: 'suspend',
@@ -329,7 +339,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
         />
       ),
     },
-  ], [locale, t, ownedCountById, usageById, openEditDrawer])
+  ], [locale, t, ownedCountById, usageById, openEditDrawer, handleUnsuspend])
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -529,27 +539,11 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
       </Dialog>
 
       <ConfirmDialog
-        open={unsuspendTarget !== null}
-        onOpenChange={(open) => { if (!open) setUnsuspendTarget(null) }}
-        title={bi(locale, 'Unsuspend reseller', 'إلغاء تعليق الموزع')}
-        description={bi(locale, 'Restores sign-in for the reseller and accounts suspended by this reseller hold.', 'يعيد تسجيل الدخول للموزع والحسابات المعلقة بسبب تعليق الموزع.')}
-        targetLabel={unsuspendTarget?.username}
-        confirmLabel={bi(locale, 'Unsuspend', 'إلغاء التعليق')}
-        onConfirm={async () => {
-          if (!unsuspendTarget) return
-          await apiPost(`/api/resellers/${unsuspendTarget.id}/unsuspend`, {})
-          pushToast({ title: bi(locale, 'Reseller unsuspended', 'تم إلغاء تعليق الموزع'), tone: 'ok' })
-          await load()
-        }}
-      />
-
-      <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={bi(locale, 'Delete reseller', 'حذف الموزع')}
-        description={bi(locale, 'Reassign owned accounts before removing a reseller. Type the username to confirm.', 'انقل ملكية الحسابات المملوكة قبل حذف الموزع. اكتب اسم المستخدم للتأكيد.')}
+        description={bi(locale, 'The reseller is deleted and can no longer sign in. This cannot be undone. A reseller who owns accounts is refused until they move to another owner.', 'يُحذف الموزع ولن يتمكن من الدخول، ولا يمكن التراجع. يُرفض حذف موزع يملك حسابات حتى تُنقل إلى مالك آخر.')}
         targetLabel={deleteTarget?.username}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

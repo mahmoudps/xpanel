@@ -398,7 +398,7 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
         title={t('common.delete')}
-        description={tr(locale, 'This SSL file is removed from the store.', 'يُحذف ملف SSL هذا من المخزن.')}
+        description={tr(locale, 'This SSL file is deleted from the store. This cannot be undone.', 'يُحذف ملف SSL هذا من المخزن، ولا يمكن التراجع.')}
         targetLabel={deleteTarget?.id}
         confirmLabel={t('common.delete')}
         destructive

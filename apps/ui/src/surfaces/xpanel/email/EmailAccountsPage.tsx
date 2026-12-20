@@ -1036,11 +1036,10 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         }}
         title={tx('Delete email account', 'حذف حساب البريد')}
         description={tx(
-          'This permanently deletes the mailbox and its stored messages on this server.',
-          'سيؤدي هذا إلى حذف صندوق البريد ورسائله المخزنة على هذا الخادم نهائياً.',
+          'The mailbox and all its messages on this server are deleted, and its owner can no longer sign in. This cannot be undone.',
+          'يُحذف صندوق البريد وجميع رسائله على هذا الخادم، ولن يتمكن صاحبه من الدخول. لا يمكن التراجع.',
         )}
         targetLabel={deleteTarget?.login}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

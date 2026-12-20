@@ -343,11 +343,10 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         }
         description={pick(
           locale,
-          'The host verifies process identity (PID, UID, command, and start time) before delivering the signal.',
-          'يتحقق الخادم من هوية العملية قبل إرسال الإشارة.',
+          'The program can stop and lose unsaved work, and whoever uses it is disconnected. This cannot be undone.',
+          'قد يتوقف البرنامج ويفقد عملًا غير محفوظ وينقطع من يستخدمه. لا يمكن التراجع.',
         )}
-        targetLabel={signalRequest ? String(signalRequest.proc.pid) : undefined}
-        requireTypedTarget={signalRequest?.signal === 'KILL'}
+        targetLabel={signalRequest ? `${signalRequest.proc.comm} (${signalRequest.proc.pid})` : undefined}
         confirmLabel={signalRequest ? `SIG${signalRequest.signal}` : t('common.confirm')}
         destructive={signalRequest?.signal === 'KILL'}
         onConfirm={handleSendSignal}
@@ -361,11 +360,10 @@ export default function ProcessesPage(props: WorkspacePageProps) {
         title={pick(locale, 'Kill all account processes', 'إنهاء جميع عمليات الحساب')}
         description={pick(
           locale,
-          'Sends SIGKILL to all non-panel processes owned by this account. Type the username to confirm.',
-          'يرسل SIGKILL إلى جميع العمليات غير التابعة للوحة والمملوكة لهذا الحساب. اكتب اسم المستخدم للتأكيد.',
+          'Every program of this account stops at once and may lose unsaved work. Programs of the panel keep running. This cannot be undone.',
+          'تتوقف كل برامج هذا الحساب فورًا وقد تفقد عملًا غير محفوظ، وتستمر برامج اللوحة. لا يمكن التراجع.',
         )}
         targetLabel={killUserTarget ?? undefined}
-        requireTypedTarget
         confirmLabel={pick(locale, 'Kill account processes', 'إنهاء عمليات الحساب')}
         destructive
         onConfirm={handleKillUser}

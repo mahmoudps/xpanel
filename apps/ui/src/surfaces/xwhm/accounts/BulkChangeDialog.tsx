@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bdi, Button, Dialog, ErrorState, Field, Input, Select, StatusBadge } from '../../../components/index.ts'
+import { Bdi, Button, Dialog, ErrorState, Field, Select, StatusBadge } from '../../../components/index.ts'
 import { apiDelete, apiPost } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
@@ -29,11 +29,6 @@ export interface BulkResult {
 
 const ROOT = 'root'
 
-/** The words an administrator types to confirm a change of several accounts at once. */
-export function bulkConfirmation(change: BulkChange, count: number): string {
-  return `${change} ${count}`
-}
-
 export function bulkRequest(change: Exclude<BulkChange, 'terminate'>, accounts: readonly Pick<AccountRecord, 'id'>[], value: string) {
   const targets = { operationId: crypto.randomUUID(), accounts: accounts.map(({ id }) => ({ id })) }
   if (change === 'plan') return { ...targets, planId: value }
@@ -50,16 +45,14 @@ export interface BulkChangeDialogProps {
   readonly onFinished: () => Promise<void> | void
 }
 
-/** Changes several accounts after a typed confirmation and reports what happened to each one. */
+/** Changes several accounts at once and reports what happened to each one. */
 export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, onFinished }: BulkChangeDialogProps) {
   const { locale, t } = useI18n()
   const [value, setValue] = useState('')
-  const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<BulkResult | null>(null)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
-  const confirmation = bulkConfirmation(change, accounts.length)
   const tooMany = accounts.length > BULK_LIMIT
   const title = {
     plan: bi(locale, 'Change the plan of the selected accounts', 'تغيير خطة الحسابات المحددة'),
@@ -127,7 +120,7 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
             <Button
               variant={change === 'terminate' ? 'danger' : 'primary'}
               loading={busy}
-              disabled={tooMany || typed !== confirmation || (change !== 'terminate' && !value) || error?.unknownOutcome}
+              disabled={tooMany || (change !== 'terminate' && !value) || error?.unknownOutcome}
               onClick={() => void run()}
             >
               {change === 'terminate' ? bi(locale, 'Terminate accounts', 'إنهاء الحسابات') : bi(locale, 'Apply change', 'تطبيق التغيير')}
@@ -167,16 +160,6 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
         {!result && change !== 'terminate' && (
           <Field label={label} required>
             {({ id }) => <Select id={id} value={value} onValueChange={setValue} options={choices} />}
-          </Field>
-        )}
-        {!result && (
-          <Field
-            label={<>{bi(locale, 'Type', 'اكتب')} <Bdi className="font-mono">{confirmation}</Bdi> {bi(locale, 'to confirm', 'للتأكيد')}</>}
-            required
-          >
-            {({ id }) => (
-              <Input id={id} value={typed} autoComplete="off" technicalLtr required onChange={e => setTyped(e.target.value)} />
-            )}
           </Field>
         )}
       </div>

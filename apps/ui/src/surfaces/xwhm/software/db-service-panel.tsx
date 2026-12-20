@@ -344,8 +344,11 @@ export function DbServicePanel({
     }
     if (action === 'stop' || action === 'restart') {
       setConfirmState({
-        title: bi(locale, 'Change database service state?', 'تغيير حالة خدمة قاعدة البيانات؟'),
-        description: bi(locale, 'Connected clients will lose their active connections.', 'سيفقد العملاء المتصلون اتصالاتهم النشطة.'),
+        title: action === 'stop' ? bi(locale, 'Stop the database service?', 'إيقاف خدمة قاعدة البيانات؟') : bi(locale, 'Restart the database service?', 'إعادة تشغيل خدمة قاعدة البيانات؟'),
+        description:
+          action === 'stop'
+            ? bi(locale, 'Sites and programs that use it stop working until you start it again.', 'تتوقف المواقع والبرامج التي تستخدمها حتى تشغّلها من جديد.')
+            : bi(locale, 'Connected clients lose their connection for a moment while it restarts.', 'يفقد العملاء المتصلون اتصالهم للحظات أثناء إعادة التشغيل.'),
         destructive: action === 'stop',
         confirmLabel: action === 'stop' ? bi(locale, 'Stop', 'إيقاف') : bi(locale, 'Restart', 'إعادة تشغيل'),
         onConfirm: exec,
@@ -388,8 +391,8 @@ export function DbServicePanel({
       title: bi(locale, 'Save settings and restart if required?', 'حفظ الإعدادات وإعادة التشغيل عند الحاجة؟'),
       description: bi(
         locale,
-        'Configuration changes are validated and rolled back automatically if the service fails to answer.',
-        'يتم التحقق من صحة الإعدادات والتراجع عنها تلقائياً إذا لم تستجب الخدمة.',
+        'The service may restart, and clients then lose their connection for a moment. The previous settings return by themselves if it does not answer.',
+        'قد يُعاد تشغيل الخدمة فيفقد العملاء اتصالهم للحظات. تعود الإعدادات السابقة تلقائيًا إذا لم تستجب.',
       ),
       confirmLabel: bi(locale, 'Save settings', 'حفظ الإعدادات'),
       onConfirm: () =>
@@ -443,8 +446,8 @@ export function DbServicePanel({
       title: bi(locale, 'Save configuration file?', 'حفظ ملف الإعدادات؟'),
       description: bi(
         locale,
-        'The file is validated by the service and reverted automatically if rejected.',
-        'يتم التحقق من الملف بواسطة الخدمة وإعادته تلقائياً في حال الرفض.',
+        'The file replaces the current one and the service may restart. The previous file returns by itself if the service refuses it.',
+        'يحل الملف محل الحالي وقد يُعاد تشغيل الخدمة. يعود الملف السابق تلقائيًا إذا رفضته الخدمة.',
       ),
       confirmLabel: bi(locale, 'Save file', 'حفظ الملف'),
       onConfirm: () =>
@@ -671,7 +674,7 @@ export function DbServicePanel({
             onClick={() =>
               setConfirmState({
                 title: bi(locale, 'Restore backup?', 'استعادة النسخة الاحتياطية؟'),
-                description: bi(locale, 'Current database contents will be replaced.', 'سيتم استبدال بيانات القاعدة الحالية.'),
+                description: bi(locale, 'The backup replaces the current database contents. This cannot be undone.', 'تحل النسخة محل بيانات القاعدة الحالية، ولا يمكن التراجع.'),
                 targetLabel: row.name,
                 destructive: true,
                 confirmLabel: bi(locale, 'Restore', 'استعادة'),
@@ -692,7 +695,7 @@ export function DbServicePanel({
             onClick={() =>
               setConfirmState({
                 title: bi(locale, 'Delete backup?', 'حذف النسخة الاحتياطية؟'),
-                description: bi(locale, 'This backup archive will be removed permanently.', 'سيتم حذف أرشيف النسخة نهائياً.'),
+                description: bi(locale, 'The backup file is deleted. This cannot be undone.', 'يُحذف ملف النسخة، ولا يمكن التراجع.'),
                 targetLabel: row.name,
                 destructive: true,
                 confirmLabel: bi(locale, 'Delete', 'حذف'),
@@ -760,7 +763,7 @@ export function DbServicePanel({
             onClick={() =>
               setConfirmState({
                 title: bi(locale, 'Delete MongoDB database?', 'حذف قاعدة بيانات MongoDB؟'),
-                description: bi(locale, 'Database data and its associated users will be deleted permanently.', 'سيتم حذف بيانات القاعدة ومستخدميها نهائياً.'),
+                description: bi(locale, 'The database data and its users are deleted. This cannot be undone.', 'تُحذف بيانات القاعدة ومستخدموها، ولا يمكن التراجع.'),
                 targetLabel: row.name,
                 destructive: true,
                 confirmLabel: bi(locale, 'Delete', 'حذف'),
@@ -822,7 +825,7 @@ export function DbServicePanel({
             onClick={() =>
               setConfirmState({
                 title: bi(locale, 'Delete key?', 'حذف المفتاح؟'),
-                description: bi(locale, 'This key will be removed from the selected Redis database.', 'سيتم حذف هذا المفتاح من قاعدة بيانات Redis المحددة.'),
+                description: bi(locale, 'The key and its value are deleted. This cannot be undone.', 'يُحذف المفتاح وقيمته، ولا يمكن التراجع.'),
                 targetLabel: row.key ?? undefined,
                 destructive: true,
                 confirmLabel: bi(locale, 'Delete', 'حذف'),
@@ -1012,7 +1015,7 @@ export function DbServicePanel({
                       onClick={() =>
                         setConfirmState({
                           title: bi(locale, 'Enable MongoDB access control?', 'تفعيل التحكم بالوصول في MongoDB؟'),
-                          description: bi(locale, 'MongoDB restarts and every client must authenticate.', 'تُعاد تشغيل MongoDB ويلزم مصادقة جميع العملاء.'),
+                          description: bi(locale, 'MongoDB restarts, and programs without a user name and password can no longer connect. You can turn it off again.', 'يُعاد تشغيل MongoDB، ولا تتصل به البرامج التي لا تستخدم اسم مستخدم وكلمة مرور. يمكنك تعطيله من جديد.'),
                           confirmLabel: bi(locale, 'Enable', 'تفعيل'),
                           onConfirm: () => runAction(() => apiPost(`${base}/auth`, { enabled: true }), bi(locale, 'Access control enabled.', 'تم تفعيل التحكم بالوصول.')),
                         })
@@ -1027,7 +1030,7 @@ export function DbServicePanel({
                       onClick={() =>
                         setConfirmState({
                           title: bi(locale, 'Disable MongoDB access control?', 'تعطيل التحكم بالوصول في MongoDB؟'),
-                          description: bi(locale, 'Local clients connect without authentication.', 'يتصل العملاء المحليون بدون مصادقة.'),
+                          description: bi(locale, 'MongoDB restarts, and any program on this server can connect without a password. You can turn it on again.', 'يُعاد تشغيل MongoDB، ويستطيع أي برنامج على هذا الخادم الاتصال بلا كلمة مرور. يمكنك تفعيله من جديد.'),
                           destructive: true,
                           confirmLabel: bi(locale, 'Disable', 'تعطيل'),
                           onConfirm: () => runAction(() => apiPost(`${base}/auth`, { enabled: false }), bi(locale, 'Access control disabled.', 'تم تعطيل التحكم بالوصول.')),
@@ -1171,7 +1174,7 @@ export function DbServicePanel({
                     onClick={() =>
                       setConfirmState({
                         title: bi(locale, 'Remove Redis password?', 'إزالة كلمة مرور Redis؟'),
-                        description: bi(locale, 'Local clients will connect without authentication.', 'سيتصل العملاء المحليون بدون مصادقة.'),
+                        description: bi(locale, 'Any program on this server can connect without a password. You can set a password again.', 'يستطيع أي برنامج على هذا الخادم الاتصال بلا كلمة مرور. يمكنك تعيين كلمة مرور من جديد.'),
                         destructive: true,
                         confirmLabel: bi(locale, 'Remove password', 'إزالة كلمة المرور'),
                         onConfirm: () =>
@@ -1213,8 +1216,8 @@ export function DbServicePanel({
                       title: biTpl(locale, 'Switch to {version}?', 'التبديل إلى {version}؟', { version: targetVersion }),
                       description: bi(
                         locale,
-                        'The service stops during the switch. A backup runs first and reverts automatically on failure.',
-                        'تتوقف الخدمة أثناء التبديل. يُنفذ نسخ احتياطي أولاً مع التراجع التلقائي عند الفشل.',
+                        'A backup runs first, then the service stops during the switch. The current version returns by itself only if the switch fails.',
+                        'تُنفذ نسخة احتياطية أولًا، ثم تتوقف الخدمة أثناء التبديل. يعود الإصدار الحالي تلقائيًا فقط إذا فشل التبديل.',
                       ),
                       targetLabel: targetVersion,
                       confirmLabel: bi(locale, 'Switch version', 'تبديل الإصدار'),
@@ -1261,7 +1264,7 @@ export function DbServicePanel({
                   onClick={() =>
                     setConfirmState({
                       title: bi(locale, 'Move PostgreSQL data directory?', 'نقل مجلد بيانات PostgreSQL؟'),
-                      description: bi(locale, 'PostgreSQL stops until the copy finishes and passes verification.', 'تتوقف PostgreSQL حتى يكتمل النسخ والتحقق.'),
+                      description: bi(locale, 'PostgreSQL stops until the copy finishes and passes its check, and sites lose it meanwhile. The old directory stays until you delete it.', 'تتوقف PostgreSQL حتى يكتمل النسخ والتحقق، وتفقدها المواقع خلال ذلك. يبقى المجلد القديم حتى تحذفه.'),
                       targetLabel: pgDataTarget.trim(),
                       destructive: true,
                       confirmLabel: bi(locale, 'Move data directory', 'نقل المجلد'),
@@ -1335,7 +1338,7 @@ export function DbServicePanel({
                   onClick={() =>
                     setConfirmState({
                       title: biTpl(locale, 'Flush Redis database {db}?', 'مسح قاعدة بيانات Redis رقم {db}؟', { db: redisDb }),
-                      description: bi(locale, 'Every key in this database will be deleted permanently.', 'سيتم حذف جميع المفاتيح في هذه القاعدة نهائياً.'),
+                      description: bi(locale, 'Every key in this database is deleted. This cannot be undone.', 'تُحذف جميع المفاتيح في هذه القاعدة، ولا يمكن التراجع.'),
                       targetLabel: redisDb,
                       destructive: true,
                       confirmLabel: bi(locale, 'Flush DB', 'مسح القاعدة'),
@@ -1356,8 +1359,8 @@ export function DbServicePanel({
                   onClick={() =>
                     setConfirmState({
                       title: bi(locale, 'Flush all Redis databases?', 'مسح جميع قواعد بيانات Redis؟'),
-                      description: bi(locale, 'Every key across every Redis database will be deleted permanently.', 'سيتم حذف جميع المفاتيح في كافة قواعد البيانات نهائياً.'),
-                      targetLabel: 'all',
+                      description: bi(locale, 'Every key in every Redis database is deleted. This cannot be undone.', 'تُحذف جميع المفاتيح في كل قواعد بيانات Redis، ولا يمكن التراجع.'),
+                      targetLabel: bi(locale, 'All databases', 'كل قواعد البيانات'),
                       destructive: true,
                       confirmLabel: bi(locale, 'Flush all', 'مسح الكل'),
                       onConfirm: () =>
@@ -1633,7 +1636,6 @@ export function DbServicePanel({
         title={confirmState?.title ?? ''}
         description={confirmState?.description ?? ''}
         targetLabel={confirmState?.targetLabel}
-        requireTypedTarget={confirmState?.targetLabel === 'all'}
         destructive={confirmState?.destructive}
         confirmLabel={confirmState?.confirmLabel}
         onConfirm={async () => {

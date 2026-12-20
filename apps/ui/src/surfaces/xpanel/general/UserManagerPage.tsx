@@ -535,11 +535,10 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
         title={bi(locale, 'Delete service user', 'حذف مستخدم الخدمة')}
         description={bi(
           locale,
-          'This removes the service user login and its active service configuration. Type the full login to confirm.',
-          'سيؤدي هذا إلى حذف حساب الخدمة وإزالة صلاحياته. اكتب اسم الدخول كاملاً للتأكيد.',
+          'The login and every service it uses (email, FTP, Web Disk) stop working. This cannot be undone.',
+          'يتوقف هذا الحساب وكل خدمة يستخدمها (البريد وFTP وWeb Disk). لا يمكن التراجع.',
         )}
         targetLabel={deletingUser?.login}
-        requireTypedTarget
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteUser}

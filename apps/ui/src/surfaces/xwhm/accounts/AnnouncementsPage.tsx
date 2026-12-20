@@ -602,7 +602,7 @@ export default function AnnouncementsPage({ surface, section, page }: WorkspaceP
         open={archiveTarget !== null}
         onOpenChange={(open) => { if (!open) setArchiveTarget(null) }}
         title={bi(locale, 'Archive announcement', 'أرشفة الإعلان')}
-        description={bi(locale, 'Archived announcements are no longer displayed to account owners.', 'الإعلانات المؤرشفة لا تظهر لأصحاب الحسابات.')}
+        description={bi(locale, 'Account owners no longer see this announcement. This cannot be undone.', 'لن يرى أصحاب الحسابات هذا الإعلان بعد الآن، ولا يمكن التراجع.')}
         targetLabel={archiveTarget ? (locale === 'ar' ? archiveTarget.title.ar : archiveTarget.title.en) : undefined}
         destructive
         confirmLabel={bi(locale, 'Archive', 'أرشفة')}

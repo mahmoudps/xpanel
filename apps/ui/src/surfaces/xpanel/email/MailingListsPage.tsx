@@ -793,9 +793,8 @@ export function MailingListsPage(props: WorkspacePageProps) {
           if (!open) setDeleteTarget(null)
         }}
         title={tx('Delete mailing list', 'حذف القائمة البريدية')}
-        description={tx('Subscribers and moderation policy for this list will be permanently removed.', 'سيتم حذف المشتركين وسياسة الإشراف لهذه القائمة نهائياً.')}
+        description={tx('The list, its subscribers and its moderation settings are deleted, and its address stops working. This cannot be undone.', 'تُحذف القائمة ومشتركوها وإعدادات الإشراف، ويتوقف عنوانها عن العمل. لا يمكن التراجع.')}
         targetLabel={deleteTarget?.address}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={async () => {

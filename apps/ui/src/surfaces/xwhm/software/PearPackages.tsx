@@ -153,7 +153,7 @@ export function PearPackages() {
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={bi(locale, 'Remove this PEAR package?', 'إزالة حزمة PEAR هذه؟')}
-        description={bi(locale, 'Sites that load it from the server library stop finding it.', 'لن تجدها المواقع التي تحمّلها من مكتبة الخادم.')}
+        description={bi(locale, 'Sites that load it from the server library stop finding it. You can install it again.', 'لن تجدها المواقع التي تحمّلها من مكتبة الخادم. يمكنك تثبيتها من جديد.')}
         targetLabel={removing ?? ''}
         confirmLabel={t('common.delete')}
         destructive

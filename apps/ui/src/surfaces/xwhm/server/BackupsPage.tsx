@@ -7,7 +7,6 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
-  ConfirmDialog,
   CronBuilder,
   DataTable,
   ErrorState,
@@ -171,7 +170,7 @@ export default function BackupsPage(props: WorkspacePageProps) {
   const draft = scheduleForm.values
   const setDraft = scheduleForm.setValues
   const [saving, setSaving] = useState(false)
-  const [runNowOpen, setRunNowOpen] = useState(false)
+  const [startingRun, setStartingRun] = useState(false)
 
   const handleSave = async () => {
     if (!workspace) return
@@ -216,16 +215,24 @@ export default function BackupsPage(props: WorkspacePageProps) {
 
   const handleRunNow = async () => {
     if (!workspace || !runsData) return
-    const res = await apiPost<{ runId: string; state: string }>('/api/backups/workspace/runs', {
-      expectedRevision: workspace.revision,
-      expectedRunsRevision: runsData.revision,
-    })
-    pushToast({
-      title: bi(locale, 'Backup run started', 'بدأ تشغيل النسخ الاحتياطي'),
-      description: res.runId,
-      tone: 'ok',
-    })
-    await loadAll()
+    setStartingRun(true)
+    try {
+      const res = await apiPost<{ runId: string; state: string }>('/api/backups/workspace/runs', {
+        expectedRevision: workspace.revision,
+        expectedRunsRevision: runsData.revision,
+      })
+      pushToast({
+        title: bi(locale, 'Backup run started', 'بدأ تشغيل النسخ الاحتياطي'),
+        description: res.runId,
+        tone: 'ok',
+      })
+      await loadAll()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: bi(locale, 'Could not start the backup', 'تعذر بدء النسخ الاحتياطي'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      setStartingRun(false)
+    }
   }
 
   const toggleAccount = (username: string, checked: boolean) => {
@@ -421,8 +428,8 @@ export default function BackupsPage(props: WorkspacePageProps) {
             id: 'run-now',
             label: bi(locale, 'Run backup now', 'تشغيل النسخ الآن'),
             icon: <Play className="size-4" />,
-            disabled: !workspace || !runsData,
-            onSelect: () => setRunNowOpen(true),
+            disabled: !workspace || !runsData || startingRun,
+            onSelect: () => void handleRunNow(),
           },
           {
             id: 'refresh',
@@ -731,15 +738,6 @@ export default function BackupsPage(props: WorkspacePageProps) {
           />
         </>
       )}
-
-      <ConfirmDialog
-        open={runNowOpen}
-        onOpenChange={setRunNowOpen}
-        title={bi(locale, 'Run server backup now', 'تشغيل النسخ الاحتياطي الآن')}
-        description={bi(locale, 'Starts an immediate backup run using the currently saved schedule and destinations.', 'سيبدأ تشغيل نسخ احتياطي فوري باستخدام الجدول والوجهات المحفوظة حالياً.')}
-        confirmLabel={bi(locale, 'Start backup run', 'بدء النسخ')}
-        onConfirm={handleRunNow}
-      />
     </div>
   )
 }

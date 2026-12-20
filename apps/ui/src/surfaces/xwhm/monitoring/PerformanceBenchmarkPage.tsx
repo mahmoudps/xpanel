@@ -2,7 +2,6 @@ import { Gauge, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
@@ -11,7 +10,7 @@ import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
-import { formatBytes, formatDateTime, formatDuration, formatRate } from '../../../lib/formatters.ts'
+import { formatDateTime, formatRate } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
@@ -24,7 +23,7 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
 
-  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [activeJob, setActiveJob] = useState<HostJobView | null>(null)
 
@@ -60,17 +59,28 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
   }, [activeJobId, benchResource])
 
   const handleRunBenchmark = useCallback(async () => {
-    const res = await apiPost<{ readonly job: { readonly id: string; readonly kind: string; readonly status: string } }>(
-      '/api/server/monitoring/benchmark/jobs',
-      { confirm: 'RUN' },
-    )
-    setActiveJobId(res.job.id)
-    pushToast({
-      title: pick(locale, 'Benchmark job queued', 'تمت جدولة قياس الأداء'),
-      description: res.job.id,
-      tone: 'info',
-    })
-  }, [locale, pushToast])
+    setStarting(true)
+    try {
+      const res = await apiPost<{ readonly job: { readonly id: string; readonly kind: string; readonly status: string } }>(
+        '/api/server/monitoring/benchmark/jobs',
+        { confirm: 'RUN' },
+      )
+      setActiveJobId(res.job.id)
+      pushToast({
+        title: pick(locale, 'Benchmark job queued', 'تمت جدولة قياس الأداء'),
+        description: res.job.id,
+        tone: 'info',
+      })
+    } catch (err) {
+      pushToast({
+        title: pick(locale, 'Could not start the benchmark', 'تعذّر بدء القياس'),
+        description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
+        tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
+      })
+    } finally {
+      setStarting(false)
+    }
+  }, [locale, pushToast, t])
 
   const view = benchResource.data
   const latest = view?.history.results[0] ?? null
@@ -189,8 +199,8 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
         primaryAction={{
           label: pick(locale, 'Run benchmark', 'تشغيل قياس الأداء'),
           icon: <Gauge className="size-4" />,
-          disabled: !view?.jobsAvailable || activeJobId !== null,
-          onClick: () => setConfirmOpen(true),
+          disabled: !view?.jobsAvailable || activeJobId !== null || starting,
+          onClick: () => { void handleRunBenchmark() },
         }}
         secondaryActions={[
           {
@@ -248,27 +258,6 @@ export default function PerformanceBenchmarkPage(props: WorkspacePageProps) {
           />
         </>
       )}
-
-      <ConfirmDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title={pick(locale, 'Run bounded performance benchmark', 'تشغيل قياس الأداء المحدود')}
-        description={
-          view
-            ? pick(
-                locale,
-                'Runs a low-priority CPU ({cpu}) and temporary disk ({disk}) test capped at {max}. Network throughput is not measured.',
-                'ينفّذ اختبار معالج منخفض الأولوية ({cpu}) وقرص مؤقت ({disk}) بحد أقصى {max}. لا يتم قياس الشبكة.',
-              )
-                .replace('{cpu}', formatDuration(view.limits.cpuSeconds, locale))
-                .replace('{disk}', formatBytes(view.limits.diskBytes, locale))
-                .replace('{max}', formatDuration(view.limits.maxRuntimeSeconds, locale))
-            : ''
-        }
-        targetLabel="RUN"
-        confirmLabel={pick(locale, 'Start benchmark', 'بدء القياس')}
-        onConfirm={handleRunBenchmark}
-      />
     </div>
   )
 }

@@ -1173,9 +1173,8 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
           if (!open) setDeleteTarget(null)
         }}
         title={bi(locale, 'Delete DNS zone', 'حذف منطقة DNS')}
-        description={bi(locale, 'Type the exact zone name to confirm deleting this DNS zone.', 'اكتب اسم المنطقة بالضبط لتأكيد حذفها.')}
+        description={bi(locale, 'All DNS records of this zone are deleted, and its site and mail stop being found. This cannot be undone.', 'تُحذف جميع سجلات DNS لهذه المنطقة، ويتعذر الوصول إلى موقعها وبريدها. لا يمكن التراجع.')}
         targetLabel={deleteTarget?.name}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteZone}
@@ -1185,9 +1184,8 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
         open={dnssecDisableOpen}
         onOpenChange={setDnssecDisableOpen}
         title={bi(locale, 'Disable DNSSEC', 'تعطيل DNSSEC')}
-        description={bi(locale, 'Type the exact zone name to turn DNSSEC signing off.', 'اكتب اسم المنطقة بالضبط لتعطيل توقيع DNSSEC.')}
+        description={bi(locale, 'The zone is no longer signed. If the registrar still has its DS record, the domain stops being found, so remove that record there first. You can turn DNSSEC on again.', 'لن تكون المنطقة موقّعة. إن بقي سجل DS لدى مسجّل النطاق فسيتعذر الوصول إلى النطاق، لذا احذفه هناك أولًا. يمكنك تفعيل DNSSEC من جديد.')}
         targetLabel={selectedZone?.name}
-        requireTypedTarget
         destructive
         confirmLabel={bi(locale, 'Disable DNSSEC', 'تعطيل DNSSEC')}
         onConfirm={async () => {

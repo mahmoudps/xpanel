@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card } from '../../../components/Card.tsx'
-import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
@@ -33,7 +32,7 @@ export default function JobsPage(props: WorkspacePageProps) {
 
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
-  const [cancelTarget, setCancelTarget] = useState<HostJobView | null>(null)
+  const [cancelingId, setCancelingId] = useState<string | null>(null)
 
   const jobsResource = useLiveResource<{ readonly jobs: readonly HostJobView[] } | null>(
     async (signal) => {
@@ -75,17 +74,27 @@ export default function JobsPage(props: WorkspacePageProps) {
     return () => window.clearInterval(timer)
   }, [selectedJobId, activeJob, refreshSelectedJob])
 
-  const handleCancelJob = useCallback(async () => {
-    if (!cancelTarget) return
-    const res = await apiPost<{ readonly job: HostJobView }>(`/api/jobs/${cancelTarget.id}/cancel`)
-    pushToast({
-      title: pick(locale, 'Job cancellation requested', 'تم طلب إلغاء المهمة'),
-      description: res.job.referenceCode ?? cancelTarget.id,
-      tone: 'warn',
-    })
-    jobsResource.reload()
-    if (selectedJobId === cancelTarget.id) refreshSelectedJob()
-  }, [cancelTarget, jobsResource, locale, pushToast, selectedJobId, refreshSelectedJob])
+  const handleCancelJob = useCallback(async (job: HostJobView) => {
+    setCancelingId(job.id)
+    try {
+      const res = await apiPost<{ readonly job: HostJobView }>(`/api/jobs/${job.id}/cancel`)
+      pushToast({
+        title: pick(locale, 'Cancellation requested. The running step finishes first.', 'طُلب الإلغاء. تنتهي الخطوة الجارية أولًا.'),
+        description: res.job.referenceCode ?? job.id,
+        tone: 'warn',
+      })
+      jobsResource.reload()
+      if (selectedJobId === job.id) refreshSelectedJob()
+    } catch (err) {
+      pushToast({
+        title: pick(locale, 'Could not cancel the job', 'تعذّر إلغاء المهمة'),
+        description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
+        tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
+      })
+    } finally {
+      setCancelingId(null)
+    }
+  }, [jobsResource, locale, pushToast, selectedJobId, refreshSelectedJob, t])
 
   const columns = useMemo<DataTableColumn<HostJobView>[]>(() => [
     {
@@ -158,7 +167,8 @@ export default function JobsPage(props: WorkspacePageProps) {
               variant="danger"
               size="sm"
               leadingIcon={<XOctagon className="size-3.5" />}
-              onClick={() => setCancelTarget(row)}
+              loading={cancelingId === row.id}
+              onClick={() => { void handleCancelJob(row) }}
             >
               {t('common.cancel')}
             </Button>
@@ -166,7 +176,7 @@ export default function JobsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, t])
+  ], [cancelingId, handleCancelJob, locale, t])
 
   const logText = logResource.data?.text ?? logResource.data?.content ?? ''
 
@@ -244,7 +254,7 @@ export default function JobsPage(props: WorkspacePageProps) {
         footer={
           <>
             {activeJob && (activeJob.status === 'queued' || activeJob.status === 'running') && !activeJob.cancelRequested && (
-              <Button variant="danger" onClick={() => setCancelTarget(activeJob)}>
+              <Button variant="danger" loading={cancelingId === activeJob.id} onClick={() => { void handleCancelJob(activeJob) }}>
                 {pick(locale, 'Cancel job', 'إلغاء المهمة')}
               </Button>
             )}
@@ -350,23 +360,6 @@ export default function JobsPage(props: WorkspacePageProps) {
           </div>
         )}
       </Drawer>
-
-      <ConfirmDialog
-        open={cancelTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setCancelTarget(null)
-        }}
-        title={pick(locale, 'Cancel background job', 'إلغاء المهمة الخلفية')}
-        description={pick(
-          locale,
-          'Cancellation stops between steps and finalizes cleanup safely. Running steps finish before stopping.',
-          'يتوقف الإلغاء بين الخطوات ويكمل التنظيف بأمان. ستنتهي الخطوة الجارية قبل التوقف.',
-        )}
-        targetLabel={cancelTarget?.referenceCode ?? cancelTarget?.id}
-        confirmLabel={pick(locale, 'Request cancellation', 'طلب الإلغاء')}
-        destructive
-        onConfirm={handleCancelJob}
-      />
     </div>
   )
 }

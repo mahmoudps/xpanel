@@ -309,8 +309,8 @@ export function ForwardersPage(props: WorkspacePageProps) {
         title={bi(locale, 'Remove forwarder destination', 'إزالة وجهة إعادة التوجيه')}
         description={bi(
           locale,
-          'Incoming mail will no longer be forwarded to this address.',
-          'لن يُعاد توجيه البريد الوارد إلى هذا العنوان بعد الآن.',
+          'New mail is no longer forwarded to this address. You can add the address again.',
+          'لن يُعاد توجيه البريد الجديد إلى هذا العنوان. يمكنك إضافة العنوان من جديد.',
         )}
         targetLabel={removeTarget ?? undefined}
         confirmLabel={t('common.delete')}

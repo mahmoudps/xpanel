@@ -74,7 +74,7 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
 
   const [chosenAccount, setChosenAccount] = useState('')
   const [inspectingPath, setInspectingPath] = useState<string | null>(null)
-  const [pullTarget, setPullTarget] = useState<DeploymentRepoDetail | null>(null)
+  const [pulling, setPulling] = useState(false)
   // The inspected repository is a user-started read; it stays until the account changes.
   const [inspection, setInspection] = useState<DeploymentsResponse | null>(null)
 
@@ -110,20 +110,25 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
     }
   }
 
-  const handlePull = async () => {
-    if (!pullTarget || !inspection?.selected) return
-    const account = inspection.selected.context.username
-    const expectedHead = pullTarget.head ?? ''
-    const updated = await apiPost<DeploymentsResponse>('/api/server/software/deployments/pull', {
-      account,
-      path: pullTarget.path,
-      expectedHead,
-      expectedRevision: inspection.selected.revision,
-    })
-    setInspection(updated)
-    void load()
-    setPullTarget(null)
-    pushToast({ tone: 'ok', title: bi(locale, 'Repository pulled', 'تم سحب المستودع') })
+  const handlePull = async (repo: DeploymentRepoDetail) => {
+    if (!inspection?.selected) return
+    setPulling(true)
+    try {
+      const updated = await apiPost<DeploymentsResponse>('/api/server/software/deployments/pull', {
+        account: inspection.selected.context.username,
+        path: repo.path,
+        expectedHead: repo.head ?? '',
+        expectedRevision: inspection.selected.revision,
+      })
+      setInspection(updated)
+      void load()
+      pushToast({ tone: 'ok', title: bi(locale, 'Repository pulled', 'تم سحب المستودع') })
+    } catch (err) {
+      const parsed = parseApiFailure(err, locale)
+      pushToast({ tone: 'bad', title: bi(locale, 'Pull failed', 'فشل السحب'), description: parsed.message })
+    } finally {
+      setPulling(false)
+    }
   }
 
   const capability = data ? (data.nativeAvailable ? 'verified' : baseCapability) : 'unavailable'
@@ -228,8 +233,9 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
                   <Button
                     size="sm"
                     variant="primary"
+                    loading={pulling}
                     disabled={!inspected.head || !data.nativeAvailable}
-                    onClick={() => setPullTarget(inspected)}
+                    onClick={() => void handlePull(inspected)}
                     leadingIcon={<GitBranch className="size-4" aria-hidden="true" />}
                   >
                     {bi(locale, 'Pull Latest', 'سحب آخر تحديث')}
@@ -311,26 +317,6 @@ export function ApplicationDeploymentsPage(props: WorkspacePageProps) {
           />
         </>
       )}
-
-      <ConfirmDialog
-        open={Boolean(pullTarget)}
-        onOpenChange={open => {
-          if (!open) setPullTarget(null)
-        }}
-        title={bi(locale, 'Pull Git Repository', 'سحب مستودع Git')}
-        description={
-          pullTarget
-            ? biTpl(
-                locale,
-                'Pull updates into {path} on branch {branch}?',
-                'سحب التحديثات إلى {path} على الفرع {branch}؟',
-                { path: pullTarget.path, branch: pullTarget.branch },
-              )
-            : ''
-        }
-        targetLabel={pullTarget?.path}
-        onConfirm={handlePull}
-      />
     </div>
   )
 }
@@ -398,9 +384,10 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
   const [projEnvLines, setProjEnvLines] = useState('')
   const [savingProj, setSavingProj] = useState(false)
 
+  const [startingApp, setStartingApp] = useState<string | null>(null)
   const [pendingAppOp, setPendingAppOp] = useState<{
     readonly name: string
-    readonly op: 'app.start' | 'app.stop' | 'app.restart' | 'app.remove'
+    readonly op: 'app.stop' | 'app.restart' | 'app.remove'
   } | null>(null)
 
   const [logDrawer, setLogDrawer] = useState<{ readonly name: string; readonly lines: readonly string[] } | null>(null)
@@ -550,7 +537,16 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => setPendingAppOp({ name: r.name, op: 'app.start' })}
+              loading={startingApp === r.name}
+              disabled={startingApp !== null}
+              onClick={() => {
+                if (!activeAccount) return
+                setStartingApp(r.name)
+                void runAppOp(
+                  { op: 'app.start', expectedRevision: activeAccount.revision, name: r.name },
+                  biTpl(locale, 'Started {name}', 'تم تشغيل {name}', { name: r.name }),
+                ).finally(() => setStartingApp(null))
+              }}
               leadingIcon={<Play className="size-3.5" aria-hidden="true" />}
             >
               {bi(locale, 'Start', 'تشغيل')}
@@ -820,18 +816,29 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         onOpenChange={open => {
           if (!open) setPendingAppOp(null)
         }}
-        title={bi(locale, 'Confirm application operation', 'تأكيد عملية التطبيق')}
+        title={
+          pendingAppOp?.op === 'app.remove'
+            ? bi(locale, 'Remove this application?', 'إزالة هذا التطبيق؟')
+            : pendingAppOp?.op === 'app.stop'
+              ? bi(locale, 'Stop this application?', 'إيقاف هذا التطبيق؟')
+              : bi(locale, 'Restart this application?', 'إعادة تشغيل هذا التطبيق؟')
+        }
         description={
-          pendingAppOp
-            ? biTpl(locale, 'Execute {op} for {name}?', 'تنفيذ {op} للمشروع {name}؟', {
-                op: pendingAppOp.op,
-                name: pendingAppOp.name,
-              })
-            : ''
+          pendingAppOp?.op === 'app.remove'
+            ? bi(locale, 'The application stops and its settings are deleted. Its files stay in the account. This cannot be undone.', 'يتوقف التطبيق وتُحذف إعداداته، وتبقى ملفاته في الحساب. لا يمكن التراجع.')
+            : pendingAppOp?.op === 'app.stop'
+              ? bi(locale, 'Its visitors cannot reach it until you start it again.', 'لا يصل إليه الزوار حتى تشغّله من جديد.')
+              : bi(locale, 'It is offline for a moment while it restarts.', 'يتوقف للحظات أثناء إعادة التشغيل.')
+        }
+        confirmLabel={
+          pendingAppOp?.op === 'app.remove'
+            ? bi(locale, 'Remove', 'إزالة')
+            : pendingAppOp?.op === 'app.stop'
+              ? bi(locale, 'Stop', 'إيقاف')
+              : bi(locale, 'Restart', 'إعادة تشغيل')
         }
         targetLabel={pendingAppOp?.name}
         destructive={pendingAppOp?.op === 'app.remove' || pendingAppOp?.op === 'app.stop'}
-        requireTypedTarget={pendingAppOp?.op === 'app.remove'}
         onConfirm={async () => {
           if (!pendingAppOp || !activeAccount) return
           await runAppOp(

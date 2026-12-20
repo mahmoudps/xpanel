@@ -7,7 +7,6 @@ import {
   Dialog,
   ErrorState,
   Field,
-  Input,
   Select,
   Skeleton,
   useToast,
@@ -74,7 +73,6 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
   const [ipv6, setIpv6] = useState(KEEP)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
-  const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<ParsedErrorInfo | null>(null)
 
@@ -182,7 +180,6 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
             onClick={() => {
               setFrom('')
               setTo('')
-              setTyped('')
               setFailure(null)
               setMoving(true)
             }}
@@ -272,7 +269,7 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
             <Button
               variant="danger"
               loading={busy}
-              disabled={!from || !to || typed !== from || failure?.unknownOutcome}
+              disabled={!from || !to || failure?.unknownOutcome}
               onClick={() => void run(async () => {
                 await apiPost('/api/ips/migrate', { mappings: [{ from, to }] })
               }, bi(locale, 'Address replaced', 'تم استبدال العنوان'))}
@@ -297,9 +294,6 @@ export function AccountAddresses({ pool, ranges, onChanged }: {
                 options={siteAddresses.filter(entry => entry.version === fromEntry?.version && entry.address !== from).map(option)}
               />
             )}
-          </Field>
-          <Field label={bi(locale, 'Type the old address to confirm', 'اكتب العنوان القديم للتأكيد')} required>
-            {({ id }) => <Input id={id} technicalLtr autoComplete="off" value={typed} onChange={e => setTyped(e.target.value)} />}
           </Field>
         </div>
       </Dialog>

@@ -274,9 +274,10 @@ export function ThemePackagesCard({ locale }: { readonly locale: LocaleCode }) {
         title={bi(locale, 'Remove theme package', 'إزالة حزمة السمة')}
         description={bi(
           locale,
-          `Remove ${removing?.name ?? ''}? People who chose it return to the built-in theme.`,
-          `إزالة ${removing?.name ?? ''}؟ من اختارها سيعود إلى السمة المدمجة.`,
+          'People who chose it return to the built-in theme. This cannot be undone, but you can install it again.',
+          'يعود من اختارها إلى السمة المدمجة. لا يمكن التراجع، لكن يمكنك تثبيتها من جديد.',
         )}
+        targetLabel={removing?.name}
         confirmLabel={bi(locale, 'Remove', 'إزالة')}
         destructive
         onConfirm={remove}

@@ -76,12 +76,10 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
   const [planChoice, setPlanId] = useState('')
   const domainId = domainChoice || data?.candidates[0]?.domainId || ''
   const planId = planChoice || data?.plans[0]?.id || ''
-  const [confirmText, setConfirmText] = useState('')
   const { preflightKey, publish, refresh, review: preview } = useWizardReview<{ plan: ConvertAddonPlan; revision: string }>(
     domainId, username, planId,
   )
-  const canApply = Boolean(data?.capabilities.apply && preview?.revision && preview.plan.conflicts.length === 0
-    && confirmText === `convert ${preview.plan.source.domain}`)
+  const canApply = Boolean(data?.capabilities.apply && preview?.revision && preview.plan.conflicts.length === 0)
   const [submitting, setSubmitting] = useState(false)
 
   const selectedCandidate = useMemo(
@@ -101,7 +99,6 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     if (!res.revision || res.plan.source.domainId !== domainId || res.plan.target.username !== username.trim()
       || res.plan.target.planId !== planId) return { ok: false, message: t('wizard.preflightWarning') }
     publish(signal, res)
-    setConfirmText('')
     return {
       ok: res.plan.conflicts.length === 0,
       message: res.plan.conflicts.length === 0
@@ -119,7 +116,7 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
         username: username.trim(),
         planId,
         expectedRevision: preview.revision,
-        confirm: confirmText.trim(),
+        confirm: `convert ${preview.plan.source.domain}`,
       })
       pushToast({ title: bi(locale, 'Addon domain converted', 'تم تحويل النطاق الإضافي'), tone: 'ok' })
       await loadAll()
@@ -127,7 +124,6 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
       const info = extractErrorInfo(err, locale)
       pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
-      setConfirmText('')
       refresh()
       setSubmitting(false)
     }
@@ -220,34 +216,23 @@ export default function ConvertAddonPage(props: WorkspacePageProps) {
     },
     {
       id: 'confirm',
-      title: bi(locale, 'Confirm conversion', 'تأكيد التحويل'),
+      title: bi(locale, 'Convert', 'التحويل'),
       content: (
         <div className="ds-form">
           {!data?.capabilities.apply && (
             <ErrorState message={bi(locale, 'Host agent is disconnected; apply is unavailable.', 'وكيل الخادم غير متصل؛ التنفيذ غير متاح حالياً.')} />
           )}
-          <Field
-            label={bi(
+          <p className="text-[14px] text-text-2">
+            {bi(
               locale,
-              `Type "convert ${preview?.plan.source.domain ?? selectedCandidate?.domain ?? ''}" to confirm`,
-              `اكتب "convert ${preview?.plan.source.domain ?? selectedCandidate?.domain ?? ''}" للتأكيد`,
+              'The domain, its files, mailboxes and DNS records move to the new account. The old copies go to the trash of the current account. There is no automatic way back.',
+              'ينتقل النطاق وملفاته وصناديق بريده وسجلات DNS إلى الحساب الجديد، وتذهب النسخ القديمة إلى سلة مهملات الحساب الحالي. لا توجد عودة تلقائية.',
             )}
-            required
-          >
-            {({ id }) => (
-              <Input
-                id={id}
-                technicalLtr
-                value={confirmText}
-                onChange={(e) => setConfirmText(e.target.value)}
-                placeholder={`convert ${preview?.plan.source.domain ?? selectedCandidate?.domain ?? 'example.com'}`}
-              />
-            )}
-          </Field>
+          </p>
         </div>
       ),
     },
-  ], [locale, data, domainId, username, planId, preview, refresh, selectedCandidate, confirmText, canApply])
+  ], [locale, data, domainId, username, planId, preview, refresh])
 
   const journalColumns = useMemo<DataTableColumn<JournalEntry>[]>(() => [
     {

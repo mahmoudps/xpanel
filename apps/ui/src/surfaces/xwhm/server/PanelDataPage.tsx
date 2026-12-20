@@ -443,9 +443,14 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         title={bi(locale, 'Restore control snapshot', 'استعادة لقطة التحكم')}
         description={bi(
           locale,
-          `Restore state files from "${restoreTarget?.file ?? ''}" (${overwriteRestore ? 'overwriting existing files' : 'preserving existing files'})?`,
-          `هل تريد استعادة ملفات الحالة من "${restoreTarget?.file ?? ''}"؟`,
+          overwriteRestore
+            ? 'The saved panel data replaces the current data. This cannot be undone.'
+            : 'Saved files that are missing now come back. Files that exist stay as they are. This cannot be undone.',
+          overwriteRestore
+            ? 'تحل بيانات اللوحة المحفوظة محل البيانات الحالية، ولا يمكن التراجع.'
+            : 'تعود الملفات المحفوظة غير الموجودة الآن، وتبقى الملفات الموجودة كما هي. لا يمكن التراجع.',
         )}
+        targetLabel={restoreTarget?.file}
         confirmLabel={bi(locale, 'Restore snapshot', 'استعادة اللقطة')}
         destructive
         onConfirm={handleRestoreSnapshot}
@@ -459,9 +464,10 @@ export default function PanelDataPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete control snapshot', 'حذف لقطة التحكم')}
         description={bi(
           locale,
-          `Permanently remove "${deleteTarget?.file ?? ''}"?`,
-          `هل تريد حذف "${deleteTarget?.file ?? ''}" نهائياً؟`,
+          'The snapshot is deleted and can no longer be restored. This cannot be undone.',
+          'تُحذف اللقطة ولا يمكن استعادتها بعد ذلك. لا يمكن التراجع.',
         )}
+        targetLabel={deleteTarget?.file}
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleDeleteSnapshot}

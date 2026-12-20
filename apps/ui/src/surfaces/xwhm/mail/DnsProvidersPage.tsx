@@ -635,7 +635,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
           if (!open) setRemoveAccount(null)
         }}
         title={bi(locale, 'Remove provider account', 'إزالة حساب المزود')}
-        description={bi(locale, 'Removing this provider account also unlinks all domains associated with it.', 'إزالة هذا الحساب ستفك ارتباط جميع النطاقات المرتبطة به.')}
+        description={bi(locale, 'The account and its saved token are deleted and all its domains are unlinked. Records at the provider stay. This cannot be undone.', 'يُحذف الحساب ورمزه المحفوظ ويُفك ارتباط جميع نطاقاته، وتبقى السجلات لدى المزود. لا يمكن التراجع.')}
         targetLabel={removeAccount?.label}
         destructive
         confirmLabel={t('common.delete')}
@@ -656,10 +656,10 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
           if (!open) setUnlinkDomain(null)
         }}
         title={bi(locale, 'Unlink domain', 'فك ربط النطاق')}
-        description={bi(locale, 'Remove the Cloudflare zone link for this domain.', 'إزالة ربط منطقة Cloudflare لهذا النطاق.')}
+        description={bi(locale, 'The panel no longer updates this domain at Cloudflare. Its records there stay, and you can link it again.', 'لن تُحدّث اللوحة هذا النطاق لدى Cloudflare. تبقى سجلاته هناك ويمكنك ربطه من جديد.')}
         targetLabel={unlinkDomain?.domain}
         destructive
-        confirmLabel={t('common.delete')}
+        confirmLabel={bi(locale, 'Unlink', 'فك الربط')}
         onConfirm={async () => {
           if (!unlinkDomain || !data) return
           await apiPost<ProvidersResponse>('/api/server/sec/dns-providers/links/remove', {

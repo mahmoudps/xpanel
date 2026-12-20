@@ -7,7 +7,6 @@ import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
-import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { Wizard } from '../../../components/Wizard.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
@@ -60,8 +59,6 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
 
   const [busy, setBusy] = useState(false)
   const [actionError, setError] = useState<ParsedApiFailure | null>(null)
-  const [ackRestart, setAckRestart] = useState(false)
-  const [ackNoDowngrade, setAckNoDowngrade] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [jobReceipt, setJobReceipt] = useState<{ id: string; referenceCode?: string | null } | null>(null)
 
@@ -136,7 +133,7 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
     },
   ], [locale])
 
-  const ready = Boolean(data?.canApply) && ackRestart && ackNoDowngrade && !jobReceipt
+  const ready = Boolean(data?.canApply) && !jobReceipt
 
   return (
     <div className="space-y-6">
@@ -172,9 +169,8 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
         <Wizard
           submitLabel={bi(locale, 'Start upgrade', 'بدء الترقية')}
           submitting={busy}
-          onSubmit={() => {
-            if (ready) setConfirmOpen(true)
-          }}
+          submitDisabled={!ready}
+          onSubmit={() => setConfirmOpen(true)}
           summaryItems={[
             {
               label: bi(locale, 'Installed package', 'الحزمة المثبتة'),
@@ -276,27 +272,6 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
                 </div>
               ),
             },
-            {
-              id: 'upgrade',
-              title: bi(locale, 'Confirm & upgrade', 'التأكيد والترقية'),
-              validate: () => ready,
-              content: (
-                <div className="space-y-4">
-                  <Switch
-                    checked={ackRestart}
-                    onCheckedChange={setAckRestart}
-                    disabled={!data?.canApply || busy}
-                    label={bi(locale, 'I understand MariaDB restarts during the upgrade.', 'أفهم أن خدمة MariaDB ستُعاد تشغيلها أثناء الترقية.')}
-                  />
-                  <Switch
-                    checked={ackNoDowngrade}
-                    onCheckedChange={setAckNoDowngrade}
-                    disabled={!data?.canApply || busy}
-                    label={bi(locale, 'I understand repository upgrades cannot be downgraded automatically.', 'أفهم أن ترقيات المستودع لا يمكن الرجوع عنها تلقائياً.')}
-                  />
-                </div>
-              ),
-            },
           ]}
         />
       )}
@@ -307,8 +282,8 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
         title={bi(locale, 'Start MariaDB upgrade?', 'بدء ترقية MariaDB؟')}
         description={bi(
           locale,
-          'All databases are backed up first and MariaDB restarts briefly during package replacement.',
-          'يتم نسخ جميع قواعد البيانات احتياطياً أولاً وتُعاد تشغيل MariaDB لفترة وجيزة.',
+          'All databases are backed up first. MariaDB then restarts and sites lose their database for a short time. The old version does not come back automatically.',
+          'تُنسخ جميع قواعد البيانات أولًا، ثم يُعاد تشغيل MariaDB وتفقد المواقع قواعد بياناتها لوقت قصير. لا يعود الإصدار القديم تلقائيًا.',
         )}
         destructive
         confirmLabel={bi(locale, 'Start upgrade', 'بدء الترقية')}

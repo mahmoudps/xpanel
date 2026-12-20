@@ -4,7 +4,6 @@ import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
-import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
@@ -40,7 +39,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
   const navigate = useNavigate()
   const isRoot = principal?.kind === 'root'
 
-  const [reconcileOpen, setReconcileOpen] = useState(false)
+  const [reconciling, setReconciling] = useState(false)
   const [autoSslBusy, setAutoSslBusy] = useState(false)
 
   const overview = useLiveResource<ServerOverviewPayload | null>(
@@ -60,21 +59,33 @@ export default function DashboardPage(props: WorkspacePageProps) {
   )
 
   const handleReconcile = useCallback(async () => {
-    const result = await apiPost<{ status?: string; generationId?: number; verificationRequired?: boolean }>('/api/reconcile', { force: true })
-    if (result?.verificationRequired) {
+    if (reconciling) return
+    setReconciling(true)
+    try {
+      const result = await apiPost<{ status?: string; generationId?: number; verificationRequired?: boolean }>('/api/reconcile', { force: true })
+      if (result?.verificationRequired) {
+        pushToast({
+          title: pick(locale, 'Reconcile outcome requires verification', 'نتيجة المواءمة تحتاج تحققًا'),
+          tone: 'warn',
+        })
+      } else {
+        pushToast({
+          title: pick(locale, 'Configuration reconciled', 'تمت مواءمة الإعدادات'),
+          description: result?.status ? String(result.status) : undefined,
+          tone: 'ok',
+        })
+      }
+      overview.reload()
+    } catch (err) {
       pushToast({
-        title: pick(locale, 'Reconcile outcome requires verification', 'نتيجة المواءمة تحتاج تحققًا'),
-        tone: 'warn',
+        title: pick(locale, 'Reconcile failed', 'تعذّرت المواءمة'),
+        description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
+        tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
       })
-    } else {
-      pushToast({
-        title: pick(locale, 'Configuration reconciled', 'تمت مواءمة الإعدادات'),
-        description: result?.status ? String(result.status) : undefined,
-        tone: 'ok',
-      })
+    } finally {
+      setReconciling(false)
     }
-    overview.reload()
-  }, [locale, overview, pushToast])
+  }, [locale, overview, pushToast, reconciling, t])
 
   const handleRunAutoSsl = useCallback(async () => {
     if (autoSslBusy) return
@@ -242,6 +253,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
         id: 'refresh',
         label: t('common.refresh'),
         icon: <RefreshCw className="size-4" />,
+        disabled: false,
         onSelect: () => {
           if (isRoot) overview.reload()
           else resellerSummary.reload()
@@ -253,11 +265,12 @@ export default function DashboardPage(props: WorkspacePageProps) {
         id: 'reconcile',
         label: pick(locale, 'Reconcile configuration', 'مواءمة الإعدادات'),
         icon: <Wrench className="size-4" />,
-        onSelect: () => setReconcileOpen(true),
+        disabled: reconciling,
+        onSelect: () => { void handleReconcile() },
       })
     }
     return items
-  }, [isRoot, locale, overview, resellerSummary, t])
+  }, [handleReconcile, isRoot, locale, overview, reconciling, resellerSummary, t])
 
   return (
     <div className="space-y-6">
@@ -390,7 +403,8 @@ export default function DashboardPage(props: WorkspacePageProps) {
                   variant={data.driftCount && data.driftCount > 0 ? 'primary' : 'secondary'}
                   size="sm"
                   leadingIcon={<Wrench className="size-4" />}
-                  onClick={() => setReconcileOpen(true)}
+                  loading={reconciling}
+                  onClick={() => { void handleReconcile() }}
                 >
                   {pick(locale, 'Reconcile', 'مواءمة')}
                 </Button>
@@ -581,20 +595,6 @@ export default function DashboardPage(props: WorkspacePageProps) {
           </Card>
         </div>
       ) : null}
-
-      <ConfirmDialog
-        open={reconcileOpen}
-        onOpenChange={setReconcileOpen}
-        title={pick(locale, 'Reconcile server configuration', 'مواءمة إعدادات الخادم')}
-        description={pick(
-          locale,
-          'Re-render managed configuration files from saved desired state, validate services, and activate a verified generation.',
-          'إعادة توليد ملفات الإعداد المدارة من الحالة المحفوظة، والتحقق من الخدمات، وتفعيل جيل موثّق.',
-        )}
-        targetLabel={data?.hostname ?? 'server:reconcile'}
-        confirmLabel={pick(locale, 'Reconcile now', 'مواءمة الآن')}
-        onConfirm={handleReconcile}
-      />
     </div>
   )
 }

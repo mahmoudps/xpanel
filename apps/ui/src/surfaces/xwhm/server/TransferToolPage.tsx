@@ -288,7 +288,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   const [cleanup, setCleanup] = useState<Readonly<Record<string, readonly number[]>>>({})
   const [mailRouting, setMailRouting] = useState<Readonly<Record<string, boolean>>>({})
   const mailReviewed = (item: CpanelImportRecord) => !item.plan?.mail?.length || mailRouting[item.revision] !== undefined
-  const [reviewed, setReviewed] = useState<Readonly<Record<string, boolean>>>({})
   // The plan the archive names, made here from its limits when no plan has that name.
   const planBody = (item: CpanelImportRecord) => ({
     ...(selectedPlanId === SOURCE_PLAN ? { planFromSource: true } : { planId: selectedPlanId }),
@@ -544,7 +543,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   // Each ready archive is imported on its own with the chosen plan; one refusal does not stop the rest.
   const readyImports = (workspace?.cpanelImports ?? []).filter(i => i.state === 'review' && i.conflicts.length === 0)
   const mailbox = activeImport ? mainInbox(activeImport) : undefined
-  const batchReviewed = readyImports.every(item => !hasImportChoices(item) || (reviewed[item.revision] && mailReviewed(item)))
+  const batchReviewed = readyImports.every(mailReviewed)
   const handleImportAllReady = async () => {
     if (!selectedPlanId || readyImports.length === 0 || !batchReviewed) return
     setSubmitting(true)
@@ -1052,7 +1051,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               <span className="text-sm text-muted">
                 {batchReviewed
                   ? bi(locale, 'Archives with conflicts wait for their own review.', 'تنتظر الأرشيفات ذات التعارضات مراجعتها الخاصة.')
-                  : bi(locale, 'Review each archive’s settings before importing the group.', 'راجع إعدادات كل أرشيف قبل استيراد المجموعة.')}
+                  : bi(locale, 'Choose the mail routing of every archive before importing the group.', 'اختر توجيه البريد لكل أرشيف قبل استيراد المجموعة.')}
               </span>
             </div>
           )}
@@ -1111,7 +1110,6 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     disabled={submitting}
                     onChange={choice => {
                       setMailRouting(prev => ({ ...prev, [activeImport.revision]: choice }))
-                      setReviewed(prev => ({ ...prev, [activeImport.revision]: false }))
                     }}
                   />}
                   {Boolean(activeImport.plan?.cleanup?.length) && <TransferCleanup
@@ -1120,19 +1118,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     disabled={submitting}
                     onChange={selection => {
                       setCleanup(prev => ({ ...prev, [activeImport.revision]: selection }))
-                      setReviewed(prev => ({ ...prev, [activeImport.revision]: false }))
                     }}
                   />}
-                  {readyImports.length > 1 && activeImport.conflicts.length === 0 && (
-                    <label className="flex gap-2 min-h-[44px] items-center">
-                      <input type="checkbox" disabled={submitting || !mailReviewed(activeImport)} checked={Boolean(reviewed[activeImport.revision])}
-                        onChange={event => {
-                          const checked = event.target.checked
-                          setReviewed(prev => ({ ...prev, [activeImport.revision]: checked }))
-                        }} />
-                      {bi(locale, 'I reviewed these choices for the group import.', 'راجعت هذه الخيارات للاستيراد الجماعي.')}
-                    </label>
-                  )}
                 </div>
               )}
               {activeImport.result?.cleanupTrashId && (
@@ -1170,7 +1157,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, archiveFile, upload, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, sshSettings, transferKey, activeImport, plans, selectedPlanId, cleanup, mailRouting, reviewed])
+  ], [locale, archiveFile, upload, cpanelTargetUser, submitting, workspace, sshHost, sshPort, sshFingerprint, sshHostKeys, sshInventory, sshPackages, sshSettings, transferKey, activeImport, plans, selectedPlanId, cleanup, mailRouting])
 
   const sessionColumns = useMemo<DataTableColumn<TransferSessionEntry>[]>(() => [
     {
@@ -1384,13 +1371,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     onOpenChange={open => { if (!open) setReviewRevision(null) }}
                     title={bi(locale, 'Review the interrupted sync', 'مراجعة المزامنة المتوقفة')}
                     description={bi(locale,
-                      'Retrying from the last successful copy can duplicate messages or overwrite files and databases. Continue only after verifying the sync has stopped and reversing any partial changes, including imported mail.',
-                      'قد تتكرر الرسائل أو تُستبدل الملفات وقواعد البيانات عند إعادة المزامنة من آخر نسخة ناجحة. تأكد من توقف المزامنة وتراجع عن أي تغييرات جزئية، بما فيها الرسائل المستوردة، قبل المتابعة.',
+                      'Retrying from the last successful copy can duplicate messages or overwrite files and databases. Continue only after verifying the sync has stopped and reversing any partial changes, including imported mail. A retry cannot be undone.',
+                      'قد تتكرر الرسائل أو تُستبدل الملفات وقواعد البيانات عند إعادة المزامنة من آخر نسخة ناجحة. تأكد من توقف المزامنة وتراجع عن أي تغييرات جزئية، بما فيها الرسائل المستوردة، قبل المتابعة. لا يمكن التراجع عن إعادة المزامنة.',
                     )}
                     targetLabel={syncReview?.targetUsername || syncReview?.filename}
-                    confirmLabel={bi(locale, 'I checked. Retry sync', 'تحققت من الحالة، أعد المزامنة')}
+                    confirmLabel={bi(locale, 'Retry sync', 'إعادة المزامنة')}
                     destructive
-                    requireTypedTarget
                     onConfirm={() => syncReview && handleSyncImport(syncReview, true)}
                   />
                 </div>
@@ -1512,7 +1498,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     open={removeSession !== null}
                     onOpenChange={(open) => { if (!open) setRemoveSession(null) }}
                     title={bi(locale, 'Remove transfer session', 'حذف جلسة النقل')}
-                    description={bi(locale, 'The session and its results are removed. Copied accounts stay on this server.', 'تُحذف الجلسة ونتائجها. تبقى الحسابات المنسوخة على هذا الخادم.')}
+                    description={bi(locale, 'The session and its results are deleted. Copied accounts stay on this server. This cannot be undone.', 'تُحذف الجلسة ونتائجها. تبقى الحسابات المنسوخة على هذا الخادم. لا يمكن التراجع.')}
                     targetLabel={removeSession?.summary.source || removeSession?.session.id}
                     confirmLabel={t('common.delete')}
                     destructive

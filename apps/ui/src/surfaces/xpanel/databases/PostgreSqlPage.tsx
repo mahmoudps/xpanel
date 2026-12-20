@@ -1,5 +1,5 @@
 import { Database, KeyRound, Plus, RefreshCw, RotateCcw, Trash2, UserPlus } from 'lucide-react'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -115,7 +115,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
 
   // Confirm Dialogs
   const [trashTarget, setTrashTarget] = useState<PostgresSavedDatabase | null>(null)
-  const [restoreTarget, setRestoreTarget] = useState<PostgresSavedDatabase | null>(null)
+  const [restoringId, setRestoringId] = useState<string | null>(null)
   const [purgeTarget, setPurgeTarget] = useState<PostgresSavedDatabase | null>(null)
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<PostgresSavedUser | null>(null)
 
@@ -301,6 +301,24 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
     }
   }
 
+  const handleRestore = useCallback(async (db: PostgresSavedDatabase) => {
+    if (!db.trashedAt) return
+    setRestoringId(db.id)
+    try {
+      await restorePostgresDatabase(db.id, db.trashedAt, db.name)
+      pushToast({ title: td('pg.restored', { name: db.name }), tone: 'ok' })
+      await loadWorkspace()
+    } catch (err) {
+      pushToast({
+        title: td('mariadb.restore'),
+        description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
+        tone: 'bad',
+      })
+    } finally {
+      setRestoringId(null)
+    }
+  }, [loadWorkspace, pushToast, t, td])
+
   const dbColumns = useMemo<DataTableColumn<PostgresDbTableRow>[]>(() => [
     {
       id: 'name',
@@ -372,8 +390,9 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
                 variant="secondary"
                 size="sm"
                 leadingIcon={<RotateCcw className="size-3.5" />}
-                disabled={!canManage}
-                onClick={() => setRestoreTarget(saved)}
+                loading={restoringId === saved.id}
+                disabled={!canManage || restoringId !== null}
+                onClick={() => { void handleRestore(saved) }}
               >
                 {td('mariadb.restore')}
               </Button>
@@ -402,7 +421,7 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         )
       },
     },
-  ], [canManage, locale, td])
+  ], [canManage, handleRestore, locale, restoringId, td])
 
   const roleColumns = useMemo<DataTableColumn<PostgresRoleTableRow>[]>(() => [
     {
@@ -888,22 +907,6 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         }}
       />
 
-      {/* Restore Confirm */}
-      <ConfirmDialog
-        open={restoreTarget !== null}
-        onOpenChange={(open) => { if (!open) setRestoreTarget(null) }}
-        title={td('pg.restoreTitle')}
-        description={restoreTarget ? td('pg.restoreDesc', { name: restoreTarget.name }) : ''}
-        targetLabel={restoreTarget?.name}
-        confirmLabel={td('mariadb.restore')}
-        onConfirm={async () => {
-          if (!restoreTarget?.trashedAt) return
-          await restorePostgresDatabase(restoreTarget.id, restoreTarget.trashedAt, restoreTarget.name)
-          pushToast({ title: td('pg.restored', { name: restoreTarget.name }), tone: 'ok' })
-          await loadWorkspace()
-        }}
-      />
-
       {/* Purge Confirm */}
       <ConfirmDialog
         open={purgeTarget !== null}
@@ -911,7 +914,6 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         title={td('pg.purgeTitle')}
         description={purgeTarget ? td('pg.purgeDesc', { name: purgeTarget.name }) : ''}
         targetLabel={purgeTarget?.name}
-        requireTypedTarget
         confirmLabel={td('mariadb.purge')}
         destructive
         onConfirm={async () => {
@@ -929,7 +931,6 @@ export function PostgreSqlPage({ surface, section, page }: WorkspacePageProps) {
         title={td('pg.deleteRoleTitle')}
         description={deleteRoleTarget ? td('pg.deleteRoleDesc', { name: deleteRoleTarget.name }) : ''}
         targetLabel={deleteRoleTarget?.name}
-        requireTypedTarget
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

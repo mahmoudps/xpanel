@@ -138,11 +138,10 @@ export function AdminGroup() {
         onOpenChange={(next) => { if (!next) setPending(null) }}
         title={pending?.action === 'add' ? bi(locale, 'Give this account root access?', 'منح هذا الحساب صلاحيات root؟') : bi(locale, 'Remove root access?', 'إزالة صلاحيات root؟')}
         description={pending?.action === 'add'
-          ? bi(locale, 'The account can then read and change everything on this server, including every other account.', 'يستطيع الحساب بعدها قراءة كل شيء على هذا الخادم وتغييره، ومنه كل الحسابات الأخرى.')
-          : bi(locale, 'A session that is already open keeps its access until it ends.', 'تحتفظ الجلسة المفتوحة بصلاحياتها حتى تنتهي.')}
+          ? bi(locale, 'The account can then read and change everything on this server, including every other account. You can remove the access later.', 'يستطيع الحساب بعدها قراءة كل شيء على هذا الخادم وتغييره، ومنه كل الحسابات الأخرى. يمكنك إزالة الصلاحيات لاحقًا.')
+          : bi(locale, 'The account can no longer act as root. A session that is already open keeps its access until it ends. You can give the access again.', 'لن يعمل الحساب بصلاحيات root. تحتفظ الجلسة المفتوحة بصلاحياتها حتى تنتهي، ويمكنك منح الصلاحيات من جديد.')}
         targetLabel={pending?.username ?? ''}
-        requireTypedTarget
-        confirmLabel={t('common.confirm')}
+        confirmLabel={pending?.action === 'add' ? bi(locale, 'Give access', 'منح الصلاحيات') : bi(locale, 'Remove access', 'إزالة الصلاحيات')}
         destructive
         onConfirm={async () => {
           if (!pending) return

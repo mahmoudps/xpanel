@@ -448,7 +448,7 @@ export default function ResellerPrivilegesPage({ surface, section, page }: Works
         open={deleteListTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteListTarget(null) }}
         title={bi(locale, 'Delete privilege list', 'حذف قائمة الصلاحيات')}
-        description={bi(locale, 'Resellers keep their current privileges.', 'يحتفظ الموزعون بصلاحياتهم الحالية.')}
+        description={bi(locale, 'The list is deleted and this cannot be undone. Resellers keep their current privileges.', 'تُحذف القائمة ولا يمكن التراجع. يحتفظ الموزعون بصلاحياتهم الحالية.')}
         targetLabel={deleteListTarget?.name}
         destructive
         confirmLabel={t('common.delete')}

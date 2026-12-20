@@ -61,8 +61,6 @@ interface RetainedAccount {
 type TrashChange = {
   readonly account: Pick<AccountRecord, 'id' | 'username'>
   readonly revision: number
-  readonly action: 'trash' | 'restore'
-  readonly wasSuspended: boolean
 }
 
 const trashPath = '/api/server/account-trash'
@@ -97,6 +95,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const canTerminate = !isRoot && canAccessRoles(['reseller:terminate-account'])
   const [trashOpen, setTrashOpen] = useState(false)
   const [change, setChange] = useState<TrashChange | null>(null)
+  const [restoringId, setRestoringId] = useState<string | null>(null)
   const trash = useLiveResource(
     async (signal) => canTrash && trashOpen
       ? apiGet<{ accounts: readonly RetainedAccount[], revision: number }>(trashPath, { signal })
@@ -149,7 +148,6 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const [suspendTarget, setSuspendTarget] = useState<readonly AccountRecord[] | null>(null)
   const [suspendReason, setSuspendReason] = useState('')
   const [suspending, setSuspending] = useState(false)
-  const [unsuspendTarget, setUnsuspendTarget] = useState<readonly AccountRecord[] | null>(null)
   const [terminateTarget, setTerminateTarget] = useState<AccountRecord | null>(null)
   const [homeMove, setHomeMove] = useState<AccountRecord | null>(null)
 
@@ -341,31 +339,49 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     }
   }
 
-  const handleConfirmUnsuspend = async () => {
-    if (!unsuspendTarget || unsuspendTarget.length === 0) return
-    if (unsuspendTarget.length === 1) {
-      await apiPost(`/api/accounts/${unsuspendTarget[0]!.id}/unsuspend`, {})
-      pushToast({
-        title: bi(locale, 'Account unsuspended', 'تم إلغاء تعليق الحساب'),
-        description: unsuspendTarget[0]!.username,
-        tone: 'ok',
-      })
-    } else {
-      const res = await apiPost<BulkResultResponse>('/api/accounts/bulk-actions/unsuspend', {
-        operationId: crypto.randomUUID(),
-        accounts: unsuspendTarget.map(a => ({ id: a.id })),
-      })
-      pushToast({
-        title: bi(locale, 'Bulk unsuspension finished', 'انتهى إلغاء التعليق الجماعي'),
-        description: bi(
-          locale,
-          `${formatNumber(res.summary.applied, locale)} applied, ${formatNumber(res.summary.refused + res.summary.reviewRequired, locale)} not applied`,
-          `تم تطبيق ${formatNumber(res.summary.applied, locale)}، تعذر تطبيق ${formatNumber(res.summary.refused + res.summary.reviewRequired, locale)}`,
-        ),
-        tone: res.summary.reviewRequired > 0 ? 'warn' : 'ok',
-      })
+  const handleUnsuspend = useCallback(async (accounts: readonly AccountRecord[]) => {
+    try {
+      if (accounts.length === 1) {
+        await apiPost(`/api/accounts/${accounts[0]!.id}/unsuspend`, {})
+        pushToast({
+          title: bi(locale, 'Account unsuspended', 'تم إلغاء تعليق الحساب'),
+          description: accounts[0]!.username,
+          tone: 'ok',
+        })
+      } else {
+        const res = await apiPost<BulkResultResponse>('/api/accounts/bulk-actions/unsuspend', {
+          operationId: crypto.randomUUID(),
+          accounts: accounts.map(a => ({ id: a.id })),
+        })
+        pushToast({
+          title: bi(locale, 'Bulk unsuspension finished', 'انتهى إلغاء التعليق الجماعي'),
+          description: bi(
+            locale,
+            `${formatNumber(res.summary.applied, locale)} applied, ${formatNumber(res.summary.refused + res.summary.reviewRequired, locale)} not applied`,
+            `تم تطبيق ${formatNumber(res.summary.applied, locale)}، تعذر تطبيق ${formatNumber(res.summary.refused + res.summary.reviewRequired, locale)}`,
+          ),
+          tone: res.summary.reviewRequired > 0 ? 'warn' : 'ok',
+        })
+      }
+    } catch (err) {
+      const info = extractErrorMessage(err, locale)
+      pushToast({ title: bi(locale, 'Could not unsuspend', 'تعذر إلغاء التعليق'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     }
     await load()
+  }, [load, locale, pushToast])
+
+  const handleRestoreFromTrash = async (account: RetainedAccount, revision: number) => {
+    setRestoringId(account.id)
+    try {
+      await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action: 'restore', expectedRevision: revision })
+      pushToast({ title: bi(locale, 'Account restored', 'استُعيد الحساب'), description: account.username, tone: 'ok' })
+    } catch (err) {
+      const info = extractErrorMessage(err, locale)
+      pushToast({ title: bi(locale, 'Could not restore the account', 'تعذرت استعادة الحساب'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    } finally {
+      await Promise.all([load(), trash.reload()])
+      setRestoringId(null)
+    }
   }
 
   const columns = useMemo<DataTableColumn<AccountRecord>[]>(() => [
@@ -509,7 +525,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   id: 'unsuspend',
                   label: bi(locale, 'Unsuspend', 'إلغاء التعليق'),
                   icon: <PlayCircle className="size-4" />,
-                  onSelect: () => setUnsuspendTarget([row]),
+                  onSelect: () => { void handleUnsuspend([row]) },
                 }]
               : []),
             ...(isRoot && row.status !== 'terminating'
@@ -526,7 +542,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   label: bi(locale, 'Move to trash', 'نقل إلى السلة'),
                   icon: <Trash2 className="size-4" />,
                   destructive: true,
-                  onSelect: () => setChange({ action: 'trash', account: row, revision: data.revision, wasSuspended: row.status === 'suspended' }),
+                  onSelect: () => setChange({ account: row, revision: data.revision }),
                 }]
               : []),
             ...(canTerminate && row.status !== 'terminating'
@@ -558,6 +574,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
     canTerminate,
     me?.impersonation,
     handoffPendingId,
+    handleUnsuspend,
     openEditor,
     handleImpersonate,
   ])
@@ -581,14 +598,14 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         id: 'bulk-unsuspend',
         label: bi(locale, 'Unsuspend selected', 'إلغاء تعليق المحدد'),
         variant: 'secondary' as const,
-        onAction: (selected: readonly AccountRecord[]) => setUnsuspendTarget(selected),
+        onAction: (selected: readonly AccountRecord[]) => { void handleUnsuspend(selected) },
       }] : []),
       ...(canChangePlan ? [change('plan', bi(locale, 'Change plan', 'تغيير الخطة'))] : []),
       ...(isRoot ? [change('owner', bi(locale, 'Change owner', 'تغيير المالك'))] : []),
       ...(canEdit ? [change('shell', bi(locale, 'Change shell', 'تغيير الطرفية'))] : []),
       ...(canBulkTerminate ? [change('terminate', bi(locale, 'Terminate selected', 'إنهاء المحدد'), 'danger')] : []),
     ]
-  }, [canSuspend, canChangePlan, isRoot, canEdit, canBulkTerminate, locale])
+  }, [canSuspend, canChangePlan, isRoot, canEdit, canBulkTerminate, handleUnsuspend, locale])
 
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
@@ -868,20 +885,6 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         </Field>
       </Dialog>
 
-      <ConfirmDialog
-        open={unsuspendTarget !== null}
-        onOpenChange={(open) => { if (!open) setUnsuspendTarget(null) }}
-        title={
-          unsuspendTarget && unsuspendTarget.length > 1
-            ? bi(locale, `Unsuspend ${formatNumber(unsuspendTarget.length, locale)} accounts`, `إلغاء تعليق ${formatNumber(unsuspendTarget.length, locale)} حسابات`)
-            : bi(locale, 'Unsuspend account', 'إلغاء تعليق الحساب')
-        }
-        description={bi(locale, 'Selected suspended accounts will resume serving websites and mail.', 'ستعود الحسابات المعلقة المحددة إلى العمل واستقبال المواقع والبريد.')}
-        targetLabel={unsuspendTarget?.map(a => a.username).join(', ')}
-        confirmLabel={bi(locale, 'Unsuspend', 'إلغاء التعليق')}
-        onConfirm={handleConfirmUnsuspend}
-      />
-
       {canTrash && (
         <Drawer open={trashOpen} onOpenChange={setTrashOpen}
           title={bi(locale, 'Account trash', 'سلة الحسابات')}
@@ -913,7 +916,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   cell: row => <Bdi>{formatDateTime(row.movedAt, locale)}</Bdi> },
                 { id: 'restore', header: bi(locale, 'Action', 'الإجراء'), mobileRole: 'actions',
                   cell: row => <Button variant="secondary" size="sm" leadingIcon={<ArchiveRestore className="size-4" />}
-                    onClick={() => trash.data && setChange({ action: 'restore', account: row, revision: trash.data.revision, wasSuspended: row.wasSuspended })}>
+                    loading={restoringId === row.id} disabled={restoringId !== null}
+                    onClick={() => { if (trash.data) void handleRestoreFromTrash(row, trash.data.revision) }}>
                     {bi(locale, 'Restore', 'استعادة')}
                   </Button> },
               ]}
@@ -925,25 +929,17 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       <ConfirmDialog
         open={canTrash && change !== null}
         onOpenChange={open => { if (!open) setChange(null) }}
-        title={change?.action === 'trash' ? bi(locale, 'Move account to trash', 'نقل الحساب إلى السلة') : bi(locale, 'Restore account', 'استعادة الحساب')}
-        description={change?.action === 'trash'
-          ? bi(locale, 'This suspends access to websites, mail and the panel. Data stays in place. Type the username to confirm.', 'يتوقف الوصول إلى المواقع والبريد واللوحة وتبقى البيانات في مكانها. اكتب اسم المستخدم للتأكيد.')
-          : change?.wasSuspended
-            ? bi(locale, 'The account was already suspended. It will remain suspended after restoration.', 'كان الحساب معلّقًا قبل نقله إلى السلة وسيبقى معلّقًا بعد الاستعادة.')
-            : bi(locale, 'This reactivates the account and its services. Type the username to confirm.', 'سيعود الحساب وخدماته إلى العمل. اكتب اسم المستخدم للتأكيد.')}
+        title={bi(locale, 'Move account to trash', 'نقل الحساب إلى السلة')}
+        description={bi(locale, 'Its websites, mail and panel access stop. The data stays in place and you can restore the account from the trash.', 'تتوقف مواقعه وبريده ودخوله إلى اللوحة. تبقى البيانات في مكانها ويمكنك استعادة الحساب من السلة.')}
         targetLabel={change?.account.username}
-        destructive={change?.action === 'trash'}
-        requireTypedTarget
-        confirmLabel={change?.action === 'trash' ? bi(locale, 'Move to trash', 'نقل إلى السلة') : bi(locale, 'Restore', 'استعادة')}
+        destructive
+        confirmLabel={bi(locale, 'Move to trash', 'نقل إلى السلة')}
         onConfirm={async () => {
           if (!change) return
-          const { account, action, revision } = change
+          const { account, revision } = change
           try {
-            await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action, expectedRevision: revision })
-            pushToast({
-              title: action === 'trash' ? bi(locale, 'Account moved to trash', 'نُقل الحساب إلى السلة') : bi(locale, 'Account restored', 'استُعيد الحساب'),
-              description: account.username, tone: 'ok',
-            })
+            await apiPost(trashPath, { accountId: account.id, confirmUsername: account.username, action: 'trash', expectedRevision: revision })
+            pushToast({ title: bi(locale, 'Account moved to trash', 'نُقل الحساب إلى السلة'), description: account.username, tone: 'ok' })
           } finally {
             await Promise.all([load(), trash.reload()])
           }
@@ -954,9 +950,8 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
         open={terminateTarget !== null}
         onOpenChange={(open) => { if (!open) setTerminateTarget(null) }}
         title={bi(locale, 'Terminate account', 'إنهاء الحساب نهائيًا')}
-        description={bi(locale, 'This permanently deletes the account, websites, mailboxes, and databases. Type the username below to confirm.', 'سيتم حذف الحساب والمواقع وصناديق البريد وقواعد البيانات نهائيًا. اكتب اسم المستخدم أدناه للتأكيد.')}
+        description={bi(locale, 'The account, its websites, mailboxes and databases are deleted. This cannot be undone.', 'يُحذف الحساب ومواقعه وصناديق بريده وقواعد بياناته، ولا يمكن التراجع.')}
         targetLabel={terminateTarget?.username}
-        requireTypedTarget
         destructive
         confirmLabel={bi(locale, 'Terminate', 'إنهاء الحساب')}
         onConfirm={async () => {

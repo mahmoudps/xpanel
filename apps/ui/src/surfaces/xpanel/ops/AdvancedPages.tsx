@@ -655,7 +655,7 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
         title={tr(locale, 'Delete cron job?', 'حذف المهمة المجدولة؟')}
         description={
           confirmDelete
-            ? `${tr(locale, 'Schedule', 'الجدول')}: ${confirmDelete.schedule}`
+            ? `${tr(locale, 'Schedule', 'الجدول')}: ${confirmDelete.schedule}. ${tr(locale, 'The job no longer runs. This cannot be undone, but you can add it again.', 'لن تعمل المهمة بعد الآن. لا يمكن التراجع، لكن يمكنك إضافتها من جديد.')}`
             : ''
         }
         targetLabel={confirmDelete?.command}

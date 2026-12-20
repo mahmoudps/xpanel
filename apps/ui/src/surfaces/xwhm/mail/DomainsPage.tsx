@@ -1003,9 +1003,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
           if (!open) setDeleteTarget(null)
         }}
         title={bi(locale, 'Remove domain', 'حذف النطاق')}
-        description={bi(locale, 'Type the exact domain name to confirm removing this saved domain.', 'اكتب اسم النطاق بالضبط لتأكيد حذفه.')}
+        description={bi(locale, 'The site stops working and the domain settings are deleted. The files stay on disk. This cannot be undone.', 'يتوقف الموقع وتُحذف إعدادات النطاق، وتبقى الملفات على القرص. لا يمكن التراجع.')}
         targetLabel={deleteTarget?.name}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteDomain}
@@ -1019,8 +1018,8 @@ export default function DomainsPage({ surface, section, page }: WorkspacePagePro
         title={bi(locale, 'Delete selected domains', 'حذف النطاقات المحددة')}
         description={bi(
           locale,
-          `This will delete ${formatNumber(bulkDeleteRows?.length ?? 0, locale)} selected domain(s) that have no dependents.`,
-          `سيتم حذف ${formatNumber(bulkDeleteRows?.length ?? 0, locale)} نطاق/نطاقات محددة لا تحتوي على تبعيات.`,
+          `${formatNumber(bulkDeleteRows?.length ?? 0, locale)} domain(s) stop working and their settings are deleted. The files stay on disk. A domain that others depend on is refused. This cannot be undone.`,
+          `تتوقف النطاقات المحددة (${formatNumber(bulkDeleteRows?.length ?? 0, locale)}) وتُحذف إعداداتها، وتبقى الملفات على القرص. يُرفض حذف نطاق تعتمد عليه نطاقات أخرى. لا يمكن التراجع.`,
         )}
         targetLabel={bulkDeleteRows?.map(r => r.name).join(', ')}
         destructive

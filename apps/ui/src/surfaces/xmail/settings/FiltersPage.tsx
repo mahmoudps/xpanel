@@ -879,8 +879,8 @@ export function FiltersPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete email filter', 'حذف عامل التصفية')}
         description={bi(
           locale,
-          'Deleting this Sieve rule removes it from incoming mail processing immediately upon host reconciliation.',
-          'سيؤدي حذف قاعدة Sieve هذه إلى إزالتها من معالجة البريد الوارد فور المزامنة مع الخادم.',
+          'The filter no longer acts on new mail. Messages it already sorted stay where they are. This cannot be undone.',
+          'لن يعمل عامل التصفية على البريد الجديد، وتبقى الرسائل التي رتّبها في مكانها. لا يمكن التراجع.',
         )}
         targetLabel={deleteTarget?.name ?? deleteTarget?.id}
         confirmLabel={t('common.delete')}

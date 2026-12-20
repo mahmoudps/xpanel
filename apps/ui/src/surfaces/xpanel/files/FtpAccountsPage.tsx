@@ -988,13 +988,13 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           deleteTarget && (deleteTarget.services.email || deleteTarget.services.webdisk)
             ? bi(
                 locale,
-                'Removes FTP access from this login while preserving its Email/Web Disk services. Files stay in place.',
-                'يزيل صلاحية FTP من هذا الحساب مع الإبقاء على البريد أو Web Disk. تبقى الملفات في مكانها.',
+                'This login can no longer use FTP. Its email and Web Disk keep working and the files stay in place. This cannot be undone.',
+                'لن يتمكن هذا الحساب من استخدام FTP، ويستمر بريده وWeb Disk وتبقى الملفات في مكانها. لا يمكن التراجع.',
               )
             : bi(
                 locale,
-                'Deletes this FTP account. Files inside its directory remain untouched.',
-                'يحذف حساب FTP هذا. تبقى الملفات في مجلدها دون تغيير.',
+                'The FTP account is deleted and its login stops working. The files stay in place. This cannot be undone.',
+                'يُحذف حساب FTP ويتوقف الدخول به، وتبقى الملفات في مكانها. لا يمكن التراجع.',
               )
         }
         targetLabel={deleteTarget?.login}
@@ -1011,8 +1011,8 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         title={bi(locale, 'Disconnect FTP session?', 'قطع جلسة FTP؟')}
         description={
           disconnectTarget === 'all'
-            ? bi(locale, 'Terminates every active FTP session belonging to this account.', 'ينهي جميع جلسات FTP النشطة لهذا الحساب.')
-            : bi(locale, `Terminates FTP session PID ${disconnectTarget}.`, `ينهي جلسة FTP رقم ${disconnectTarget}.`)
+            ? bi(locale, 'Every open FTP session of this account ends and running transfers stop. Users can connect again.', 'تنتهي جميع جلسات FTP المفتوحة لهذا الحساب ويتوقف النقل الجاري. يمكن للمستخدمين الاتصال من جديد.')
+            : bi(locale, `FTP session PID ${disconnectTarget} ends and its running transfers stop. The user can connect again.`, `تنتهي جلسة FTP رقم ${disconnectTarget} ويتوقف نقلها الجاري. يمكن للمستخدم الاتصال من جديد.`)
         }
         confirmLabel={bi(locale, 'Disconnect', 'قطع الاتصال')}
         destructive

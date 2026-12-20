@@ -230,7 +230,7 @@ export function PluginsSection() {
         open={removing !== null}
         onOpenChange={(open) => { if (!open) setRemoving(null) }}
         title={bi(locale, 'Remove plugin', 'إزالة الإضافة')}
-        description={bi(locale, 'Its links disappear from every account.', 'تختفي روابطها من كل الحسابات.')}
+        description={bi(locale, 'Its links disappear from every account. This cannot be undone, but you can install it again.', 'تختفي روابطها من كل الحسابات. لا يمكن التراجع، لكن يمكنك تثبيتها من جديد.')}
         targetLabel={removing?.name}
         destructive
         onConfirm={async () => {

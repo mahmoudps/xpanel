@@ -81,16 +81,11 @@ async function check(browser, language, theme, width) {
     const move = ar ? 'نقل إلى السلة' : 'Move to trash'
     const restore = ar ? 'استعادة' : 'Restore'
     const dialog = page.getByRole('dialog').last()
-    const typed = async name => {
-      const input = dialog.getByRole('textbox')
-      await input.fill('different')
-      await expect(button(dialog, name)).toBeDisabled()
-      await input.fill(account.username)
-      await button(dialog, name).press('Enter')
-    }
     await main.locator('tbody button[aria-haspopup=menu]').first().click()
     await page.getByRole('menuitem', { name: move }).click()
-    await typed(move)
+    await expect(dialog).toContainText(account.username)
+    await expect(dialog.getByRole('textbox')).toHaveCount(0)
+    await button(dialog, move).click()
     await expect(main.getByText(account.username, { exact: true })).toHaveCount(0)
     await button(main, ar ? 'سلة الحسابات' : 'Account trash').click()
     await expect(button(dialog, restore)).toBeVisible()
@@ -102,7 +97,6 @@ async function check(browser, language, theme, width) {
     assert.deepEqual(issues, [])
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await button(dialog, restore).click()
-    await typed(restore)
     await expect(dialog.getByText(ar ? 'سلة الحسابات فارغة' : 'Account trash is empty')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(main.getByText(account.username, { exact: true })).toBeVisible()

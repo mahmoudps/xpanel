@@ -427,7 +427,6 @@ export function DynamicDnsPage(props: WorkspacePageProps) {
         title={copy.dynamicDns.deleteTitle}
         description={copy.dynamicDns.deleteDesc}
         targetLabel={deleteTarget?.hostname}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDelete}

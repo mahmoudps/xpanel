@@ -146,7 +146,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
   // Confirm dialogs
   const [trashTarget, setTrashTarget] = useState<MariaDbRecord | null>(null)
-  const [restoreTarget, setRestoreTarget] = useState<MariaDbRecord | null>(null)
+  const [restoringId, setRestoringId] = useState<string | null>(null)
   const [purgeTarget, setPurgeTarget] = useState<MariaDbRecord | null>(null)
   const [deleteUserTarget, setDeleteUserTarget] = useState<MariaDbUserRecord | null>(null)
 
@@ -207,6 +207,24 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       setMaintenanceBusy(null)
     }
   }, [accountId, pushToast, t, td])
+
+  const handleRestore = useCallback(async (db: MariaDbRecord) => {
+    if (!db.trashedAt) return
+    setRestoringId(db.id)
+    try {
+      await restoreMariaDbDatabase(db.id, db.trashedAt, db.name)
+      pushToast({ title: td('mariadb.restored', { name: db.name }), tone: 'ok' })
+      await loadWorkspace()
+    } catch (err) {
+      pushToast({
+        title: td('mariadb.restore'),
+        description: err instanceof ApiError ? err.message : t('states.errorDefaultBody'),
+        tone: 'bad',
+      })
+    } finally {
+      setRestoringId(null)
+    }
+  }, [loadWorkspace, pushToast, t, td])
 
   const handleCopySnippet = useCallback(async () => {
     const sampleDb = activeDatabases[0]?.name ?? `${username}_app`
@@ -545,7 +563,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
       mobileRole: 'actions',
       cell: row => (
         <div className="inline-flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" leadingIcon={<RotateCcw className="size-3.5" />} onClick={() => setRestoreTarget(row)}>
+          <Button variant="secondary" size="sm" leadingIcon={<RotateCcw className="size-3.5" />} loading={restoringId === row.id} disabled={restoringId !== null} onClick={() => { void handleRestore(row) }}>
             {td('mariadb.restore')}
           </Button>
           <Button variant="danger" size="sm" leadingIcon={<Trash2 className="size-3.5" />} onClick={() => setPurgeTarget(row)}>
@@ -554,7 +572,7 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, td])
+  ], [handleRestore, locale, restoringId, td])
 
   const userColumns = useMemo<DataTableColumn<MariaDbUserRecord>[]>(() => [
     {
@@ -1423,22 +1441,6 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         }}
       />
 
-      {/* Restore Confirm */}
-      <ConfirmDialog
-        open={restoreTarget !== null}
-        onOpenChange={(open) => { if (!open) setRestoreTarget(null) }}
-        title={td('mariadb.restoreTitle')}
-        description={restoreTarget ? td('mariadb.restoreDesc', { name: restoreTarget.name }) : ''}
-        targetLabel={restoreTarget?.name}
-        confirmLabel={td('mariadb.restore')}
-        onConfirm={async () => {
-          if (!restoreTarget?.trashedAt) return
-          await restoreMariaDbDatabase(restoreTarget.id, restoreTarget.trashedAt, restoreTarget.name)
-          pushToast({ title: td('mariadb.restored', { name: restoreTarget.name }), tone: 'ok' })
-          await loadWorkspace()
-        }}
-      />
-
       {/* Purge Confirm */}
       <ConfirmDialog
         open={purgeTarget !== null}
@@ -1446,7 +1448,6 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         title={td('mariadb.purgeTitle')}
         description={purgeTarget ? td('mariadb.purgeDesc', { name: purgeTarget.name }) : ''}
         targetLabel={purgeTarget?.name}
-        requireTypedTarget
         confirmLabel={td('mariadb.purge')}
         destructive
         onConfirm={async () => {
@@ -1464,7 +1465,6 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
         title={td('mariadb.deleteUserTitle')}
         description={deleteUserTarget ? td('mariadb.deleteUserDesc', { name: deleteUserTarget.name }) : ''}
         targetLabel={deleteUserTarget?.name}
-        requireTypedTarget
         confirmLabel={td('mariadb.deleteUser')}
         destructive
         onConfirm={async () => {

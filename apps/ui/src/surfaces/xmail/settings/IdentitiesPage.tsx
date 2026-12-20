@@ -369,8 +369,8 @@ export function IdentitiesPage(props: WorkspacePageProps) {
         title={bi(locale, 'Delete sender identity', 'حذف هوية الإرسال')}
         description={bi(
           locale,
-          'This removes the sender profile and its signature from your mailbox.',
-          'سيؤدي هذا إلى إزالة ملف المرسل وتوقيعه من صندوق بريدك.',
+          'The sender profile and its signature are deleted. This cannot be undone.',
+          'يُحذف ملف المرسل وتوقيعه، ولا يمكن التراجع.',
         )}
         targetLabel={deleteTarget ? `${deleteTarget.displayName} <${deleteTarget.email}>` : undefined}
         confirmLabel={t('common.delete')}

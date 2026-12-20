@@ -620,8 +620,8 @@ export default function NotificationsPage(props: WorkspacePageProps) {
         title={bi(locale, 'Reset notification settings', 'إعادة ضبط إعدادات الإشعارات')}
         description={bi(
           locale,
-          'Clear recipients, webhook endpoint, and restore default alert settings?',
-          'هل تريد مسح المستلمين ونقطة Webhook واستعادة الإعدادات الافتراضية؟',
+          'The recipients and the webhook address are deleted and the alerts return to their defaults. This cannot be undone.',
+          'يُحذف المستلمون وعنوان Webhook وتعود التنبيهات إلى القيم الافتراضية. لا يمكن التراجع.',
         )}
         confirmLabel={bi(locale, 'Reset', 'إعادة ضبط')}
         destructive

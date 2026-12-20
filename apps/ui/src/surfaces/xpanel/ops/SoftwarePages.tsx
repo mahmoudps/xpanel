@@ -990,7 +990,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove application', 'إزالة التطبيق')}
-        description={tr(locale, 'Stop and unregister this application service.', 'إيقاف وإلغاء تسجيل خدمة هذا التطبيق.')}
+        description={tr(locale, 'The application stops and leaves the panel. Its files stay on disk. This cannot be undone, but you can register it again.', 'يتوقف التطبيق ويخرج من اللوحة، وتبقى ملفاته على القرص. لا يمكن التراجع، لكن يمكنك تسجيله من جديد.')}
         targetLabel={removeTarget ?? undefined}
         confirmLabel={t('common.delete')}
         destructive
@@ -1285,7 +1285,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
         open={removeTarget !== null}
         onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
         title={tr(locale, 'Remove container', 'حذف الحاوية')}
-        description={tr(locale, 'Stop and delete this rootless container.', 'إيقاف وحذف هذه الحاوية.')}
+        description={tr(locale, 'The container stops and everything stored inside it is deleted. Folders of your account that it uses stay. This cannot be undone.', 'تتوقف الحاوية ويُحذف كل ما هو مخزن داخلها، وتبقى مجلدات حسابك التي تستخدمها. لا يمكن التراجع.')}
         targetLabel={removeTarget ?? undefined}
         confirmLabel={t('common.delete')}
         destructive

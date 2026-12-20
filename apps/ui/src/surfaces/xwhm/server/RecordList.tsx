@@ -263,7 +263,6 @@ export function RecordList<Row extends RecordRow, View extends RecordsView<Row> 
         title={bi(locale, 'Remove this entry?', 'إزالة هذا المدخل؟')}
         description={props.removeDescription}
         targetLabel={removing ? nameOf(removing) : ''}
-        requireTypedTarget
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={async () => {

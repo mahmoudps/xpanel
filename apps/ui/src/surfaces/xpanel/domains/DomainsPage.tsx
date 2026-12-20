@@ -91,7 +91,6 @@ export function DomainsPage(props: WorkspacePageProps) {
   // Rename Primary Dialog state
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameNewDomain, setRenameNewDomain] = useState('')
-  const [renameConfirmCurrent, setRenameConfirmCurrent] = useState('')
   const [renameKeepAlias, setRenameKeepAlias] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameError, setRenameError] = useState<string | null>(null)
@@ -474,14 +473,13 @@ export function DomainsPage(props: WorkspacePageProps) {
     try {
       await apiPost('/api/account/domains/rename-primary', {
         newDomain: renameNewDomain.trim().toLowerCase(),
-        confirmCurrentDomain: renameConfirmCurrent.trim().toLowerCase(),
+        confirmCurrentDomain: primaryDomain.name,
         keepOldAsAlias: renameKeepAlias,
       })
       await loadWorkspace()
       pushToast({ title: copy.domains.renameSuccess, tone: 'ok' })
       setRenameOpen(false)
       setRenameNewDomain('')
-      setRenameConfirmCurrent('')
       setRenameKeepAlias(false)
     } catch (err) {
       setRenameError(parseApiError(err, copy.common.saveFailed).message)
@@ -818,7 +816,6 @@ export function DomainsPage(props: WorkspacePageProps) {
         title={copy.domains.deleteTitle}
         description={copy.domains.deleteDesc}
         targetLabel={deleteTarget?.name}
-        requireTypedTarget
         destructive
         confirmLabel={t('common.delete')}
         onConfirm={handleDeleteDomain}
@@ -837,7 +834,7 @@ export function DomainsPage(props: WorkspacePageProps) {
             <Button
               variant="primary"
               loading={renaming}
-              disabled={!renameNewDomain.trim() || !renameConfirmCurrent.trim()}
+              disabled={!renameNewDomain.trim()}
               onClick={() => {
                 void handleRenamePrimary()
               }}
@@ -861,17 +858,6 @@ export function DomainsPage(props: WorkspacePageProps) {
                 value={renameNewDomain}
                 onChange={e => setRenameNewDomain(e.target.value)}
                 placeholder="new-domain.com"
-                technicalLtr
-              />
-            )}
-          </Field>
-          <Field label={copy.common.confirmTypeName} required>
-            {({ id }) => (
-              <Input
-                id={id}
-                value={renameConfirmCurrent}
-                onChange={e => setRenameConfirmCurrent(e.target.value)}
-                placeholder={primaryDomain?.name ?? ''}
                 technicalLtr
               />
             )}

@@ -1236,9 +1236,14 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
         title={t('common.delete')}
         description={
           confirmDelete
-            ? bi(locale, `Delete "${confirmDelete.label}"?`, `حذف "${confirmDelete.label}"؟`)
+            ? confirmDelete.op === 'campaigns/remove'
+              ? bi(locale, 'The campaign is deleted. This cannot be undone.', 'تُحذف الحملة، ولا يمكن التراجع.')
+              : confirmDelete.op === 'templates/remove'
+                ? bi(locale, 'The template is deleted. This cannot be undone.', 'يُحذف القالب، ولا يمكن التراجع.')
+                : bi(locale, 'The flow stops and is deleted. This cannot be undone.', 'يتوقف المسار ويُحذف، ولا يمكن التراجع.')
             : ''
         }
+        targetLabel={confirmDelete?.label}
         confirmLabel={t('common.delete')}
       />
     </div>

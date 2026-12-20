@@ -425,8 +425,8 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                 title={bi(locale, 'Put the previous settings back', 'إعادة الإعدادات السابقة')}
                 description={bi(
                   locale,
-                  'The settings the last take replaced come back exactly. A file changed here since then is not overwritten.',
-                  'تعود الإعدادات التي استبدلها آخر أخذ كما كانت تماماً. لا يُستبدل ملف تغيّر هنا بعد ذلك.',
+                  'The settings the last take replaced come back exactly, and the taken ones are removed. A file changed here since then is not overwritten. You can take the settings again.',
+                  'تعود الإعدادات التي استبدلها آخر أخذ كما كانت تمامًا، وتُزال الإعدادات المأخوذة. لا يُستبدل ملف تغيّر هنا بعد ذلك. يمكنك أخذ الإعدادات من جديد.',
                 )}
                 confirmLabel={bi(locale, 'Put back', 'إعادة')}
                 onConfirm={async () => {
@@ -474,8 +474,8 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
         title={bi(locale, 'Withdraw migration access', 'سحب صلاحية الترحيل')}
         description={bi(
           locale,
-          `${withdrawFor?.label ?? ''} can no longer read the accounts or settings here. A copy in progress can no longer read from here.`,
-          `لن يستطيع ${withdrawFor?.label ?? ''} قراءة الحسابات أو الإعدادات هنا. ولا يستطيع أي نسخ جارٍ القراءة من هنا.`,
+          `${withdrawFor?.label ?? ''} can no longer read the accounts or settings here. A copy in progress can no longer read from here. This cannot be undone, but you can give access again.`,
+          `لن يستطيع ${withdrawFor?.label ?? ''} قراءة الحسابات أو الإعدادات هنا. ولا يستطيع أي نسخ جارٍ القراءة من هنا. لا يمكن التراجع، لكن يمكنك منح الصلاحية من جديد.`,
         )}
         targetLabel={withdrawFor?.label}
         confirmLabel={bi(locale, 'Withdraw', 'سحب')}

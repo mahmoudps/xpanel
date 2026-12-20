@@ -3,7 +3,6 @@ import { useState } from 'react';
 import {
   ActionMenu,
   Button,
-  ConfirmDialog,
   DataTable,
   Drawer,
   EmptyState,
@@ -94,12 +93,6 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
   const [inspectLoading, setInspectLoading] = useState(false);
   const [report, setReport] = useState<MailboxReport | null>(null);
 
-  const [pendingJob, setPendingJob] = useState<{
-    operation: MaintenanceOp;
-    mailboxes: string[];
-  } | null>(null);
-  const [confirmRepair, setConfirmRepair] = useState(false);
-
   const handleInspect = async (login: string) => {
     setInspectingLogin(login);
     setInspectLoading(true);
@@ -121,16 +114,15 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
     }
   };
 
-  const handleConfirmJob = async () => {
-    if (!pendingJob) return;
-    const targets = pendingJob.mailboxes.slice(0, 32);
+  const runJob = async (operation: MaintenanceOp, mailboxes: readonly string[]) => {
+    const targets = mailboxes.slice(0, 32);
     if (targets.length === 0) return;
 
     try {
       const res = await apiPost<{ job: { id: string; kind: string; status: string } }>(
         '/api/server/mail-maintenance/jobs',
         {
-          operation: pendingJob.operation,
+          operation,
           mailboxes: targets,
         },
       );
@@ -143,7 +135,6 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
           `المهمة ${res.job.id} (${res.job.status}) لـ ${formatNumber(targets.length, locale)} صندوق بريد.`,
         ),
       });
-      setPendingJob(null);
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -168,7 +159,6 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
           `تمت جدولة ${formatNumber(res.jobs.length, locale)} مهمة عبر ${formatNumber(res.accounts, locale)} حساب لديه بريد.`,
         ),
       });
-      setConfirmRepair(false);
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -224,19 +214,19 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                 {
                   id: 'quota-recalc',
                   label: opLabel('quota-recalc'),
-                  onSelect: () => setPendingJob({ operation: 'quota-recalc', mailboxes: [r.login] }),
+                  onSelect: () => void runJob('quota-recalc', [r.login]),
                 },
                 {
                   id: 'resync',
                   label: opLabel('resync'),
-                  onSelect: () => setPendingJob({ operation: 'resync', mailboxes: [r.login] }),
+                  onSelect: () => void runJob('resync', [r.login]),
                 },
                 ...(data.fts === 'configured'
                   ? [
                       {
                         id: 'index',
                         label: opLabel('index'),
-                        onSelect: () => setPendingJob({ operation: 'index', mailboxes: [r.login] }),
+                        onSelect: () => void runJob('index', [r.login]),
                       },
                     ]
                   : []),
@@ -273,7 +263,7 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
         primaryAction={{
           label: bi(locale, 'Repair permissions', 'إصلاح الأذونات'),
           icon: <Wrench className="size-4" />,
-          onClick: () => setConfirmRepair(true),
+          onClick: () => void handleRepairPermissions(),
         }}
         secondaryActions={[
           {
@@ -318,31 +308,19 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
                         {
                           id: 'quota-recalc',
                           label: opLabel('quota-recalc'),
-                          onAction: (rows) =>
-                            setPendingJob({
-                              operation: 'quota-recalc',
-                              mailboxes: rows.map((r) => r.login),
-                            }),
+                          onAction: (rows) => void runJob('quota-recalc', rows.map((r) => r.login)),
                         },
                         {
                           id: 'resync',
                           label: opLabel('resync'),
-                          onAction: (rows) =>
-                            setPendingJob({
-                              operation: 'resync',
-                              mailboxes: rows.map((r) => r.login),
-                            }),
+                          onAction: (rows) => void runJob('resync', rows.map((r) => r.login)),
                         },
                         ...(data.fts === 'configured'
                           ? [
                               {
                                 id: 'index',
                                 label: opLabel('index'),
-                                onAction: (rows: readonly MailboxSummary[]) =>
-                                  setPendingJob({
-                                    operation: 'index',
-                                    mailboxes: rows.map((r) => r.login),
-                                  }),
+                                onAction: (rows: readonly MailboxSummary[]) => void runJob('index', rows.map((r) => r.login)),
                               },
                             ]
                           : []),
@@ -435,38 +413,6 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
           </div>
         )}
       </Drawer>
-
-      <ConfirmDialog
-        open={pendingJob !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingJob(null);
-        }}
-        onConfirm={handleConfirmJob}
-        title={pendingJob ? opLabel(pendingJob.operation) : ''}
-        description={
-          pendingJob
-            ? bi(
-                locale,
-                `Queue "${opLabel(pendingJob.operation)}" for ${formatNumber(Math.min(pendingJob.mailboxes.length, 32), locale)} mailbox(es)?`,
-                `جدولة "${opLabel(pendingJob.operation)}" لـ ${formatNumber(Math.min(pendingJob.mailboxes.length, 32), locale)} صندوق بريد؟`,
-              )
-            : ''
-        }
-        confirmLabel={t('common.confirm')}
-      />
-
-      <ConfirmDialog
-        open={confirmRepair}
-        onOpenChange={setConfirmRepair}
-        onConfirm={handleRepairPermissions}
-        title={bi(locale, 'Repair mailbox permissions', 'إصلاح أذونات صناديق البريد')}
-        description={bi(
-          locale,
-          'Queue background permission and ownership verification across all hosted mail accounts?',
-          'جدولة فحص وإصلاح الأذونات والملكية عبر جميع حسابات البريد المستضافة؟',
-        )}
-        confirmLabel={t('common.confirm')}
-      />
     </div>
   );
 }

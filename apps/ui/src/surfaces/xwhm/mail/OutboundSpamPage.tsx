@@ -731,12 +731,17 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
           holdAction
             ? bi(
                 locale,
-                `${holdAction.action === 'release' ? 'Release' : 'Delete'} queued messages held for ${holdAction.hold.key}?`,
-                `${holdAction.action === 'release' ? 'فك تعليق' : 'حذف'} الرسائل المعلقة لـ ${holdAction.hold.key}؟`,
+                holdAction.action === 'release'
+                  ? 'The held messages go out at once and cannot be called back.'
+                  : 'The held messages are deleted and never delivered. This cannot be undone.',
+                holdAction.action === 'release'
+                  ? 'تُرسل الرسائل المعلقة فورًا ولا يمكن استرجاعها.'
+                  : 'تُحذف الرسائل المعلقة ولن تُسلَّم أبدًا. لا يمكن التراجع.',
               )
             : ''
         }
-        confirmLabel={t('common.confirm')}
+        targetLabel={holdAction?.hold.key}
+        confirmLabel={holdAction?.action === 'release' ? bi(locale, 'Release', 'فك التعليق') : t('common.delete')}
       />
     </div>
   );

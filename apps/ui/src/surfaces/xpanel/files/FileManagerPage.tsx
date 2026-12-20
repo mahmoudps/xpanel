@@ -266,7 +266,6 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const [chmodMode, setChmodMode] = useState(0o640)
   const [chmodCeiling, setChmodCeiling] = useState(DIR_MAX_MODE)
 
-  const [trashTarget, setTrashTarget] = useState<readonly FileEntry[] | null>(null)
 
   const [uploadQueue, setUploadQueue] = useState<readonly UploadQueueItem[]>([])
   const [uploadOverwrite, setUploadOverwrite] = useState(false)
@@ -828,19 +827,27 @@ export function FileManagerPage(props: WorkspacePageProps) {
     }
   }
 
-  const handleConfirmTrash = async () => {
-    if (!trashTarget || trashTarget.length === 0) return
+  const handleMoveToTrash = useCallback(async (entries: readonly FileEntry[]) => {
     const trashedIds: string[] = []
-    for (const entry of trashTarget) {
-      const item = await callFilesApi<TrashResult>({ op: 'trash', path: entry.path })
-      trashedIds.push(item.id)
+    try {
+      for (const entry of entries) {
+        const item = await callFilesApi<TrashResult>({ op: 'trash', path: entry.path })
+        trashedIds.push(item.id)
+      }
+    } catch (err) {
+      pushToast({
+        title: bi(locale, 'Could not move to Trash', 'تعذر النقل إلى سلة المحذوفات'),
+        description: `${entries[trashedIds.length]!.name}: ${formatApiError(err, locale).message}`,
+        tone: 'bad',
+      })
     }
     await loadDirectory()
+    if (trashedIds.length === 0) return
     pushToast({
       title: bi(locale, 'Moved to Trash', 'تم النقل إلى سلة المحذوفات'),
-      description: trashTarget.length === 1
-        ? trashTarget[0]!.name
-        : bi(locale, `${formatNumber(trashTarget.length, locale)} items`, `${formatNumber(trashTarget.length, locale)} عناصر`),
+      description: trashedIds.length === 1
+        ? entries[0]!.name
+        : bi(locale, `${formatNumber(trashedIds.length, locale)} items`, `${formatNumber(trashedIds.length, locale)} عناصر`),
       tone: 'ok',
       onUndo: async () => {
         for (const trashId of trashedIds) {
@@ -850,7 +857,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         pushToast({ title: bi(locale, 'Restored from Trash', 'تمت الاستعادة من سلة المحذوفات'), tone: 'ok' })
       },
     })
-  }
+  }, [callFilesApi, loadDirectory, locale, pushToast])
 
   const rowMenuItems = useCallback((entry: FileEntry): ActionMenuItem[] => {
     const items: ActionMenuItem[] = []
@@ -944,11 +951,11 @@ export function FileManagerPage(props: WorkspacePageProps) {
         label: bi(locale, 'Move to Trash', 'نقل إلى سلة المحذوفات'),
         icon: <Trash2 className="size-4" />,
         destructive: true,
-        onSelect: () => setTrashTarget([entry]),
+        onSelect: () => { void handleMoveToTrash([entry]) },
       },
     )
     return items
-  }, [locale, navigateTo, openCodeEditor, handleDownloadEntry, openModal, imagesVisible])
+  }, [locale, navigateTo, openCodeEditor, handleDownloadEntry, openModal, imagesVisible, handleMoveToTrash])
 
   const columns = useMemo<DataTableColumn<FileEntry>[]>(() => [
     {
@@ -1076,9 +1083,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
       id: 'trash',
       label: bi(locale, 'Trash', 'نقل للسلة'),
       variant: 'danger',
-      onAction: rows => setTrashTarget(rows),
+      onAction: rows => { void handleMoveToTrash(rows) },
     },
-  ], [locale, openModal])
+  ], [locale, openModal, handleMoveToTrash])
 
   const pathSegments = useMemo(() => currentDir.split('/').filter(Boolean), [currentDir])
 
@@ -1740,24 +1747,6 @@ export function FileManagerPage(props: WorkspacePageProps) {
         </div>
       </Dialog>
 
-      {/* Move to Trash Confirmation */}
-      <ConfirmDialog
-        open={trashTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setTrashTarget(null)
-        }}
-        title={bi(locale, 'Move to Trash?', 'نقل إلى سلة المحذوفات؟')}
-        description={bi(
-          locale,
-          'Selected items will be moved to Trash and can be restored later.',
-          'سيتم نقل العناصر المحددة إلى سلة المحذوفات ويمكن استعادتها لاحقاً.',
-        )}
-        targetLabel={trashTarget?.map(item => item.name).join(', ')}
-        confirmLabel={bi(locale, 'Move to Trash', 'نقل للسلة')}
-        destructive
-        onConfirm={handleConfirmTrash}
-      />
-
       {/* In-App Monospace Code Editor Drawer */}
       <DialogPrimitive.Root
         open={!!editorEntry}
@@ -2004,7 +1993,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
         open={discardChange !== null}
         onOpenChange={open => { if (!open) setDiscardChange(null) }}
         title={t('states.discardEdits')}
-        description={editorEntry?.path ?? ''}
+        description={bi(locale, 'Your changes to this file are lost. This cannot be undone.', 'تضيع تعديلاتك على هذا الملف، ولا يمكن التراجع.')}
+        targetLabel={editorEntry?.path}
         confirmLabel={t('common.discard')}
         destructive
         onConfirm={() => { if (discardChange) return changeEditor(discardChange, true) }}

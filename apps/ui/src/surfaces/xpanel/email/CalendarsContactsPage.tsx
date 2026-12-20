@@ -877,7 +877,7 @@ export function CalendarsContactsPage(props: WorkspacePageProps) {
           if (!open) setDeleteCal(null)
         }}
         title={tx('Delete calendar', 'حذف التقويم')}
-        description={tx('This calendar and its events will be removed from CalDAV.', 'ستتم إزالة هذا التقويم وأحداثه من CalDAV.')}
+        description={tx('The calendar and its events are deleted from the server and from every synced device. This cannot be undone.', 'يُحذف التقويم وأحداثه من الخادم ومن كل جهاز متزامن، ولا يمكن التراجع.')}
         targetLabel={deleteCal?.name}
         destructive
         confirmLabel={t('common.delete')}

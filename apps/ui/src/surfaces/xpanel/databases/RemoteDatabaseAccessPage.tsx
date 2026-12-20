@@ -372,7 +372,6 @@ export function RemoteDatabaseAccessPage({ surface, section, page }: WorkspacePa
         title={td('remote.removeTitle')}
         description={removeTarget ? td('remote.removeDesc', { host: removeTarget.host }) : ''}
         targetLabel={removeTarget?.host}
-        requireTypedTarget
         confirmLabel={td('remote.removeHost')}
         destructive
         onConfirm={async () => {

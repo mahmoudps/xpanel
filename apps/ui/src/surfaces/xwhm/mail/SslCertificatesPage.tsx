@@ -769,7 +769,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           if (!open) setDeleteCert(null)
         }}
         title={bi(locale, 'Remove stored certificate', 'حذف الشهادة المحفوظة')}
-        description={bi(locale, 'Removing this stored certificate unbinds it from its assigned domains.', 'إزالة هذه الشهادة ستفك ارتباطها بالنطاقات المعينة.')}
+        description={bi(locale, 'The certificate and its key are deleted, and browsers stop trusting the HTTPS sites that use it. This cannot be undone.', 'تُحذف الشهادة ومفتاحها، ولن تثق المتصفحات بمواقع HTTPS التي تستخدمها. لا يمكن التراجع.')}
         targetLabel={deleteCert?.names[0] ?? deleteCert?.id}
         destructive
         confirmLabel={t('common.delete')}

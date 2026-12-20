@@ -88,7 +88,7 @@ export function DaemonList() {
         addLabel={bi(locale, 'Add daemon', 'إضافة خدمة خلفية')}
         emptyTitle={bi(locale, 'No supervised daemons', 'لا توجد خدمات خلفية مُشرف عليها')}
         emptyDescription={bi(locale, 'The server keeps a daemon running and starts it again by the rule you choose.', 'يبقي الخادم الخدمة الخلفية عاملة ويعيد تشغيلها حسب القاعدة التي تختارها.')}
-        removeDescription={bi(locale, 'The daemon stops and no longer starts with the server. Its files stay.', 'تتوقف الخدمة ولا تبدأ مع الخادم بعد الآن، وتبقى ملفاتها.')}
+        removeDescription={bi(locale, 'The daemon stops and no longer starts with the server. Its files stay, and you can add it again.', 'تتوقف الخدمة ولا تبدأ مع الخادم بعد الآن. تبقى ملفاتها ويمكنك إضافتها من جديد.')}
       />
       <PolicyCard
         endpoint="/api/server/host-tools/daemon-profile"
