@@ -48,8 +48,18 @@ pub(crate) fn view(store: &StateStore) -> Result<Value> {
     }))
 }
 
+/// The id a list that cannot be read is deleted under, whole: until then it stops every change
+/// that could have had a hook.
+const UNREADABLE: &str = "unreadable";
+
 /// Registers, switches, moves or deletes one hook under the observed revision.
 pub(crate) fn change(store: &StateStore, op: &str, id: &str, body: &Value) -> Result<Value> {
+    if op == "server.hooks.delete" && id == UNREADABLE && registry_of(store).is_err() {
+        store
+            .server_settings()
+            .write_json(HOOKS_FILE, &HookRegistry::default())?;
+        return view(store);
+    }
     let mut registry = registry_of(store)?;
     let expected = body["expectedRevision"]
         .as_str()
@@ -355,9 +365,17 @@ mod tests {
         let left = change(&store, "server.hooks.delete", &id(0), &gone).unwrap();
         assert_eq!(left["hooks"].as_array().unwrap().len(), 2);
 
-        // A file that does not hold is reported and never replaced.
+        // A file that does not hold is reported, and only its own deletion replaces it.
+        let refused = change(&store, "server.hooks.delete", UNREADABLE, &gone).unwrap_err();
+        assert_ne!(refused.code, ErrorCode::PreconditionFailed);
         std::fs::write(dir.join("server/hooks.json"), "{\"hooks\":[{}]}").unwrap();
         assert_eq!(view(&store).unwrap()["state"], "invalid");
         assert!(registry_of(&store).is_err());
+        assert!(change(&store, "server.hooks.delete", &id(2), &gone).is_err());
+        let cleared = change(&store, "server.hooks.delete", UNREADABLE, &gone).unwrap();
+        assert_eq!(
+            (&cleared["state"], &cleared["hooks"]),
+            (&json!("saved"), &json!([]))
+        );
     }
 }

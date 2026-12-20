@@ -17,7 +17,7 @@ use sha2::{Digest, Sha512};
 use tokio::sync::{RwLock, Semaphore};
 use totp_rs::{Algorithm as TotpAlgorithm, Builder as TotpBuilder};
 use uuid::Uuid;
-use xpanel_core::{AccountStatus, EntryPoint, ErrorCode};
+use xpanel_core::{AccountStatus, AuditOutcome, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
     lockouts::{
@@ -47,13 +47,14 @@ use crate::csrf::{constant_time_eq, derive_csrf_token};
 use crate::handoff::{issue_xmail_handoff, issue_xpanel_handoff};
 use crate::routes::{ApiError, CallerContext, json_response, json_status};
 use crate::session::{
-    clear_session_cookie, extract_session_token_from_headers_with_secure, format_ms_iso,
-    format_session_cookie, now_ms, parse_iso_ms, seal_mailbox_password, seal_secret_blob,
-    session_token_hash, sha256_hex, unseal_secret_blob,
+    cidr_contains, clear_session_cookie, extract_session_token_from_headers_with_secure,
+    format_ms_iso, format_session_cookie, now_ms, parse_iso_ms, seal_mailbox_password,
+    seal_secret_blob, session_token_hash, sha256_hex, unseal_secret_blob,
 };
 use crate::{AppState, AuthContextResponse, external_sign_in};
 use xpanel_state::StateStore;
 use xpanel_state::paths::{self, Preference, Scope};
+use xpanel_state::types::{FailureLimit, SignInLockoutConfig};
 
 pub const MAX_PASSWORD_DERIVATIONS: usize = 1;
 pub const MAX_PENDING_PASSWORD_DERIVATIONS: usize = 16;
@@ -1244,6 +1245,49 @@ async fn caller_to_me_json(
     Ok(out)
 }
 
+/// How the saved sign-in policy treats an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressRule {
+    /// Never counted or locked, even while the username is.
+    Allowed,
+    Denied,
+    Counted,
+}
+
+pub(crate) fn address_rule(lockout: &SignInLockoutConfig, ip: &str) -> AddressRule {
+    let Ok(ip) = ip.parse() else {
+        return AddressRule::Counted;
+    };
+    let listed = |list: &[String]| list.iter().any(|entry| cidr_contains(entry, ip));
+    if listed(&lockout.ip_allow) {
+        AddressRule::Allowed
+    } else if listed(&lockout.ip_deny) {
+        AddressRule::Denied
+    } else {
+        AddressRule::Counted
+    }
+}
+
+/// The saved lockout rules; an unreadable policy leaves the default limits in force.
+async fn lockout_rules(state: &AppState) -> SignInLockoutConfig {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.get_sign_in_policy())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|view| view.policy)
+        .unwrap_or_default()
+        .lockout
+}
+
+fn failure_limits(limit: &FailureLimit) -> FailureLimits {
+    FailureLimits {
+        threshold: limit.attempts.into(),
+        window_ms: i64::from(limit.window_min) * 60_000,
+        lockout_duration_ms: i64::from(limit.duration_min) * 60_000,
+    }
+}
+
 pub(crate) async fn check_login_lockout(
     state: &AppState,
     username: &str,
@@ -1252,6 +1296,31 @@ pub(crate) async fn check_login_lockout(
     let Some(db) = state.db.as_ref() else {
         return Ok(());
     };
+    match address_rule(&lockout_rules(state).await, ip) {
+        AddressRule::Allowed => return Ok(()),
+        AddressRule::Denied => {
+            let _ = state
+                .emit_audit(
+                    NewAuditEntry {
+                        actor: username.to_owned(),
+                        action: "auth.login_denied_address".to_owned(),
+                        target: format!("principal:{username}"),
+                        detail: BTreeMap::new(),
+                        outcome: AuditOutcome::Denied,
+                        principal_id: None,
+                        ip: Some(ip.to_owned()),
+                    },
+                    None,
+                )
+                .await;
+            return Err(ApiError::with_detail(
+                ErrorCode::Forbidden,
+                "sign-in is not allowed from this address",
+                BTreeMap::from([("reason".to_owned(), json!("address_denied"))]),
+            ));
+        }
+        AddressRule::Counted => {}
+    }
     let db = db.clone();
     let uname = username.to_owned();
     let ip_owned = ip.to_owned();
@@ -1286,24 +1355,35 @@ pub(crate) async fn record_failed_login(
         return;
     };
     let db = db.clone();
+    let rules = lockout_rules(state).await;
+    let allowed = address_rule(&rules, ip) == AddressRule::Allowed;
     let input = LoginFailureInput {
         username: username.to_owned(),
         ip: ip.to_owned(),
-        limits: FailureLimits {
-            threshold: 5,
-            window_ms: 15 * 60_000,
-            lockout_duration_ms: 15 * 60_000,
-        },
-        ip_limits: Some(FailureLimits {
-            threshold: 25,
-            window_ms: 15 * 60_000,
-            lockout_duration_ms: 15 * 60_000,
-        }),
+        limits: failure_limits(&rules.username),
+        ip_limits: Some(failure_limits(&rules.ip)),
         surface,
         reason: Some(reason.to_owned()),
         now: None,
     };
-    let _ = tokio::task::spawn_blocking(move || record_login_failure(&db, &input)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        if allowed {
+            let reason = input.reason.as_deref();
+            record_login_attempt(
+                &db,
+                surface,
+                &input.username,
+                &input.ip,
+                false,
+                reason,
+                None,
+            )
+            .map(|_| ())
+        } else {
+            record_login_failure(&db, &input).map(|_| ())
+        }
+    })
+    .await;
 }
 
 /// Confirms the caller's own password before a change to its sign-in settings, under the sign-in

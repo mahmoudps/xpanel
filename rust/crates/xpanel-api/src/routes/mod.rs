@@ -347,6 +347,19 @@ pub fn translate_items(view: &mut Value, list: &str, field: &str, locale: Locale
     }
 }
 
+/// Names the action of every audit entry in the reader's language, beside its stable id.
+pub fn label_audit_entries(view: &mut Value, locale: Locale) {
+    for entry in view["entries"].as_array_mut().into_iter().flatten() {
+        let label = xpanel_core::audit::audit_action_label(
+            entry["action"].as_str().unwrap_or_default(),
+            locale,
+            None,
+            None,
+        );
+        entry["label"] = Value::String(label);
+    }
+}
+
 /// Puts each `keys` text of `view`, at any depth, into the reader's language where the catalog
 /// has it; text it does not know, such as a name a user typed, stays as written.
 pub fn translate_texts(view: &mut Value, keys: &[&str], locale: Locale) {

@@ -2437,13 +2437,14 @@ async fn audit_list(
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    let res = state
+    let mut res = state
         .db_op(
             Some(&caller),
             "audit.list_scoped",
             json!({ "caller": caller, "query": q.unwrap_or_default() }),
         )
         .await?;
+    super::label_audit_entries(&mut res, super::reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -3143,7 +3144,9 @@ async fn accounts_bulk_terminate(
         .await;
         results.push(bulk_outcome(&id, outcome, &mut stopped));
     }
-    Ok(json_response(bulk_reply("terminate", stopped, results)))
+    let mut reply = bulk_reply("terminate", stopped, results);
+    translate_texts(&mut reply, &["message"], reader_locale(&headers));
+    Ok(json_response(reply))
 }
 
 /// One account's bulk result. A refusal changed nothing; anything else may have changed state,
@@ -3320,7 +3323,9 @@ async fn accounts_bulk_action(
         .await;
         results.push(bulk_outcome(&id, outcome, &mut stopped));
     }
-    Ok(json_response(bulk_reply(&action, stopped, results)))
+    let mut reply = bulk_reply(&action, stopped, results);
+    translate_texts(&mut reply, &["message"], reader_locale(&headers));
+    Ok(json_response(reply))
 }
 
 fn bulk_result(account_id: &str, outcome: &str, err: Option<&ApiError>) -> Value {
@@ -3338,6 +3343,7 @@ fn bulk_result(account_id: &str, outcome: &str, err: Option<&ApiError>) -> Value
         "outcome": outcome,
         "code": err.map(|e| e.code.clone()),
         "reason": reason,
+        "message": err.map(|e| e.message.clone()),
     })
 }
 
@@ -3548,17 +3554,17 @@ pub(crate) async fn terminate_account(
     caller: &CallerContext,
     target: &Account,
 ) -> Result<Value, ApiError> {
+    // An unreadable record stops here: the host would keep what its list leaves out, and the saved
+    // state that names it is removed with the account.
     let dbs: Vec<String> = state
         .store
-        .list_databases(Some(&target.id))
-        .unwrap_or_default()
+        .list_databases(Some(&target.id))?
         .into_iter()
         .map(|d| d.name)
         .collect();
     let db_users: Vec<String> = state
         .store
-        .list_database_users(Some(&target.id))
-        .unwrap_or_default()
+        .list_database_users(Some(&target.id))?
         .into_iter()
         .map(|u| u.name)
         .collect();
@@ -11453,11 +11459,15 @@ fn is_store_sec_path(path: &str) -> bool {
     ) || path.starts_with("external-auth/links/")
 }
 
-fn sec_client_addr(meta: &Option<Extension<RequestMeta>>) -> Value {
-    meta.as_ref()
-        .and_then(|m| m.remote_addr)
-        .map(|ip| Value::String(ip.to_string()))
-        .unwrap_or(Value::Null)
+/// The address of the caller's browser session; a command or a token has none to lock out.
+fn sec_client_addr(
+    state: &AppState,
+    caller: &CallerContext,
+    headers: &HeaderMap,
+    meta: &Option<Extension<RequestMeta>>,
+) -> Option<String> {
+    caller.session_id.as_ref()?;
+    state.extract_client_ip_with_meta(headers, meta.as_deref().and_then(|m| m.remote_addr))
 }
 
 async fn server_sec_get(
@@ -11491,7 +11501,7 @@ async fn server_sec_get(
                     "method": "GET",
                     "path": rest,
                     "query": q.unwrap_or_default(),
-                    "clientAddr": sec_client_addr(&meta),
+                    "clientAddr": sec_client_addr(&state, &caller, &headers, &meta),
                 }),
             )
             .await?;
@@ -11557,7 +11567,7 @@ async fn server_sec_post(
                     "method": "POST",
                     "path": rest,
                     "body": parsed,
-                    "clientAddr": sec_client_addr(&meta),
+                    "clientAddr": sec_client_addr(&state, &caller, &headers, &meta),
                 }),
             )
             .await?;
@@ -11568,9 +11578,6 @@ async fn server_sec_post(
     } else {
         format!("/host/security-tools/{rest}")
     };
-    if rest == "admin-group" {
-        require_own_session(&caller)?;
-    }
     let res = host_change(
         &state,
         &caller,
@@ -11611,7 +11618,7 @@ async fn server_sec_put(
                     "method": "PUT",
                     "path": rest,
                     "body": parsed,
-                    "clientAddr": sec_client_addr(&meta),
+                    "clientAddr": sec_client_addr(&state, &caller, &headers, &meta),
                 }),
             )
             .await?;
@@ -11659,7 +11666,7 @@ async fn server_sec_delete(
                     "caller": caller,
                     "method": "DELETE",
                     "path": rest,
-                    "clientAddr": sec_client_addr(&meta),
+                    "clientAddr": sec_client_addr(&state, &caller, &headers, &meta),
                 }),
             )
             .await?;
@@ -11710,8 +11717,6 @@ fn security_tools_action(rest: &str) -> String {
     }
 }
 
-/// What root runs by itself later, and who may become root, is decided by a person at their own
-/// session: a borrowed or token session would outlive its own end through them.
 fn require_own_session(caller: &CallerContext) -> Result<(), ApiError> {
     if caller.in_person() {
         return Ok(());
@@ -12426,6 +12431,7 @@ async fn server_host_tools_get(
         "server.host_tools.read",
     )
     .await?;
+    assert_host_tool(&rest)?;
     let suffix = q
         .as_deref()
         .filter(|s| !s.is_empty())
@@ -12440,6 +12446,39 @@ async fn server_host_tools_get(
         )
         .await?;
     Ok(json_response(res))
+}
+
+/// The host tools this route reaches. Every other path of the host has its own route, with its
+/// own checks and audit record.
+fn assert_host_tool(rest: &str) -> Result<(), ApiError> {
+    const TOOLS: [&str; 21] = [
+        "daemon-profile",
+        "daemons",
+        "ddns",
+        "ddns-settings",
+        "frp-client",
+        "frp-install",
+        "frp-server",
+        "frp-tunnels",
+        "hooks",
+        "hosts-file",
+        "log-cleanup",
+        "php-guardian",
+        "ram-disks",
+        "saved-commands",
+        "scripts",
+        "swap",
+        "tasks",
+        "timezone",
+        "triggers",
+        "watchdog",
+        "watchdog-settings",
+    ];
+    let tool = rest.split('/').next().unwrap_or_default();
+    if TOOLS.contains(&tool) {
+        return Ok(());
+    }
+    Err(ApiError::unchanged(ErrorCode::NotFound, "not found"))
 }
 
 /// The audit action of a host tool change, with its target; the watchdog and the PHP guardian
@@ -12518,17 +12557,12 @@ async fn server_host_tools_write(
         "server.host_tools.write",
     )
     .await?;
+    assert_host_tool(&rest)?;
     let parsed = if body.iter().all(u8::is_ascii_whitespace) {
         Map::new()
     } else {
         parse_json_object(&body)?
     };
-    if matches!(
-        rest.split('/').next(),
-        Some("daemons" | "hooks" | "saved-commands" | "scripts" | "tasks" | "triggers")
-    ) {
-        require_own_session(&caller)?;
-    }
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -13726,7 +13760,7 @@ async fn server_security_tools_get(
     .await?;
     reject_flood_alias(&rest)?;
     let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -13734,6 +13768,8 @@ async fn server_security_tools_get(
             None,
         )
         .await?;
+    // What each isolation check expects and found.
+    translate_texts(&mut res, &["expected", "observed"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -13755,14 +13791,15 @@ async fn server_security_tools_post(
     .await?;
     reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/host/security-tools/{rest}"),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let res = host_change(
+        &state,
+        &caller,
+        Method::POST,
+        &format!("/host/security-tools/{rest}"),
+        Value::Object(parsed),
+        &security_tools_action(&rest),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -13785,14 +13822,15 @@ async fn server_security_tools_put(
     reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
     // The agent owns the security tool policies; it checks the revision and saves them.
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::PUT,
-            &format!("/host/security-tools/{rest}"),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let res = host_change(
+        &state,
+        &caller,
+        Method::PUT,
+        &format!("/host/security-tools/{rest}"),
+        Value::Object(parsed),
+        &security_tools_action(&rest),
+    )
+    .await?;
     Ok(json_response(res))
 }
 

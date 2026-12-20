@@ -27,7 +27,7 @@ use xpanel_db::repos::identity_factors::{
     list_external_identities, touch_external_identity, unlink_external_identity,
 };
 use xpanel_db::repos::principals::get_principal;
-use xpanel_db::repos::sessions::list_sessions_for_principal;
+use xpanel_db::repos::sessions::{SessionRecord, list_sessions_for_principal};
 use xpanel_state::monitoring_alerts::https_target;
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{ExternalAuthFile, ExternalAuthProvider};
@@ -39,7 +39,7 @@ use crate::auth::{
 };
 use crate::config::entry_point_admits_principal;
 use crate::routes::{ApiError, CallerContext, json_response, reject_unknown_keys};
-use crate::session::{now_ms, parse_cookies, sha256_hex};
+use crate::session::{format_ms_iso, now_ms, parse_cookies, sha256_hex};
 
 const FLOW_TTL_MS: i64 = 10 * 60_000;
 const DISCOVERY_TTL_MS: i64 = 10 * 60_000;
@@ -93,16 +93,19 @@ pub struct Flows {
 }
 
 impl Flows {
-    fn insert(&self, key: String, flow: Flow) -> Result<(), ApiError> {
+    fn insert(&self, key: String, flow: Flow) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         open.retain(|_, f| f.expires_at_ms > now_ms());
-        if open.len() >= MAX_FLOWS {
-            return Err(unavailable(
-                "too many external sign-ins are in progress; try again in a few minutes",
-            ));
+        // A full table drops its oldest flow: one client cannot close external sign-in to others.
+        if open.len() >= MAX_FLOWS
+            && let Some(oldest) = open
+                .iter()
+                .min_by_key(|(_, f)| f.expires_at_ms)
+                .map(|(k, _)| k.clone())
+        {
+            open.remove(&oldest);
         }
         open.insert(key, flow);
-        Ok(())
     }
 
     fn take(&self, key: &str) -> Option<Flow> {
@@ -392,7 +395,7 @@ async fn begin(
     state
         .auth_cache
         .external_flows
-        .insert(sha256_hex(&binding), flow)?;
+        .insert(sha256_hex(&binding), flow);
     Ok((url.to_string(), cookie))
 }
 
@@ -584,7 +587,9 @@ async fn complete_link(
     let owner = principal_id.clone();
     blocking(move || {
         let open = list_sessions_for_principal(&db, &owner)?;
-        if !open.iter().any(|s| s.id == session_id) {
+        let now = format_ms_iso(now_ms());
+        let live = |s: &&SessionRecord| s.revoked_at.is_none() && s.expires_at > now;
+        if !open.iter().filter(live).any(|s| s.id == session_id) {
             return Err(xpanel_core::XpanelError::new(
                 ErrorCode::Unauthenticated,
                 "external sign-in session not found or expired",
@@ -670,7 +675,8 @@ pub(crate) async fn callback(
             match exchange(state, &flow, code).await {
                 Ok(identity) if matches!(flow.purpose, Purpose::SignIn) => {
                     flow.identity = Some(identity);
-                    flows.insert(key, flow).map(|()| "verified")
+                    flows.insert(key, flow);
+                    Ok("verified")
                 }
                 Ok(identity) => complete_link(state, headers, &flow, identity)
                     .await

@@ -1934,13 +1934,14 @@ async fn team_audit_list(
     state
         .assert_account_features(&caller, &account, &["team-audit-log"])
         .await?;
-    let res = state
+    let mut res = state
         .db_op(
             Some(&caller),
             "team.audit",
             json!({ "accountId": account.id, "query": q.unwrap_or_default() }),
         )
         .await?;
+    super::label_audit_entries(&mut res, super::reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -8815,16 +8816,23 @@ async fn mail_import_csv(
     state
         .assert_account_features(&caller, &account, tools)
         .await?;
-    let mut rows = Vec::with_capacity(planned.len());
-    for p in &planned {
-        let hash = match p {
-            crate::mail_import::Planned::Mailbox { password, .. } if !dry_run => {
-                Some(crate::auth::hash_service_password(password))
-            }
-            _ => None,
-        };
-        rows.push(p.to_value(hash.as_deref()));
-    }
+    // Thousands of password hashes take seconds: they stay off the request threads.
+    let rows: Vec<Value> = tokio::task::spawn_blocking(move || {
+        planned
+            .iter()
+            .map(|p| {
+                let hash = match p {
+                    crate::mail_import::Planned::Mailbox { password, .. } if !dry_run => {
+                        Some(crate::auth::hash_service_password(password))
+                    }
+                    _ => None,
+                };
+                p.to_value(hash.as_deref())
+            })
+            .collect()
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password hashing failed"))?;
     let params = json!({ "accountId": account.id, "rows": rows });
     let res = if dry_run {
         state.store_read("mail.import_csv.preview", params).await?

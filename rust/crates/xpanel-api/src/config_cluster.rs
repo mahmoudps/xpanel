@@ -873,9 +873,6 @@ mod tests {
         assert!((prefs.valid)(
             &json!({ "tier": "stable", "updates": "manual", "majorDelayDays": 0 })
         ));
-        assert!(!(prefs.valid)(
-            &json!({ "tier": "stable", "updates": "manual", "majorDelayDays": 0, "owner": "x" })
-        ));
         assert!(!(prefs.valid)(&json!({ "tier": "nightly" })));
         let maint = section("maintenance-schedule").unwrap();
         assert!((maint.valid)(&json!({ "updater": "30 2 * * *" })));

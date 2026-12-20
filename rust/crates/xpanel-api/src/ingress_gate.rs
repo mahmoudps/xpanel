@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use xpanel_core::{EntryPoint, ErrorCode};
-use xpanel_state::{PanelGateBasicAuth, PanelGatePolicy, SecPanelAccessPolicy};
+use xpanel_state::{PanelGateBasicAuth, PanelGatePolicy, SecAccessEntry, SecPanelAccessPolicy};
 
 use crate::auth::{verify_password_argon2id, verify_service_password};
 use crate::csrf::{constant_time_eq, has_valid_ingress_secret};
@@ -213,18 +213,19 @@ pub(crate) async fn sec_panel_access_admits(state: &AppState, client_ip: Option<
         EntryPoint::Xwhm => &policy.listeners.xwhm[..],
         EntryPoint::Xmail => &policy.listeners.xmail[..],
     };
-    if entries.is_empty() {
-        return true;
-    }
-    let Some(ip_str) = client_ip else {
-        return false;
-    };
-    let Ok(ip) = ip_str.parse::<std::net::IpAddr>() else {
-        return false;
-    };
-    entries
-        .iter()
-        .any(|entry| crate::session::cidr_contains(&entry.cidr, ip))
+    listener_admits(entries, client_ip)
+}
+
+/// Whether a panel's allowlist admits an address; an empty list admits every one.
+pub(crate) fn listener_admits(entries: &[SecAccessEntry], client_ip: Option<&str>) -> bool {
+    entries.is_empty()
+        || client_ip
+            .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| {
+                entries
+                    .iter()
+                    .any(|entry| crate::session::cidr_contains(&entry.cidr, ip))
+            })
 }
 
 pub async fn issue_gate_cookie_for_xwhm(state: &AppState, secure: bool) -> Option<String> {

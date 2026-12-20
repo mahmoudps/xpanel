@@ -2500,17 +2500,17 @@ impl AppState {
                         .is_ok_and(|r| r.is_ok_and(|done| done)),
                     None => false,
                 };
-                err.message = if restored {
-                    format!(
+                if restored {
+                    err.message = format!(
                         "Applying the change to the server failed, so it was not saved: {}",
                         err.message
-                    )
+                    );
                 } else {
-                    format!(
+                    err.message = format!(
                         "The change was saved but applying it to the server failed: {}",
                         err.message
-                    )
-                };
+                    );
+                }
                 err.detail
                     .insert("stateChanged".to_owned(), Value::Bool(!restored));
                 return Err(err);
@@ -3682,6 +3682,7 @@ impl AppState {
         agent_path: &str,
         body: Option<Value>,
     ) -> std::result::Result<Value, ApiError> {
+        assert_in_person_change(caller, &method, agent_path)?;
         let pid = caller.map(CallerContext::principal_id);
         self.agent
             .call_json(method, agent_path, pid, body)
@@ -3697,6 +3698,7 @@ impl AppState {
         body: Option<Bytes>,
         content_type: Option<&str>,
     ) -> std::result::Result<Response, ApiError> {
+        assert_in_person_change(caller, &method, agent_path)?;
         let pid = caller.map(CallerContext::principal_id);
         let extra: Vec<(&str, &str)> = content_type
             .map(|ct| vec![("content-type", ct)])
@@ -4204,6 +4206,12 @@ fn build_sec_panel_access_response(
         .read_value_if_exists("sec-panel-access.json")?
         .is_some();
     let rec = store.get_sec_panel_access()?;
+    let admits = |entries: &[_]| ingress_gate::listener_admits(entries, client_addr.as_str());
+    let admitted = json!({
+        "xpanel": admits(&rec.policy.listeners.xpanel),
+        "xwhm": admits(&rec.policy.listeners.xwhm),
+        "xmail": admits(&rec.policy.listeners.xmail),
+    });
     let policy_val = serde_json::to_value(&rec.policy).unwrap_or(Value::Null);
     let rev = panel_config_revision("panel-access", &policy_val);
     Ok(json!({
@@ -4213,14 +4221,42 @@ fn build_sec_panel_access_response(
         "client": {
             "listener": "xwhm",
             "address": client_addr,
-            "admitted": {
-                "xpanel": true,
-                "xwhm": true,
-                "xmail": true,
-            },
+            "admitted": admitted,
         },
         "enforcement": "api_listener",
     }))
+}
+
+/// What root runs by itself later, and who may become root, is decided by a person at their own
+/// session: a borrowed or token session would outlive its own end through them. Checked on the
+/// host path, so every route that leads there asks the same.
+fn assert_in_person_change(
+    caller: Option<&CallerContext>,
+    method: &Method,
+    agent_path: &str,
+) -> std::result::Result<(), ApiError> {
+    const IN_PERSON: [&str; 8] = [
+        "/host/daemons",
+        "/host/hooks",
+        "/host/identity/root-password",
+        "/host/saved-commands",
+        "/host/scripts",
+        "/host/security-tools/admin-group",
+        "/host/tasks",
+        "/host/triggers",
+    ];
+    let path = agent_path.split(['?', '#']).next().unwrap_or_default();
+    let guarded = IN_PERSON.iter().any(|family| {
+        path.strip_prefix(family)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    });
+    if method == Method::GET || !guarded || caller.is_none_or(CallerContext::in_person) {
+        return Ok(());
+    }
+    Err(ApiError::unchanged(
+        ErrorCode::Forbidden,
+        "a signed-in session or the server's command line is required",
+    ))
 }
 
 fn build_sign_in_response(store: &StateStore, client_addr: Value) -> xpanel_core::Result<Value> {
@@ -10325,6 +10361,15 @@ fn dispatch_store_mutate(
                             format!("invalid panel access policy: {e}"),
                         )
                     })?;
+                    if client_addr.is_string()
+                        && !ingress_gate::listener_admits(&pol.listeners.xwhm, client_addr.as_str())
+                    {
+                        return Err(XpanelError::with_detail(
+                            ErrorCode::SelfLockout,
+                            "the xWHM list does not include the address of this session",
+                            [("reason".to_owned(), json!("self_lockout"))].into(),
+                        ));
+                    }
                     store.save_sec_panel_access(&pol)?;
                     build_sec_panel_access_response(store, client_addr)
                 }
@@ -10341,6 +10386,15 @@ fn dispatch_store_mutate(
                             format!("invalid sign-in policy: {e}"),
                         )
                     })?;
+                    if client_addr.as_str().is_some_and(|ip| {
+                        auth::address_rule(&pol.lockout, ip) == auth::AddressRule::Denied
+                    }) {
+                        return Err(XpanelError::with_detail(
+                            ErrorCode::SelfLockout,
+                            "the denied addresses include the address of this session",
+                            [("reason".to_owned(), json!("self_lockout"))].into(),
+                        ));
+                    }
                     store.save_sign_in_policy(&pol)?;
                     build_sign_in_response(store, client_addr)
                 }

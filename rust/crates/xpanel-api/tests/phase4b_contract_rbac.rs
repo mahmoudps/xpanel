@@ -5966,6 +5966,86 @@ async fn an_unverified_address_answers_the_saved_security_questions_once() {
     assert_eq!(st, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn the_saved_sign_in_policy_locks_denies_and_never_locks_out_its_own_session() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let own = "198.51.100.7";
+    let call = |method: Method, path: &'static str, body: Value| {
+        request_from(&xwhm, method, path, &cookie, &csrf, own, body)
+    };
+    let login = |address: &'static str, password: &'static str| {
+        let body = json!({ "username": "root", "password": password });
+        request_from(
+            &xwhm,
+            Method::POST,
+            "/api/auth/login",
+            "",
+            "",
+            address,
+            body,
+        )
+    };
+    let sign_in_path = "/api/server/sec/sign-in";
+
+    let (st, view) = call(Method::GET, sign_in_path, Value::Null).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    assert_eq!(view["client"]["address"], json!(own));
+    let mut policy = view["policy"].clone();
+    policy["lockout"]["ipDeny"] = json!(["198.51.100.0/24"]);
+    let save = |policy: &Value| json!({ "policy": policy, "expectedRevision": view["revision"] });
+    let (st, body) = call(Method::PUT, sign_in_path, save(&policy)).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], json!("SELF_LOCKOUT"), "{body}");
+
+    policy["lockout"]["username"]["attempts"] = json!(2);
+    policy["lockout"]["ipDeny"] = json!(["203.0.113.0/24"]);
+    policy["lockout"]["ipAllow"] = json!(["192.0.2.0/24"]);
+    let (st, body) = call(Method::PUT, sign_in_path, save(&policy)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    for _ in 0..3 {
+        let (st, body) = login("192.0.2.9", "wrong-password").await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "an allowed address: {body}");
+    }
+    for _ in 0..2 {
+        let (st, body) = login("198.51.100.8", "wrong-password").await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    }
+    let (st, body) = login("198.51.100.8", TEST_PASSWORD).await;
+    assert_eq!(
+        st,
+        StatusCode::TOO_MANY_REQUESTS,
+        "locked after two: {body}"
+    );
+    let (st, body) = login("203.0.113.5", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.to_string().contains("address_denied"), "{body}");
+    let (st, body) = login("192.0.2.9", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    // The panel's own allowlist must admit the session that saves it.
+    let access = "/api/server/sec/panel-access";
+    let (st, view) = call(Method::GET, access, Value::Null).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    assert_eq!(view["client"]["admitted"]["xwhm"], json!(true));
+    let list = |cidr: &str| {
+        json!({
+            "policy": { "listeners": {
+                "xpanel": [], "xwhm": [{ "cidr": cidr, "note": "office" }], "xmail": [],
+            } },
+            "expectedRevision": view["revision"],
+        })
+    };
+    let (st, body) = call(Method::PUT, access, list("203.0.113.0/24")).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (st, body) = call(Method::PUT, access, list("198.51.100.0/24")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["client"]["admitted"]["xwhm"], json!(true), "{body}");
+}
+
 /// One browser visit to the provider and back: the page it ends on and the flow cookie.
 async fn external_round_trip(
     fix: &TestFixture,
@@ -6124,38 +6204,42 @@ async fn an_external_identity_signs_in_only_after_its_user_linked_it() {
         .await;
         assert_eq!(st, expected, "{body}");
     }
-    let resp = xpanel
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/auth/external-identities/start")
-                .header(
-                    header::HOST,
-                    ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
-                )
-                .header(header::ORIGIN, ORIGIN_XPANEL)
-                .header(header::COOKIE, &cookie)
-                .header("x-csrf-token", &csrf)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("x-xpanel-ingress-secret", INGRESS_SECRET)
-                .header("x-forwarded-proto", "https")
-                .body(Body::from(
-                    json!({ "providerId": "example", "currentPassword": TEST_PASSWORD })
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let link_cookie = flow(resp.headers());
-    let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
-    let started: Value = serde_json::from_slice(&bytes).unwrap();
-    let url = data(started)["authorizationUrl"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let start_link = async || {
+        let resp = xpanel
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/external-identities/start")
+                    .header(
+                        header::HOST,
+                        ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
+                    )
+                    .header(header::ORIGIN, ORIGIN_XPANEL)
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+                    .header("x-forwarded-proto", "https")
+                    .body(Body::from(
+                        json!({ "providerId": "example", "currentPassword": TEST_PASSWORD })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let link_cookie = flow(resp.headers());
+        let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let started: Value = serde_json::from_slice(&bytes).unwrap();
+        let url = data(started)["authorizationUrl"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (url, link_cookie)
+    };
+    let (url, link_cookie) = start_link().await;
     let page = external_round_trip(&fix, &xpanel, &url, &link_cookie, "person-1").await;
     assert_eq!(page, "/security/account?external=linked");
 
@@ -6200,6 +6284,24 @@ async fn an_external_identity_signs_in_only_after_its_user_linked_it() {
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(list().await["identities"], json!([]));
+    let (st, body) = sign_in_with("person-1").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+
+    // A link the session started does not finish once that session is signed out.
+    let (url, link_cookie) = start_link().await;
+    let (st, body) = authed_request(
+        &xpanel,
+        EntryPoint::Xpanel,
+        Method::POST,
+        "/api/auth/logout",
+        &cookie,
+        Some(&csrf),
+        Some(json!({})),
+    )
+    .await;
+    assert!(st.is_success(), "{st} {body}");
+    let page = external_round_trip(&fix, &xpanel, &url, &link_cookie, "person-1").await;
+    assert_ne!(page, "/security/account?external=linked");
     let (st, body) = sign_in_with("person-1").await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
 }
@@ -11315,6 +11417,67 @@ async fn server_tools_change_the_host_for_root_only_and_are_audited() {
     }
 }
 
+/// A root token runs the server's tools, but not what outlives it, under any spelling of the path.
+#[tokio::test]
+async fn what_makes_or_acts_as_root_needs_a_person_under_every_path() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (st, made) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({ "name": "ops", "scopes": ["*"], "expiresInDays": 30 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let token = made["secret"].as_str().unwrap();
+    let group = json!({ "username": "alice", "action": "add", "confirmUsername": "alice" });
+    let paths = [
+        ("/api/server/sec/admin-group", StatusCode::FORBIDDEN),
+        (
+            "/api/server/sec/security-tools/admin-group",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "/api/server/sec/security-tools/admin-group%3Fx",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "/api/server/security-tools/admin-group",
+            StatusCode::FORBIDDEN,
+        ),
+        ("/api/server/host-tools/daemons", StatusCode::FORBIDDEN),
+        (
+            "/api/server/host-tools/identity/root-password",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/server/host-tools/security-tools/admin-group",
+            StatusCode::NOT_FOUND,
+        ),
+        ("/api/server/host-tools/daemons%3Fx", StatusCode::NOT_FOUND),
+    ];
+    for (path, expected) in paths {
+        let body = Some(group.clone());
+        let (st, res) =
+            token_request(&router, EntryPoint::Xwhm, Method::POST, path, token, body).await;
+        assert_eq!(st, expected, "{path}: {res}");
+    }
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (st, _) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/server/host-tools/identity/root-password",
+        &cookie.unwrap(),
+        csrf.as_deref(),
+        Some(group),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(agent_log(&fix), "");
+}
+
 #[tokio::test]
 async fn an_account_change_stops_when_a_blocking_hook_cannot_run() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
@@ -15048,10 +15211,32 @@ async fn bulk_termination_runs_each_account_through_its_own_checks() {
         json!({ "applied": 0, "refused": 4, "reviewRequired": 0, "notAttempted": 0 })
     );
     assert_eq!(res["results"][0]["code"], "FORBIDDEN");
+    assert!(res["results"][0]["message"].is_string(), "{res}");
     assert!(
         !agent_log(&fix).contains("/cleanup "),
         "a reseller reaches no other owner's account"
     );
+
+    // The host is not told about a database whose record cannot be read, so nothing is removed.
+    let record = test_store(&fix)
+        .root()
+        .join("accounts/bulkd/databases/mariadb/bulkd_shop.json");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "{").unwrap();
+    let (st, res) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::DELETE,
+        &format!("/api/accounts/{}", created[1]),
+        &cookie,
+        Some(&csrf),
+        Some(json!({ "confirmUsername": "bulkd" })),
+    )
+    .await;
+    assert!(st.is_client_error() || st.is_server_error(), "{st} {res}");
+    assert!(record.exists(), "the saved state stays");
+    assert!(!agent_log(&fix).contains("/host/accounts/bulkd/"));
+    std::fs::remove_file(&record).unwrap();
 
     let (st, res) = authed_request(
         &router,
@@ -16573,7 +16758,7 @@ async fn bulk_suspension_reports_each_account_outcome() {
     );
     assert_eq!(
         res["results"][1],
-        json!({ "accountId": bob.id, "outcome": "applied", "code": null, "reason": null })
+        json!({ "accountId": bob.id, "outcome": "applied", "code": null, "reason": null, "message": null })
     );
     for name in ["alice", "bob"] {
         let saved = saved_json(&fix, &format!("accounts/{name}/account.json"));
