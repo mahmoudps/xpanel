@@ -133,8 +133,7 @@ impl LifecycleClient {
         executor: Arc<LinuxHostExecutor>,
         backups: Arc<BackupRunController>,
     ) -> Self {
-        let current_version = crate::host_info::installed_release()
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        let current_version = xpanel_os::panel_release::version();
         Self {
             upgrade_sock,
             operator_sock,

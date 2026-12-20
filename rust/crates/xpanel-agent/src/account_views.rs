@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use xpanel_core::Limit;
 
 use crate::executor::LinuxHostExecutor;
-use crate::host_info::{installed_release, read_host_services};
+use crate::host_info::read_host_services;
 use crate::ports::{AccountRecord, PlanRecord, now_iso_millis_utc};
 use crate::state_store::FileDesiredStateStore;
 
@@ -124,7 +124,7 @@ pub async fn build_account_server_info(
         "context": { "accountId": acc.account.id },
         "plan": plan_name,
         "hostname": hostname,
-        "panelVersion": installed_release(),
+        "panelVersion": xpanel_os::panel_release::installed(),
         "os": {
             "id": os_rel.0.unwrap_or_else(|| os_id.to_owned()),
             "version": os_rel.1.unwrap_or_default(),

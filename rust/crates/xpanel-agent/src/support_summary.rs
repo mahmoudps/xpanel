@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::crypto_util::sha256_hex;
 use crate::host_databases::redact_log_line;
-use crate::host_info::{build_host_info, installed_release, read_host_services, uptime_seconds};
+use crate::host_info::{build_host_info, read_host_services, uptime_seconds};
 use crate::ports::{DurableJobRecord, now_iso_millis_utc};
 use crate::reconciler::DriftReport;
 use crate::routes::AgentAppState;
@@ -85,7 +85,7 @@ pub async fn summary(state: &AgentAppState) -> Value {
     let unread = || json!({ "state": "unavailable" });
     json!({
         "observedAt": now_iso_millis_utc(),
-        "release": installed_release(),
+        "release": xpanel_os::panel_release::installed(),
         "os": {
             "id": state.os.id,
             "versionId": state.os.version_id,

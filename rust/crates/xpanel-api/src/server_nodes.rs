@@ -751,7 +751,7 @@ pub async fn identity(state: &AppState) -> Api<Identity> {
         hostname,
         port,
         fingerprint,
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: xpanel_os::panel_release::version(),
     })
 }
 

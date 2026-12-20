@@ -21,6 +21,7 @@ pub mod mail_sieve;
 pub mod mail_spam;
 pub mod nfs;
 pub mod os_release;
+pub mod panel_release;
 pub mod pg_scram;
 pub mod profiles;
 pub mod proxy_projects;

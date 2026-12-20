@@ -117,7 +117,7 @@ pub async fn test_webhook<T: AlertTransport>(
 fn test_envelope(dsn: &str, environment: &str, event_id: &str, at: &str) -> String {
     let event = json!({
         "event_id": event_id, "timestamp": at, "platform": "other", "level": "error", "logger": "xpanel",
-        "release": format!("xpanel@{}", env!("CARGO_PKG_VERSION")), "environment": environment,
+        "release": format!("xpanel@{}", xpanel_os::panel_release::version()), "environment": environment,
         "tags": { "component": "agent" },
         "exception": { "values": [{ "type": "Error", "value": "xPanel error reporting test event" }] },
     });

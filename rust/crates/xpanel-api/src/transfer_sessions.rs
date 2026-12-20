@@ -1712,7 +1712,7 @@ pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value
     }
     let plans: BTreeSet<&str> = snap.plans.iter().map(|p| p.name.as_str()).collect();
     Ok(json!({
-        "source": { "hostname": hostname, "version": env!("CARGO_PKG_VERSION") },
+        "source": { "hostname": hostname, "version": xpanel_os::panel_release::version() },
         "accounts": out,
         "plans": plans.into_iter().map(|name| json!({ "name": name })).collect::<Vec<_>>(),
     }))

@@ -298,7 +298,7 @@ pub(crate) async fn check(state: &AppState, caller: &CallerContext, session: &Se
         php,
         dedicated_ipv4,
         shared_only_plans,
-        local_version: env!("CARGO_PKG_VERSION").to_owned(),
+        local_version: xpanel_os::panel_release::version(),
     };
     evaluate(session, &review, &facts)
 }

@@ -1281,7 +1281,9 @@ fn find_release<'a>(
                 "application_not_in_catalog",
             )
         })?;
-    if version_key(env!("CARGO_PKG_VERSION")) < version_key(&release.minimum_panel_version) {
+    if version_key(&xpanel_os::panel_release::version())
+        < version_key(&release.minimum_panel_version)
+    {
         return Err(refused(
             ErrorCode::PreconditionFailed,
             "the application release requires a newer panel version",
