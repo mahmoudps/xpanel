@@ -56,6 +56,7 @@ pub mod firewall_services;
 pub mod fork_bomb;
 mod ftp_log;
 pub mod ftp_sessions;
+pub mod home_move;
 pub mod host_composer;
 pub mod host_databases;
 pub mod host_info;

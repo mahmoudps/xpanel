@@ -2145,6 +2145,9 @@ impl StateStore {
         let mut current = self
             .get_account_by_id(id)?
             .ok_or_else(|| not_found(format!("account {id} not found")))?;
+        if current.home_move.is_some() {
+            return Err(conflict("another account operation is in progress"));
+        }
         current.status = AccountStatus::Active;
         current.suspend_reason = None;
         current.suspended_at = None;

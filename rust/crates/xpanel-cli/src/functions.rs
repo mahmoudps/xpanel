@@ -1912,6 +1912,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "accounts",
+        "rearrange_get",
+        GET,
+        "/api/accounts/{id}/rearrange",
+    ),
+    f(
+        "accounts",
         "rearrange",
         POST,
         "/api/accounts/{id}/rearrange",

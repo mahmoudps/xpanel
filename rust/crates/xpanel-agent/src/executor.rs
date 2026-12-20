@@ -1071,7 +1071,8 @@ impl LinuxHostExecutor {
                         "EnsureUser requires valid account identity, home, and shell",
                     ));
                 }
-                if let Some((existing_uid, existing_gid, existing_shell)) = lookup_passwd_user(name)
+                if let Some((existing_uid, existing_gid, existing_home, existing_shell)) =
+                    lookup_passwd_user(name)
                 {
                     if existing_uid != *uid || existing_gid != *gid {
                         return Err(xpanel_err(
@@ -1081,15 +1082,16 @@ impl LinuxHostExecutor {
                             ),
                         ));
                     }
+                    let mut argv = vec!["/usr/sbin/usermod".to_string()];
                     if existing_shell != *shell {
-                        let res = self
-                            .run_command(&[
-                                "/usr/sbin/usermod".to_string(),
-                                "-s".to_string(),
-                                shell.clone(),
-                                name.clone(),
-                            ])
-                            .await?;
+                        argv.extend(["-s".to_string(), shell.clone()]);
+                    }
+                    if existing_home != *home {
+                        argv.extend(["-d".to_string(), home.clone()]);
+                    }
+                    if argv.len() > 1 {
+                        argv.push(name.clone());
+                        let res = self.run_command(&argv).await?;
                         if !res.ok {
                             return Err(xpanel_err(
                                 ErrorCode::PreconditionFailed,
@@ -1358,10 +1360,11 @@ fn resolve_owner_group(owner: &str, group: &str) -> Result<(u32, u32)> {
 }
 
 fn lookup_uid(name: &str) -> Option<u32> {
-    lookup_passwd_user(name).map(|(uid, _, _)| uid)
+    lookup_passwd_user(name).map(|(uid, ..)| uid)
 }
 
-fn lookup_passwd_user(name: &str) -> Option<(u32, u32, String)> {
+/// The user's uid, gid, home and shell.
+fn lookup_passwd_user(name: &str) -> Option<(u32, u32, String, String)> {
     let content = fs::read_to_string("/etc/passwd").ok()?;
     for line in content.lines() {
         let parts: Vec<&str> = line.split(':').collect();
@@ -1369,7 +1372,7 @@ fn lookup_passwd_user(name: &str) -> Option<(u32, u32, String)> {
             && parts[0] == name
             && let (Ok(uid), Ok(gid)) = (parts[2].parse::<u32>(), parts[3].parse::<u32>())
         {
-            return Some((uid, gid, parts[6].to_string()));
+            return Some((uid, gid, parts[5].to_string(), parts[6].to_string()));
         }
     }
     None

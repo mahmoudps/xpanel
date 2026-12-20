@@ -20,14 +20,15 @@ use crate::atomic::now_iso_utc;
 use crate::paths::Scope;
 use crate::store::{StateStore, new_id};
 use crate::types::{
-    DnsRecordType, DnsZoneState, Domain, IpOwnerKind, IpReleasingHold, IpRole, MailIpConfig, Plan,
-    ServerIpEntry, StoredAccount, StoredCertificate, StoredReseller, StoredServiceUser,
+    DnsRecordType, DnsZoneState, Domain, HomeMove, IpOwnerKind, IpReleasingHold, IpRole,
+    MailIpConfig, Plan, ServerIpEntry, StoredAccount, StoredCertificate, StoredReseller,
+    StoredServiceUser,
 };
 use crate::validate::{
-    default_doc_root, effective_plan, validate_account_file, validate_certificate_file,
-    validate_dns_zone_file, validate_domain_file, validate_home, validate_ip_pool,
-    validate_mail_ip_config, validate_service_user_file, validate_stored_reseller,
-    validate_username,
+    ParsedIp, default_doc_root, effective_plan, format_ip, parse_cidr_str, validate_account_file,
+    validate_certificate_file, validate_dns_zone_file, validate_domain_file, validate_home,
+    validate_ip_pool, validate_mail_ip_config, validate_service_user_file,
+    validate_stored_reseller, validate_username,
 };
 
 /// One state file of a file set: its path under the state root, its JSON and its mode.
@@ -1014,6 +1015,157 @@ impl StateStore {
             self.apply_file_set("change-account-ips", &file_list(files), &[], &[], &opts)?;
         }
         Ok(results)
+    }
+
+    /// Stops an account, whose mail then waits, for the time its home directory moves to `to`.
+    pub fn begin_home_move(&self, id: &str, to: &str) -> Result<StoredAccount> {
+        let opts = self.pinned(&MutationOptions::default())?;
+        let mut account = self
+            .get_account_by_id(id)?
+            .ok_or_else(|| refused(ErrorCode::NotFound, "account not found", None))?;
+        if account.status == AccountStatus::Terminating
+            || account.home_move.is_some()
+            || account.trash.is_some()
+        {
+            return Err(refused(
+                ErrorCode::Conflict,
+                "another account operation is in progress",
+                Some("account_busy"),
+            ));
+        }
+        account.home_move = Some(HomeMove {
+            to: to.to_owned(),
+            resume_status: account.status,
+            resume_reason: account.suspend_reason.clone(),
+            resume_suspended_at: account.suspended_at.clone(),
+        });
+        account.status = AccountStatus::Suspended;
+        account
+            .suspend_reason
+            .get_or_insert_with(|| "Moving to another home directory".to_owned());
+        account.suspended_at.get_or_insert_with(now_iso_utc);
+        let account = validate_account_file(&account)?;
+        let file = (
+            crate::paths::account_file(&account.username),
+            to_json(&account)?,
+            0o600,
+        );
+        self.apply_file_set("begin-home-move", &[file], &[], &[], &opts)?;
+        Ok(account)
+    }
+
+    /// Ends a home move: the account returns to the state it was in, and when its files arrived it
+    /// and its document roots take the new home.
+    pub fn end_home_move(&self, id: &str, arrived: bool) -> Result<StoredAccount> {
+        let opts = self.pinned(&MutationOptions::default())?;
+        let mut account = self
+            .get_account_by_id(id)?
+            .ok_or_else(|| refused(ErrorCode::NotFound, "account not found", None))?;
+        let Some(home_move) = account.home_move.take() else {
+            return Ok(account);
+        };
+        let from = format!("{}/", account.home);
+        account.status = home_move.resume_status;
+        account.suspend_reason = home_move.resume_reason;
+        account.suspended_at = home_move.resume_suspended_at;
+        let mut files = BTreeMap::new();
+        if arrived {
+            account.home = home_move.to;
+            for mut domain in self.list_domains(Some(id))? {
+                if let Some(rest) = domain.doc_root.strip_prefix(&from) {
+                    domain.doc_root = format!("{}/{rest}", account.home);
+                    let rel = crate::paths::account_domain(&account.username, &domain.name);
+                    files.insert(rel, (to_json(&domain)?, 0o600));
+                }
+            }
+        }
+        let account = validate_account_file(&account)?;
+        let rel = crate::paths::account_file(&account.username);
+        files.insert(rel, (to_json(&account)?, 0o600));
+        self.apply_file_set("end-home-move", &file_list(files), &[], &[], &opts)?;
+        Ok(account)
+    }
+
+    /// Gives an account the next free address of an IPv6 range its owner may use: the address joins
+    /// the pool on the default interface and takes AAAA records beside the account's A records.
+    pub fn assign_account_ipv6_from_range(
+        &self,
+        account_id: &str,
+        range_id: &str,
+        opts: &MutationOptions,
+    ) -> Result<(IpChangeResult, ServerIpEntry)> {
+        let opts = self.pinned(opts)?;
+        let mut st = self.read_ip_state()?;
+        let account = st
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned()
+            .ok_or_else(|| refused(ErrorCode::NotFound, "account not found", None))?;
+        let range = self
+            .get_ipv6_ranges()?
+            .into_iter()
+            .find(|r| r.id == range_id)
+            .ok_or_else(|| refused(ErrorCode::NotFound, "IPv6 range not found", None))?;
+        let allowed = match range.owner_kind {
+            IpOwnerKind::Root => true,
+            IpOwnerKind::Reseller => range.owner_id == account.owner_id,
+            IpOwnerKind::Account => range.owner_id.as_deref() == Some(account.id.as_str()),
+        };
+        if !allowed {
+            return Err(refused(
+                ErrorCode::Forbidden,
+                "the IPv6 range belongs to another owner",
+                None,
+            ));
+        }
+        let default_for = |version| {
+            st.pool
+                .iter()
+                .find(|e| e.is_primary && e.version == version)
+        };
+        let interface_name = default_for(6)
+            .or_else(|| default_for(4))
+            .map(|e| e.interface_name.clone())
+            .ok_or_else(|| {
+                refused(
+                    ErrorCode::PreconditionFailed,
+                    "no default address names the interface for the IPv6 range",
+                    Some("ip_interface_unknown"),
+                )
+            })?;
+        let mut used: BTreeSet<String> = st.pool.iter().map(|e| e.address.clone()).collect();
+        for address in st.accounts.iter().flat_map(account_addresses) {
+            used.insert(canonical_ip(address)?.0);
+        }
+        let address = next_range_address(&range.cidr, &used).ok_or_else(|| {
+            refused(
+                ErrorCode::PreconditionFailed,
+                "the IPv6 range has no free address",
+                Some("ipv6_range_full"),
+            )
+        })?;
+        let entry = ServerIpEntry {
+            id: new_id(),
+            address: address.clone(),
+            version: 6,
+            prefix_length: 128,
+            interface_name,
+            role: IpRole::Dedicated,
+            owner_kind: IpOwnerKind::Account,
+            owner_id: Some(account.id.clone()),
+            ptr_hostname: None,
+            is_primary: false,
+            notes: format!("IPv6 range {}", range.cidr),
+            reserved: None,
+            public_address: None,
+            releasing: None,
+        };
+        st.pool.push(entry.clone());
+        let mut files = BTreeMap::new();
+        let result = st.plan_change(&account, None, Some(Some(&address)), &mut files)?;
+        self.apply_file_set("assign-account-ipv6", &file_list(files), &[], &[], &opts)?;
+        Ok((result, entry))
     }
 
     /// IP Migration Wizard: every reference to each old address (accounts, domain and mail

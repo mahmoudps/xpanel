@@ -16266,6 +16266,55 @@ async fn site_ip_changes_follow_the_assignment_rules_and_move_every_reference() 
 }
 
 #[tokio::test]
+async fn a_home_move_suspends_the_account_and_takes_its_sites_along() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let store = test_store(&fix);
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let roots = |account: &str| -> Vec<String> {
+        let domains = store.list_domains(Some(account)).unwrap();
+        domains.into_iter().map(|d| d.doc_root).collect()
+    };
+    let before = roots(&alice.id);
+    assert!(store.begin_home_move(&alice.id, "/home2/bob").is_err());
+    let moving = store.begin_home_move(&alice.id, "/home2/alice").unwrap();
+    assert_eq!(moving.status, xpanel_core::AccountStatus::Suspended);
+    assert_eq!(moving.home, alice.home);
+    // Nothing else changes the account while its files move.
+    let opts = MutationOptions::default();
+    assert!(store.unsuspend_account(&alice.id, &opts).is_err());
+    assert!(store.begin_home_move(&alice.id, "/home3/alice").is_err());
+
+    let back = store.end_home_move(&alice.id, false).unwrap();
+    assert_eq!(back, alice);
+    assert_eq!(roots(&alice.id), before);
+
+    store.begin_home_move(&alice.id, "/home2/alice").unwrap();
+    let moved = store.end_home_move(&alice.id, true).unwrap();
+    assert_eq!((moved.status, &*moved.home), (alice.status, "/home2/alice"));
+    let after: Vec<String> = before
+        .iter()
+        .map(|root| root.replacen(&alice.home, "/home2/alice", 1))
+        .collect();
+    assert_ne!(after, before);
+    assert_eq!(roots(&alice.id), after);
+
+    // The move itself is root's alone, and only through the agent.
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (cookie, csrf) = whm_login(&router, "resellera").await;
+    let (st, body) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        &format!("/api/accounts/{}/rearrange", alice.id),
+        &cookie,
+        Some(&csrf),
+        Some(json!({ "root": "/home2" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
 async fn bulk_suspension_reports_each_account_outcome() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));

@@ -12278,22 +12278,40 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:handleAccountAdminRoute"
     },
     {
-      "method": "POST",
+      "method": "GET",
       "path": "/api/accounts/:id/rearrange",
       "sample": "/api/accounts/11111111-1111-4111-8111-111111111111/rearrange",
       "surface": "api",
       "resource": "accounts",
-      "requiredScope": "accounts:write",
-      "resellerAcl": "edit-account",
+      "requiredScope": "accounts:read",
+      "resellerAcl": null,
       "featureEntitlement": [],
-      "ownershipSource": "root principal only in the handler",
+      "ownershipSource": "rootOnly",
       "allowedPrincipals": [
         "root"
       ],
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:handleAccountAdminRoute"
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs (rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rearrange"
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/:id/rearrange",
+      "sample": "/api/accounts/11111111-1111-4111-8111-111111111111/rearrange",
+      "surface": "api",
+      "resource": "accounts",
+      "requiredScope": "accounts:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs (rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rearrange"
     },
     {
       "method": "POST",
@@ -12682,16 +12700,16 @@
       "surface": "api",
       "resource": "accounts",
       "requiredScope": "accounts:write",
-      "resellerAcl": "edit-account",
+      "resellerAcl": null,
       "featureEntitlement": [],
-      "ownershipSource": "root principal only in the handler",
+      "ownershipSource": "rootOnly",
       "allowedPrincipals": [
         "root"
       ],
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:handleAccountAdminRoute"
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs (rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rearrange"
     },
     {
       "method": "GET",

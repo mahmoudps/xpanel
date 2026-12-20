@@ -1,4 +1,4 @@
-import { ArchiveRestore, ExternalLink, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { ArchiveRestore, ExternalLink, FolderInput, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
@@ -27,6 +27,7 @@ import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatte
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { BulkChangeDialog, type BulkChange } from './BulkChangeDialog.tsx'
+import { HomeMoveDialog } from './HomeMoveDialog.tsx'
 import {
   bi,
   buildBreadcrumbs,
@@ -150,6 +151,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const [suspending, setSuspending] = useState(false)
   const [unsuspendTarget, setUnsuspendTarget] = useState<readonly AccountRecord[] | null>(null)
   const [terminateTarget, setTerminateTarget] = useState<AccountRecord | null>(null)
+  const [homeMove, setHomeMove] = useState<AccountRecord | null>(null)
 
   const plansById = useMemo(() => new Map(plans.map(p => [p.id, p])), [plans])
   const resellersById = useMemo(() => new Map(resellers.map(r => [r.id, r])), [resellers])
@@ -508,6 +510,14 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   label: bi(locale, 'Unsuspend', 'إلغاء التعليق'),
                   icon: <PlayCircle className="size-4" />,
                   onSelect: () => setUnsuspendTarget([row]),
+                }]
+              : []),
+            ...(isRoot && row.status !== 'terminating'
+              ? [{
+                  id: 'home',
+                  label: bi(locale, 'Move home directory', 'نقل مجلد الحساب'),
+                  icon: <FolderInput className="size-4" />,
+                  onSelect: () => setHomeMove(row),
                 }]
               : []),
             ...(canTrash && data && row.status !== 'terminating'
@@ -960,6 +970,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           await load()
         }}
       />
+      {homeMove && <HomeMoveDialog account={homeMove} onClose={() => setHomeMove(null)} onChanged={load} />}
       {bulkChange && (
         <BulkChangeDialog
           {...bulkChange}

@@ -170,7 +170,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/accounts/{account}/rearrange",
-            post(accounts_rearrange).delete(accounts_rearrange_recover),
+            get(accounts_rearrange)
+                .post(accounts_rearrange)
+                .delete(accounts_rearrange),
         )
         .route(
             "/api/accounts/{account}/enhancements",
@@ -3734,53 +3736,44 @@ async fn accounts_limits_patch(
     Ok(json_response(res))
 }
 
+/// Moving an account to another home root of the server is root's: it stops the account and fills a
+/// filesystem that every owner shares.
 async fn accounts_rearrange(
     State(state): State<AppState>,
     Path(account): Path<String>,
+    method: Method,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xwhm)?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &method,
+        "/api/accounts/{id}/rearrange",
+        "account.rearrange",
+    )
+    .await?;
     let target = state
         .assert_can_access_account(&caller, &account, "account.update", false)
         .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/host/accounts/{}/rearrange", target.username),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn accounts_rearrange_recover(
-    State(state): State<AppState>,
-    Path(account): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xwhm)?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    let target = state
-        .assert_can_access_account(&caller, &account, "account.update", false)
-        .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::DELETE,
-            &format!("/host/accounts/{}/rearrange", target.username),
-            Some(json!({})),
-        )
-        .await?;
+    let path = format!("/host/accounts/{}/rearrange", target.username);
+    let (body, action) = match method {
+        Method::POST => (
+            Value::Object(parse_json_object(&body)?),
+            "account.rearrange.started",
+        ),
+        Method::DELETE => (json!({}), "account.rearrange.recovered"),
+        _ => {
+            let view = state
+                .forward_agent_json(Some(&caller), Method::GET, &path, None)
+                .await?;
+            return Ok(json_response(view));
+        }
+    };
+    let target = format!("account:{}", target.username);
+    let res = host_change_of(&state, &caller, method, &path, body, action, &target).await?;
     Ok(json_response(res))
 }
 
@@ -11289,6 +11282,18 @@ async fn host_change(
     body: Value,
     action: &str,
 ) -> Result<Value, ApiError> {
+    host_change_of(state, caller, method, agent_path, body, action, "server").await
+}
+
+async fn host_change_of(
+    state: &AppState,
+    caller: &CallerContext,
+    method: Method,
+    agent_path: &str,
+    body: Value,
+    action: &str,
+    target: &str,
+) -> Result<Value, ApiError> {
     let res = state
         .forward_agent_json(Some(caller), method, agent_path, Some(body))
         .await;
@@ -11299,7 +11304,7 @@ async fn host_change(
             xpanel_db::NewAuditEntry {
                 actor: caller.username().to_owned(),
                 action: action.to_owned(),
-                target: "server".to_owned(),
+                target: target.to_owned(),
                 detail,
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),

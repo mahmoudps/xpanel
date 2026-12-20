@@ -396,7 +396,9 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route(
             "/host/accounts/{username}/rearrange",
-            post(host_account_rearrange_handler).delete(host_account_rearrange_handler),
+            get(host_account_rearrange_handler)
+                .post(host_account_rearrange_handler)
+                .delete(host_account_rearrange_handler),
         )
         .route(
             "/host/accounts/{username}/cleanup",
