@@ -4671,6 +4671,10 @@ server {{\n\
         0o644,
     ));
 
+    let disabled_php_functions = state_root
+        .map(crate::php_functions::read)
+        .transpose()?
+        .flatten();
     for acc in &active_accounts {
         let plan = plans_by_id.get(acc.account.plan_id.as_str()).copied();
         let res = plan
@@ -4998,7 +5002,7 @@ server {{\n\
                             &os_prof,
                             &OlsPhpOptions {
                                 isolation: PhpIsolationOptions {
-                                    global_disabled_functions: None,
+                                    global_disabled_functions: disabled_php_functions.clone(),
                                     allowed_functions: allowed_fns.clone(),
                                     include_system_php_lib: false,
                                     pear_library: None,
@@ -5046,7 +5050,7 @@ server {{\n\
                         }
                         let pool_opts = FpmPoolOptions {
                             isolation: PhpIsolationOptions {
-                                global_disabled_functions: None,
+                                global_disabled_functions: disabled_php_functions.clone(),
                                 allowed_functions: allowed_fns.clone(),
                                 include_system_php_lib: false,
                                 pear_library: None,

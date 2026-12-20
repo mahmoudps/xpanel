@@ -7,26 +7,15 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
+use xpanel_os::validate::PHP_EXCEPTION_FUNCTIONS;
 
 use crate::crypto_util::sha256_hex;
 use crate::dns_transfer;
 use crate::error::xpanel_err;
+use crate::php_functions;
 use crate::ports::now_iso_utc;
 use crate::routes::AgentAppState;
 use crate::state_store::read_json_if_exists;
-
-const DANGEROUS_PHP_FUNCTIONS: &[&str] = &[
-    "exec",
-    "shell_exec",
-    "system",
-    "passthru",
-    "proc_open",
-    "popen",
-    "pcntl_exec",
-    "pcntl_fork",
-    "dl",
-    "show_source",
-];
 
 /// `security-tools/<key>.json` in the server scope.
 fn tool_state_rel(key: &str) -> Result<String> {
@@ -182,7 +171,7 @@ pub async fn dispatch_security_tools(
         "fork-bomb" => {
             handle_simple_policy(state, method, "fork-bomb", body, json!({ "enabled": true }))
         }
-        "php-functions" => handle_php_functions(state, method, body),
+        "php-functions" => handle_php_functions(state, method, body, actor).await,
         "antivirus" => crate::antivirus::read(state).await,
         "antivirus/scan" if method == "POST" => crate::antivirus::scan(state, body, actor).await,
         "antivirus/update" if method == "POST" => crate::antivirus::update(state, actor).await,
@@ -777,44 +766,78 @@ async fn handle_autossl(state: &AgentAppState, method: &str, body: &Value) -> Re
     }))
 }
 
-fn handle_php_functions(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_disabled = json!({
-        "disabled": ["exec", "shell_exec", "system", "passthru", "proc_open", "popen"]
-    });
-    let mut stored = read_tool_state(state, "php-functions")?.unwrap_or(default_disabled);
-    let mut disabled = stored.get("disabled").cloned().unwrap_or_else(|| json!([]));
-    let mut rev = compute_rev("php-functions", &disabled);
-    let mut reconciled = false;
+/// The PHP functions switched off for every site. A save reaches the pools and virtual hosts
+/// before it answers, and the applied state is read from their files.
+async fn handle_php_functions(
+    state: &AgentAppState,
+    method: &str,
+    body: &Value,
+    actor: &str,
+) -> Result<Value> {
+    let key = php_functions::STATE_KEY;
+    let mut disabled = php_functions::read(state.store.root_dir())?;
+    let revision = |list: &Option<Vec<String>>| {
+        compute_rev(
+            key,
+            &json!(
+                list.as_deref()
+                    .map_or_else(|| json!(PHP_EXCEPTION_FUNCTIONS), |l| json!(l))
+            ),
+        )
+    };
     if matches!(method, "PUT" | "POST") {
-        check_expected_revision(
+        require_revision(
             body,
-            &rev,
+            &revision(&disabled),
             "PHP disabled functions list changed; reload before saving",
         )?;
-        let next_list = body
-            .get("disabled")
-            .or_else(|| body.get("policy").and_then(|p| p.get("disabled")))
-            .and_then(Value::as_array)
-            .cloned()
-            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "disabled array is required"))?;
-        disabled = Value::Array(next_list);
-        stored = json!({ "disabled": disabled, "updatedAt": now_iso_utc() });
-        write_tool_state(state, "php-functions", &stored)?;
-        rev = compute_rev("php-functions", &disabled);
-        reconciled = true;
+        let next = php_functions::parse(&body["disabled"])?;
+        let previous = read_tool_state(state, key)?;
+        save_and_apply(
+            state,
+            key,
+            previous.as_ref(),
+            &json!({ "disabled": next, "updatedAt": now_iso_utc() }),
+            actor,
+            "The host refused this PHP function list; the previous list stays active",
+            "php_functions_refused",
+        )
+        .await?;
+        disabled = Some(next);
     }
-    let mut out = json!({
-        "revision": rev,
-        "disabled": disabled,
-        "available": DANGEROUS_PHP_FUNCTIONS,
+    let rev = revision(&disabled);
+    let list = disabled.unwrap_or_else(|| {
+        PHP_EXCEPTION_FUNCTIONS
+            .iter()
+            .map(|f| (*f).to_owned())
+            .collect()
     });
-    if reconciled && let Some(obj) = out.as_object_mut() {
-        obj.insert(
-            "reconcile".to_owned(),
-            Value::String("requested".to_owned()),
-        );
-    }
-    Ok(out)
+    let observation = match state.store.get_server_settings()? {
+        Some(settings) => php_functions::observe(
+            &settings,
+            &saved_accounts(state)?,
+            &state.store.list_domains(None)?,
+            &list,
+            |path| std::fs::read_to_string(path).ok(),
+        ),
+        None => json!({ "application": "no_sites", "files": 0, "matching": 0 }),
+    };
+    Ok(json!({
+        "revision": rev,
+        "disabled": list,
+        "available": PHP_EXCEPTION_FUNCTIONS,
+        "alwaysDisabled": php_functions::always_disabled(),
+        "observation": observation,
+    }))
+}
+
+fn saved_accounts(state: &AgentAppState) -> Result<Vec<xpanel_core::Account>> {
+    Ok(state
+        .store
+        .list_account_records()?
+        .into_iter()
+        .map(|r| r.account)
+        .collect())
 }
 
 const FAIL2BAN_CLIENT: &str = "/usr/bin/fail2ban-client";

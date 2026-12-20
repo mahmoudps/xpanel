@@ -1,0 +1,216 @@
+//! The server-wide list of PHP functions no site may call. The generation renders it into every
+//! PHP pool and virtual host; the view reads those files back.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use xpanel_core::{Account, AccountStatus, Engine, ErrorCode, PhpHandler, Result, SiteType};
+use xpanel_os::validate::{DANGEROUS_FUNCTIONS, PHP_EXCEPTION_FUNCTIONS};
+
+use crate::error::xpanel_err_detail;
+use crate::ports::{DomainRecord, ServerSettingsRecord};
+use crate::state_store::read_json_if_exists;
+
+pub const STATE_KEY: &str = "php-functions";
+
+/// The saved list; `None` when nothing was saved, so every function the server may allow is off.
+pub fn read(root: &Path) -> Result<Option<Vec<String>>> {
+    let rel = xpanel_state::paths::server_file(&format!("security-tools/{STATE_KEY}.json"));
+    Ok(read_json_if_exists::<Value>(&root.join(rel))?.map(|saved| {
+        PHP_EXCEPTION_FUNCTIONS
+            .iter()
+            .filter(|f| {
+                saved["disabled"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(|v| v == *f))
+            })
+            .map(|f| (*f).to_owned())
+            .collect()
+    }))
+}
+
+/// Distinct functions the server may switch, in their fixed order. The rest stay disabled
+/// whatever is saved, so a list naming one is refused instead of pretending to free it.
+pub fn parse(value: &Value) -> Result<Vec<String>> {
+    let refused = || {
+        xpanel_err_detail(
+            ErrorCode::Validation,
+            format!(
+                "disabled must list distinct functions out of {}",
+                PHP_EXCEPTION_FUNCTIONS.join(", ")
+            ),
+            &[("stateChanged", json!(false))],
+        )
+    };
+    let names: Vec<String> = serde_json::from_value(value.clone()).map_err(|_| refused())?;
+    let chosen: Vec<String> = PHP_EXCEPTION_FUNCTIONS
+        .iter()
+        .filter(|f| names.iter().any(|n| n == *f))
+        .map(|f| (*f).to_owned())
+        .collect();
+    if chosen.len() != names.len() {
+        return Err(refused());
+    }
+    Ok(chosen)
+}
+
+/// The functions no list can free.
+pub fn always_disabled() -> Vec<&'static str> {
+    DANGEROUS_FUNCTIONS
+        .iter()
+        .copied()
+        .filter(|f| !PHP_EXCEPTION_FUNCTIONS.contains(f))
+        .collect()
+}
+
+/// The switchable functions a rendered pool or virtual host disables; `None` without the line.
+fn rendered(text: &str) -> Option<Vec<&str>> {
+    let line = text.lines().find(|l| {
+        l.trim_start().starts_with("php_admin_value") && l.contains("disable_functions")
+    })?;
+    Some(
+        line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|w| PHP_EXCEPTION_FUNCTIONS.contains(w))
+            .collect(),
+    )
+}
+
+/// Each PHP site file of the engine with the account it runs as.
+fn site_files(
+    settings: &ServerSettingsRecord,
+    accounts: &[Account],
+    domains: &[DomainRecord],
+) -> BTreeMap<String, String> {
+    let users: BTreeMap<&str, &str> = accounts
+        .iter()
+        .filter(|a| a.status != AccountStatus::Terminating)
+        .map(|a| (a.id.as_str(), a.username.as_str()))
+        .collect();
+    domains
+        .iter()
+        .filter(|d| d.site_type == SiteType::Php)
+        .filter_map(|d| {
+            let user = *users.get(d.account_id.as_str())?;
+            let site = crate::compiler::to_os_domain(d);
+            let handler = crate::compiler::served_php_handler(settings.engine, site.php.handler);
+            let path = match settings.engine {
+                Engine::Openlitespeed => {
+                    format!("/usr/local/lsws/conf/vhosts/{}/vhconf.conf", site.name)
+                }
+                Engine::Apache if handler == PhpHandler::Fpm => {
+                    xpanel_os::account_config::fpm_pool(user, &site.php.version)
+                }
+                Engine::Apache => return None,
+            };
+            Some((path, user.to_owned()))
+        })
+        .collect()
+}
+
+/// Whether every PHP site file on the host disables exactly the list, less its account's own
+/// exceptions.
+pub fn observe(
+    settings: &ServerSettingsRecord,
+    accounts: &[Account],
+    domains: &[DomainRecord],
+    disabled: &[String],
+    read: impl Fn(&str) -> Option<String>,
+) -> Value {
+    let (mut files, mut matching) = (0usize, 0usize);
+    for (path, user) in site_files(settings, accounts, domains) {
+        let text = read(&path);
+        let found = text.as_deref().map(rendered);
+        // A suspended site's virtual host runs no PHP, so it has no list to compare.
+        if found == Some(None) {
+            continue;
+        }
+        files += 1;
+        let freed = |f: &str| {
+            settings
+                .php_function_exceptions
+                .iter()
+                .any(|e| e.account == user && e.functions.iter().any(|x| x == f))
+        };
+        let expected: Vec<&str> = DANGEROUS_FUNCTIONS
+            .iter()
+            .copied()
+            .filter(|f| disabled.iter().any(|d| d == f) && !freed(f))
+            .collect();
+        matching += usize::from(found == Some(Some(expected)));
+    }
+    json!({
+        "application": if files == 0 { "no_sites" } else if files == matching { "applied" } else { "drift" },
+        "files": files,
+        "matching": matching,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_switchable_functions_are_accepted_once_each() {
+        assert_eq!(
+            parse(&json!(["system", "exec"])).unwrap(),
+            ["exec", "system"]
+        );
+        assert!(parse(&json!([])).unwrap().is_empty());
+        for bad in [
+            json!(["pcntl_fork"]),
+            json!(["strlen"]),
+            json!(["exec", "exec"]),
+            json!("exec"),
+            json!(null),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        assert!(always_disabled().contains(&"pcntl_fork"));
+        assert!(!always_disabled().contains(&"exec"));
+    }
+
+    #[test]
+    fn the_applied_state_comes_from_the_rendered_site_files() {
+        let settings: ServerSettingsRecord = serde_json::from_value(json!({
+            "hostname": "srv.example.test", "engine": "apache", "apacheMpm": "prefork",
+            "phpFunctionExceptions": [{ "account": "bob", "functions": ["exec"] }],
+        }))
+        .unwrap();
+        let account = |id: &str, user: &str| -> Account {
+            serde_json::from_value(json!({
+                "id": id, "username": user, "uid": 1001, "gid": 1001, "home": format!("/home/{user}"),
+                "primaryDomain": format!("{user}.test"), "planId": "p", "ownerId": null, "status": "active",
+                "suspendReason": null, "contactEmail": "a@a.test", "ipv4": "192.0.2.1",
+                "shell": "none", "createdAt": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        let domain = |id: &str, name: &str| -> DomainRecord {
+            serde_json::from_value(json!({
+                "id": name, "accountId": id, "name": name, "kind": "primary",
+                "docRoot": "/home/x/public_html", "siteType": "php",
+                "php": { "version": "8.3", "handler": "fpm" }
+            }))
+            .unwrap()
+        };
+        let accounts = [account("a", "alice"), account("b", "bob")];
+        let domains = [domain("a", "alice.test"), domain("b", "bob.test")];
+        let disabled = vec!["exec".to_owned(), "system".to_owned()];
+        let view = |alice: &'static str, bob: &'static str| {
+            observe(&settings, &accounts, &domains, &disabled, |path| {
+                let text = if path.contains("/alice/") { alice } else { bob };
+                (!text.is_empty()).then(|| text.to_owned())
+            })
+        };
+        let line = "php_admin_value[disable_functions] = \"exec,system,pcntl_fork\"\n";
+        let without_exec = "php_admin_value[disable_functions] = \"system,pcntl_fork\"\n";
+        assert_eq!(view(line, without_exec)["application"], "applied");
+        assert_eq!(view(line, line)["application"], "drift");
+        assert_eq!(view(line, "")["matching"], 1);
+        assert_eq!(
+            observe(&settings, &accounts, &[], &disabled, |_| None)["application"],
+            "no_sites"
+        );
+    }
+}

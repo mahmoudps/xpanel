@@ -19,7 +19,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
+import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 
@@ -70,8 +70,10 @@ interface ForkBombResponse {
 
 interface PhpFunctionsResponse {
   readonly revision: string
-  readonly disabled: readonly string[] | null
+  readonly disabled: readonly string[]
   readonly available: readonly string[]
+  readonly alwaysDisabled: readonly string[]
+  readonly observation: { readonly application: 'applied' | 'drift' | 'no_sites'; readonly files: number; readonly matching: number }
 }
 
 export function AccountIsolationPage(props: WorkspacePageProps) {
@@ -171,7 +173,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
   const savedPhpFuncs = useMemo(
     () =>
       phpFuncsResp
-        ? { disabled: [...(phpFuncsResp.disabled ?? [])], revision: phpFuncsResp.revision }
+        ? { disabled: [...phpFuncsResp.disabled], revision: phpFuncsResp.revision }
         : null,
     [phpFuncsResp],
   )
@@ -224,20 +226,33 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     }
   }
 
+  const phpFunctionsStatus = (seen: PhpFunctionsResponse['observation']): { readonly tone: StatusTone; readonly label: string } =>
+    seen.application === 'applied'
+      ? { tone: 'ok', label: text('Applied to all PHP site files ({count})', 'مطبّقة على كل ملفات مواقع PHP ({count})', { count: formatNum(seen.files) }) }
+      : seen.application === 'drift'
+        ? {
+            tone: 'warn',
+            label: text('{matching} of {count} PHP site files match', '{matching} من {count} من ملفات مواقع PHP مطابقة', {
+              matching: formatNum(seen.matching),
+              count: formatNum(seen.files),
+            }),
+          }
+        : { tone: 'neutral', label: text('No PHP site uses the list yet', 'لا يستخدم القائمة أي موقع PHP بعد') }
+
   const handleSavePhpFunctions = async () => {
     if (!phpFuncsResp) return
     setSaving(true)
     try {
-      const res = await apiPut<PhpFunctionsResponse & { reconcile?: string }>('/api/server/sec/php-functions', {
+      const res = await apiPut<PhpFunctionsResponse>('/api/server/sec/php-functions', {
         expectedRevision: phpForm.values.revision,
         disabled: disabledPhpFuncs,
       })
       phpForm.markSaved()
-      const rec = describeReconcile(res.reconcile ?? 'requested', locale)
+      const applied = phpFunctionsStatus(res.observation)
       pushToast({
-        tone: rec.tone === 'bad' ? 'warn' : 'ok',
+        tone: applied.tone === 'warn' ? 'warn' : 'ok',
         title: text('Disabled PHP functions updated', 'تم تحديث دوال PHP المعطلة'),
-        description: rec.label,
+        description: applied.label,
       })
       await policies.reload()
     } catch (err) {
@@ -470,6 +485,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                     'Functions disabled across all PHP-FPM pools unless explicitly exempted per account.',
                     'الدوال المعطلة في جميع تجمعات PHP-FPM ما لم يُستثنَ حساب محدد.',
                   )}
+                  actions={phpFuncsResp && <StatusBadge {...phpFunctionsStatus(phpFuncsResp.observation)} />}
                 />
                 <CardBody>
                   <LiveFormNotice form={phpForm} className="mb-4" />
@@ -481,6 +497,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                           key={fnName}
                           variant={active ? 'primary' : 'secondary'}
                           size="sm"
+                          aria-pressed={active}
                           onClick={() =>
                             setDisabledPhpFuncs((prev) =>
                               prev.includes(fnName) ? prev.filter((item) => item !== fnName) : [...prev, fnName],
@@ -492,6 +509,12 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                       )
                     })}
                   </div>
+                  {phpFuncsResp && (
+                    <p className="mt-4 text-[13px] text-text-2">
+                      {text('Always disabled for every site:', 'معطّلة دائمًا لكل المواقع:')}{' '}
+                      <Bdi className="font-mono wrap-anywhere">{phpFuncsResp.alwaysDisabled.join(', ')}</Bdi>
+                    </p>
+                  )}
                 </CardBody>
                 <CardFooter>
                   <Button variant="primary" loading={saving} onClick={() => void handleSavePhpFunctions()}>
