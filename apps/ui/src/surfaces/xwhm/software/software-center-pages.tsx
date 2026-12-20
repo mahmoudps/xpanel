@@ -40,6 +40,7 @@ import {
   type PackageJob, type ReviewChange,
 } from './package-jobs.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { PearPackages } from './PearPackages.tsx'
 
 /** Catalog categories as the server codes them; runtimes keep their product names. */
 const CATEGORY_LABELS: Record<string, readonly [string, string]> = {
@@ -945,28 +946,38 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
       <ApiErrorBanner error={sc.error} onRetry={() => void sc.load()} locale={locale} />
       {sc.feedback}
 
-      {sc.loading && !sc.view ? (
-        <TableSkeleton rows={6} columns={5} />
-      ) : (
-        <ComponentTable
-          rows={filtered}
-          locale={locale}
-          {...sc.table}
-          toolbarExtra={
-            <Select
-              ariaLabel={bi(locale, 'Module group', 'مجموعة الوحدات')}
-              value={groupFilter}
-              onValueChange={setGroupFilter}
-              className="w-44"
-              options={[
-                { value: '', label: bi(locale, 'All modules', 'جميع الوحدات') },
-                ...(sc.view?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
-                { value: 'perl', label: bi(locale, 'Perl modules', 'وحدات Perl') },
-              ]}
-            />
-          }
-        />
-      )}
+      <Tabs
+        defaultValue="modules"
+        items={[
+          {
+            value: 'modules',
+            label: bi(locale, 'Modules', 'الوحدات'),
+            content: sc.loading && !sc.view ? (
+                <TableSkeleton rows={6} columns={5} />
+              ) : (
+                <ComponentTable
+                  rows={filtered}
+                  locale={locale}
+                  {...sc.table}
+                  toolbarExtra={
+                    <Select
+                      ariaLabel={bi(locale, 'Module group', 'مجموعة الوحدات')}
+                      value={groupFilter}
+                      onValueChange={setGroupFilter}
+                      className="w-44"
+                      options={[
+                        { value: '', label: bi(locale, 'All modules', 'جميع الوحدات') },
+                        ...(sc.view?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
+                        { value: 'perl', label: bi(locale, 'Perl modules', 'وحدات Perl') },
+                      ]}
+                    />
+                  }
+                />
+              ),
+          },
+          { value: 'pear', label: 'PEAR', content: <PearPackages /> },
+        ]}
+      />
 
       <PreviewChangeDialog
         preview={sc.preview}

@@ -115,6 +115,7 @@ mod ops_health;
 mod ops_maintenance;
 pub mod outbound_usage;
 pub mod panel_binding;
+mod pear;
 pub mod peer_auth;
 pub mod php_functions;
 pub mod phpmyadmin;

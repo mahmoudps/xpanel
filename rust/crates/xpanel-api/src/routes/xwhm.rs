@@ -2250,14 +2250,15 @@ async fn server_services_sub_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/host/services/{rest}"),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let (path, body) = (format!("/host/services/{rest}"), Value::Object(parsed));
+    let res = if rest == "pear/change" {
+        let action = "server.services.pear_change";
+        host_change(&state, &caller, Method::POST, &path, body, action).await?
+    } else {
+        state
+            .forward_agent_json(Some(&caller), Method::POST, &path, Some(body))
+            .await?
+    };
     Ok(json_response(res))
 }
 
