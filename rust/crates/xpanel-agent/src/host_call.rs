@@ -232,6 +232,7 @@ methods!(get => GET, post => POST, put => PUT, delete => DELETE);
 /// Every host operation that has its own module.
 pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
     Router::new()
+        .merge(crate::frp::routes())
         .merge(crate::host_access::routes())
         .merge(crate::host_daemons::routes())
         .merge(crate::host_scheduler::routes())

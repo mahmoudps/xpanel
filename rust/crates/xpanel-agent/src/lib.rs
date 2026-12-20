@@ -54,6 +54,7 @@ pub mod error;
 pub mod executor;
 pub mod firewall_services;
 pub mod fork_bomb;
+mod frp;
 mod ftp_log;
 pub mod ftp_sessions;
 pub mod home_move;

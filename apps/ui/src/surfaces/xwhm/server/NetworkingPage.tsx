@@ -33,6 +33,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { FrpTab } from './FrpTab.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface NetworkObservationResponse {
@@ -320,6 +321,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                   </Card>
                 ),
               },
+              { value: 'frp', label: bi(locale, 'Tunnels (frp)', 'الأنفاق (frp)'), content: <FrpTab /> },
             ]}
           />
           <StatStrip
