@@ -29,10 +29,12 @@ import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { bi, buildBreadcrumbs, extractErrorMessage, type WorkspacePageProps } from './shared.tsx'
+import { TeamActivity } from './TeamActivity.tsx'
 
 type TeamRole = 'administrator' | 'database' | 'email' | 'web'
 
@@ -118,6 +120,7 @@ function toDatetimeLocalValue(iso: string | null): string {
 }
 
 export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
+  const { me } = useAuth()
   const { locale, t, tPage, tSection } = useI18n()
   const { pushToast } = useToast()
 
@@ -644,6 +647,7 @@ export function ManageTeamPage({ surface, section, page }: WorkspacePageProps) {
             }
           />
           <StatStrip items={stats} />
+          {me?.disabledFeatures?.includes('team-audit-log') === false && <TeamActivity />}
         </>
       ) : null}
 
