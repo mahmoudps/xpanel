@@ -2136,6 +2136,7 @@ mod ols_tests {
             ftp: None,
             ssh: None,
             default_ttl: None,
+            host_tuning: None,
         }
     }
 

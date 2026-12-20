@@ -3292,6 +3292,7 @@ mod tests {
                     ftp: None,
                     edge: None,
                     default_ttl: None,
+                    host_tuning: None,
                 },
             }),
             plans: vec![PlanRecord {
@@ -4644,6 +4645,7 @@ mod tests {
                     ftp: None,
                     edge: None,
                     default_ttl: None,
+                    host_tuning: None,
                 },
             }),
             accounts: vec![AccountRecord {
@@ -4853,6 +4855,7 @@ mod tests {
                     ftp: None,
                     edge: None,
                     default_ttl: None,
+                    host_tuning: None,
                 },
             }),
             firewall: Some(firewall),
@@ -5245,6 +5248,7 @@ mod tests {
                     ftp: None,
                     edge: None,
                     default_ttl: None,
+                    host_tuning: None,
                 },
             }),
             ..Default::default()

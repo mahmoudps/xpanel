@@ -2738,7 +2738,33 @@ pub fn validate_server_settings(s: &ServerSettings, allow_prefork: bool) -> Resu
             .map(|ssh| validate_server_ssh_settings(ssh, &port_set))
             .transpose()?,
         default_ttl: s.default_ttl,
+        host_tuning: s
+            .host_tuning
+            .as_ref()
+            .map(validate_host_tuning)
+            .transpose()?,
     })
+}
+
+/// Rendered into sysctl, journald and the PHP-FPM command line, so every value is bounded here.
+fn validate_host_tuning(t: &HostTuning) -> Result<HostTuning> {
+    for (name, value, range) in [
+        ("swappiness", t.swappiness, 0..=200),
+        ("somaxconn", t.somaxconn, 128..=65_535),
+        ("fileMax", t.file_max, 65_536..=i64::MAX as u64),
+        ("journalMaxUseMib", t.journal_max_use_mib, 64..=1_048_576),
+        ("opcacheMemoryMib", t.opcache_memory_mib, 8..=4096),
+        ("opcacheFiles", t.opcache_files, 200..=1_000_000),
+    ] {
+        if value.is_some_and(|v| !range.contains(&v)) {
+            return Err(validation(format!(
+                "hostTuning.{name} must be between {} and {}",
+                range.start(),
+                range.end()
+            )));
+        }
+    }
+    Ok(t.clone())
 }
 
 pub const SSH_ROOT_LOGINS: [&str; 4] = ["prohibit-password", "no", "yes", "forced-commands-only"];

@@ -232,6 +232,77 @@ pub async fn answers(state: &AgentAppState, target: &Target, password: Option<&s
     false
 }
 
+/// The memory limit and policy of the running daemon, for the server tuning profile.
+pub(crate) async fn memory(state: &AgentAppState) -> Option<Value> {
+    let (_, text) = config(state).await.ok()?;
+    let (_, runtime, _) = view(Some(&text), true).await;
+    runtime["maxMemory"].is_u64().then(|| {
+        json!({
+            "maxMemoryBytes": runtime["maxMemory"],
+            "usedMemoryBytes": runtime["usedMemory"],
+            "policy": runtime["maxMemoryPolicy"],
+        })
+    })
+}
+
+async fn set_live_memory(target: &Target, password: Option<&str>, bytes: u64) -> bool {
+    let value = bytes.to_string();
+    let Ok(mut c) = Client::connect(target, password).await else {
+        return false;
+    };
+    let set = c
+        .command(&[b"CONFIG", b"SET", b"maxmemory", value.as_bytes()])
+        .await;
+    matches!(set, Ok(r) if r.text().as_deref() == Some("OK"))
+}
+
+/// `POST services/redis/memory`: only the memory limit, exactly `{maxMemoryBytes, expectedBytes}`.
+/// The running daemon takes it at once and the file keeps it: a restart would empty a cache that
+/// is not saved to disk.
+pub async fn set_memory(state: &AgentAppState, body: &Value) -> Result<Value> {
+    let o = exact(body, &["maxMemoryBytes", "expectedBytes"])?;
+    let wanted = o["maxMemoryBytes"]
+        .as_u64()
+        .filter(|bytes| *bytes <= 1 << 40)
+        .ok_or_else(|| {
+            xpanel_err(
+                ErrorCode::Validation,
+                "maxMemoryBytes must be from 0 to 1 TiB",
+            )
+        })?;
+    let now = memory(state).await.ok_or_else(|| {
+        precondition(
+            "the Redis memory limit could not be read",
+            "redis_service_unread",
+        )
+    })?;
+    if now["maxMemoryBytes"] != o["expectedBytes"] {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "the Redis memory limit changed since it was read",
+        ));
+    }
+    let before = now["maxMemoryBytes"].as_u64().unwrap_or(0);
+    let (path, text) = config(state).await?;
+    let candidate = crate::db_services::redis_memory_candidate(&text, wanted);
+    let (target, password) = (target(&text), redis_password(&text));
+    apply_with_rollback(
+        state.executor.as_ref(),
+        Change {
+            path,
+            candidate: &candidate,
+            owner: (0, 0, 0o640),
+            check: None,
+            activate: Vec::new(),
+            reason: "redis_memory",
+        },
+        set_live_memory(&target, password.as_deref(), wanted),
+        set_live_memory(&target, password.as_deref(), before),
+    )
+    .await?;
+    Ok(json!({ "saved": true, "maxMemoryBytes": wanted }))
+}
+
 /// The configuration file and its text.
 pub(crate) async fn config(state: &AgentAppState) -> Result<(&'static str, String)> {
     let path = REDIS_CONFIGS
@@ -903,6 +974,8 @@ pub fn runtime_of(
         "state": "read",
         "version": field("redis_version").or_else(|| field("valkey_version")),
         "usedMemory": field("used_memory").and_then(|v| v.parse::<u64>().ok()),
+        "maxMemory": field("maxmemory").and_then(|v| v.parse::<u64>().ok()),
+        "maxMemoryPolicy": field("maxmemory_policy"),
         "connectedClients": field("connected_clients").and_then(|v| v.parse::<u64>().ok()),
         "databases": databases.and_then(|v| v.parse::<u32>().ok()).unwrap_or(16),
         "maxclients": maxclients.and_then(|v| v.parse::<u64>().ok()),
@@ -1159,12 +1232,14 @@ mod tests {
             ["7.2.6-1.el9", "6.2.14-1.el9"]
         );
         let runtime = runtime_of(
-            "# Server\r\nredis_version:7.0.15\r\nused_memory:1024\r\nconnected_clients:2\r\n# Keyspace\r\ndb0:keys=3,expires=1,avg_ttl=0\r\n",
+            "# Server\r\nredis_version:7.0.15\r\nused_memory:1024\r\nmaxmemory:67108864\r\nmaxmemory_policy:noeviction\r\nconnected_clients:2\r\n# Keyspace\r\ndb0:keys=3,expires=1,avg_ttl=0\r\n",
             Some("16".into()),
             Some("10000".into()),
             Some(String::new()),
         );
         assert_eq!(runtime["version"], "7.0.15");
+        assert_eq!(runtime["maxMemory"], json!(67_108_864));
+        assert_eq!(runtime["maxMemoryPolicy"], "noeviction");
         assert_eq!(
             runtime["keyspace"],
             json!([{ "db": 0, "keys": 3, "expires": 1 }])

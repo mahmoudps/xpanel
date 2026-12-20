@@ -367,6 +367,8 @@ pub struct ServerSettingsRecord {
     pub edge: Option<serde_json::Value>,
     #[serde(default)]
     pub default_ttl: Option<u64>,
+    #[serde(default)]
+    pub host_tuning: Option<xpanel_os::HostTuning>,
 }
 
 const fn default_panel_port() -> u16 {

@@ -13,6 +13,7 @@ pub mod dns;
 pub mod dns_cluster;
 pub mod geoip;
 pub mod git;
+pub mod host_tuning;
 pub mod mail;
 pub mod mail_policy;
 pub mod mail_routing;
@@ -122,7 +123,7 @@ pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,
     Certificate, CertificateSource, ConfigTest, DefaultSitePolicy, DefaultSiteResponse, Domain,
     EdgeExtras, FirewallAction, FirewallProtocol, FirewallRule, FirewallRuleKind, FpmSettings,
-    GzipSettings, HostAction, HostHeaderMode, InstallWarning, InstallWarningCode,
+    GzipSettings, HostAction, HostHeaderMode, HostTuning, InstallWarning, InstallWarningCode,
     ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers, OsBinaries, OsPaths,
     PackageManager, PackageRole, PassivePorts, PhpFunctionException, PhpSettings, ProxyHeader,
     ProxyOptions, RatePer, RecordInput, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions,

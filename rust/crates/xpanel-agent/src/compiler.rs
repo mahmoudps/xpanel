@@ -447,6 +447,7 @@ pub(crate) fn to_os_server_settings(srv: &ServerSettingsRecord) -> ServerSetting
         ftp,
         ssh,
         default_ttl: srv.default_ttl,
+        host_tuning: srv.host_tuning.clone(),
     }
 }
 
@@ -1903,8 +1904,10 @@ fn render_fpm_service_unit(
     version: &str,
     os_prof: &XpanelOsProfile,
     has_probe: bool,
+    tuning: &xpanel_os::HostTuning,
 ) -> Option<RenderedConfigFile> {
     let bin = os_prof.php_fpm_binary(version).ok()?;
+    let opcache = xpanel_os::host_tuning::opcache_options(tuning);
     let paths = fpm_paths(&acc.account.username, version).ok()?;
     let user = &acc.account.username;
     let uid = acc.account.uid;
@@ -1926,7 +1929,7 @@ Description=xPanel PHP-FPM {version} for {user}\n\
 After=network.target\n\n\
 [Service]\n\
 Type=notify\n\
-ExecStart={guard} {bin} --nodaemonize --fpm-config {}\n\
+ExecStart={guard} {bin}{opcache} --nodaemonize --fpm-config {}\n\
 ExecReload=/bin/kill -USR2 $MAINPID\n\
 Restart=on-failure\n\
 RestartSec=2s\n\
@@ -4147,6 +4150,11 @@ pub fn compile_full_generation(
     let mut pre_actions = Vec::new();
     let mut post_actions = Vec::new();
     let mut needs_daemon_reload = false;
+    let host_tuning = snapshot
+        .server
+        .as_ref()
+        .and_then(|s| s.settings.host_tuning.clone())
+        .unwrap_or_default();
 
     let os_prof = profile_for_supported_os(os)?;
     let plans_by_id: BTreeMap<&str, &crate::ports::PlanRecord> =
@@ -4196,6 +4204,31 @@ kernel.kptr_restrict = 2\n",
             run_as_user: None,
         });
     }
+    if let Some(kernel) = xpanel_os::host_tuning::sysctl_file(&host_tuning) {
+        post_actions.push(HostAction::Exec {
+            argv: vec![
+                sysctl_bin.to_string(),
+                "-p".to_string(),
+                kernel.path.clone(),
+            ],
+            run_as_user: None,
+        });
+        push_rendered(&mut files, kernel, "root", "root");
+    }
+    if let Some(journal) = xpanel_os::host_tuning::journal_file(&host_tuning) {
+        pre_actions.push(HostAction::EnsureDir {
+            path: xpanel_os::host_tuning::JOURNAL_DIR.to_string(),
+            mode: 0o755,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        });
+        push_rendered(&mut files, journal, "root", "root");
+    }
+    // Also without the file: taking the limit away restarts the journal on its own default.
+    post_actions.push(HostAction::RestartOnChange {
+        unit: "systemd-journald.service".to_string(),
+        inputs: vec![xpanel_os::host_tuning::JOURNAL_PATH.to_string()],
+    });
     let mut home_bases = BTreeSet::from(["/home".to_string()]);
     for acc in &snapshot.accounts {
         if let Some(parent) = Path::new(&acc.account.home).parent()
@@ -5040,7 +5073,7 @@ server {{\n\
                             push_rendered(&mut files, master_file, "root", &acc.account.username);
                         }
                         if let Some(unit_file) =
-                            render_fpm_service_unit(acc, &ver, &os_prof, has_probe)
+                            render_fpm_service_unit(acc, &ver, &os_prof, has_probe, &host_tuning)
                         {
                             pool_inputs.push(unit_file.path.clone());
                             files.push(unit_file);
@@ -5516,7 +5549,20 @@ mod log_and_itk_tests {
             codename: "noble".to_string(),
         };
         let profile = xpanel_os::profiles::profile_for_supported_os(&os).unwrap();
-        let unit = super::render_fpm_service_unit(accounts[0], "8.3", &profile, false).unwrap();
+        let unit = super::render_fpm_service_unit(
+            accounts[0],
+            "8.3",
+            &profile,
+            false,
+            &xpanel_os::HostTuning {
+                opcache_memory_mib: Some(64),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(unit.content.contains(
+            "/usr/sbin/php-fpm8.3 -d opcache.memory_consumption=64 --nodaemonize --fpm-config "
+        ));
         assert!(
             unit.content
                 .contains("\nLogsDirectory=xpanel/accounts/alice/php-fpm\n")

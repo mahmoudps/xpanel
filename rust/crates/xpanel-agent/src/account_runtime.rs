@@ -4519,6 +4519,7 @@ pub(crate) mod tests {
                 ftp: None,
                 edge: None,
                 default_ttl: None,
+                host_tuning: None,
             },
         };
         let snapshot = |acc: AccountRecord, reg: &RuntimeRegistry| StateSnapshot {
