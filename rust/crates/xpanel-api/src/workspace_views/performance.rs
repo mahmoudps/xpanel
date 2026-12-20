@@ -226,6 +226,7 @@ mod tests {
                     cpu_percent: cpu,
                     memory_total_bytes: Some(4 * 1_048_576),
                     memory_available_bytes: Some(1_048_576),
+                    disk_total_bytes: Some(8 * 1_048_576),
                     disk_used_bytes: Some(2 * 1_048_576),
                     processes: Some(42),
                     ..Default::default()
