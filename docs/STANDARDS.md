@@ -119,7 +119,8 @@ Every workspace must bring the user's primary goal (data table, live metrics, ac
 - **No static notice walls above data:** Reserve full-width banners above the primary content strictly for active warnings, errors, or live operation state. Move static explanatory hints into concise header subtitles, inline help, or secondary disclosure controls.
 - **Single-row unified toolbars and contextual bulk bars:** Combine quick status segments, search, and compact filter controls into one horizontal toolbar directly attached to the data table. Place `Select all` inside the table header column and render the bulk action bar only when at least one row is selected (`0 selected` must occupy zero vertical space above the table).
 - **Above-the-fold Y-budget (desktop `1440x900`):** On list/table pages, the table header must begin at `y <= 290px` and the first data row at `y <= 340px`. On dashboards, wizards, and focused workspaces, primary content (KPIs, active wizard step, file/mail list) must begin at `y <= 260px`.
-- **Guided disclosure over vertical dumps:** Multi-step flows use true progressive wizards (one active step visible with a live summary rail), and multi-domain configuration pages use tabs or slide-over drawers rather than stacking ten or more cards vertically.
+- **Columns end together:** in a multi-column card grid, place cards so that every column ends within `120px` of the tallest; never leave a card full width under a grid with an empty column above it. The interface audit fails the route as `dead-space`.
+- **Guided disclosure over vertical dumps:** Multi-step flows use true progressive wizards (one active step visible with its live change summary under it), and multi-domain configuration pages use tabs or slide-over drawers rather than stacking ten or more cards vertically.
 
 ### Account actions and table access
 

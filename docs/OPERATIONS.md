@@ -125,7 +125,11 @@ inspection of lifecycle status and recovery, especially after rolling back to a 
 that made its admission decision only once. Never remove a barrier or change lock
 permissions to restore access.
 
-After an upgrade settles, the agent installs any OS packages the new release declares in one host job (`system.packages.release:<version>`); `xwhmapi server upgrade_packages_retry` retries a failed job.
+A browser tab that stays open across an upgrade checks the served page every 5 minutes and when the
+tab comes back into view. When the release has changed, the next page change loads it, so a form is
+never cut off mid-edit and no screen keeps running code of the previous release.
+
+When the agent starts on a new release, and every hour after, it installs the OS packages the release declares and the host lacks, in one host job (`system.packages.release:<version>`, scheduler `release-packages`). It starts that job once per release; `xwhmapi server upgrade_packages_retry` retries a failed one.
 
 `GET /api/server/upgrade/packages` lists, per release feature, the declared packages and source builds that are missing, with a revision. `POST /api/server/upgrade/packages/retry` with that `expectedRevision` queues one job that installs only the missing packages (a list refresh first on Debian, one install per feature, then the EL source builds through `install.sh --el-source-build=<id>`); it refuses a stale revision, a release with nothing missing, a running job of the release, another running package manager, or a package database that needs repair. The job succeeds only when a re-read of the package database finds nothing missing.
 
@@ -146,7 +150,7 @@ the authenticated operator. Closing this record never stops, starts or rolls bac
 
 ### Operating system updates
 
-**Server > Updates** reads the plan from `apt-get -s upgrade`, or on EL from the saved `dnf` lists (`repoquery --upgrades` and the security advisories of `updateinfo`): security, kernel and version of each package, a revision and whether a restart is due (`/run/reboot-required`, or `needs-restarting -r` on EL) and the package safety: package manager processes running now and `dpkg --audit` (`rpm -q rpm` on EL). `POST /api/server/updates/refresh` queues `apt-get update` (`dnf makecache` on EL); `POST /api/server/updates/apply` with the plan `revision` and `mode` `security`, `all` or `selected` (`packages`, each a planned package) re-reads the plan, refuses a changed one, and queues `apt-get install --only-upgrade` (`dnf upgrade` on EL) of exactly those names. Both run as host jobs and are refused while another package manager runs or the database needs repair. An apply job is verified by a new plan that no longer lists its packages.
+**Server > Updates** reads the plan from `apt-get -s upgrade`, or on EL from the saved `dnf` lists (`repoquery --upgrades` and the security advisories of `updateinfo`): security, kernel and version of each package, a revision and whether a restart is due (`/run/reboot-required`, or `needs-restarting -r` on EL) and the package safety: package manager processes running now and `dpkg --audit` (`rpm -q rpm` on EL). The package list is read again only when the installed packages, the package lists or the sources changed since the last read; otherwise the page shows the last list at once. `POST /api/server/updates/refresh` queues `apt-get update` (`dnf makecache` on EL); `POST /api/server/updates/apply` with the plan `revision` and `mode` `security`, `all` or `selected` (`packages`, each a planned package) re-reads the plan, refuses a changed one, and queues `apt-get install --only-upgrade` (`dnf upgrade` on EL) of exactly those names. Both run as host jobs and are refused while another package manager runs or the database needs repair. An apply job is verified by a new plan that no longer lists its packages.
 
 ## Rollback and recovery
 
@@ -199,6 +203,23 @@ from `GET /api/jobs/{id}/log`. The agent omits free-form installer output and re
 **Cancel** sends `POST /api/jobs/{id}/cancel`. Queued jobs skip execution. A running manager
 receives an interrupt and can finish a critical transaction. Check the final job status and
 installed versions before retrying. Cancellation does not undo changes already made.
+
+## Account limits
+
+Every apply sets each account's plan disk limit as a kernel quota on the filesystem that holds the
+homes (`setquota`), so a changed plan reaches existing accounts at the next apply. Run
+`xpanel-ctl quota-setup` once to turn quotas on; until then the enforced disk value reads as unavailable.
+CPU, memory, process and I/O limits come from the account's cgroup v2 slice. **Resource limits** in
+xWHM and **Resources** in xPanel show each value as the kernel reads it, with IOPS and CPU rates
+from the change between two readings (the previous one when it is under a minute old, otherwise one taken a second earlier); a value the kernel does not report stays empty.
+
+Before an account is created, the preflight in **Create account** checks the same room the create
+does: a reseller's account count, disk and bandwidth allowance and whether the reseller may use the
+plan. The **Traffic monitor** shows this month's HTTP requests, errors and bytes per site, busiest
+first, read from the sites' access logs by the bandwidth meter.
+
+Shell access is part of the plan. An account has a jailed shell only on a plan with shell access:
+asking for one on another plan is refused, and a plan change gives the account its new plan's shell.
 
 ## Account applications
 
@@ -316,6 +337,7 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - **Shell fork bomb protection.** Off until root turns it on. `server/security-tools/fork-bomb.json` then renders `/etc/security/limits.d/` entries for the accounts with a shell, and the browser terminal carries the same limits as unit properties. `nproc` counts every process of the account, its PHP workers included. The page reports `pam_missing` while SSH sessions do not load `pam_limits`, and how many account slices have a `TasksMax` of their own.
 - **Cron jobs.** A job runs as its account in `xpanel-<uid>.slice`, inside the same unit isolation as the other account processes, and cannot open a TCP port. Its command is in `/etc/xpanel/accounts/<username>/cron/<job id>.command` (`0640`, readable by that account), never in the unit, so `%` and `$` reach the shell unchanged and no other account can read it. When the account saved an address (`server/cron/mailto/<account id>.json`), a finished run starts `xpanel-cron-notify@<username>:<job id>.service`, which mails up to 200 lines of that run from the journal through the local `sendmail`, submitted as the account so its sending limits apply: after failures only, or after every run that printed something. The page offers the address only on a server with `sendmail`.
 - **Web Disk TLS.** The protocols and ciphers of ports 2078 and 2080 are saved in `server/security-tools/webdisk-tls.json` and rendered into every Web Disk and calendar listener. A save runs `nginx -t` and reload before it answers, and a refused cipher list leaves the previous policy in place. The panel ports keep their own policy in Web Services Configuration.
+- **Web Disk and calendar sign-in.** nginx asks the panel API for each request (`auth_request`). A login works only on its own account's host names: on Web Disk the account itself (its panel password, while two-factor sign-in is off) or a user with Web Disk on, sent to the Web Disk server of its folder; on calendars a mailbox. Every refusal answers 401 or 403, and failures count toward the sign-in lockout.
 - **Panel settings.** Offline maintenance mode closes xPanel, xWHM and xMail, their API and their live channels for everyone but root, with the saved message; root signs in on xWHM to end it. Sites and mail keep running. Developer mode adds a `Server-Timing` header to every API answer. The allowed remote hosts are the only addresses outside this server a site may proxy to; an empty list keeps every proxy on loopback. A host name also needs saved DNS resolvers, and nginx asks those. Private and reserved addresses are refused even when listed, and so is a local port another account already proxies to. Live updates have no switch: every page uses them.
 - **IP Blocker.** Each account's blocks are saved in `accounts/<username>/web/extras.json` (`ipBlocker`) and rendered as `deny` lines in every nginx site of the account; ranges and IPv4 prefixes become the exact covering CIDR blocks, a host name blocks the addresses it resolves to when added, and loopback is refused at save and again at render. The traffic monitor's block action adds one address or CIDR block to the same list.
 - **Service passwords.** Mailbox, FTP and Web Disk passwords are stored as `{SHA512-CRYPT}` hashes, the one scheme every supported Dovecot and Pure-FTPd reads (EL 9 Dovecot has no `ARGON2ID`). Panel sign-ins stay Argon2id. Hashes saved as `{ARGON2ID}` before this still verify in the panel and on Dovecot builds with libsodium; a new password replaces them.
