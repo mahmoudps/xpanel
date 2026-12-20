@@ -31,6 +31,7 @@ pub mod crypto_util;
 pub mod ctr_compose;
 pub mod ctr_policy;
 pub mod ctr_workspace;
+mod database_logs;
 pub mod db_adapter;
 pub mod db_admin;
 pub mod db_mongodb;

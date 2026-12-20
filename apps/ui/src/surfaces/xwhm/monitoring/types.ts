@@ -664,6 +664,7 @@ export interface LogObservation {
 }
 
 export interface DatabaseLogView {
+  readonly engine: 'mariadb' | 'postgresql'
   readonly log: 'slow' | 'error'
   readonly state: 'read' | 'unavailable'
   readonly reason: string | null
@@ -672,8 +673,16 @@ export interface DatabaseLogView {
   readonly path: string | null
   readonly sizeBytes: number | null
   readonly truncated: boolean
-  readonly recording: { readonly slowQueryLog: boolean; readonly longQueryTime: number } | null
-  readonly entries: readonly Record<string, unknown>[]
+  readonly recording: { readonly slowQueryLog: boolean; readonly longQueryTime: number | null } | null
+  readonly entries: readonly {
+    readonly at: string | null
+    readonly level?: 'error' | 'warning' | 'note' | null
+    readonly message?: string
+    readonly user?: string | null
+    readonly schema?: string | null
+    readonly queryTime?: number | null
+    readonly sql?: string
+  }[]
 }
 
 export interface LogSecurityReport {

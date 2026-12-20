@@ -861,7 +861,7 @@ pub fn config_value(text: &str, section: Option<&str>, key: &str) -> Option<Stri
 }
 
 /// Logs are read only under these roots, so a configured path cannot reach another file.
-fn reviewed_log(path: &str) -> bool {
+pub(crate) fn reviewed_log(path: &str) -> bool {
     Path::new(path).is_absolute()
         && !path.contains("/../")
         && [
@@ -879,7 +879,7 @@ fn reviewed_log(path: &str) -> bool {
         .any(|root| path.starts_with(root))
 }
 
-async fn postgres_setting(state: &AgentAppState, sql: &str) -> Option<String> {
+pub(crate) async fn postgres_setting(state: &AgentAppState, sql: &str) -> Option<String> {
     crate::postgres::psql(&state.executor, sql)
         .await
         .ok()
@@ -888,7 +888,7 @@ async fn postgres_setting(state: &AgentAppState, sql: &str) -> Option<String> {
 }
 
 /// The newest `*.log` file directly in `dir`.
-fn newest_log(dir: &str) -> Option<String> {
+pub(crate) fn newest_log(dir: &str) -> Option<String> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -898,16 +898,31 @@ fn newest_log(dir: &str) -> Option<String> {
         .map(|(_, p)| p.display().to_string())
 }
 
+/// The log file PostgreSQL writes now: the collector's, or on Debian the cluster's own file.
+pub(crate) async fn postgresql_log_path(state: &AgentAppState) -> Option<String> {
+    match postgres_setting(state, "SELECT pg_current_logfile()").await {
+        Some(p) if p.starts_with('/') => Some(p),
+        Some(p) => postgres_setting(state, "SHOW data_directory")
+            .await
+            .map(|d| format!("{d}/{p}")),
+        None => newest_log("/var/log/postgresql").or_else(|| newest_log("/var/lib/pgsql/data/log")),
+    }
+}
+
 /// A daemon log line without control characters or anything that looks like a credential.
 pub fn redact_log_line(line: &str) -> String {
     use std::sync::OnceLock;
-    static PATTERNS: OnceLock<[(regex::Regex, &str); 4]> = OnceLock::new();
+    static PATTERNS: OnceLock<[(regex::Regex, &str); 5]> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         let re = |p: &str| regex::Regex::new(p).expect("valid redaction pattern");
         [
             (re(r#"SCRAM-SHA-256\$[^\s"',]*"#), "[REDACTED]"),
             (re(r"md5[0-9a-f]{32}"), "[REDACTED]"),
             (re(r"(?i)(PASSWORD\s+)'[^']*'"), "${1}'[REDACTED]'"),
+            (
+                re(r"(?i)(IDENTIFIED\s+(?:BY|(?:VIA|WITH)\s+\w+\s+(?:USING|AS|BY))\s+)'[^']*'"),
+                "${1}'[REDACTED]'",
+            ),
             (
                 re(r#"(?i)((?:pwd|password)"?\s*[:=]\s*)"[^"]*""#),
                 "${1}\"[REDACTED]\"",
@@ -942,14 +957,7 @@ async fn service_file(state: &AgentAppState, svc_rest: &str) -> Result<Value> {
         },
         ("postgresql", "config") => postgres_setting(state, "SHOW config_file").await,
         ("postgresql", "hba") => postgres_setting(state, "SHOW hba_file").await,
-        ("postgresql", "log") => match postgres_setting(state, "SELECT pg_current_logfile()").await
-        {
-            Some(p) if p.starts_with('/') => Some(p),
-            Some(p) => postgres_setting(state, "SHOW data_directory")
-                .await
-                .map(|d| format!("{d}/{p}")),
-            None => newest_log("/var/log/postgresql"),
-        },
+        ("postgresql", "log") => postgresql_log_path(state).await,
         ("redis", "config") => first_existing(&[
             "/etc/valkey/valkey.conf",
             "/etc/redis/redis.conf",

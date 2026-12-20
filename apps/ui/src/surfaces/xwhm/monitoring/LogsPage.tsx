@@ -16,6 +16,7 @@ import { ApiError, apiGet } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import type { DatabaseLogView, LogObservation, LogSecurityReport, WorkspacePageProps } from './types.ts'
@@ -38,6 +39,27 @@ const JOURNAL_UNITS = [
   'nftables.service',
 ] as const
 
+/** Why the log has nothing to show, for an administrator. */
+function databaseLogNote(locale: LocaleCode, view: DatabaseLogView | null | undefined): string | undefined {
+  switch (view?.reason) {
+    case undefined:
+    case null:
+      return view?.log === 'slow' && view.recording?.slowQueryLog === false
+        ? pick(locale, 'Slow query logging is off on this server. Turn it on in the database settings.', 'تسجيل الاستعلامات البطيئة متوقف على هذا الخادم. فعّله من إعدادات قاعدة البيانات.')
+        : undefined
+    case 'not_installed':
+      return pick(locale, 'This database server is not installed.', 'خادم قاعدة البيانات هذا غير مثبّت.')
+    case 'server_unreachable':
+      return pick(locale, 'The database server did not answer, so its slow query log could not be located.', 'لم يستجب خادم قاعدة البيانات، لذلك تعذر تحديد موضع سجل الاستعلامات البطيئة.')
+    case 'slow_log_not_in_a_file':
+      return pick(locale, 'The server writes slow queries to a table, not to a file.', 'يكتب الخادم الاستعلامات البطيئة في جدول وليس في ملف.')
+    case 'log_path_not_reviewed':
+      return pick(locale, 'The server writes this log outside the folders the panel may read.', 'يكتب الخادم هذا السجل خارج المجلدات المسموح للوحة بقراءتها.')
+    default:
+      return pick(locale, 'The log could not be read.', 'تعذرت قراءة السجل.')
+  }
+}
+
 interface DomainsListResponse {
   readonly domains?: readonly { readonly id: string; readonly name: string }[]
 }
@@ -52,6 +74,7 @@ export default function LogsPage(props: WorkspacePageProps) {
   const [liveTail, setLiveTail] = useState(false)
   const [selectedLogEntry, setSelectedLogEntry] = useState<LogObservation['items'][number] | null>(null)
 
+  const [dbEngine, setDbEngine] = useState<DatabaseLogView['engine']>('mariadb')
   const [dbLogKind, setDbLogKind] = useState<'error' | 'slow'>('error')
   const [selectedDomainId, setSelectedDomainId] = useState<string>('')
 
@@ -65,8 +88,8 @@ export default function LogsPage(props: WorkspacePageProps) {
   )
 
   const dbLogResource = useLiveResource<DatabaseLogView>(
-    (signal) => apiGet<DatabaseLogView>(`/api/server/logs/database?log=${dbLogKind}`, { signal }),
-    { deps: [dbLogKind], topics: ['state', 'job', 'host:services', 'host:ssh'] },
+    (signal) => apiGet<DatabaseLogView>(`/api/server/logs/database?engine=${dbEngine}&log=${dbLogKind}`, { signal }),
+    { deps: [dbEngine, dbLogKind], topics: ['state', 'job', 'host:services', 'host:ssh'] },
   )
 
   const domainsResource = useLiveResource<DomainsListResponse>(
@@ -175,21 +198,18 @@ export default function LogsPage(props: WorkspacePageProps) {
     {
       id: 'at',
       header: pick(locale, 'Timestamp', 'الوقت'),
-      cell: ({ entry: row }) => {
-        const at = typeof row.at === 'string' ? row.at : null
-        return (
-          <span className="text-[12px] text-text-2 tabular-nums whitespace-nowrap" data-ds-ts="true">
-            {at ? <Bdi>{formatDateTime(at, locale)}</Bdi> : '—'}
-          </span>
-        )
-      },
+      cell: ({ entry: row }) => (
+        <span className="text-[12px] text-text-2 tabular-nums whitespace-nowrap" data-ds-ts="true">
+          {row.at ? <Bdi>{formatDateTime(row.at, locale)}</Bdi> : '—'}
+        </span>
+      ),
       mobileRole: 'secondary',
     },
     {
       id: 'level',
       header: pick(locale, 'Level / User', 'المستوى / المستخدم'),
       cell: ({ entry: row }) => {
-        const label = typeof row.level === 'string' ? row.level : typeof row.user === 'string' ? row.user : '—'
+        const label = row.level ?? row.user ?? '—'
         const tone = label === 'error' ? 'bad' : label === 'warning' ? 'warn' : 'neutral'
         return <StatusBadge tone={tone} label={label} />
       },
@@ -198,17 +218,21 @@ export default function LogsPage(props: WorkspacePageProps) {
     {
       id: 'content',
       header: pick(locale, 'Entry', 'المحتوى'),
-      cell: ({ entry: row }) => {
-        const text = typeof row.message === 'string' ? row.message : typeof row.sql === 'string' ? row.sql : JSON.stringify(row)
-        return (
-          <div className="font-mono text-[12px] leading-[18px] text-text max-w-2xl break-all">
-            <Bdi>{text}</Bdi>
-          </div>
-        )
-      },
+      cell: ({ entry: row }) => (
+        <div className="font-mono text-[12px] leading-[18px] text-text max-w-2xl break-all">
+          <Bdi>{row.message || row.sql || '—'}</Bdi>
+        </div>
+      ),
       mobileRole: 'primary',
     },
-  ], [locale])
+    ...(dbLogKind === 'slow' ? [{
+      id: 'queryTime',
+      header: pick(locale, 'Duration (s)', 'المدة (ث)'),
+      numeric: true,
+      cell: ({ entry: row }) => row.queryTime == null ? '—' : formatNumber(row.queryTime, locale),
+      sortValue: ({ entry: row }) => row.queryTime ?? -1,
+    } satisfies DataTableColumn<(typeof dbRows)[number]>] : []),
+  ], [dbLogKind, locale])
 
   const findingColumns = useMemo<DataTableColumn<LogSecurityReport['findings'][number]>[]>(() => [
     {
@@ -350,11 +374,20 @@ export default function LogsPage(props: WorkspacePageProps) {
                     toolbarExtra={
                       <div className="flex flex-wrap items-center gap-2">
                         <Select
+                          ariaLabel={pick(locale, 'Database server', 'خادم قاعدة البيانات')}
+                          value={dbEngine}
+                          onValueChange={(v) => setDbEngine(v as DatabaseLogView['engine'])}
+                          options={[
+                            { value: 'mariadb', label: 'MariaDB' },
+                            { value: 'postgresql', label: 'PostgreSQL' },
+                          ]}
+                        />
+                        <Select
                           ariaLabel={pick(locale, 'Log type', 'نوع السجل')}
                           value={dbLogKind}
                           onValueChange={(v) => setDbLogKind(v as 'error' | 'slow')}
                           options={[
-                            { value: 'error', label: pick(locale, 'MariaDB error log', 'سجل أخطاء MariaDB') },
+                            { value: 'error', label: pick(locale, 'Error log', 'سجل الأخطاء') },
                             { value: 'slow', label: pick(locale, 'Slow query log', 'سجل الاستعلامات البطيئة') },
                           ]}
                         />
@@ -366,7 +399,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                       </div>
                     }
                     emptyTitle={pick(locale, 'No database log entries', 'لا توجد مدخلات في سجل قاعدة البيانات')}
-                    emptyDescription={dbLogResource.data?.reason ?? undefined}
+                    emptyDescription={databaseLogNote(locale, dbLogResource.data)}
                     pageSize={25}
                   />
                 )}

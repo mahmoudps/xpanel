@@ -7710,30 +7710,18 @@ async fn host_logs_handler(
     let observed = now_iso_millis_utc();
     let sub = rest.split('/').next().unwrap_or("");
     if sub == "database" {
-        let log_kind = uri
+        let query: std::collections::HashMap<&str, &str> = uri
             .query()
             .unwrap_or("")
             .split('&')
             .filter_map(|p| p.split_once('='))
-            .find(|(k, _)| *k == "log")
-            .map(|(_, v)| v)
-            .filter(|v| *v == "slow" || *v == "error")
-            .unwrap_or("error");
-        return Ok(json_response(
-            StatusCode::OK,
-            &serde_json::json!({
-                "log": log_kind,
-                "state": "unavailable",
-                "reason": "no_database_log_configured",
-                "observedAt": observed,
-                "source": serde_json::Value::Null,
-                "path": serde_json::Value::Null,
-                "sizeBytes": serde_json::Value::Null,
-                "truncated": false,
-                "recording": { "slowQueryLog": false, "longQueryTime": 10 },
-                "entries": [],
-            }),
-        ));
+            .collect();
+        let engine = query.get("engine").copied().unwrap_or("mariadb");
+        let log = query.get("log").copied().unwrap_or("error");
+        let view = crate::database_logs::view(&state, engine, log)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        return Ok(json_no_store(StatusCode::OK, &view));
     }
     if sub == "security-analysis" {
         let fail = |e| RouteError::from_err(e, &uri);
