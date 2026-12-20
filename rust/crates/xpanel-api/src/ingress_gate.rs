@@ -590,18 +590,6 @@ pub async fn handle_hook_op(
                 .forward_agent_raw(None, Method::GET, "/integrations/whmcs/module", None, None)
                 .await
         }
-        "server-plugin-package" => {
-            let name = path_param.unwrap_or("");
-            state
-                .forward_agent_raw(
-                    None,
-                    Method::GET,
-                    &format!("/server/plugins/{name}/package"),
-                    None,
-                    None,
-                )
-                .await
-        }
         "login-handoff" => consume_panel_handoff_login(state, headers, body).await,
         "temporary-login-get" => {
             let tok = path_param.unwrap_or("");

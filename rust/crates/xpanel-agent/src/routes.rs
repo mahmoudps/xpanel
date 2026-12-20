@@ -930,10 +930,6 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(account_pgp_public_handler),
         )
         .route(
-            "/accounts/{username}/plugins/{plugin}/{item}/icon",
-            get(account_plugin_icon_handler),
-        )
-        .route(
             "/accounts/{username}/runtime",
             get(account_runtime_handler).post(account_runtime_handler),
         )
@@ -1000,10 +996,6 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route(
             "/host/mail/marketing/prepare",
             post(host_mail_marketing_prepare_handler),
-        )
-        .route(
-            "/server/plugins/{name}/package",
-            get(server_plugin_package_handler),
         )
         .route("/transfers/ssh-key", get(transfers_ssh_key_handler))
         .route(
@@ -9874,21 +9866,6 @@ async fn account_pgp_public_handler(
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
-async fn account_plugin_icon_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path((_username, _plugin, _item)): Path<(String, String, String)>,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    Err(RouteError::from_err(
-        xpanel_err(ErrorCode::NotFound, "Plugin icon not found"),
-        &uri,
-    ))
-}
-
 async fn account_runtime_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -10497,24 +10474,6 @@ async fn host_ddns_check_handler(
     Ok(json_no_store(
         StatusCode::OK,
         &serde_json::json!({ "status": status }),
-    ))
-}
-
-async fn server_plugin_package_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path(name): Path<String>,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
-    Err(RouteError::from_err(
-        xpanel_err(
-            ErrorCode::NotFound,
-            format!("Plugin package '{name}' not found"),
-        ),
-        &uri,
     ))
 }
 

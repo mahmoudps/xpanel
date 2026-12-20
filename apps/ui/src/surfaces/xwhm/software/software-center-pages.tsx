@@ -39,6 +39,7 @@ import {
   BundlePackages, PackageControls, PackageLogs, PackageProgress, PackageResult, usePackageRefresh,
   type PackageJob, type ReviewChange,
 } from './package-jobs.tsx'
+import { PluginsSection } from './plugins-section.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { PearPackages } from './PearPackages.tsx'
 
@@ -501,29 +502,9 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
   // Distro packages tab
   const [distroPageFilter, setDistroPageFilter] = useState('')
 
-  // Plugin import
-  const [pluginFile, setPluginFile] = useState<File | null>(null)
-  const [pluginOverwrite, setPluginOverwrite] = useState(false)
-
   const filteredCatalog = (sc.view?.components ?? []).filter(c =>
     c.page === 'catalog' && (!categoryFilter || c.category === categoryFilter))
   const distroRows = (sc.view?.components ?? []).filter(c => !distroPageFilter || c.page === distroPageFilter)
-
-  const importPlugin = async () => {
-    if (!pluginFile) return
-    sc.setBusy(true)
-    sc.setError(null)
-    try {
-      const parsed = JSON.parse(await pluginFile.text()) as unknown
-      await apiPost('/api/server/plugins', { package: parsed, overwrite: pluginOverwrite })
-      setPluginFile(null)
-      pushToast({ title: bi(locale, 'Plugin package imported.', 'تم استيراد حزمة الإضافة.'), tone: 'ok' })
-    } catch (err) {
-      sc.setError(parseApiFailure(err, locale))
-    } finally {
-      sc.setBusy(false)
-    }
-  }
 
   const capState: CapabilityState =
     !sc.stale && sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'unavailable'
@@ -600,44 +581,8 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
             },
             {
               value: 'plugin',
-              label: bi(locale, 'Import plugin', 'استيراد إضافة'),
-              content: (
-                <Card>
-                  <CardHeader
-                    title={bi(locale, 'Import panel plugin package', 'استيراد حزمة إضافة للوحة')}
-                    subtitle={bi(
-                      locale,
-                      'Registers links and icons on the account home page; no third-party code executes.',
-                      'يسجل الروابط والأيقونات في الصفحة الرئيسية للحساب؛ لا يتم تنفيذ أي شيفرة خارجية.',
-                    )}
-                  />
-                  <CardBody className="space-y-4">
-                    <input
-                      type="file"
-                      accept="application/json,.json"
-                      disabled={sc.busy}
-                      onChange={e => setPluginFile(e.target.files?.[0] ?? null)}
-                      aria-label={bi(locale, 'Plugin package file', 'ملف حزمة الإضافة')}
-                      className="ds-input max-w-md"
-                    />
-                    <Switch
-                      checked={pluginOverwrite}
-                      onCheckedChange={setPluginOverwrite}
-                      disabled={sc.busy}
-                      label={bi(locale, 'Replace existing plugin of the same name', 'استبدال الإضافة الموجودة بنفس الاسم')}
-                    />
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      leadingIcon={<Upload className="size-4" />}
-                      disabled={sc.busy || !pluginFile}
-                      onClick={() => void importPlugin()}
-                    >
-                      {bi(locale, 'Import plugin', 'استيراد الإضافة')}
-                    </Button>
-                  </CardBody>
-                </Card>
-              ),
+              label: bi(locale, 'Panel plugins', 'إضافات اللوحة'),
+              content: <PluginsSection />,
             },
           ]}
         />

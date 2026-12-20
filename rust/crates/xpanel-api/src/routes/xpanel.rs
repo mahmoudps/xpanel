@@ -14,9 +14,10 @@ use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{HeaderMap, Method, StatusCode};
-use axum::response::Response;
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
+use base64::Engine;
 use serde_json::{Map, Value, json};
 use xpanel_core::{Account, AccountStatus, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
@@ -2023,7 +2024,7 @@ async fn account_plugin_icon(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let (caller, account) = assert_active_owner(
+    let (caller, _account) = assert_active_owner(
         &state,
         &headers,
         meta.as_deref(),
@@ -2032,13 +2033,31 @@ async fn account_plugin_icon(
         "plugins.read",
     )
     .await?;
-    let agent_path = format!(
-        "/accounts/{}/plugins/{plugin}/{item}/icon",
-        account.username
-    );
-    state
-        .forward_agent_raw(Some(&caller), Method::GET, &agent_path, None, None)
-        .await
+    let icon = state
+        .store_read(
+            "plugins.icon",
+            json!({ "caller": caller, "plugin": plugin, "item": item }),
+        )
+        .await?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(icon["data"].as_str().unwrap_or_default())
+        .unwrap_or_default();
+    let kind = if icon["type"] == "image/png" {
+        "image/png"
+    } else {
+        "image/svg+xml"
+    };
+    // The icon was checked when it was installed; an SVG opened on its own still gets no script.
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn collaboration_get(

@@ -16807,15 +16807,22 @@ async fn server_plugins_package(
         "server.plugins.read",
     )
     .await?;
-    state
-        .handle_hook_op(
-            "server-plugin-package",
-            &headers,
-            "",
-            Bytes::new(),
-            Some(&name),
-        )
-        .await
+    let package = state
+        .store_read("server.plugins.package", json!({ "name": name }))
+        .await?;
+    Ok(plugin_download(package))
+}
+
+/// A plugin package as a file the browser saves.
+fn plugin_download(package: Value) -> Response {
+    let name = package["name"].as_str().unwrap_or("plugin").to_owned();
+    let mut res = json_response(package);
+    if let Ok(v) = header::HeaderValue::from_str(&format!(
+        "attachment; filename=\"{name}.xpanel-plugin.json\""
+    )) {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    res
 }
 
 async fn server_plugin_generator(
@@ -16837,14 +16844,7 @@ async fn server_plugin_generator(
     let pkg = state
         .store_read("server.plugins.generate", Value::Object(parsed))
         .await?;
-    let name = pkg["name"].as_str().unwrap_or("plugin").to_owned();
-    let mut res = json_response(pkg);
-    if let Ok(v) = header::HeaderValue::from_str(&format!(
-        "attachment; filename=\"{name}.xpanel-plugin.json\""
-    )) {
-        res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
-    }
-    Ok(res)
+    Ok(plugin_download(pkg))
 }
 
 async fn server_themes_list(

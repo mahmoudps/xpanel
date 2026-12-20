@@ -4,6 +4,7 @@ import { Bdi } from '../../components/Bdi.tsx'
 import { ErrorState } from '../../components/ErrorState.tsx'
 import { Skeleton } from '../../components/Skeleton.tsx'
 import { apiGet, ApiError } from '../../lib/api-client.ts'
+import { PluginAnchor, usePluginLinks } from '../../surfaces/PluginLinks.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../lib/formatters.ts'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
@@ -52,6 +53,7 @@ function buildStats(data: AccountHomePayload, t: (key: string) => string, bytes:
 export function AccountInfo() {
   const { locale, t } = useI18n()
   const { me } = useAuth()
+  const plugins = usePluginLinks()
   const [data, setData] = useState<AccountHomePayload | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -146,6 +148,15 @@ export function AccountInfo() {
           )}
         </ul>
       </section>
+
+      {plugins.length > 0 && (
+        <section className="tg-panel" aria-labelledby="tg-info-plugins">
+          <h2 id="tg-info-plugins" className="tg-panel__title">{locale === 'ar' ? 'الإضافات' : 'Plugins'}</h2>
+          <ul className="tg-panel__links">
+            {plugins.map(link => <li key={`${link.plugin}/${link.id}`}><PluginAnchor link={link} className="gap-2" /></li>)}
+          </ul>
+        </section>
+      )}
 
       <section className="tg-panel" aria-labelledby="tg-info-stats">
         <h2 id="tg-info-stats" className="tg-panel__title">{t('toolsGrid.info.statistics')}</h2>

@@ -5428,7 +5428,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             theme_packages::stylesheet(store, req_str_param(params, "id", "theme id is required")?)?
         }
         "server.plan_features.plugins" => plugin_generator::plan_features(store)?,
-        "plugins.for_account" => {
+        "plugins.for_account" | "plugins.icon" => {
             let aid = caller
                 .as_ref()
                 .and_then(CallerContext::account_id)
@@ -5441,11 +5441,22 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let account = store
                 .get_account_by_id(aid)?
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-            plugin_generator::account_items(
-                store,
-                &disabled_plan_features(store, &account.plan_id)?,
-            )?
+            let disabled = disabled_plan_features(store, &account.plan_id)?;
+            if op == "plugins.icon" {
+                plugin_generator::account_icon(
+                    store,
+                    &disabled,
+                    req_str_param(params, "plugin", "plugin name is required")?,
+                    req_str_param(params, "item", "plugin item is required")?,
+                )?
+            } else {
+                plugin_generator::account_items(store, &disabled)?
+            }
         }
+        "server.plugins.package" => plugin_generator::package(
+            store,
+            req_str_param(params, "name", "plugin name is required")?,
+        )?,
         "server.plugins.list" => store
             .server_settings()
             .read_or_default("plugins/installed.json", json!({ "plugins": [] }))?,
@@ -6147,6 +6158,7 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "logs.",
         "ui_preferences.",
         "server.themes.",
+        "server.plugins.",
         "personal_preferences.",
         "admin_preferences.",
         "admin_notifications.",
@@ -9983,22 +9995,19 @@ fn dispatch_store_mutate(
         "server.themes.delete" => {
             theme_packages::delete(store, req_str_param(params, "id", "theme id is required")?)
         }
-        "server.plugins.install" | "server.plugins.delete" => {
+        "server.plugins.delete" => plugin_generator::remove(
+            store,
+            req_str_param(params, "name", "plugin name is required")?,
+        ),
+        "server.plugins.install" => {
             let rel = "plugins/installed.json";
             let mut cur = store
                 .server_settings()
                 .read_or_default(rel, json!({ "plugins": [] }))?;
-            if op == "server.plugins.install" {
-                let record = plugin_generator::install_record(store, body, caller.username())?;
-                if let Some(arr) = cur.get_mut("plugins").and_then(Value::as_array_mut) {
-                    arr.retain(|p| p["name"] != record["name"]);
-                    arr.push(record);
-                }
-            } else if op == "server.plugins.delete" {
-                let name = req_str_param(params, "name", "plugin name is required")?;
-                if let Some(arr) = cur.get_mut("plugins").and_then(Value::as_array_mut) {
-                    arr.retain(|p| p.get("name").and_then(Value::as_str) != Some(name));
-                }
+            let record = plugin_generator::install_record(store, body, caller.username())?;
+            if let Some(arr) = cur.get_mut("plugins").and_then(Value::as_array_mut) {
+                arr.retain(|p| p["name"] != record["name"]);
+                arr.push(record);
             }
             store.server_settings().write_json(rel, &cur)?;
             Ok(cur)

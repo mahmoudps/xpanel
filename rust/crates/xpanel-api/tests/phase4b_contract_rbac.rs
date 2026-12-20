@@ -2896,7 +2896,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         data(links)["items"],
-        json!([{"name":"Help", "feature":null}])
+        json!([{"name":"Help", "feature":null, "plugin":"links"}])
     );
     let root = whm_root(&fix).await;
     let (status, features) = root(
@@ -23395,6 +23395,36 @@ async fn reseller_patch_null_clears_and_suspension_takes_only_a_reason_and_plugi
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (_, listed) = root(Method::GET, "/api/server/plugins".into(), None).await;
     assert_eq!(listed["plugins"], json!([]));
+
+    // A generated package installs, downloads as the same file and is removed once.
+    let items = json!([{
+        "id": "notes", "name": "Notes", "group": "Office", "priority": 10,
+        "uri": "https://notes.example.test/", "feature": null,
+        "icon": { "type": "image/svg+xml", "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0OCIgaGVpZ2h0PSI0OCI+PGNpcmNsZSBjeD0iMjQiIGN5PSIyNCIgcj0iMjAiIGZpbGw9IiMxMjM0NTYiLz48L3N2Zz4=" },
+    }]);
+    let (st, package) = root(
+        Method::POST,
+        "/api/server/plugin-generator".into(),
+        Some(json!({ "name": "acme", "items": items, "overwrite": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{package}");
+    let (st, _) = root(
+        Method::POST,
+        "/api/server/plugins".into(),
+        Some(json!({ "package": package, "overwrite": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let one = || "/api/server/plugins/acme".to_owned();
+    let (st, saved) = root(Method::GET, format!("{}/package", one()), None).await;
+    assert_eq!((st, &saved), (StatusCode::OK, &package));
+    let (st, left) = root(Method::DELETE, one(), None).await;
+    assert_eq!((st, &left["plugins"]), (StatusCode::OK, &json!([])));
+    let (st, _) = root(Method::DELETE, one(), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = root(Method::GET, format!("{}/package", one()), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
