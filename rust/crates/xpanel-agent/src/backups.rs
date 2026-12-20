@@ -164,6 +164,12 @@ pub fn assert_backup_account_target(account: &AccountRecord) -> Result<()> {
             "the account is not a panel-managed user",
         ));
     }
+    if account.extra.trash.is_some() {
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            "restore the retained account before managing its backups",
+        ));
+    }
     if acc.status == AccountStatus::Terminating {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
@@ -1450,6 +1456,7 @@ impl BackupRunController {
         let mut accounts: Vec<_> = snapshot
             .accounts
             .iter()
+            .filter(|a| a.extra.trash.is_none())
             .filter(|a| {
                 schedule.selected_account_ids.is_empty()
                     || schedule.selected_account_ids.contains(&a.account.id)
@@ -1529,7 +1536,7 @@ impl BackupRunController {
             let Some(acc) = snapshot
                 .accounts
                 .iter()
-                .find(|a| &a.account.username == uname)
+                .find(|a| a.extra.trash.is_none() && &a.account.username == uname)
             else {
                 return Err(xpanel_err(
                     ErrorCode::NotFound,
@@ -1578,6 +1585,7 @@ impl BackupRunController {
         let accounts: Vec<AccountRecord> = snapshot
             .accounts
             .iter()
+            .filter(|a| a.extra.trash.is_none())
             .filter(|a| {
                 schedule.selected_account_ids.is_empty()
                     || schedule.selected_account_ids.contains(&a.account.id)

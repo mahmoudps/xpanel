@@ -498,7 +498,7 @@ pub(crate) fn build_mail_routing_domains(store: &StateStore) -> xpanel_core::Res
     let accounts = store.list_stored_accounts(None)?;
     let active: HashMap<&str, &str> = accounts
         .iter()
-        .filter(|a| a.status != xpanel_core::AccountStatus::Terminating)
+        .filter(|a| a.trash.is_none() && a.status != xpanel_core::AccountStatus::Terminating)
         .map(|a| (a.id.as_str(), a.username.as_str()))
         .collect();
     let owners: HashMap<&str, &str> = accounts

@@ -1326,6 +1326,7 @@ fn resolve_account_by_username(
         .store
         .get_account_by_username(username)
         .map_err(|e| RouteError::from_err(e, uri))?
+        .filter(|a| a.extra.trash.is_none())
         .ok_or_else(|| {
             RouteError::from_err(
                 xpanel_err(

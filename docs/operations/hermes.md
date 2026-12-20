@@ -10,6 +10,8 @@ and [operations catalogue](../OPERATIONS.md#xpanel-ops-assistant) first.
 1. Use the worker, activation tool and service template from the API revision. Place
    them directly under `/usr/local/lib/xpanel-hermes`, together with `model.gguf`,
    `llama-server`, its libraries in `lib/` and the prepared `venv/bin/python`.
+   Place the dynamic `libggml-cpu-*.so` backends beside `llama-server` for
+   CPU discovery. The loader search path alone does not register them.
    The environment must import `run_agent.AIAgent` in isolated mode. The service
    identity needs read and execute access. The API user must be able to read
    `activate.py` for the local probe. Keep the tree and its ancestors owned by

@@ -4012,6 +4012,7 @@ mod tests {
             moved_at: "2026-01-01T10:00:00Z".into(),
             was_suspended: false,
         });
+        assert!(crate::backups::assert_backup_account_target(alice).is_err());
         let restricted = compile_desired_generation_for_root(
             &held,
             &test_os(),

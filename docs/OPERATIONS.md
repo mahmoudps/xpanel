@@ -303,11 +303,18 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - Agent unreachable: compare `systemctl status xpanel-agent.service`, `journalctl -u xpanel-agent.service`, and `stat -c '%a %U:%G %n' /run/xpanel /run/xpanel/agent.sock`. Never widen the socket permissions.
 - Every step-by-step procedure is in the [operational runbooks](operations/runbooks.md).
 
+## Account trash
+
+Use the [account retention and restoration procedure](operations/account-trash.md)
+to suspend a hosted account and retain its data and import history. Termination
+and discarding archives are separate, destructive actions.
+
 ## xPanel Ops Assistant
 
 Open **Server health → xPanel Ops Assistant** in xWHM at
 `/whm/monitoring/health/ops-assistant`. Use the existing xWHM installation and release procedure.
-The assistant is built into the SPA and Rust API. There is no separate plugin runtime.
+The assistant is built into the SPA and Rust API. For local inference,
+see [Hermes activation and recovery](operations/hermes.md).
 
 ### Enable, delegate and revoke
 
@@ -340,7 +347,7 @@ access to native administration pages remains subject to their own controls.
   runs under the same policy within 60 seconds are refused.
 - **Scheduled** checks run unattended in automatic mode. In approval mode, request a check
   when needed. The API evaluates eligible rules every minute while online. The usual minimum
-  interval is 15 minutes, 4 minutes for Linux health and the panel certificate, and one day for archive checks.
+  interval is 15 minutes, 4 minutes for Linux health, traffic and the panel certificate, and one day for archive checks.
 - **Conditional** actions require current evidence for unattended execution. In approval
   mode, enable scheduled proposals for the individual action to let the timer queue a review.
   Each proposal still requires approval. New grants and changes into approval mode leave
@@ -362,8 +369,8 @@ script, network target, file path or model response becomes an operation.
 | Infrastructure services | Grant `restart:<unit>.service`, `enable:<unit>.service` and `disable:<unit>.service` separately. Service Manager must permit the exact unit and verb. A timed restart requires an enabled, loaded, failed unit. Manual restarts can interrupt clients. Boot activation changes are on request only. |
 | Infrastructure packages | On request, `repair:dpkg-configure`, `repair:apt-fix-broken` and `repair:dnf-cache-refresh` require a current Repair Center diagnosis and ready preview. Package removal is refused. Installation and service interruptions remain possible. Check the job. |
 | Performance | Scheduled `assess-performance` summarizes CPU samples. On request, `performance-check` reads current monitoring and `cache-purge` advances the cache epoch for the reviewed enabled proxies. Expect cold caches. |
-| Security | Scheduled `review-security` summarizes login outcomes. On request, `flood-check` reads effective limits, `flood-protect` sets the nginx per-address connection ceiling to 100 without weakening a tighter limit, and `network-protect` or `network-disable` changes the network limits in the same flood policy. |
-| Logs | Scheduled `analyze-logs` counts audit failures, repeated failures and denials. Scheduled `log-rotation-check` inspects rotation. On request, `archive-logs` enables future default site log archiving and disables automatic expiry. Monitor disk use. Restoring the previous defaults may resume expiry. |
+| Security | Scheduled `review-security` summarizes login outcomes. Scheduled [traffic analysis](operations/traffic-observations.md) uses `flood-check`. Each of `adapt-echo`, `adapt-transport` and `adapt-web` needs a fresh proposal and interactive confirmation. On request, `flood-protect` sets the nginx per-address connection ceiling to 100 without weakening a tighter limit, and `network-protect` or `network-disable` changes the network limits in the same flood policy. |
+| Logs | Scheduled [log analysis](operations/log-analysis.md) compares hourly audit failures, sign-in failures and journal errors when coverage allows. Scheduled `log-rotation-check` inspects rotation. On request, `archive-logs` enables future default site log archiving and disables automatic expiry. Monitor disk use. Restoring the previous defaults may resume expiry. |
 | Backups | On request, `backup-check` reviews workspace and runs. `backup` uses the saved plan including eligible destinations, retention and optional control backup. Transfers can leave the host and retention may remove archives. Conditional `local-backup` and scheduled `verify-archive` have narrower limits below. |
 | Mail | Scheduled `mail-check` reads queue counts. Conditional `mail-retry` attempts delivery of one deferred message from a complete queue snapshot. An attempt does not establish delivery. |
 | TLS and DNS | Scheduled `panel-certificate` reads configured listeners. Conditional `renew-panel-tls` submits the existing management renewal unit for a matching certificate expiring within 14 days on all three listeners. Verify issuance independently. On request, `tls-check` and `dns-check` review the native workspaces. `autossl` starts a run only under an enabled policy and active scheduler. |
@@ -372,7 +379,7 @@ script, network target, file path or model response becomes an operation.
 | Predictive | Scheduled `forecast-capacity` projects disk usage one hour ahead by linear regression. It requires six or more observations spanning at least five minutes and rejects gaps over five minutes. Treat the result as an estimate. |
 | Changes | Scheduled `audit-changes` counts recognized changes, failures and approvals. On request, `rebuild-index` rebuilds local search from saved state. |
 
-Login and audit analysis examine at most the latest 256 records within 24 hours.
+`review-security` and `audit-changes` examine at most the latest 256 records within 24 hours.
 The dashboard retains aggregate numbers, never raw log text. The assistant does not
 install Fail2ban or infer an attack from a count.
 

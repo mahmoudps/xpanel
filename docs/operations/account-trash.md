@@ -19,7 +19,9 @@ and skips active cron entries. The host compiles empty managed MariaDB
 grants while preserving the saved grants. PostgreSQL uses its suspension
 rules. Credentials and second-factor enrolments stay intact. Linked import
 records and their archives are retained outside the active transfer list.
-A linked import cannot be synced or discarded until restoration. Check for
+A linked import cannot be synced or discarded until restoration.
+Scheduled backups skip retained accounts. Existing snapshots are kept.
+Restoring backup contents requires restoring the account first. Check for
 unmanaged database access and open external connections before moving
 accounts that require full isolation.
 
