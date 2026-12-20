@@ -92,6 +92,7 @@ fn trigger(id: &str) -> &'static str {
                 | "hermes-review"
                 | "verify-archive"
                 | "mail-check"
+                | "flood-check"
                 | "drift-check"
                 | "log-rotation-check"
         )
@@ -558,7 +559,7 @@ async fn perform_one(
         if let Some(source) = entry.undo_of {
             if let Some(prev) = book.history.iter_mut().find(|e| e.id == source) {
                 // Traffic changes remain provisional until the confirmation window closes.
-                if action != "flood-protect" || done.status == "completed" {
+                if !native::reversible_traffic(action) || done.status == "completed" {
                     prev.rollback = None;
                 }
                 if done.status == "completed" {

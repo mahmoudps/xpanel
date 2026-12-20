@@ -660,6 +660,8 @@ pub struct HostMetricsObservation {
     pub disk_available_bytes: Option<u64>,
     pub cpu_percent: Option<f64>,
     pub processes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<xpanel_db::repos::metrics::TrafficCounters>,
 }
 
 impl HostMetricsObservation {
@@ -669,6 +671,7 @@ impl HostMetricsObservation {
             || self.disk_total_bytes.is_some()
             || self.cpu_percent.is_some()
             || self.processes.is_some()
+            || self.traffic.is_some()
     }
 }
 

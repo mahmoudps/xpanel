@@ -8,7 +8,7 @@ import { FirewallPage } from '../surfaces/xwhm/security/FirewallPage.tsx'
 import { FloodProtectionPage } from '../surfaces/xwhm/security/FloodProtectionPage.tsx'
 import { confirmChange, hasPendingState, type PendingChange } from '../surfaces/xwhm/security/firewall-confirmation.ts'
 import {
-  floodDraft, hasFloodState, requestFloodChange, validateLimits, type FloodResponse,
+  floodDraft, hasFloodState, requestFloodChange, trafficChange, validateLimits, type FloodResponse, type TrafficReport,
 } from '../surfaces/xwhm/security/flood-policy.ts'
 
 const observation = vi.hoisted(() => ({ data: null as unknown, stale: false, error: null as Error | null }))
@@ -43,6 +43,40 @@ function render(data: unknown, { stale = false, error = null, firewall = false }
 }
 
 describe('flood protection', () => {
+  it('reviews a sustained rate through the same revision and rejects expired or cross-layer suggestions', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const steady = { state: 'steady', rate: 10, baseline: 5, limit: null } as const
+    const target = { ...policy, webRequestsPerSecond: 28 }
+    const traffic: TrafficReport = {
+      samples: 16, observedAt: now, echo: steady, tcp: steady, udp: steady,
+      web: { state: 'sustained', rate: 520, baseline: 14, limit: 28 },
+      proposals: { 'adapt-web': target },
+    }
+    const measured = { ...view, traffic }
+    const html = render(measured)
+    expect(html).toContain('Sustained increase')
+    expect(html).toContain('Review website limit')
+    expect(html).not.toContain('Review ICMP limit')
+    expect(render(measured, { stale: true })).not.toContain('Sustained increase')
+    const action = 'adapt-web'
+    expect(trafficChange(measured, action, now + 91)).toBeNull()
+    expect(trafficChange(measured, action, now - 1)).toBeNull()
+    expect(trafficChange({ ...measured, pending }, action, now)).toBeNull()
+    expect(trafficChange({ ...measured, effective: { ...policy, webRequestsPerSecond: 12 } }, action, now)).toBeNull()
+    const mixed = { ...traffic, proposals: { [action]: { ...target, pingPerSecond: 5 } } }
+    expect(trafficChange({ ...view, traffic: mixed }, action, now)).toBeNull()
+    for (const state of ['missing', 'spike', 'learning', 'stale'] as const) {
+      const partial = { ...traffic, web: { ...traffic.web, state } }
+      expect(render({ ...view, traffic: partial })).not.toContain('Review website limit')
+    }
+    const change = trafficChange(measured, action, now)!
+    expect(change).toEqual({ expectedRevision: 'r', policy: target, adapt: action })
+    vi.mocked(apiPut).mockClear()
+    await requestFloodChange(change, true)
+    expect(apiPut).toHaveBeenCalledExactlyOnceWith('/api/server/sec/flood', { ...change, dryRun: true })
+    vi.mocked(apiPut).mockClear()
+  })
+
   it('uses the server limits without mistaking automatic values or a zero burst for overrides', () => {
     const draft = floodDraft(view)
     expect(draft.webRequestBurst).toBe('0')

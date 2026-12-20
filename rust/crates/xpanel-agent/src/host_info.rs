@@ -23,6 +23,8 @@ use tokio::sync::Mutex;
 use xpanel_core::{AccountStatus, ErrorCode, Limit, OsFamily, Result};
 use xpanel_os::SupportedOs;
 
+mod traffic;
+
 pub const OPENDKIM_SOCKET_PATH: &str = "/var/spool/postfix/opendkim/opendkim.sock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -529,6 +531,18 @@ impl HostMetricsService {
     }
 
     pub async fn collect_once(&self) -> Result<HostMetricsObservation> {
+        self.collect(None).await
+    }
+
+    pub(crate) async fn collect_scheduled(&self) -> Result<HostMetricsObservation> {
+        self.collect(Some(traffic::counters(&self.executor).await))
+            .await
+    }
+
+    async fn collect(
+        &self,
+        traffic: Option<xpanel_db::repos::metrics::TrafficCounters>,
+    ) -> Result<HostMetricsObservation> {
         let df_cmd = vec![
             "/usr/bin/df".to_string(),
             "-B1".to_string(),
@@ -555,7 +569,10 @@ impl HostMetricsService {
             }),
         );
 
-        let mut obs = HostMetricsObservation::default();
+        let mut obs = HostMetricsObservation {
+            traffic,
+            ..Default::default()
+        };
         if let Ok(Some(load_text)) = load_res
             && let Ok(l) = parse_loadavg(&load_text)
         {

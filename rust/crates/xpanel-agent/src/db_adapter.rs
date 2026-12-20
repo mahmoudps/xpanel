@@ -458,6 +458,7 @@ impl AgentDbPort for SqliteAgentDb {
             disk_available_bytes: observation.disk_available_bytes,
             cpu_percent: observation.cpu_percent,
             processes: observation.processes,
+            traffic: observation.traffic,
         };
         self.run_write(move || {
             let _ = metrics::record_host_metrics_sample(&db, Some(&at), &obs)?;

@@ -3,7 +3,7 @@
 use super::{ApiError, Review, Value, json, request, revision, unavailable, unverified};
 use crate::{
     AppState,
-    firewall_workspace::CONFIRM_WINDOW_SECS,
+    firewall_workspace::{CONFIRM_WINDOW_SECS, traffic},
     routes::is_canonical_uuid,
     session::{RequestMeta, now_ms, parse_iso_ms},
 };
@@ -11,10 +11,7 @@ use axum::{
     body::to_bytes,
     http::{HeaderMap, Method, StatusCode},
 };
-use xpanel_state::{
-    SecFloodPolicy,
-    validate::{panel_config_revision, validate_sec_flood_policy},
-};
+use xpanel_state::{SecFloodPolicy, validate::panel_config_revision};
 
 pub(super) const PATH: &str = "/api/server/sec/flood";
 const WEB_CEILING: u32 = 100;
@@ -43,10 +40,7 @@ fn read(view: &Value) -> Result<SecFloodPolicy, ApiError> {
 // Saving arms all network fields. Never wake an inactive profile, convert
 // an unreviewed one, or replace computed settings with explicit values.
 fn editable(p: &SecFloodPolicy) -> bool {
-    !p.adaptive
-        && p.network_reviewed == p.enabled
-        && (p.enabled || p == &SecFloodPolicy::default())
-        && validate_sec_flood_policy(p).is_ok()
+    !p.adaptive && traffic::editable(p)
 }
 
 fn current(view: &Value) -> Result<SecFloodPolicy, ApiError> {
@@ -62,10 +56,83 @@ pub(super) fn metrics(view: &Value) -> Result<Value, ApiError> {
     let transport = u8::from(p.connections_per_address.is_some())
         + u8::from(p.new_connections_per_second.is_some())
         + u8::from(p.udp_packets_per_second.is_some());
-    Ok(
-        json!({"enabled": u8::from(p.enabled), "networkLimits":u8::from(p.ping_per_second.is_some()),
-        "transportLimits":transport, "webConnections":p.web_connections_per_address.unwrap_or(0)}),
-    )
+    let mut out = json!({"enabled": u8::from(p.enabled), "networkLimits":u8::from(p.ping_per_second.is_some()),
+        "transportLimits":transport, "webConnections":p.web_connections_per_address.unwrap_or(0)});
+    let evidence = &view["traffic"];
+    if let Some(at) = evidence["observedAt"].as_i64() {
+        for key in ["echo", "tcp", "udp", "web"] {
+            let row = &evidence[key];
+            if matches!(
+                row["state"].as_str(),
+                Some("steady" | "spike" | "sustained")
+            ) && let (Some(rate), Some(baseline)) =
+                (row["rate"].as_u64(), row["baseline"].as_u64())
+            {
+                out["trafficAt"] = json!(at);
+                out[format!("{key}Rate")] = json!(rate);
+                out[format!("{key}Baseline")] = json!(baseline);
+                out[format!("{key}Sustained")] = json!(u8::from(row["state"] == "sustained"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn transition(action: &str, plan: &Value) -> Result<(SecFloodPolicy, SecFloodPolicy), ApiError> {
+    let before = policy(&plan["before"])?;
+    let after = policy(&plan["after"])?;
+    if plan != &json!({"action":action,"before":before,"after":after})
+        || traffic::proposal(&before, action, &after).as_ref() != Some(&after)
+    {
+        return Err(unavailable());
+    }
+    Ok((before, after))
+}
+
+pub(super) fn adapt(
+    view: &Value,
+    action: &str,
+    original: Option<&Value>,
+) -> Result<Review, ApiError> {
+    let before = read(view)?;
+    if view.get("pending") != Some(&Value::Null) || !traffic::editable(&before) {
+        return Err(unavailable());
+    }
+    let (after, plan) = if let Some(undo) = original {
+        let (prior, applied) = transition(action, undo)?;
+        if view["state"] != "saved" || applied != before {
+            return Err(unavailable());
+        }
+        (prior, json!({"restore":undo}))
+    } else {
+        let next = policy(&view["traffic"]["proposals"][action])?;
+        let plan = json!({"action":action,"before":before,"after":next});
+        transition(action, &plan)?;
+        (next, plan)
+    };
+    let mut body = json!({"expectedRevision":revision(view)?,"policy":after});
+    if original.is_none() {
+        body["adapt"] = json!(action);
+    }
+    let current = json!(before.effective());
+    let proposed = json!(after.effective());
+    let mut impact = json!({"confirmWindowSeconds":CONFIRM_WINDOW_SECS});
+    for (field, prefix) in [
+        ("pingPerSecond", "Echo"),
+        ("newConnectionsPerSecond", "Tcp"),
+        ("udpPacketsPerSecond", "Udp"),
+        ("webRequestsPerSecond", "Web"),
+    ] {
+        if current[field] != proposed[field] {
+            impact[format!("previous{prefix}Limit")] = json!(current[field].as_u64().unwrap_or(0));
+            impact[format!("proposed{prefix}Limit")] = json!(proposed[field].as_u64().unwrap_or(0));
+        }
+    }
+    Ok(Review {
+        plan,
+        impact,
+        write: Some((PATH, body)),
+    })
 }
 
 pub(super) fn network(view: &Value, firewall: &Value, enable: bool) -> Result<Review, ApiError> {
@@ -168,11 +235,17 @@ pub(super) fn settle(
     if view.get("pending") != Some(&Value::Null) {
         return Err(super::super::conflict());
     }
-    if source.action == "flood-protect"
+    if super::reversible_traffic(&source.action)
         && let Some(undo) = source.rollback.as_ref()
     {
-        let prior = policy(&undo.snapshot["before"])?;
-        if observed != protected(&prior)? {
+        let (prior, applied) = if source.action == "flood-protect" {
+            let prior = policy(&undo.snapshot["before"])?;
+            let applied = protected(&prior)?;
+            (prior, applied)
+        } else {
+            transition(&source.action, &undo.snapshot)?
+        };
+        if observed != applied {
             source.rollback = None;
             if reversing && observed == prior {
                 source.status = "rolled-back".into();
@@ -254,6 +327,45 @@ mod tests {
 
     fn firewall() -> Value {
         json!({"enabled":true,"blockPing":false,"pending":null,"revision":"b".repeat(64),"confirmWindowSeconds":120})
+    }
+
+    #[test]
+    fn adaptive_rollback_is_bound_to_the_exact_layer_and_policy() {
+        let before = SecFloodPolicy {
+            enabled: true,
+            network_reviewed: true,
+            adaptive: true,
+            web_request_burst: Some(0),
+            ping_per_second: Some(10),
+            ..Default::default()
+        };
+        let after = SecFloodPolicy {
+            web_requests_per_second: Some(22),
+            ..before.clone()
+        };
+        let mut view = saved(&before);
+        assert!(adapt(&view, "adapt-web", None).is_err());
+        view["traffic"] = json!({"proposals":{"adapt-web":after}, "observedAt":1000,
+            "web":{"rate":520,"baseline":11,"state":"sustained"}, "tcp":{"state":"missing"}});
+        let facts = metrics(&view).unwrap();
+        assert_eq!(facts["webSustained"], 1);
+        assert!(facts.get("tcpRate").is_none());
+        let forward = adapt(&view, "adapt-web", None).unwrap();
+        assert_eq!(forward.impact["previousWebLimit"], 45);
+        assert_eq!(forward.impact["proposedWebLimit"], 22);
+        assert_eq!(forward.write.unwrap().1["adapt"], "adapt-web");
+        let applied = saved(&after);
+        let restore = adapt(&applied, "adapt-web", Some(&forward.plan))
+            .unwrap()
+            .write
+            .unwrap()
+            .1;
+        assert_eq!(restore["policy"], json!(before));
+        assert!(restore.get("adapt").is_none());
+        assert!(adapt(&applied, "adapt-echo", Some(&forward.plan)).is_err());
+        assert!(adapt(&view, "adapt-web", Some(&forward.plan)).is_err());
+        view["traffic"]["proposals"]["adapt-web"]["pingPerSecond"] = json!(9);
+        assert!(adapt(&view, "adapt-web", None).is_err());
     }
 
     #[test]

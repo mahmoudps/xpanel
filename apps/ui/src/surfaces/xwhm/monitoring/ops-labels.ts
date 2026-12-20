@@ -58,7 +58,14 @@ export function operationLabels(locale: LocaleCode) {
     'dns-check': text('Checks the saved nameservers and zones.', 'يفحص خوادم الأسماء والمناطق المحفوظة.'),
     'tls-check': text('Counts certificates that have expired or expire within 30 days.', 'يحصي الشهادات المنتهية أو التي تنتهي خلال 30 يومًا.'),
     autossl: text('Starts a server-wide certificate run. It may request certificates from an external issuer.', 'يبدأ معالجة شهادات الخادم بالكامل. قد يطلب شهادات من جهة إصدار خارجية.'),
-    'flood-check': text('Checks effective network, transport and web limits.', 'يفحص حدود الشبكة والنقل والويب الفعلية.'),
+    'flood-check': text('Checks effective limits and recent host rates. Missing or outdated measurements are omitted.',
+      'يفحص الحدود الفعلية ومعدّلات الخادم الأخيرة. يستبعد القياسات المفقودة والقديمة.'),
+    'adapt-echo': text('Tightens the ICMP echo limit per source only after a sustained rise. Requires an active firewall and allowed ping.',
+      'يخفّض حدّ طلبات صدى ICMP لكل مصدر عند استمرار الارتفاع فقط. يتطلب جدارًا ناريًا نشطًا يسمح بطلبات الصدى.'),
+    'adapt-transport': text('A sustained host-wide rise can tighten per-source TCP or UDP limits on hosting ports. Requires an active firewall. SSH and panel TCP ports are excluded.',
+      'يخفّض حدّ اتصالات TCP الجديدة أو حزم UDP لكل مصدر عند استمرار الارتفاع. يتطلب جدارًا ناريًا نشطًا. تُستثنى منافذ TCP للإدارة وSSH.'),
+    'adapt-web': text('Tightens the request rate per site and address after a sustained rise in total NGINX requests. Shared addresses may be affected.',
+      'يخفّض حدّ الطلبات لكل موقع وعنوان بعد ارتفاع مستمر في إجمالي طلبات NGINX. قد يتأثّر مستخدمو العناوين المشتركة.'),
     'flood-protect': text('Sets the web limit to 100 connections per address and keeps stricter limits. Shared addresses may be affected. Network limits stay unchanged.',
       'يضبط حدّ اتصالات الويب على 100 اتصال لكل عنوان ويُبقي أي حدّ أشدّ. قد يتأثر مستخدمو العناوين المشتركة. تبقى حدود الشبكة كما هي.'),
     'performance-check': text('Checks peak CPU and memory use in available samples.', 'يفحص ذروة استخدام المعالج والذاكرة في العيّنات المتاحة.'),
@@ -125,6 +132,19 @@ export function operationLabels(locale: LocaleCode) {
     expiring: text('Expired or due in 30 days', 'المنتهية أو المتبقي عليها 30 يومًا أو أقل'),
     unassigned: text('Domains without a certificate', 'نطاقات بلا شهادة مسندة'), enabled: text('Enabled', 'التفعيل'),
     networkLimits: text('Network limits', 'حدود الشبكة'), transportLimits: text('Transport limits', 'حدود النقل'),
+    trafficAt: text('Traffic sample', 'وقت قياس الحركة'),
+    echoRate: text('ICMP echo/s', 'طلبات الصدى في الثانية'), echoBaseline: text('Usual ICMP echo/s', 'معدّل الصدى المعتاد في الثانية'),
+    echoSustained: text('Sustained ICMP rise', 'ارتفاع مستمر في طلبات الصدى'),
+    tcpRate: text('Passive TCP opens/s', 'اتصالات TCP الواردة في الثانية'), tcpBaseline: text('Usual TCP opens/s', 'معدّل TCP المعتاد في الثانية'),
+    tcpSustained: text('Sustained TCP rise', 'ارتفاع مستمر في اتصالات TCP'),
+    udpRate: text('UDP datagrams/s', 'حزم UDP في الثانية'), udpBaseline: text('Usual UDP datagrams/s', 'معدّل UDP المعتاد في الثانية'),
+    udpSustained: text('Sustained UDP rise', 'ارتفاع مستمر في حزم UDP'),
+    webRate: text('NGINX requests/s', 'طلبات NGINX في الثانية'), webBaseline: text('Usual requests/s', 'معدّل الطلبات المعتاد في الثانية'),
+    webSustained: text('Sustained HTTP rise', 'ارتفاع مستمر في طلبات الويب'),
+    previousEchoLimit: text('Previous echo limit/s', 'حدّ الصدى السابق في الثانية'), proposedEchoLimit: text('New echo limit/s', 'حدّ الصدى الجديد في الثانية'),
+    previousTcpLimit: text('Previous TCP limit/s', 'حدّ TCP السابق في الثانية'), proposedTcpLimit: text('New TCP limit/s', 'حدّ TCP الجديد في الثانية'),
+    previousUdpLimit: text('Previous UDP limit/s', 'حدّ UDP السابق في الثانية'), proposedUdpLimit: text('New UDP limit/s', 'حدّ UDP الجديد في الثانية'),
+    previousWebLimit: text('Previous HTTP limit/s', 'حدّ الويب السابق في الثانية'), proposedWebLimit: text('New HTTP limit/s', 'حدّ الويب الجديد في الثانية'),
     previousWebConnections: text('Previous limit per address', 'الحد السابق لكل عنوان'), webConnections: text('Web connections per address', 'اتصالات الويب لكل عنوان'),
     problems: text('Problems', 'المشكلات'), unavailable: text('Unavailable', 'غير متاح'), pending: text('Pending', 'قيد الانتظار'),
     archives: text('Archives', 'الأرشيفات'), brokenChains: text('Broken chains', 'سلاسل ناقصة'),
@@ -157,7 +177,7 @@ export function operationLabels(locale: LocaleCode) {
   }
   const firewallStep = text('Check connectivity and confirm manually in Flood Protection within 120 seconds of the change, in the same xWHM session. Otherwise the server tries to restore the previous settings.',
     'تحقّق من الاتصال وأكّد التغيير يدويًا في صفحة الحماية من الإغراق خلال 120 ثانية من تطبيقه باستخدام جلسة xWHM نفسها، وإلا سيحاول الخادم استعادة الإعدادات السابقة.')
-  const networkChange = (action: string) => action === 'network-protect' || action === 'network-disable' || action === 'flood-protect'
+  const networkChange = (action: string) => ['network-protect', 'network-disable', 'flood-protect', 'adapt-echo', 'adapt-transport', 'adapt-web'].includes(action)
   function effect(action: string) {
     const description = effects[action] ?? effects[action.split(':')[0] ?? '']
     return networkChange(action) ? description + ' ' + firewallStep : description

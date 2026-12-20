@@ -456,7 +456,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                             continue;
                         }
                     };
-                    if let Err(err) = bg_metrics.collect_once().await {
+                    if let Err(err) = bg_metrics.collect_scheduled().await {
                         tracing::debug!(error = %err, "host metrics sample skipped");
                     }
                     if let Err(err) = bg_reconciler.collect_account_metrics().await {

@@ -90,10 +90,10 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       if (typeof n !== 'boolean' && !Number.isFinite(n)) return []
       const unit = key.endsWith('Percent') ? '%' : /Mi?B$/i.test(key) ? ' MiB' : ''
       let value = String(n) + unit
-      if (typeof n === 'boolean' || ['enabled', 'archive', 'removePrevious'].includes(key)) value = n ? text('Yes', 'نعم') : text('No', 'لا')
-      else if (n === 0 && ['webConnections', 'previousWebConnections', 'retentionDays'].includes(key)) value = text('Unlimited', 'بلا حد')
+      if (typeof n === 'boolean' || key.endsWith('Sustained') || ['enabled', 'archive', 'removePrevious'].includes(key)) value = n ? text('Yes', 'نعم') : text('No', 'لا')
+      else if (n === 0 && (key.endsWith('Limit') || ['webConnections', 'previousWebConnections', 'retentionDays'].includes(key))) value = text('Unlimited', 'بلا حد')
       else if (n === 0 && ['pingPerSecond', 'newConnectionsPerSecond', 'newConnectionsBurst'].includes(key)) value = text('No new limit', 'بلا حد جديد')
-      else if (key === 'expiresAt') value = time(n)
+      else if (key === 'expiresAt' || key === 'trafficAt') value = time(n)
       else if (key === 'listeners') value = ['xPanel', 'xWHM', 'xMail'].filter((_, i) => n & (1 << i)).join(', ')
       return [{ key, label: metrics[key] ?? key, value }]
     })
@@ -295,6 +295,8 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     if (!r.rollbackOf) return effect(r.action)
     if (r.action === 'flood-protect') return text('Restores the previous web limit. Zero means no limit.',
       'يستعيد حدّ اتصالات الويب السابق. تعني القيمة صفر عدم وجود حدّ.') + ' ' + firewallStep
+    if (networkChange(r.action)) return text('Restores the previous rates only if the policy still matches this change.',
+      'يستعيد المعدّلات السابقة فقط إذا كانت السياسة ما زالت مطابقة لهذا التغيير.') + ' ' + firewallStep
     if (r.action === 'quarantine-temp') return text('Returns the file from the trash to the original staging directory.',
       'يعيد الملف من سلة المهملات إلى مجلده المؤقت الأصلي.')
     if (r.action === 'archive-logs') return text(

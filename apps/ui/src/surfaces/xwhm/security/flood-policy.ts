@@ -13,6 +13,21 @@ export type LimitName = typeof limitNames[number]
 interface Switches { enabled: boolean; adaptive: boolean }
 export type FloodPolicy = Switches & Record<LimitName, number | null>
 export type FloodDraft = Switches & Record<LimitName, string> & { revision: string }
+export const adjustments = ['adapt-echo', 'adapt-transport', 'adapt-web'] as const
+export type Adjustment = typeof adjustments[number]
+export const protocols = ['echo', 'tcp', 'udp', 'web'] as const
+export type Protocol = typeof protocols[number]
+type Signal = {
+  state: 'missing' | 'stale' | 'learning' | 'steady' | 'spike' | 'sustained'
+  rate: number | null
+  baseline: number | null
+  limit: number | null
+}
+export type TrafficReport = Record<Protocol, Signal> & {
+  observedAt: number | null
+  samples: number
+  proposals: Partial<Record<Adjustment, FloodPolicy>>
+}
 export interface FloodResponse {
   readonly state: 'saved' | 'default'
   readonly policy: FloodPolicy & { readonly networkReviewed?: boolean }
@@ -21,9 +36,50 @@ export interface FloodResponse {
   readonly pending: PendingChange | null
   readonly confirmWindowSeconds: number
   readonly dryRun?: boolean
+  readonly traffic?: TrafficReport
 }
 
-export type FloodChange = { readonly expectedRevision: string; readonly policy?: FloodPolicy }
+export type FloodChange = { readonly expectedRevision: string; readonly policy?: FloodPolicy; readonly adapt?: Adjustment }
+
+const signalFields = {
+  pingPerSecond: 'echo', newConnectionsPerSecond: 'tcp', udpPacketsPerSecond: 'udp', webRequestsPerSecond: 'web',
+} as const
+const scope: Record<Adjustment, readonly Protocol[]> = {
+  'adapt-echo': ['echo'], 'adapt-transport': ['tcp', 'udp'], 'adapt-web': ['web'],
+}
+
+export function hasTrafficReport(value?: TrafficReport): value is TrafficReport {
+  if (!value || !Number.isSafeInteger(value.samples) || value.samples < 0 || !value.proposals
+    || (value.observedAt !== null && !Number.isSafeInteger(value.observedAt))) return false
+  return protocols.every(key => {
+    const row = value[key]
+    if (!row) return false
+    if (['missing', 'stale', 'learning'].includes(row.state)) return true
+    return ['steady', 'spike', 'sustained'].includes(row.state)
+      && [row.rate, row.baseline].every(n => n !== null && Number.isSafeInteger(n) && n >= 0)
+  })
+}
+
+/** Recheck the layer at click time. The server independently re-evaluates it under the firewall lock. */
+export function trafficChange(data: FloodResponse, adapt: Adjustment, now: number): FloodChange | null {
+  const { traffic, pending, revision, effective } = data
+  if (pending || !hasTrafficReport(traffic) || !traffic.observedAt
+    || now < traffic.observedAt || now - traffic.observedAt > 90) return null
+  const policy = traffic.proposals[adapt]
+  if (!isPolicy(policy) || !policy.enabled || policy.adaptive !== data.policy.adaptive) return null
+  let changed = false
+  for (const key of limitNames) {
+    if (policy[key] === data.policy[key]) continue
+    if (!(key in signalFields)) return null
+    const protocol = signalFields[key as keyof typeof signalFields]
+    const next = policy[key]
+    const current = effective[key]
+    if (!scope[adapt].includes(protocol) || traffic[protocol].state !== 'sustained' || next === null
+      || next !== traffic[protocol].limit || (current !== null && current <= next)) return null
+    changed = true
+  }
+  return changed ? { expectedRevision: revision, policy, adapt } : null
+}
 
 export function needsNetworkReview({ policy, effective }: FloodResponse): boolean {
   return policy.enabled && policy.networkReviewed === false && networkLimits.some(key =>
