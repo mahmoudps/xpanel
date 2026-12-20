@@ -112,8 +112,11 @@ export interface DomainCopy {
     readonly runDirHint: string
     readonly pathQuotaLabel: string
     readonly unlimitedQuotaLabel: string
-    readonly quotaSupported: string
-    readonly quotaUnsupported: string
+    readonly quotaReady: string
+    readonly quotaUsed: string
+    readonly quotaNotApplied: string
+    readonly quotaUnavailable: string
+    readonly quotaUnsupported: Readonly<Record<'filesystem' | 'mount_option' | 'tool', string>>
     readonly expiresAtLabel: string
     readonly expiresAtHint: string
     readonly visitorLogLabel: string
@@ -489,10 +492,17 @@ const EN_COPY: DomainCopy = {
     docRootLabel: 'Document root',
     runDirLabel: 'Run directory',
     runDirHint: 'Optional subfolder inside the document root (for example public).',
-    pathQuotaLabel: 'Path quota (MB)',
-    unlimitedQuotaLabel: 'Unlimited path quota',
-    quotaSupported: 'Filesystem project quota ready',
-    quotaUnsupported: 'Path quota requires an XFS project-quota filesystem',
+    pathQuotaLabel: 'Site disk limit (MB)',
+    unlimitedQuotaLabel: 'No disk limit for this site',
+    quotaReady: 'Counts the files in the document root.',
+    quotaUsed: 'Used now:',
+    quotaNotApplied: 'The server has not applied the saved limit.',
+    quotaUnavailable: 'The server did not report its disk limits.',
+    quotaUnsupported: {
+      filesystem: 'Not available: a site disk limit needs the XFS filesystem.',
+      mount_option: 'Not available: the XFS filesystem is mounted without the prjquota option.',
+      tool: 'Not available: the xfsprogs package is not installed.',
+    },
     expiresAtLabel: 'Site expiry date',
     expiresAtHint: 'Optional YYYY-MM-DD date to suspend the site automatically.',
     visitorLogLabel: 'Record visitor access details',
@@ -868,10 +878,17 @@ const AR_COPY: DomainCopy = {
     docRootLabel: 'مجلد الجذر',
     runDirLabel: 'مجلد التشغيل',
     runDirHint: 'مجلد فرعي اختياري داخل مجلد الجذر (مثل public).',
-    pathQuotaLabel: 'حصة المسار (ميغابايت)',
-    unlimitedQuotaLabel: 'حصة مسار غير محدودة',
-    quotaSupported: 'حصة نظام الملفات مفعّلة',
-    quotaUnsupported: 'تتطلب حصة المسار نظام ملفات XFS بحصص المشاريع',
+    pathQuotaLabel: 'حد مساحة الموقع (ميغابايت)',
+    unlimitedQuotaLabel: 'بلا حد لمساحة هذا الموقع',
+    quotaReady: 'يشمل الملفات الموجودة في جذر المستندات.',
+    quotaUsed: 'المستخدم الآن:',
+    quotaNotApplied: 'لم يطبّق الخادم الحد المحفوظ.',
+    quotaUnavailable: 'لم يُبلغ الخادم عن حدود المساحة لديه.',
+    quotaUnsupported: {
+      filesystem: 'غير متاح: يتطلب حد مساحة الموقع نظام الملفات XFS.',
+      mount_option: 'غير متاح: نظام الملفات XFS مركّب دون الخيار prjquota.',
+      tool: 'غير متاح: الحزمة xfsprogs غير مثبّتة.',
+    },
     expiresAtLabel: 'تاريخ انتهاء الموقع',
     expiresAtHint: 'تاريخ اختياري بصيغة YYYY-MM-DD لإيقاف الموقع تلقائيًا.',
     visitorLogLabel: 'تسجيل تفاصيل الزوار',

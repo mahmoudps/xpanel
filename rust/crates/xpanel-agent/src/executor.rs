@@ -132,6 +132,9 @@ pub enum HostAction {
     MariadbGrants {
         users: Vec<crate::mariadb_grants::UserGrants>,
     },
+    SiteQuotas {
+        sites: Vec<crate::site_quota::SiteQuota>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1212,6 +1215,10 @@ impl LinuxHostExecutor {
                     ));
                 }
                 self.run_mariadb(&statements.join("\n")).await.map(|_| ())
+            }
+            HostAction::SiteQuotas { sites } => {
+                crate::site_quota::apply(self, sites).await;
+                Ok(())
             }
             HostAction::MariadbGrants { users } => {
                 if users.is_empty() {

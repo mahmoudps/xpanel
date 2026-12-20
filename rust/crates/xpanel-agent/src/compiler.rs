@@ -5436,6 +5436,10 @@ server {{\n\
     if !grant_sync.is_empty() {
         post_actions.push(HostAction::MariadbGrants { users: grant_sync });
     }
+    let sites = crate::site_quota::desired(&snapshot.accounts, &snapshot.domains);
+    if !sites.is_empty() {
+        post_actions.push(HostAction::SiteQuotas { sites });
+    }
 
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(CompiledGeneration {

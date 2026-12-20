@@ -124,6 +124,7 @@ pub mod site_applications;
 pub mod site_expiry;
 mod site_health;
 pub mod site_publisher;
+mod site_quota;
 pub mod site_software;
 pub mod ssh_autoban;
 pub mod ssh_host;

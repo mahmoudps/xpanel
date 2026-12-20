@@ -410,6 +410,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.contains(" /host/web-stats/")
                     || head.starts_with("GET /accounts/alice/web-stats")
                     || head.starts_with("GET /accounts/alice/site-health")
+                    || head.starts_with("GET /accounts/alice/domains/")
                     || head.starts_with("GET /accounts/alice/optimize ")
                     || head.starts_with("GET /host/support ")
                     || head.starts_with("GET /host/support/bundle?")
@@ -459,6 +460,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"archives":[{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","bytes":10,"integrity":"unverified"}]}"#
                     } else if head.starts_with("GET /accounts/alice/backups ") {
                         r#"{"backups":[{"file":"xpanel-backup-alice-20261216T020000Z.tar.gz","bytes":10}]}"#
+                    } else if head.starts_with("GET /accounts/alice/domains/") {
+                        r#"{"state":"ready","limitMb":null,"usedBytes":null}"#
                     } else if head.starts_with("GET /accounts/alice/traffic-monitor") {
                         r#"{"state":"read","topClientIps":[{"ip":"203.0.113.3","requests":2},{"ip":"198.51.100.4","requests":1}]}"#
                     } else if head.starts_with("POST /generations/7/resolve-failed ") {
@@ -22290,6 +22293,43 @@ async fn site_settings_and_reverse_proxy_answer_the_workspace_and_clear_what_nul
         out["domain"].get("expiresAt").is_none_or(Value::is_null),
         "{out}"
     );
+    // A site's disk limit is saved only where the host says it can enforce one.
+    let (st, out) = alice(
+        Method::PUT,
+        settings.clone(),
+        Some(json!({ "expectedRevision": out["revision"], "pathQuotaMb": 100 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    assert_eq!(out["domain"]["pathQuotaMb"], 100);
+    let (_, view) = alice(Method::GET, settings.clone(), None).await;
+    assert_eq!(view["quota"]["state"], "ready");
+    let owner = test_store(&fix).get_account("bob").unwrap().unwrap();
+    create_user_principal(
+        fix.base_state.db.as_ref().unwrap(),
+        None,
+        "bob",
+        TEST_PASSWORD_HASH.get().unwrap(),
+        &owner.id,
+        Some(false),
+        false,
+    )
+    .unwrap();
+    let bob = surface_session(&xpanel, EntryPoint::Xpanel, "bob").await;
+    let (_, theirs) = bob(Method::GET, "/api/domains".into(), None).await;
+    let theirs_settings = format!(
+        "/api/domains/{}/site-settings",
+        theirs["domains"][0]["id"].as_str().unwrap()
+    );
+    let (_, view) = bob(Method::GET, theirs_settings.clone(), None).await;
+    assert_eq!(view["quota"], json!({ "state": "unavailable" }));
+    let (st, _) = bob(
+        Method::PUT,
+        theirs_settings,
+        Some(json!({ "expectedRevision": theirs["revision"], "pathQuotaMb": 100 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
     let (st, out) = alice(
         Method::PUT,
         settings.clone(),

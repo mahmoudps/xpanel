@@ -4918,7 +4918,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 "site": dom.site,
                 "php": dom.php,
                 "forceHttps": dom.force_https,
-                "quota": { "state": "unavailable" },
             })
         }
         "domains.reverse_proxy.get" => {

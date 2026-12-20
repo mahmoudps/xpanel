@@ -1091,7 +1091,15 @@ pub fn op_move(home_dirfd: BorrowedFd<'_>, uid: u32, req: &Value) -> HelperResul
         dst_name,
         RenameFlags::RENAME_NOREPLACE,
     )
-    .map_err(|e| HelperError::from_nix(e, "renameat2 move failed"))?;
+    .map_err(|e| match e {
+        // XFS moves nothing into a folder with its own project quota.
+        Errno::EXDEV => HelperError::new(
+            ErrorCode::PreconditionFailed,
+            libc::EXDEV,
+            "this site has its own disk limit; copy the files into it instead of moving them",
+        ),
+        _ => HelperError::from_nix(e, "renameat2 move failed"),
+    })?;
     let _ = fsync(src_fd.as_fd());
     let _ = fsync(dst_fd.as_fd());
     respond_entry_at(dst_fd.as_fd(), dst_name, destination)

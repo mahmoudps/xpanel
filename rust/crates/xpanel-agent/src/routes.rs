@@ -668,6 +668,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(account_optimize_handler),
         )
         .route(
+            "/accounts/{username}/domains/{domain_id}/quota",
+            get(account_site_quota_handler),
+        )
+        .route(
             "/accounts/{username}/site-health",
             get(account_site_health_handler),
         )
@@ -3654,6 +3658,32 @@ async fn account_site_health_handler(
     let payload = crate::site_health::view(&state, &acc, uri.query() == Some("fresh=true"))
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &payload))
+}
+
+async fn account_site_quota_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((username, domain_id)): Path<(String, String)>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "site_quota",
+    )
+    .await?;
+    let payload = async {
+        let domains = state.store.list_domains(Some(&acc.account.id))?;
+        crate::site_quota::view(&state.executor, &domains, &domain_id).await
+    }
+    .await
+    .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &payload))
 }
 

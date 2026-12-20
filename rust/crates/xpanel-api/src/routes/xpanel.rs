@@ -2751,6 +2751,24 @@ fn default_custom_config_view(
     })
 }
 
+/// What the host says of a site's disk limit; a host that cannot answer is `unavailable`.
+async fn site_quota(
+    state: &AppState,
+    caller: &CallerContext,
+    username: &str,
+    domain_id: &str,
+) -> Value {
+    state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            &format!("/accounts/{username}/domains/{domain_id}/quota"),
+            None,
+        )
+        .await
+        .unwrap_or_else(|_| json!({ "state": "unavailable" }))
+}
+
 async fn domain_site_settings_get(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
@@ -2764,7 +2782,7 @@ async fn domain_site_settings_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(
+    let (account, _) = assert_domain_access(
         &state,
         &caller,
         &domain_id,
@@ -2778,6 +2796,7 @@ async fn domain_site_settings_get(
             json!({ "caller": caller, "domainId": domain_id }),
         )
         .await?;
+    res["quota"] = site_quota(&state, &caller, &account.username, &domain_id).await;
     if let Some(obj) = res.as_object_mut()
         && !obj.contains_key("customConfigView")
     {
@@ -2816,7 +2835,7 @@ async fn domain_site_settings_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(
+    let (account, dom) = assert_domain_access(
         &state,
         &caller,
         &domain_id,
@@ -2825,6 +2844,16 @@ async fn domain_site_settings_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if parsed
+        .get("pathQuotaMb")
+        .is_some_and(|v| v.is_number() && dom.get("pathQuotaMb") != Some(v))
+        && site_quota(&state, &caller, &account.username, &domain_id).await["state"] != "ready"
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::PreconditionFailed,
+            "this server cannot limit the disk space of one site",
+        ));
+    }
     let mut res = state
         .store_mutate(
             &caller,
