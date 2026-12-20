@@ -9,7 +9,6 @@ import IpAddressesPage from './IpAddressesPage.tsx'
 import LanguagesPage from './LanguagesPage.tsx'
 import MyPreferencesPage from './MyPreferencesPage.tsx'
 import NetworkingPage from './NetworkingPage.tsx'
-import NotificationsPage from './NotificationsPage.tsx'
 import PanelDataPage from './PanelDataPage.tsx'
 import PanelSettingsPage from './PanelSettingsPage.tsx'
 import ServerRolePage from './ServerRolePage.tsx'
@@ -21,6 +20,7 @@ import WhmcsPage from './WhmcsPage.tsx'
 import type { WorkspacePageProps } from './shared.tsx'
 
 // Load the large workflows only when requested.
+const NotificationsPage = lazy(() => import('./NotificationsPage.tsx'))
 const AssistantPage = lazy(() => import('./AssistantPage.tsx'))
 const RestoreAccountsPage = lazy(() => import('./RestoreAccountsPage.tsx'))
 const RestoreFilesPage = lazy(() => import('./RestoreFilesPage.tsx'))

@@ -428,7 +428,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Service Configuration (Apache, mail server, FTP, nameserver selection, service SSL certificates, service manager) | Services, Web server, Default index files, NGINX reverse proxy, Mail server, FTP server, FTP log analysis, DNS server, Service certificates, Configuration health |
 | Locales | Languages, My preferences |
 | Backup (configuration, restoration, user selection, file and directory restoration) | Server backups, Backup destinations, Restore accounts, Restore files |
-| Clusters (configuration cluster, DNS cluster, remote access key) | DNS cluster; configuration cluster and remote access key: not provided |
+| Clusters (configuration cluster, DNS cluster, remote access key) | DNS cluster; configuration cluster: Server nodes → Shared settings; remote access key: not provided |
 | System Reboot | Not provided as a page |
 | Server Status (Apache status, daily process log, server information, service status, task queue) | Server dashboard (`/whm?view=overview`), Apache status, Server information, Jobs |
 | Account Information (list accounts, parked domains, subdomains, suspended, over quota, bandwidth, account enhancements) | Accounts, Account enhancements, Account health & repair, Bandwidth |
