@@ -899,93 +899,19 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                   )}
                 </div>
 
-                {/* Attachments section */}
-                <div className="rounded-card border border-line bg-subtle p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 grow basis-72 space-y-2">
-                      <h3 className="text-[14px] leading-[22px] font-semibold text-text">
-                        {mailText(locale, 'composeAttachments')}
-                      </h3>
-                      <p className="text-[12px] leading-[18px] text-muted">
-                        {mailText(locale, 'attachmentsLimitHelp', {
-                          maxFiles: formatMailCount(MAIL_ATTACHMENT_LIMITS.maxFiles, locale),
-                          maxBytes: formatMailBytes(MAIL_ATTACHMENT_LIMITS.maxDecodedBytes, locale),
-                          maxRequest: formatMailBytes(effectiveRequestLimit, locale),
-                        })}
-                      </p>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      leadingIcon={<Paperclip className="size-4" />}
-                      loading={readingFiles}
-                      disabled={busy || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      {mailText(locale, 'attachFiles')}
-                    </Button>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      hidden
-                      aria-label={mailText(locale, 'attachFiles')}
-                      onChange={(e) => {
-                        void handleFilesSelected(e.target.files)
-                        e.target.value = ''
-                      }}
-                    />
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
+                    <span>{mailText(locale, 'sizeLimitLabel')}</span>
+                    <Bdi>
+                      {`${formatMailBytes(estimatedPayloadBytes, locale)} / ${formatMailBytes(effectiveRequestLimit, locale)}`}
+                    </Bdi>
                   </div>
-
-                  {attachmentNotice && <ErrorState message={attachmentNotice} />}
-
-                  {attachments.length > 0 && (
-                    <ul className="p-0 list-none space-y-2">
-                      {attachments.map((file, idx) => (
-                        <li
-                          key={`${file.filename}-${idx}`}
-                          className="flex items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2 text-[13px] leading-[20px]"
-                        >
-                          <span className="inline-flex items-center gap-2 min-w-0">
-                            <Paperclip className="size-4 text-muted shrink-0" aria-hidden="true" />
-                            <span className="truncate font-medium text-text">
-                              <Bdi>{file.filename}</Bdi>
-                            </span>
-                            <span className="text-muted tabular-nums shrink-0">
-                              <Bdi>{formatMailBytes(Math.floor((file.contentBase64.length * 3) / 4), locale)}</Bdi>
-                            </span>
-                          </span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            iconOnly
-                            disabled={busy}
-                            aria-label={mailText(locale, 'removeAttachment', { filename: file.filename })}
-                            onClick={() => {
-                              setAttachments(prev => prev.filter((_, i) => i !== idx))
-                            }}
-                          >
-                            <X className="size-4" aria-hidden="true" />
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
-                      <span>{mailText(locale, 'sizeLimitLabel')}</span>
-                      <Bdi>
-                        {`${formatMailBytes(estimatedPayloadBytes, locale)} / ${formatMailBytes(effectiveRequestLimit, locale)}`}
-                      </Bdi>
-                    </div>
-                    <progress
-                      value={payloadPct}
-                      max={100}
-                      aria-label={mailText(locale, 'sizeLimitLabel')}
-                      className="w-full h-1.5 rounded-pill overflow-hidden accent-accent"
-                    />
-                  </div>
+                  <progress
+                    value={payloadPct}
+                    max={100}
+                    aria-label={mailText(locale, 'sizeLimitLabel')}
+                    className="w-full h-1.5 rounded-pill overflow-hidden accent-accent"
+                  />
                 </div>
 
                 {/* Form Actions */}
@@ -1027,105 +953,179 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
           </Card>
 
           {/* Right Context Rail */}
-          <aside aria-label={mailText(locale, 'composeIdentityCard')} className="lg:col-span-4 min-w-0 grid sm:grid-cols-2 lg:grid-cols-1 gap-6 items-start">
-            <Card>
-              <CardHeader title={mailText(locale, 'composeIdentityCard')} />
-              <CardBody>
-                <dl className="space-y-3 text-[13px] leading-[20px]">
-                  <div className="space-y-1">
-                    <dt className="text-muted">{mailText(locale, 'composeFrom')}</dt>
-                    <dd className="font-mono text-text break-all">
-                      <Bdi>{selectedIdentity?.email || activeMailbox || '—'}</Bdi>
-                    </dd>
-                  </div>
-                  <div className="space-y-1">
-                    <dt className="text-muted">{mailText(locale, 'reply')}</dt>
-                    <dd className="font-mono text-text-2 break-all">
-                      <Bdi>{selectedIdentity?.replyTo || activeMailbox || '—'}</Bdi>
-                    </dd>
-                  </div>
-                  <div className="space-y-1">
-                    <dt className="text-muted">{mailText(locale, 'dkimLabel')}</dt>
-                    <dd className="text-text-2 break-words">
-                      <Bdi>{contextData?.identityDkim ?? t('common.unavailable')}</Bdi>
-                    </dd>
-                  </div>
-                  <div className="space-y-1">
-                    <dt className="text-muted">{mailText(locale, 'spfDmarcLabel')}</dt>
-                    <dd className="text-text-2 break-words">
-                      <Bdi>{contextData?.identitySpf ?? t('common.unavailable')}</Bdi>
-                    </dd>
-                  </div>
-                  <div className="space-y-1">
-                    <dt className="text-muted">{mailText(locale, 'sizeLimitLabel')}</dt>
-                    <dd className="text-text-2 tabular-nums">
-                      <Bdi>{contextData?.identitySize ?? t('common.unavailable')}</Bdi>
-                    </dd>
-                  </div>
-                </dl>
-                <div className="mt-4 pt-3 border-t border-line flex flex-wrap gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void navigate('/mail/settings/identities')}
-                  >
-                    {mailText(locale, 'manageIdentities')}
-                  </Button>
-                </div>
-              </CardBody>
-            </Card>
-
+          <div className="lg:col-span-4 min-w-0 space-y-6">
             <Card>
               <CardHeader
-                title={mailText(locale, 'sieveRulesLabel')}
-                actions={
-                  <StatusBadge
-                    tone={contextData?.vacationEnabled ? 'warn' : 'neutral'}
-                    label={
-                      contextData?.vacationEnabled === true
-                        ? `${mailText(locale, 'autoresponderLabel')}: ${t('common.enabled')}`
-                        : contextData?.vacationEnabled === false
-                          ? `${mailText(locale, 'autoresponderLabel')}: ${t('common.disabled')}`
-                          : t('common.unavailable')
-                    }
-                  />
-                }
+                title={mailText(locale, 'composeAttachments')}
+                subtitle={mailText(locale, 'attachmentsLimitHelp', {
+                  maxFiles: formatMailCount(MAIL_ATTACHMENT_LIMITS.maxFiles, locale),
+                  maxBytes: formatMailBytes(MAIL_ATTACHMENT_LIMITS.maxDecodedBytes, locale),
+                  maxRequest: formatMailBytes(effectiveRequestLimit, locale),
+                })}
               />
-              <CardBody>
-                {contextData?.sieveRules && contextData.sieveRules.length > 0 ? (
-                  <ul className="p-0 list-none space-y-2 text-[13px] leading-[20px]">
-                    {contextData.sieveRules.slice(0, 5).map(rule => (
-                      <li key={rule.id} className="rounded-control border border-line bg-subtle p-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-text truncate">{rule.name}</span>
-                          <StatusBadge
-                            tone={rule.enabled ? 'ok' : 'neutral'}
-                            label={rule.enabled ? t('common.enabled') : t('common.disabled')}
-                          />
-                        </div>
-                        <p className="text-[12px] text-muted truncate">{rule.condition}</p>
+              <CardBody className="space-y-3">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={<Paperclip className="size-4" />}
+                  loading={readingFiles}
+                  disabled={busy || attachments.length >= MAIL_ATTACHMENT_LIMITS.maxFiles}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {mailText(locale, 'attachFiles')}
+                </Button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  aria-label={mailText(locale, 'attachFiles')}
+                  onChange={(e) => {
+                    void handleFilesSelected(e.target.files)
+                    e.target.value = ''
+                  }}
+                />
+                {attachmentNotice && <ErrorState message={attachmentNotice} />}
+
+                {attachments.length > 0 && (
+                  <ul className="p-0 list-none space-y-2">
+                    {attachments.map((file, idx) => (
+                      <li
+                        key={`${file.filename}-${idx}`}
+                        className="flex items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2 text-[13px] leading-[20px]"
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          <Paperclip className="size-4 text-muted shrink-0" aria-hidden="true" />
+                          <span className="truncate font-medium text-text">
+                            <Bdi>{file.filename}</Bdi>
+                          </span>
+                          <span className="text-muted tabular-nums shrink-0">
+                            <Bdi>{formatMailBytes(Math.floor((file.contentBase64.length * 3) / 4), locale)}</Bdi>
+                          </span>
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          iconOnly
+                          disabled={busy}
+                          aria-label={mailText(locale, 'removeAttachment', { filename: file.filename })}
+                          onClick={() => {
+                            setAttachments(prev => prev.filter((_, i) => i !== idx))
+                          }}
+                        >
+                          <X className="size-4" aria-hidden="true" />
+                        </Button>
                       </li>
                     ))}
                   </ul>
-                ) : (
-                  <p className="text-[13px] leading-[20px] text-muted">
-                    {contextData?.sieveRules == null
-                      ? t('common.unavailable')
-                      : t('states.emptyDefaultTitle')}
-                  </p>
                 )}
-                <div className="mt-4 pt-3 border-t border-line">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void navigate('/mail/settings/filters')}
-                  >
-                    {mailText(locale, 'manageFilters')}
-                  </Button>
-                </div>
               </CardBody>
             </Card>
-          </aside>
+
+            <aside aria-label={mailText(locale, 'composeIdentityCard')} className="min-w-0 grid sm:grid-cols-2 lg:grid-cols-1 gap-6 items-start">
+              <Card>
+                <CardHeader title={mailText(locale, 'composeIdentityCard')} />
+                <CardBody>
+                  <dl className="space-y-3 text-[13px] leading-[20px]">
+                    <div className="space-y-1">
+                      <dt className="text-muted">{mailText(locale, 'composeFrom')}</dt>
+                      <dd className="font-mono text-text break-all">
+                        <Bdi>{selectedIdentity?.email || activeMailbox || '—'}</Bdi>
+                      </dd>
+                    </div>
+                    <div className="space-y-1">
+                      <dt className="text-muted">{mailText(locale, 'reply')}</dt>
+                      <dd className="font-mono text-text-2 break-all">
+                        <Bdi>{selectedIdentity?.replyTo || activeMailbox || '—'}</Bdi>
+                      </dd>
+                    </div>
+                    <div className="space-y-1">
+                      <dt className="text-muted">{mailText(locale, 'dkimLabel')}</dt>
+                      <dd className="text-text-2 break-words">
+                        {contextData?.identityDkim == null ? t('common.unavailable') : mailText(locale, contextData.identityDkim ? 'dkimSigned' : 'dkimUnsigned')}
+                      </dd>
+                    </div>
+                    <div className="space-y-1">
+                      <dt className="text-muted">{mailText(locale, 'spfDmarcLabel')}</dt>
+                      <dd className="text-text-2 break-words">
+                        {contextData?.identitySpf == null ? t('common.unavailable') : mailText(locale, contextData.identitySpf ? 'dnsPublished' : 'dnsMissing')}
+                      </dd>
+                    </div>
+                    <div className="space-y-1">
+                      <dt className="text-muted">{mailText(locale, 'sizeLimitLabel')}</dt>
+                      <dd className="text-text-2 tabular-nums">
+                        {contextData?.identitySizeBytes == null ? t('common.unavailable') : <Bdi>{formatMailBytes(contextData.identitySizeBytes, locale)}</Bdi>}
+                      </dd>
+                    </div>
+                  </dl>
+                  <div className="mt-4 pt-3 border-t border-line flex flex-wrap gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void navigate('/mail/settings/identities')}
+                    >
+                      {mailText(locale, 'manageIdentities')}
+                    </Button>
+                  </div>
+                </CardBody>
+              </Card>
+
+              <Card>
+                <CardHeader
+                  title={mailText(locale, 'sieveRulesLabel')}
+                  actions={
+                    <StatusBadge
+                      tone={contextData?.vacationEnabled ? 'warn' : 'neutral'}
+                      label={
+                        contextData?.vacationEnabled === true
+                          ? `${mailText(locale, 'autoresponderLabel')}: ${t('common.enabled')}`
+                          : contextData?.vacationEnabled === false
+                            ? `${mailText(locale, 'autoresponderLabel')}: ${t('common.disabled')}`
+                            : t('common.unavailable')
+                      }
+                    />
+                  }
+                />
+                <CardBody>
+                  {contextData?.sieveRules && contextData.sieveRules.length > 0 ? (
+                    <ul className="p-0 list-none space-y-2 text-[13px] leading-[20px]">
+                      {contextData.sieveRules.slice(0, 5).map(rule => (
+                        <li key={rule.id} className="rounded-control border border-line bg-subtle p-2.5 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-text truncate">{rule.name ?? '—'}</span>
+                            <StatusBadge
+                              tone={rule.enabled ? 'ok' : 'neutral'}
+                              label={rule.enabled ? t('common.enabled') : t('common.disabled')}
+                            />
+                          </div>
+                          {rule.conditions[0] ? (
+                            <p className="text-[12px] text-muted truncate">
+                              <Bdi>{[rule.conditions[0].headerName || rule.conditions[0].field, rule.conditions[0].comparator, rule.conditions[0].value].join(' ')}</Bdi>
+                            </p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[13px] leading-[20px] text-muted">
+                      {contextData?.sieveRules == null
+                        ? t('common.unavailable')
+                        : t('states.emptyDefaultTitle')}
+                    </p>
+                  )}
+                  <div className="mt-4 pt-3 border-t border-line">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void navigate('/mail/settings/filters')}
+                    >
+                      {mailText(locale, 'manageFilters')}
+                    </Button>
+                  </div>
+                </CardBody>
+              </Card>
+            </aside>
+          </div>
         </div>
       )}
 

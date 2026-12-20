@@ -51,7 +51,6 @@ interface MailboxDeliveryMessage {
   readonly size: number | null
   readonly status: DeliveryStatus
   readonly dsn: string | null
-  readonly spamScore: number | null
   readonly recipients: readonly MailboxDeliveryRecipient[]
   readonly otherRecipients: number
   readonly events: readonly MailboxDeliveryEvent[]

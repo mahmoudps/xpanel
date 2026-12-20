@@ -18,7 +18,6 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyButton,
   EmailPageShell,
-  generateStrongPassword,
   getErrorDetail,
   LtrCode,
   useEmailTx,
@@ -422,22 +421,17 @@ export function EncryptionPage(props: WorkspacePageProps) {
             hint={tx('At least 12 characters.', '12 حرفاً على الأقل.')}
           >
             {({ id }) => (
-              <div className="space-y-2">
-                <Input
-                  id={id}
-                  type="password"
-                  allowPasswordToggle
-                  technicalLtr
-                  minLength={12}
-                  value={genPassphrase}
-                  onChange={e => setGenPassphrase(e.target.value)}
-                  autoComplete="new-password"
-                  required
-                />
-                <Button variant="ghost" size="sm" onClick={() => setGenPassphrase(generateStrongPassword(20))}>
-                  {tx('Generate strong passphrase', 'توليد عبارة مرور قوية')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                technicalLtr
+                minLength={12}
+                value={genPassphrase}
+                onChange={e => setGenPassphrase(e.target.value)}
+                autoComplete="new-password"
+                required
+                onGenerate={setGenPassphrase}
+              />
             )}
           </Field>
           {genError && <ErrorState message={genError} />}

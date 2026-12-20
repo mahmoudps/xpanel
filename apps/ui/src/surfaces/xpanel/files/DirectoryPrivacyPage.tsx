@@ -550,8 +550,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                   type="password"
                   value={addPass}
                   onChange={e => setAddPass(e.target.value)}
-                  allowPasswordToggle
                   technicalLtr
+                  onGenerate={setAddPass}
                 />
               )}
             </Field>
@@ -649,6 +649,9 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                             const nextVal = e.target.value
                             setEditUsers(prev => prev.map((row, i) => (i === idx ? { ...row, password: nextVal } : row)))
                           }}
+                          onGenerate={generated =>
+                            setEditUsers(prev => prev.map((row, i) => (i === idx ? { ...row, password: generated } : row)))
+                          }
                         />
                       )}
                     </Field>
@@ -679,8 +682,8 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
                     type="password"
                     value={newHtPass}
                     onChange={e => setNewHtPass(e.target.value)}
-                    allowPasswordToggle
                     technicalLtr
+                    onGenerate={setNewHtPass}
                   />
                 )}
               </Field>

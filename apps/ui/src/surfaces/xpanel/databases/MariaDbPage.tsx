@@ -47,7 +47,6 @@ import {
   createMariaDbUser,
   deleteMariaDbUser,
   fetchMariaDbWorkspace,
-  generateStrongPassword,
   importMariaDbDump,
   purgeMariaDbDatabase,
   renameMariaDbDatabase,
@@ -1044,30 +1043,20 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
 
           <Field label={td('common.password')} required hint={td('mariadb.passwordHint')}>
             {({ id, describedBy, invalid }) => (
-              <div className="space-y-2">
-                <Input
-                  id={id}
-                  type="password"
-                  autoComplete="new-password"
-                  value={userPassword}
-                  onChange={e => setUserPassword(e.target.value)}
-                  aria-describedby={describedBy}
-                  aria-invalid={invalid || undefined}
-                  technicalLtr
-                  allowPasswordToggle
-                  minLength={8}
-                  maxLength={256}
-                  required
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setUserPassword(generateStrongPassword())}
-                >
-                  {td('common.generate')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                autoComplete="new-password"
+                value={userPassword}
+                onChange={e => setUserPassword(e.target.value)}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                technicalLtr
+                minLength={8}
+                maxLength={256}
+                required
+                onGenerate={setUserPassword}
+              />
             )}
           </Field>
 
@@ -1219,31 +1208,21 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
           {passwordError && <ErrorState message={passwordError} />}
           <Field label={td('common.newPassword')} required hint={td('mariadb.passwordHint')}>
             {({ id, describedBy, invalid }) => (
-              <div className="space-y-2">
-                <Input
-                  id={id}
-                  type="password"
-                  autoComplete="new-password"
-                  value={nextPassword}
-                  onChange={e => setNextPassword(e.target.value)}
-                  aria-describedby={describedBy}
-                  aria-invalid={invalid || undefined}
-                  technicalLtr
-                  allowPasswordToggle
-                  minLength={8}
-                  maxLength={256}
-                  autoFocus
-                  required
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setNextPassword(generateStrongPassword())}
-                >
-                  {td('common.generate')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                autoComplete="new-password"
+                value={nextPassword}
+                onChange={e => setNextPassword(e.target.value)}
+                aria-describedby={describedBy}
+                aria-invalid={invalid || undefined}
+                technicalLtr
+                minLength={8}
+                maxLength={256}
+                autoFocus
+                required
+                onGenerate={setNextPassword}
+              />
             )}
           </Field>
         </form>

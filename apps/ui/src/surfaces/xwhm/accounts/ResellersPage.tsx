@@ -1,4 +1,4 @@
-import { KeyRound, Mail, PauseCircle, Pencil, PlayCircle, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Mail, PauseCircle, Pencil, PlayCircle, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import {
   ActionMenu,
@@ -30,7 +30,6 @@ import {
   extractErrorMessage,
   formatLimitValue,
   formatMibLimit,
-  generateStrongPassword,
   type AccountRecord,
   type LimitValue,
   type ResellerAclKey,
@@ -420,14 +419,7 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
           </div>
           <Field label={t('auth.passwordLabel')} required>
             {({ id }) => (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex-1 min-w-[180px]">
-                  <Input id={id} type="password" allowPasswordToggle autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} />
-                </div>
-                <Button variant="secondary" size="sm" leadingIcon={<KeyRound className="size-4" />} onClick={() => setNewPassword(generateStrongPassword())}>
-                  {bi(locale, 'Generate', 'توليد')}
-                </Button>
-              </div>
+              <Input id={id} type="password" autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} onGenerate={setNewPassword} />
             )}
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

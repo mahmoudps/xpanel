@@ -1116,15 +1116,15 @@ export function ComposerPage(props: WorkspacePageProps) {
       {loading && !data ? (
         <TableSkeleton rows={6} />
       ) : !data ? null : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <Card className="lg:col-span-4">
+        <div className="space-y-6">
+          <Card>
             <CardHeader
               title={bi(locale, 'Target Site Document Root', 'جذر الموقع المستهدف')}
               subtitle={selectedProject ? <Bdi className="block font-mono">{`${selectedProject.account} · ${selectedProject.directory}`}</Bdi> : undefined}
             />
             <CardBody className="space-y-6">
               <FactGrid
-                columns={2}
+                columns={4}
                 items={[
                   {
                     id: 'bin',
@@ -1173,7 +1173,7 @@ export function ComposerPage(props: WorkspacePageProps) {
                   },
                 ]}
               />
-              <div className="space-y-4">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
                 <Field label={bi(locale, 'Site', 'الموقع')}>
                   {({ id, describedBy }) => (
                     <Select
@@ -1219,7 +1219,7 @@ export function ComposerPage(props: WorkspacePageProps) {
             </CardBody>
           </Card>
 
-          <div className="lg:col-span-8 min-w-0">
+          <div className="min-w-0">
             {data.selected ? (
               <DataTable
                 rows={data.selected.packages}

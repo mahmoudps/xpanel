@@ -533,6 +533,62 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
 
               <Card>
                 <CardHeader
+                  title={bi(locale, 'Resource quotas', 'حصص الموارد')}
+                  subtitle={data.plan.name}
+                  actions={resourcesVisible && (
+                    <Link to="/resources" className="ds-btn ds-btn--ghost ds-btn--sm">
+                      {bi(locale, 'Details', 'التفاصيل')}
+                    </Link>
+                  )}
+                />
+                <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <QuotaMeter
+                    label={bi(locale, 'Disk space', 'مساحة القرص')}
+                    usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
+                    limitLabel={formatMibLimit(data.plan.resources.diskMb, locale)}
+                    percent={computeQuotaPercent(data.usage?.diskBytes, diskLimitBytes)}
+                    locale={locale}
+                  />
+                  <QuotaMeter
+                    label={bi(locale, 'Memory', 'الذاكرة')}
+                    usedLabel={typeof data.usage?.memoryBytes === 'number' ? formatBytes(data.usage.memoryBytes, locale) : t('common.unavailable')}
+                    limitLabel={formatMibLimit(data.plan.resources.memoryMb, locale)}
+                    percent={computeQuotaPercent(data.usage?.memoryBytes, memoryLimitBytes)}
+                    locale={locale}
+                  />
+                  <QuotaMeter
+                    label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
+                    usedLabel={typeof data.usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(data.usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
+                    limitLabel={formatMibLimit(data.plan.resources.bandwidthMbMonth, locale)}
+                    percent={computeQuotaPercent(data.usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
+                    locale={locale}
+                  />
+                  <QuotaMeter
+                    label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
+                    usedLabel={formatNumber(addonDomainCount, locale)}
+                    limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
+                    percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
+                    locale={locale}
+                  />
+                  <QuotaMeter
+                    label={bi(locale, 'Mailboxes', 'صناديق البريد')}
+                    usedLabel={formatNumber(mailboxes.length, locale)}
+                    limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
+                    percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
+                    locale={locale}
+                  />
+                  <QuotaMeter
+                    label={bi(locale, 'Databases', 'قواعد البيانات')}
+                    usedLabel={formatNumber(activeDatabases.length, locale)}
+                    limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
+                    percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
+                    locale={locale}
+                  />
+                </CardBody>
+              </Card>
+
+              <Card>
+                <CardHeader
                   title={bi(locale, 'Recent activity', 'النشاط الأخير')}
                   subtitle={
                     data.lastSignInAt
@@ -580,62 +636,6 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
             </div>
 
             <div className="lg:col-span-4 space-y-4 lg:space-y-6 min-w-0">
-              <Card>
-                <CardHeader
-                  title={bi(locale, 'Resource quotas', 'حصص الموارد')}
-                  subtitle={data.plan.name}
-                  actions={resourcesVisible && (
-                    <Link to="/resources" className="ds-btn ds-btn--ghost ds-btn--sm">
-                      {bi(locale, 'Details', 'التفاصيل')}
-                    </Link>
-                  )}
-                />
-                <CardBody className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4">
-                  <QuotaMeter
-                    label={bi(locale, 'Disk space', 'مساحة القرص')}
-                    usedLabel={typeof data.usage?.diskBytes === 'number' ? formatBytes(data.usage.diskBytes, locale) : t('common.unavailable')}
-                    limitLabel={formatMibLimit(data.plan.resources.diskMb, locale)}
-                    percent={computeQuotaPercent(data.usage?.diskBytes, diskLimitBytes)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Memory', 'الذاكرة')}
-                    usedLabel={typeof data.usage?.memoryBytes === 'number' ? formatBytes(data.usage.memoryBytes, locale) : t('common.unavailable')}
-                    limitLabel={formatMibLimit(data.plan.resources.memoryMb, locale)}
-                    percent={computeQuotaPercent(data.usage?.memoryBytes, memoryLimitBytes)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Monthly bandwidth', 'نقل البيانات الشهري')}
-                    usedLabel={typeof data.usage?.bandwidthMonth?.totalBytes === 'number' ? formatBytes(data.usage.bandwidthMonth.totalBytes, locale) : bi(locale, 'Unmeasured', 'غير مقاس')}
-                    limitLabel={formatMibLimit(data.plan.resources.bandwidthMbMonth, locale)}
-                    percent={computeQuotaPercent(data.usage?.bandwidthMonth?.totalBytes, bandwidthLimitBytes)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Addon domains', 'النطاقات الإضافية')}
-                    usedLabel={formatNumber(addonDomainCount, locale)}
-                    limitLabel={formatLimitValue(data.plan.caps.addonDomains, locale)}
-                    percent={computeQuotaPercent(addonDomainCount, data.plan.caps.addonDomains)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Mailboxes', 'صناديق البريد')}
-                    usedLabel={formatNumber(mailboxes.length, locale)}
-                    limitLabel={formatLimitValue(data.plan.caps.mailboxes, locale)}
-                    percent={computeQuotaPercent(mailboxes.length, data.plan.caps.mailboxes)}
-                    locale={locale}
-                  />
-                  <QuotaMeter
-                    label={bi(locale, 'Databases', 'قواعد البيانات')}
-                    usedLabel={formatNumber(activeDatabases.length, locale)}
-                    limitLabel={formatLimitValue(data.plan.caps.databases, locale)}
-                    percent={computeQuotaPercent(activeDatabases.length, data.plan.caps.databases)}
-                    locale={locale}
-                  />
-                </CardBody>
-              </Card>
-
               {quickLinks.length > 0 && <Card>
                 <CardHeader title={bi(locale, 'Quick actions', 'إجراءات سريعة')} />
                 <CardBody>

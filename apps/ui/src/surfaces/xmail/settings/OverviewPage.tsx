@@ -20,26 +20,11 @@ import {
   useXmailPageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import type { WebmailContextPayload } from '../mail/types.ts'
 
-interface WebmailContextPayload {
-  readonly mailbox: string
-  readonly quotaUsedMb: number | null
-  readonly quotaUsedBytes: number | null
-  readonly quotaLimitMb: number | 'unlimited' | null
-  readonly folderCounts: readonly { readonly folder: string; readonly total: number; readonly unread: number }[] | null
-  readonly vacationEnabled: boolean | null
-  readonly sieveRules: readonly {
-    readonly id: string
-    readonly name: string
-    readonly condition: string
-    readonly action: string
-    readonly enabled: boolean
-  }[] | null
-  readonly identityDkim: string | null
-  readonly identitySpf: string | null
-  readonly identitySize: string | null
-  readonly identitySizeBytes: number | null
-  readonly mailListFailed?: boolean
+
+function CheckValue({ value, yes, no }: { readonly value: boolean | null; readonly yes: string; readonly no: string }) {
+  return value === null ? '—' : <StatusBadge tone={value ? 'ok' : 'warn'} label={value ? yes : no} />
 }
 
 interface RecentMessage {
@@ -187,15 +172,15 @@ export function OverviewPage(props: WorkspacePageProps) {
                 />
                 <KeyValueRow
                   label={bi(locale, 'DKIM signing', 'توقيع DKIM')}
-                  value={<TechnicalValue value={context.identityDkim} />}
+                  value={<CheckValue value={context.identityDkim} yes={bi(locale, 'Signed', 'موقّعة')} no={bi(locale, 'Not signed', 'غير موقّعة')} />}
                 />
                 <KeyValueRow
                   label={bi(locale, 'SPF & DMARC DNS', 'سجلات SPF وDMARC')}
-                  value={<TechnicalValue value={context.identitySpf} />}
+                  value={<CheckValue value={context.identitySpf} yes={bi(locale, 'Published', 'منشورة')} no={bi(locale, 'Not published', 'غير منشورة')} />}
                 />
                 <KeyValueRow
                   label={bi(locale, 'Maximum message size', 'الحد الأقصى لحجم الرسالة')}
-                  value={<TechnicalValue value={context.identitySize} />}
+                  value={context.identitySizeBytes === null ? '—' : <Bdi>{formatBytes(context.identitySizeBytes, locale)}</Bdi>}
                 />
               </CardBody>
             </Card>

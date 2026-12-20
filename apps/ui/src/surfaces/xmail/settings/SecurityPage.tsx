@@ -10,6 +10,7 @@ import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -50,6 +51,7 @@ export function SecurityPage(props: WorkspacePageProps) {
   const { pushToast } = useToast()
   const navigate = useNavigate()
   const currentPasswordRef = useRef<HTMLInputElement>(null)
+  const [tab, setTab] = useState('password')
 
   const { data: view, loading, error, reload: loadSecurity } = useLiveResource((signal) =>
     apiGet<MailboxSecurityView>('/api/webmail/security', { signal }),
@@ -206,6 +208,176 @@ export function SecurityPage(props: WorkspacePageProps) {
     }
   }
 
+  // Read only once the security view is loaded.
+  const passwordCard = (view: MailboxSecurityView) => (
+    <Card>
+      <CardHeader
+        title={t('shell.changePassword')}
+        subtitle={
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+            <Bdi className="min-w-0 font-mono wrap-anywhere">{view.mailbox}</Bdi>
+            <span>{isImpersonating
+              ? bi(locale, 'Handoff session', 'دخول عبر لوحة التحكم')
+              : bi(locale, 'Direct sign-in', 'دخول مباشر')}</span>
+          </div>
+        }
+      />
+      <CardBody>
+        <form aria-label={t('shell.changePassword')} className="ds-form" onSubmit={(e) => { void handlePasswordChange(e) }} noValidate>
+          {passwordError && <ErrorState message={passwordError.message} unknownOutcome={passwordError.unknownOutcome} />}
+
+          <div className="grid gap-4 md:grid-cols-3">
+            <Field label={t('auth.currentPasswordLabel')} required>
+              {({ id }) => (
+                <Input
+                  ref={currentPasswordRef}
+                  id={id}
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={e => setCurrentPassword(e.target.value)}
+                  allowPasswordToggle
+                  disabled={changingPassword || isImpersonating}
+                />
+              )}
+            </Field>
+
+            <Field label={t('auth.newPasswordLabel')} required>
+              {({ id }) => (
+                <Input
+                  id={id}
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={e => setNewPassword(e.target.value)}
+                  onGenerate={generated => {
+                    setNewPassword(generated)
+                    setConfirmPassword(generated)
+                  }}
+                  disabled={changingPassword || isImpersonating}
+                />
+              )}
+            </Field>
+
+            <Field label={t('auth.confirmPasswordLabel')} required>
+              {({ id }) => (
+                <Input
+                  id={id}
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={e => setConfirmPassword(e.target.value)}
+                  allowPasswordToggle
+                  disabled={changingPassword || isImpersonating}
+                />
+              )}
+            </Field>
+          </div>
+
+          <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
+            <IsolatedText
+              text={bi(
+                locale,
+                'Changing this password ends all webmail sessions. Use the new password for webmail, IMAP and SMTP.',
+                'يُنهي تغيير كلمة المرور كل جلسات بريد الويب. استخدم كلمة المرور الجديدة لبريد الويب وIMAP وSMTP.',
+              )}
+              tokens={['IMAP', 'SMTP']}
+            />
+          </p>
+          <div className="flex justify-end">
+            <Button type="submit" variant="primary" loading={changingPassword} disabled={changingPassword || isImpersonating}>
+              {t('auth.updatePasswordButton')}
+            </Button>
+          </div>
+        </form>
+      </CardBody>
+    </Card>
+  )
+
+  const twoFactorCard = (view: MailboxSecurityView) => (
+    <Card>
+      <CardHeader
+        title={bi(locale, 'Two-factor authentication', 'التحقق بخطوتين')}
+        subtitle={
+          <IsolatedText
+            text={bi(
+              locale,
+              'Authenticator codes (TOTP) protect webmail sign-in only.',
+              'تحمي رموز تطبيق المصادقة (TOTP) تسجيل الدخول إلى بريد الويب فقط.',
+            )}
+            tokens={['TOTP']}
+          />
+        }
+        actions={
+          <StatusBadge
+            tone={mfaDisabledByMode ? 'neutral' : view.totpEnabled ? 'ok' : 'warn'}
+            label={mfaDisabledByMode
+              ? t('common.disabled')
+              : view.totpEnabled ? t('common.active')
+              : view.mfaMode === 'optional' ? bi(locale, 'Optional', 'اختياري') : t('common.disabled')}
+          />
+        }
+      />
+      <CardBody>
+        <div className="space-y-4">
+          <p className="text-[14px] leading-[22px] text-text-2">
+            {mfaDisabledByMode
+              ? bi(
+                  locale,
+                  'Two-factor enrollment is disabled while the server is running in development mode.',
+                  'التسجيل في التحقق بخطوتين معطّل أثناء تشغيل الخادم في وضع التطوير.',
+                )
+              : view.totpEnabled
+                ? bi(
+                    locale,
+                    'Use the code from your authenticator app when you sign in.',
+                    'استخدم رمز تطبيق المصادقة عند تسجيل الدخول.',
+                  )
+                : bi(
+                    locale,
+                    'Add an authenticator app to require a 6-digit verification code on sign-in.',
+                    'أضف تطبيق مصادقة لطلب رمز تحقق من 6 أرقام عند تسجيل الدخول.',
+                  )}
+          </p>
+
+          <div>
+            {view.totpEnabled ? (
+              <Button
+                variant="danger"
+                leadingIcon={<ShieldOff className="size-4" />}
+                disabled={isImpersonating || mfaDisabledByMode}
+                onClick={() => {
+                  setMfaError(null)
+                  setDisablePassword('')
+                  setDisableCode('')
+                  setDisableRecovery('')
+                  setDisableOpen(true)
+                }}
+              >
+                {bi(locale, 'Disable 2FA', 'تعطيل التحقق بخطوتين')}
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                leadingIcon={<ShieldCheck className="size-4" />}
+                disabled={isImpersonating || mfaDisabledByMode}
+                onClick={() => {
+                  setMfaError(null)
+                  setSetupPassword('')
+                  setSetupData(null)
+                  setEnableCode('')
+                  setSetupOpen(true)
+                }}
+              >
+                {bi(locale, 'Set up authenticator', 'إعداد تطبيق المصادقة')}
+              </Button>
+            )}
+          </div>
+        </div>
+      </CardBody>
+    </Card>
+  )
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -223,7 +395,10 @@ export function SecurityPage(props: WorkspacePageProps) {
           label: t('shell.changePassword'),
           icon: <KeyRound className="size-4" />,
           disabled: !view || loading || Boolean(loadError) || isImpersonating || changingPassword,
-          onClick: () => currentPasswordRef.current?.focus(),
+          onClick: () => {
+            setTab('password')
+            requestAnimationFrame(() => currentPasswordRef.current?.focus())
+          },
         }}
       />
 
@@ -232,7 +407,7 @@ export function SecurityPage(props: WorkspacePageProps) {
       ) : loadError ? (
         <SettingsLoadError error={loadError} onRetry={() => { void loadSecurity() }} />
       ) : view ? (
-        <div className={isImpersonating ? 'space-y-6' : 'grid min-w-0 items-start gap-6 min-[75rem]:grid-cols-[minmax(19rem,1fr)_minmax(0,2fr)]'}>
+        <div className="space-y-6">
           {isImpersonating && (
             <ErrorState
               title={bi(locale, 'Credential changes disabled in handoff session', 'تغيير بيانات الدخول معطّل في جلسة التمرير')}
@@ -244,171 +419,22 @@ export function SecurityPage(props: WorkspacePageProps) {
             />
           )}
 
-          <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,21rem),1fr))] items-start gap-6">
-            <Card>
-              <CardHeader
-                title={t('shell.changePassword')}
-                subtitle={
-                  <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
-                    <Bdi className="min-w-0 font-mono wrap-anywhere">{view.mailbox}</Bdi>
-                    <span>{isImpersonating
-                      ? bi(locale, 'Handoff session', 'دخول عبر لوحة التحكم')
-                      : bi(locale, 'Direct sign-in', 'دخول مباشر')}</span>
-                  </div>
-                }
-              />
-              <CardBody>
-                <form aria-label={t('shell.changePassword')} className="ds-form" onSubmit={(e) => { void handlePasswordChange(e) }} noValidate>
-                  {passwordError && <ErrorState message={passwordError.message} unknownOutcome={passwordError.unknownOutcome} />}
-
-                  <Field label={t('auth.currentPasswordLabel')} required>
-                    {({ id }) => (
-                      <Input
-                        ref={currentPasswordRef}
-                        id={id}
-                        type="password"
-                        autoComplete="current-password"
-                        value={currentPassword}
-                        onChange={e => setCurrentPassword(e.target.value)}
-                        allowPasswordToggle
-                        disabled={changingPassword || isImpersonating}
-                      />
-                    )}
-                  </Field>
-
-                  <Field label={t('auth.newPasswordLabel')} required>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="password"
-                        autoComplete="new-password"
-                        value={newPassword}
-                        onChange={e => setNewPassword(e.target.value)}
-                        allowPasswordToggle
-                        disabled={changingPassword || isImpersonating}
-                      />
-                    )}
-                  </Field>
-
-                  <Field label={t('auth.confirmPasswordLabel')} required>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="password"
-                        autoComplete="new-password"
-                        value={confirmPassword}
-                        onChange={e => setConfirmPassword(e.target.value)}
-                        allowPasswordToggle
-                        disabled={changingPassword || isImpersonating}
-                      />
-                    )}
-                  </Field>
-
-                  <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
-                    <IsolatedText
-                      text={bi(
-                        locale,
-                        'Changing this password ends all webmail sessions. Use the new password for webmail, IMAP and SMTP.',
-                        'يُنهي تغيير كلمة المرور كل جلسات بريد الويب. استخدم كلمة المرور الجديدة لبريد الويب وIMAP وSMTP.',
-                      )}
-                      tokens={['IMAP', 'SMTP']}
-                    />
-                  </p>
-                  <div className="flex justify-end">
-                    <Button type="submit" variant="primary" loading={changingPassword} disabled={changingPassword || isImpersonating}>
-                      {t('auth.updatePasswordButton')}
-                    </Button>
-                  </div>
-                </form>
-              </CardBody>
-            </Card>
-
-            <Card>
-              <CardHeader
-                title={bi(locale, 'Two-factor authentication', 'التحقق بخطوتين')}
-                subtitle={
-                  <IsolatedText
-                    text={bi(
-                      locale,
-                      'Authenticator codes (TOTP) protect webmail sign-in only.',
-                      'تحمي رموز تطبيق المصادقة (TOTP) تسجيل الدخول إلى بريد الويب فقط.',
-                    )}
-                    tokens={['TOTP']}
-                  />
-                }
-                actions={
-                  <StatusBadge
-                    tone={mfaDisabledByMode ? 'neutral' : view.totpEnabled ? 'ok' : 'warn'}
-                    label={mfaDisabledByMode
-                      ? t('common.disabled')
-                      : view.totpEnabled ? t('common.active')
-                      : view.mfaMode === 'optional' ? bi(locale, 'Optional', 'اختياري') : t('common.disabled')}
-                  />
-                }
-              />
-              <CardBody>
-                <div className="space-y-4">
-                  <p className="text-[14px] leading-[22px] text-text-2">
-                    {mfaDisabledByMode
-                      ? bi(
-                          locale,
-                          'Two-factor enrollment is disabled while the server is running in development mode.',
-                          'التسجيل في التحقق بخطوتين معطّل أثناء تشغيل الخادم في وضع التطوير.',
-                        )
-                      : view.totpEnabled
-                        ? bi(
-                            locale,
-                            'Use the code from your authenticator app when you sign in.',
-                            'استخدم رمز تطبيق المصادقة عند تسجيل الدخول.',
-                          )
-                        : bi(
-                            locale,
-                            'Add an authenticator app to require a 6-digit verification code on sign-in.',
-                            'أضف تطبيق مصادقة لطلب رمز تحقق من 6 أرقام عند تسجيل الدخول.',
-                          )}
-                  </p>
-
-                  <div>
-                    {view.totpEnabled ? (
-                      <Button
-                        variant="danger"
-                        leadingIcon={<ShieldOff className="size-4" />}
-                        disabled={isImpersonating || mfaDisabledByMode}
-                        onClick={() => {
-                          setMfaError(null)
-                          setDisablePassword('')
-                          setDisableCode('')
-                          setDisableRecovery('')
-                          setDisableOpen(true)
-                        }}
-                      >
-                        {bi(locale, 'Disable 2FA', 'تعطيل التحقق بخطوتين')}
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="primary"
-                        leadingIcon={<ShieldCheck className="size-4" />}
-                        disabled={isImpersonating || mfaDisabledByMode}
-                        onClick={() => {
-                          setMfaError(null)
-                          setSetupPassword('')
-                          setSetupData(null)
-                          setEnableCode('')
-                          setSetupOpen(true)
-                        }}
-                      >
-                        {bi(locale, 'Set up authenticator', 'إعداد تطبيق المصادقة')}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </CardBody>
-            </Card>
-          </div>
-          {!isImpersonating && (
-            <section aria-label={t('apiAccess.title')} className="min-w-0">
-              <ApiAccessPanel surface="mailbox" sectionTitle={t('apiAccess.title')} />
-            </section>
+          {isImpersonating ? (
+            <>
+              {passwordCard(view)}
+              {twoFactorCard(view)}
+            </>
+          ) : (
+            // Tabs, not columns: the three parts differ too much in height to sit side by side.
+            <Tabs
+              value={tab}
+              onValueChange={setTab}
+              items={[
+                { value: 'password', label: bi(locale, 'Password', 'كلمة المرور'), content: passwordCard(view) },
+                { value: 'two-factor', label: bi(locale, 'Two-factor authentication', 'التحقق بخطوتين'), content: twoFactorCard(view) },
+                { value: 'api', label: t('apiAccess.title'), content: <ApiAccessPanel surface="mailbox" sectionTitle={t('apiAccess.title')} /> },
+              ]}
+            />
           )}
         </div>
       ) : null}

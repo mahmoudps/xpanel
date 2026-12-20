@@ -36,7 +36,6 @@ import {
   effectiveAccountDiskLimit,
   extractErrorMessage,
   formatMibLimit,
-  generateStrongPassword,
   isValidHandoffGrant,
   QuotaBar,
   submitXpanelHandoff,
@@ -821,17 +820,11 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                       value={newPassword}
                       onChange={e => setNewPassword(e.target.value)}
                       placeholder={t('auth.passwordPlaceholder')}
+                      onGenerate={setNewPassword}
                     />
                   )}
                 </Field>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setNewPassword(generateStrongPassword())}
-                  >
-                    {bi(locale, 'Generate password', 'توليد كلمة مرور')}
-                  </Button>
                   <Button
                     variant="primary"
                     size="sm"

@@ -198,7 +198,7 @@ export function LanguagePage({ surface, section, page }: WorkspacePageProps) {
                 label={bi(locale, 'Saved preference', 'التفضيل المحفوظ')}
                 hint={
                   prefs.inheritedLocale
-                    ? bi(locale, `Inherited account language: ${prefs.inheritedLocale.toUpperCase()}`, `اللغة الموروثة من الحساب: ${prefs.inheritedLocale.toUpperCase()}`)
+                    ? bi(locale, `Without a choice: the server language, ${prefs.inheritedLocale.toUpperCase()}`, `من دون اختيار: لغة الخادم، ${prefs.inheritedLocale.toUpperCase()}`)
                     : undefined
                 }
               >

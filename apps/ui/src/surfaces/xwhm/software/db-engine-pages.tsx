@@ -301,8 +301,9 @@ interface EnginesPayload {
     readonly package: { readonly name: string; readonly version: string } | null
     readonly service: { readonly unit: string; readonly active: string; readonly enabled: string } | null | 'unavailable'
   }>
-  readonly redisConfig: { readonly path: string | null; readonly state: string; readonly facts: Record<string, unknown> | null } | null
-  readonly mongodbConfig: { readonly path: string | null; readonly state: string; readonly facts: Record<string, unknown> | null } | null
+  /** The configuration file the host has, when it has one. */
+  readonly redisConfig: { readonly path: string } | null
+  readonly mongodbConfig: { readonly path: string } | null
 }
 
 function EngineSummaryPage({

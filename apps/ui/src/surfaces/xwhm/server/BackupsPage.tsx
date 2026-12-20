@@ -613,29 +613,6 @@ export default function BackupsPage(props: WorkspacePageProps) {
                             label={bi(locale, 'Strict retention', 'احتفاظ صارم')}
                             description={bi(locale, 'Remove old archives after every run, even when a backup or upload failed. Off: only after the account was backed up and sent everywhere.', 'حذف الأرشيفات القديمة بعد كل تشغيل حتى إذا فشل النسخ أو الرفع. عند الإيقاف: فقط بعد نسخ الحساب وإرساله إلى كل الوجهات.')}
                           />
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                            <Switch
-                              checked={draft.includeDatabases}
-                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDatabases: v }))}
-                              label={bi(locale, 'Include databases', 'تضمين قواعد البيانات')}
-                            />
-                            <Switch
-                              checked={draft.includeMail}
-                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeMail: v }))}
-                              label={bi(locale, 'Include mailboxes', 'تضمين صناديق البريد')}
-                            />
-                            <Switch
-                              checked={draft.includeDns}
-                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDns: v }))}
-                              label={bi(locale, 'Include DNS zones', 'تضمين مناطق DNS')}
-                            />
-                            <Switch
-                              checked={draft.includeControl}
-                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeControl: v }))}
-                              label={bi(locale, 'Include panel state', 'تضمين حالة اللوحة')}
-                            />
-                          </div>
                         </div>
                       </CardBody>
                       <CardFooter>
@@ -697,6 +674,34 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                 ))}
                               </div>
                             )}
+                          </div>
+                        </CardBody>
+                      </Card>
+
+                      <Card>
+                        <CardHeader title={bi(locale, 'Backup content', 'محتوى النسخ الاحتياطي')} />
+                        <CardBody>
+                          <div className="space-y-3">
+                            <Switch
+                              checked={draft.includeDatabases}
+                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDatabases: v }))}
+                              label={bi(locale, 'Include databases', 'تضمين قواعد البيانات')}
+                            />
+                            <Switch
+                              checked={draft.includeMail}
+                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeMail: v }))}
+                              label={bi(locale, 'Include mailboxes', 'تضمين صناديق البريد')}
+                            />
+                            <Switch
+                              checked={draft.includeDns}
+                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeDns: v }))}
+                              label={bi(locale, 'Include DNS zones', 'تضمين مناطق DNS')}
+                            />
+                            <Switch
+                              checked={draft.includeControl}
+                              onCheckedChange={(v) => setDraft(prev => ({ ...prev, includeControl: v }))}
+                              label={bi(locale, 'Include panel state', 'تضمين حالة اللوحة')}
+                            />
                           </div>
                         </CardBody>
                       </Card>

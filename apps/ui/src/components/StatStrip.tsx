@@ -18,8 +18,10 @@ export interface StatStripProps {
 
 export function StatStrip({ items, className = '' }: StatStripProps) {
   if (!items.length) return null
+  // Up to five KPIs share one row on wide screens: auto-fit would leave a lone card under a full row.
+  const row = ['', 'lg:grid-cols-2', 'lg:grid-cols-3', 'lg:grid-cols-4', 'lg:grid-cols-5'][items.length - 1] ?? ''
   return (
-    <dl data-ds-kpi-strip="true" className={`grid min-w-0 gap-4 grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] sm:grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] ${className}`.trim()}>
+    <dl data-ds-kpi-strip="true" className={`grid min-w-0 gap-4 grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] sm:grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] ${row} ${className}`.trim()}>
       {items.map(item => (
         <div key={item.id} className="ds-card @container min-w-0 space-y-2">
           <dt className="flex flex-wrap items-center gap-2 text-[13px] leading-(--ds-lh-13) font-medium text-text-2">

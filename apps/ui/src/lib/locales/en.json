@@ -43,7 +43,8 @@
     "details": "Details",
     "skipToContent": "Skip to main content",
     "showPassword": "Show password",
-    "hidePassword": "Hide password"
+    "hidePassword": "Hide password",
+    "generatePassword": "Generate a strong password"
   },
   "softwareCenter": {
     "choose": "Choose packages",

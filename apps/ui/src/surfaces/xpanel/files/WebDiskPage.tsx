@@ -612,8 +612,8 @@ export function WebDiskPage(props: WorkspacePageProps) {
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 aria-describedby={describedBy}
-                allowPasswordToggle
                 technicalLtr
+                onGenerate={setPassword}
               />
             )}
           </Field>

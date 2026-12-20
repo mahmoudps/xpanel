@@ -275,31 +275,6 @@ export function ApplicationBadge({
   return <StatusBadge tone={tone} label={label} />
 }
 
-export function generateStrongPassword(length = 16): string {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
-  const lower = 'abcdefghijkmnopqrstuvwxyz'
-  const digits = '23456789'
-  const symbols = '!@#$%^&*-_=+'
-  const all = upper + lower + digits + symbols
-  const pick = (pool: string) => {
-    const arr = new Uint32Array(1)
-    crypto.getRandomValues(arr)
-    return pool[arr[0]! % pool.length]!
-  }
-  const required = [pick(upper), pick(lower), pick(digits), pick(symbols)]
-  const rest = Array.from({ length: Math.max(0, length - required.length) }, () => pick(all))
-  const combined = [...required, ...rest]
-  for (let i = combined.length - 1; i > 0; i--) {
-    const arr = new Uint32Array(1)
-    crypto.getRandomValues(arr)
-    const j = arr[0]! % (i + 1)
-    const tmp = combined[i]!
-    combined[i] = combined[j]!
-    combined[j] = tmp
-  }
-  return combined.join('')
-}
-
 export function LtrCode({ children, className = '' }: { readonly children: ReactNode; readonly className?: string }) {
   return (
     <Bdi className={`font-mono ${className}`.trim()}>

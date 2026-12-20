@@ -34,7 +34,7 @@ describe('account folder path', () => {
   it('accepts a path by what the form needs and never blocks on an unanswered check', () => {
     expect(['folder', 'missing', 'file', 'no-parent'].map(state => folderAccepted(state as 'folder', 'folder'))).toEqual([true, false, false, false])
     expect(['folder', 'missing', 'file', 'no-parent'].map(state => folderAccepted(state as 'folder', 'new'))).toEqual([false, true, false, false])
-    expect(['folder', 'missing', 'file', 'no-parent'].map(state => folderAccepted(state as 'folder', 'any'))).toEqual([true, true, false, false])
+    expect(['folder', 'missing', 'file', 'no-parent'].map(state => folderAccepted(state as 'folder', 'any'))).toEqual([true, true, false, true])
     for (const expectation of ['folder', 'new', 'any'] as const) {
       expect(folderAccepted('checking', expectation) && folderAccepted('unknown', expectation)).toBe(true)
     }

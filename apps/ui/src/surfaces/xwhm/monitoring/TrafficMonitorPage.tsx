@@ -58,8 +58,9 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
     const activeIfs = (report?.interfaces.items ?? []).filter(i => i.state === 'read')
     const totalRx = activeIfs.length > 0 ? activeIfs.reduce((sum, i) => sum + (i.receivedBps ?? 0), 0) : null
     const totalTx = activeIfs.length > 0 ? activeIfs.reduce((sum, i) => sum + (i.sentBps ?? 0), 0) : null
-    const totalRequests = (report?.http.rows ?? []).reduce((sum, r) => sum + r.requests, 0)
-    const totalErrors = (report?.http.rows ?? []).reduce((sum, r) => sum + r.errors, 0)
+    const totalRequests = (report?.http.accounts ?? []).reduce((sum, r) => sum + r.requests, 0)
+    const totalErrors = (report?.http.accounts ?? []).reduce((sum, r) => sum + r.errors, 0)
+    const httpRead = report ? report.http.state !== 'unavailable' : false
 
     return [
       {
@@ -77,17 +78,17 @@ export default function TrafficMonitorPage(props: WorkspacePageProps) {
       },
       {
         id: 'http-requests',
-        label: pick(locale, 'Recent HTTP requests', 'طلبات HTTP الأخيرة'),
-        value: report ? formatNumber(totalRequests, locale) : '—',
-        helper: report
-          ? pick(locale, '{n} sites sampled', 'تم فحص {n} موقعًا').replace('{n}', formatNumber(report.http.readSites, locale))
-          : undefined,
+        label: pick(locale, 'HTTP requests this month', 'طلبات HTTP هذا الشهر'),
+        value: httpRead ? formatNumber(totalRequests, locale) : '—',
+        helper: report && httpRead
+          ? pick(locale, '{n} sites read', 'قُرئ {n} موقعًا').replace('{n}', formatNumber(report.http.readSites, locale))
+          : report ? stateLabel(locale, report.http.state) : undefined,
       },
       {
         id: 'http-errors',
         label: pick(locale, 'HTTP 4xx/5xx errors', 'أخطاء HTTP 4xx/5xx'),
-        value: report ? formatNumber(totalErrors, locale) : '—',
-        badge: report
+        value: httpRead ? formatNumber(totalErrors, locale) : '—',
+        badge: httpRead
           ? {
               tone: totalErrors > 0 ? 'warn' : 'ok',
               label: totalErrors > 0 ? pick(locale, 'Errors seen', 'أخطاء مرصودة') : pick(locale, 'Clean', 'سليم'),

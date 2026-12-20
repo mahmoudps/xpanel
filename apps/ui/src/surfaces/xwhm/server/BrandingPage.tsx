@@ -271,17 +271,19 @@ export default function BrandingPage(props: WorkspacePageProps) {
         ]}
       />
 
-      {loading ? (
-        <Skeleton heightClass="h-60" />
-      ) : error ? (
-        <ErrorState
-          message={error.message}
-          unknownOutcome={error.unknownOutcome}
-          onRetry={() => void loadBranding()}
-        />
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <Card className="lg:col-span-7">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {loading ? (
+          <Skeleton heightClass="h-60" className="xl:col-span-7" />
+        ) : error ? (
+          <div className="min-w-0 xl:col-span-7">
+            <ErrorState
+              message={error.message}
+              unknownOutcome={error.unknownOutcome}
+              onRetry={() => void loadBranding()}
+            />
+          </div>
+        ) : (
+          <Card className="xl:col-span-7">
             <CardHeader
               title={bi(locale, 'Identity & color palette', 'الهوية ولوحة الألوان')}
               subtitle={bi(
@@ -405,116 +407,119 @@ export default function BrandingPage(props: WorkspacePageProps) {
               </Button>
             </CardFooter>
           </Card>
+        )}
 
-          <div className="lg:col-span-5 space-y-6">
-            <Card>
-              <CardHeader
-                title={bi(locale, 'Custom brand logo', 'شعار العلامة المخصص')}
-                subtitle={bi(locale, 'PNG or JPEG, up to 512 KiB.', 'PNG أو JPEG بحد أقصى 512 كيلوبايت.')}
-                actions={
-                  <StatusBadge
-                    tone={data?.branding.logo ? 'ok' : 'neutral'}
-                    label={data?.branding.logo ? bi(locale, 'Uploaded', 'مرفوع') : bi(locale, 'Default', 'افتراضي')}
-                  />
-                }
-              />
-              <CardBody className="space-y-4">
-                {data?.branding.logo ? (
-                  <img
-                    src={assetUrl('logo', data.branding.logo)}
-                    alt={bi(locale, 'Uploaded company logo', 'شعار الشركة المرفوع')}
-                    className="max-h-16 w-auto rounded border border-border-1 p-2"
-                  />
-                ) : null}
-                <input
-                  ref={logoInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null
-                    e.target.value = ''
-                    void handleUploadAsset('logo', f)
-                  }}
+        <div className="xl:col-span-5 space-y-6">
+          {!loading && !error && (
+            <>
+              <Card>
+                <CardHeader
+                  title={bi(locale, 'Custom brand logo', 'شعار العلامة المخصص')}
+                  subtitle={bi(locale, 'PNG or JPEG, up to 512 KiB.', 'PNG أو JPEG بحد أقصى 512 كيلوبايت.')}
+                  actions={
+                    <StatusBadge
+                      tone={data?.branding.logo ? 'ok' : 'neutral'}
+                      label={data?.branding.logo ? bi(locale, 'Uploaded', 'مرفوع') : bi(locale, 'Default', 'افتراضي')}
+                    />
+                  }
                 />
-              </CardBody>
-              <CardFooter className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="secondary"
-                  leadingIcon={<Upload className="size-4" />}
-                  loading={uploadingAsset === 'logo'}
-                  onClick={() => logoInputRef.current?.click()}
-                >
-                  {bi(locale, 'Upload logo', 'رفع شعار')}
-                </Button>
-                {data?.branding.logo ? (
+                <CardBody className="space-y-4">
+                  {data?.branding.logo ? (
+                    <img
+                      src={assetUrl('logo', data.branding.logo)}
+                      alt={bi(locale, 'Uploaded company logo', 'شعار الشركة المرفوع')}
+                      className="max-h-16 w-auto rounded border border-border-1 p-2"
+                    />
+                  ) : null}
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null
+                      e.target.value = ''
+                      void handleUploadAsset('logo', f)
+                    }}
+                  />
+                </CardBody>
+                <CardFooter className="flex flex-wrap items-center gap-2">
                   <Button
-                    variant="ghost"
-                    leadingIcon={<Trash2 className="size-4" />}
-                    onClick={() => void handleRemoveAsset('logo')}
+                    variant="secondary"
+                    leadingIcon={<Upload className="size-4" />}
+                    loading={uploadingAsset === 'logo'}
+                    onClick={() => logoInputRef.current?.click()}
                   >
-                    {bi(locale, 'Remove', 'إزالة')}
+                    {bi(locale, 'Upload logo', 'رفع شعار')}
                   </Button>
-                ) : null}
-              </CardFooter>
-            </Card>
+                  {data?.branding.logo ? (
+                    <Button
+                      variant="ghost"
+                      leadingIcon={<Trash2 className="size-4" />}
+                      onClick={() => void handleRemoveAsset('logo')}
+                    >
+                      {bi(locale, 'Remove', 'إزالة')}
+                    </Button>
+                  ) : null}
+                </CardFooter>
+              </Card>
 
-            <Card>
-              <CardHeader
-                title={bi(locale, 'Browser favicon', 'أيقونة المتصفح')}
-                subtitle={bi(locale, 'Square PNG or ICO (16–512 px), up to 128 KiB.', 'صيغة PNG أو ICO مربعة بحد أقصى 128 كيلوبايت.')}
-                actions={
-                  <StatusBadge
-                    tone={data?.branding.favicon ? 'ok' : 'neutral'}
-                    label={data?.branding.favicon ? bi(locale, 'Uploaded', 'مرفوع') : bi(locale, 'Default', 'افتراضي')}
-                  />
-                }
-              />
-              <CardBody className="space-y-4">
-                {data?.branding.favicon ? (
-                  <img
-                    src={assetUrl('favicon', data.branding.favicon)}
-                    alt={bi(locale, 'Uploaded favicon', 'أيقونة الموقع المرفوعة')}
-                    className="size-10 rounded border border-border-1 p-1"
-                  />
-                ) : null}
-                <input
-                  ref={faviconInputRef}
-                  type="file"
-                  accept="image/png,image/x-icon,.ico"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null
-                    e.target.value = ''
-                    void handleUploadAsset('favicon', f)
-                  }}
+              <Card>
+                <CardHeader
+                  title={bi(locale, 'Browser favicon', 'أيقونة المتصفح')}
+                  subtitle={bi(locale, 'Square PNG or ICO (16–512 px), up to 128 KiB.', 'صيغة PNG أو ICO مربعة بحد أقصى 128 كيلوبايت.')}
+                  actions={
+                    <StatusBadge
+                      tone={data?.branding.favicon ? 'ok' : 'neutral'}
+                      label={data?.branding.favicon ? bi(locale, 'Uploaded', 'مرفوع') : bi(locale, 'Default', 'افتراضي')}
+                    />
+                  }
                 />
-              </CardBody>
-              <CardFooter className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="secondary"
-                  leadingIcon={<Upload className="size-4" />}
-                  loading={uploadingAsset === 'favicon'}
-                  onClick={() => faviconInputRef.current?.click()}
-                >
-                  {bi(locale, 'Upload favicon', 'رفع أيقونة')}
-                </Button>
-                {data?.branding.favicon ? (
+                <CardBody className="space-y-4">
+                  {data?.branding.favicon ? (
+                    <img
+                      src={assetUrl('favicon', data.branding.favicon)}
+                      alt={bi(locale, 'Uploaded favicon', 'أيقونة الموقع المرفوعة')}
+                      className="size-10 rounded border border-border-1 p-1"
+                    />
+                  ) : null}
+                  <input
+                    ref={faviconInputRef}
+                    type="file"
+                    accept="image/png,image/x-icon,.ico"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null
+                      e.target.value = ''
+                      void handleUploadAsset('favicon', f)
+                    }}
+                  />
+                </CardBody>
+                <CardFooter className="flex flex-wrap items-center gap-2">
                   <Button
-                    variant="ghost"
-                    leadingIcon={<Trash2 className="size-4" />}
-                    onClick={() => void handleRemoveAsset('favicon')}
+                    variant="secondary"
+                    leadingIcon={<Upload className="size-4" />}
+                    loading={uploadingAsset === 'favicon'}
+                    onClick={() => faviconInputRef.current?.click()}
                   >
-                    {bi(locale, 'Remove', 'إزالة')}
+                    {bi(locale, 'Upload favicon', 'رفع أيقونة')}
                   </Button>
-                ) : null}
-              </CardFooter>
-            </Card>
-          </div>
+                  {data?.branding.favicon ? (
+                    <Button
+                      variant="ghost"
+                      leadingIcon={<Trash2 className="size-4" />}
+                      onClick={() => void handleRemoveAsset('favicon')}
+                    >
+                      {bi(locale, 'Remove', 'إزالة')}
+                    </Button>
+                  ) : null}
+                </CardFooter>
+              </Card>
+            </>
+          )}
+          <ThemePackagesCard locale={locale} />
         </div>
-      )}
-
-      <ThemePackagesCard locale={locale} />
+      </div>
 
       <ConfirmDialog
         open={resetOpen}

@@ -39,7 +39,6 @@ interface TimersObservationResponse {
       readonly activates: string
       readonly next: string | null
       readonly last: string | null
-      readonly owner: string | null
     }[]
   }
   readonly cronDirectory: {

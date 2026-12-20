@@ -242,9 +242,9 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
           <Skeleton heightClass="h-40" />
         </Card>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-7 space-y-6">
-            <Card>
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <Card className="xl:col-span-7">
               <CardHeader title={bi(locale, 'Single sign-on status', 'حالة الدخول الموحد')} />
               <CardBody className="space-y-4">
                 <FactGrid
@@ -280,132 +280,133 @@ export function PhpMyAdminPage(props: WorkspacePageProps) {
               </CardBody>
             </Card>
 
-            <Card>
-              <CardHeader
-                title={bi(locale, 'Public listener & basic auth', 'الوصول العام والمصادقة الأساسية')}
-                subtitle={bi(
-                  locale,
-                  'Keep public access off to restrict phpMyAdmin to panel single sign-on.',
-                  'اترك الوصول العام معطلاً لقصر phpMyAdmin على الدخول الموحد عبر اللوحة.',
-                )}
-              />
-              <CardBody className="space-y-4">
-                <LiveFormNotice form={accessForm} />
-                <Switch
-                  checked={publicAccess}
-                  onCheckedChange={setPublicAccess}
-                  disabled={busy || !access?.host?.installed || !access?.actions.save}
-                  label={bi(locale, 'Enable public phpMyAdmin listener', 'تفعيل منفذ الوصول العام لـ phpMyAdmin')}
-                />
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <Field label={bi(locale, 'HTTPS port', 'منفذ HTTPS')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="number"
-                        technicalLtr
-                        value={httpsPort}
-                        onChange={e => setHttpsPort(e.target.value)}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                      />
-                    )}
-                  </Field>
-                  <Field label={bi(locale, 'HTTP port (optional)', 'منفذ HTTP (اختياري)')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="number"
-                        technicalLtr
-                        value={httpPort}
-                        onChange={e => setHttpPort(e.target.value)}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                      />
-                    )}
-                  </Field>
-                  <Field label={bi(locale, 'PHP-FPM version', 'إصدار PHP-FPM')}>
-                    {({ id }) => (
-                      <Select
-                        id={id}
-                        value={phpVersion}
-                        onValueChange={setPhpVersion}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                        options={[
-                          { value: '', label: bi(locale, 'Newest available', 'الأحدث المتاح') },
-                          ...(access?.host?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
-                        ]}
-                      />
-                    )}
-                  </Field>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field label={bi(locale, 'Basic auth username (optional)', 'اسم مستخدم المصادقة الأساسية (اختياري)')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        technicalLtr
-                        value={basicAuthUser}
-                        onChange={e => setBasicAuthUser(e.target.value)}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                      />
-                    )}
-                  </Field>
-                  <Field label={bi(locale, 'Basic auth password', 'كلمة مرور المصادقة الأساسية')}>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="password"
-                        allowPasswordToggle
-                        technicalLtr
-                        value={basicAuthPassword}
-                        onChange={e => setBasicAuthPassword(e.target.value)}
-                        disabled={busy || !access?.host?.installed || !access?.actions.save}
-                        autoComplete="new-password"
-                      />
-                    )}
-                  </Field>
-                </div>
-                {access && !access.actions.save && (
-                  <p role="note" className="text-sm text-muted">
-                    {bi(
-                      locale,
-                      'xPanel does not publish phpMyAdmin on this server, so these settings are shown only.',
-                      'لا ينشر xPanel أداة phpMyAdmin على هذا الخادم، لذا تُعرض هذه الإعدادات للاطلاع فقط.',
-                    )}
-                  </p>
-                )}
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={busy || !access || !access.host?.installed || !access.actions.save}
-                  onClick={() => void saveAccess()}
-                >
-                  {bi(locale, 'Save access settings', 'حفظ إعدادات الوصول')}
-                </Button>
-              </CardBody>
-            </Card>
+            <aside className="xl:col-span-5">
+              <Card>
+                <CardHeader title={bi(locale, 'Sign-on prerequisites', 'متطلبات الدخول الموحد')} />
+                <CardBody>
+                  <ol className="p-0 list-none space-y-3">
+                    {checks.map(item => (
+                      <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
+                        <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
+                        {item.status === 'ok' ? (
+                          <CheckCircle2 className="size-4 text-ok shrink-0" aria-label={bi(locale, 'Passed', 'ناجح')} />
+                        ) : item.status === 'bad' ? (
+                          <XCircle className="size-4 text-bad shrink-0" aria-label={bi(locale, 'Failed', 'فشل')} />
+                        ) : (
+                          <span className="text-[12px] text-muted">—</span>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                </CardBody>
+              </Card>
+            </aside>
           </div>
 
-          <aside className="lg:col-span-5">
-            <Card>
-              <CardHeader title={bi(locale, 'Sign-on prerequisites', 'متطلبات الدخول الموحد')} />
-              <CardBody>
-                <ol className="p-0 list-none space-y-3">
-                  {checks.map(item => (
-                    <li key={item.label} className="flex items-center justify-between gap-3 py-1 border-b border-line last:border-b-0">
-                      <span className="text-[14px] leading-[22px] text-text">{item.label}</span>
-                      {item.status === 'ok' ? (
-                        <CheckCircle2 className="size-4 text-ok shrink-0" aria-label={bi(locale, 'Passed', 'ناجح')} />
-                      ) : item.status === 'bad' ? (
-                        <XCircle className="size-4 text-bad shrink-0" aria-label={bi(locale, 'Failed', 'فشل')} />
-                      ) : (
-                        <span className="text-[12px] text-muted">—</span>
-                      )}
-                    </li>
-                  ))}
-                </ol>
-              </CardBody>
-            </Card>
-          </aside>
+          <Card>
+            <CardHeader
+              title={bi(locale, 'Public listener & basic auth', 'الوصول العام والمصادقة الأساسية')}
+              subtitle={bi(
+                locale,
+                'Keep public access off to restrict phpMyAdmin to panel single sign-on.',
+                'اترك الوصول العام معطلاً لقصر phpMyAdmin على الدخول الموحد عبر اللوحة.',
+              )}
+            />
+            <CardBody className="space-y-4">
+              <LiveFormNotice form={accessForm} />
+              <Switch
+                checked={publicAccess}
+                onCheckedChange={setPublicAccess}
+                disabled={busy || !access?.host?.installed || !access?.actions.save}
+                label={bi(locale, 'Enable public phpMyAdmin listener', 'تفعيل منفذ الوصول العام لـ phpMyAdmin')}
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <Field label={bi(locale, 'HTTPS port', 'منفذ HTTPS')}>
+                  {({ id }) => (
+                    <Input
+                      id={id}
+                      type="number"
+                      technicalLtr
+                      value={httpsPort}
+                      onChange={e => setHttpsPort(e.target.value)}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                    />
+                  )}
+                </Field>
+                <Field label={bi(locale, 'HTTP port (optional)', 'منفذ HTTP (اختياري)')}>
+                  {({ id }) => (
+                    <Input
+                      id={id}
+                      type="number"
+                      technicalLtr
+                      value={httpPort}
+                      onChange={e => setHttpPort(e.target.value)}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                    />
+                  )}
+                </Field>
+                <Field label={bi(locale, 'PHP-FPM version', 'إصدار PHP-FPM')}>
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={phpVersion}
+                      onValueChange={setPhpVersion}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                      options={[
+                        { value: '', label: bi(locale, 'Newest available', 'الأحدث المتاح') },
+                        ...(access?.host?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
+                      ]}
+                    />
+                  )}
+                </Field>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field label={bi(locale, 'Basic auth username (optional)', 'اسم مستخدم المصادقة الأساسية (اختياري)')}>
+                  {({ id }) => (
+                    <Input
+                      id={id}
+                      technicalLtr
+                      value={basicAuthUser}
+                      onChange={e => setBasicAuthUser(e.target.value)}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                    />
+                  )}
+                </Field>
+                <Field label={bi(locale, 'Basic auth password', 'كلمة مرور المصادقة الأساسية')}>
+                  {({ id }) => (
+                    <Input
+                      id={id}
+                      type="password"
+                      allowPasswordToggle
+                      technicalLtr
+                      value={basicAuthPassword}
+                      onChange={e => setBasicAuthPassword(e.target.value)}
+                      disabled={busy || !access?.host?.installed || !access?.actions.save}
+                      autoComplete="new-password"
+                      onGenerate={setBasicAuthPassword}
+                    />
+                  )}
+                </Field>
+              </div>
+              {access && !access.actions.save && (
+                <p role="note" className="text-sm text-muted">
+                  {bi(
+                    locale,
+                    'xPanel does not publish phpMyAdmin on this server, so these settings are shown only.',
+                    'لا ينشر xPanel أداة phpMyAdmin على هذا الخادم، لذا تُعرض هذه الإعدادات للاطلاع فقط.',
+                  )}
+                </p>
+              )}
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || !access || !access.host?.installed || !access.actions.save}
+                onClick={() => void saveAccess()}
+              >
+                {bi(locale, 'Save access settings', 'حفظ إعدادات الوصول')}
+              </Button>
+            </CardBody>
+          </Card>
         </div>
       )}
     </div>
@@ -827,18 +828,11 @@ interface DbServersPayload {
     readonly label: string
     readonly savedDatabases: number
     readonly service: { readonly state: string; readonly unit: string | null } | null
-    readonly configuration: { readonly protocol: string; readonly socket: string | null } | null
     readonly observed: {
       readonly state: string
       readonly observedAt: string | null
       readonly version: string | null
-      readonly variables: {
-        readonly port: number
-        readonly socket: string
-        readonly bind_address: string
-        readonly skip_networking: string
-        readonly max_connections: number
-      } | null
+      readonly variables: { readonly bind_address: string; readonly port: string } | null
     }
   }[]
 }
@@ -1349,6 +1343,10 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                               onChange={e => setRootNewPwd(e.target.value)}
                               disabled={busy || rootPwdState?.mariadb !== 'connected'}
                               autoComplete="new-password"
+                              onGenerate={generated => {
+                                setRootNewPwd(generated)
+                                setRootConfirmPwd(generated)
+                              }}
                             />
                           )}
                         </Field>
@@ -1457,6 +1455,10 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
                                 onChange={e => setPgRolePassword(e.target.value)}
                                 disabled={busy || !pgTools.running}
                                 autoComplete="new-password"
+                                onGenerate={generated => {
+                                  setPgRolePassword(generated)
+                                  setPgRoleConfirm(generated)
+                                }}
                               />
                             )}
                           </Field>

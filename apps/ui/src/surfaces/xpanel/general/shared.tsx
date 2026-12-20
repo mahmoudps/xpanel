@@ -124,7 +124,6 @@ export interface AccountUsageObservation {
   readonly memoryBytes: number | null
   readonly processCount: number | null
   readonly bandwidth: 'unmeasured'
-  readonly ioEnforced?: boolean
   readonly bandwidthMonth?: {
     readonly month: string
     readonly totalBytes: number | null

@@ -888,8 +888,8 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 aria-describedby={describedBy}
-                allowPasswordToggle
                 technicalLtr
+                onGenerate={setPassword}
               />
             )}
           </Field>

@@ -55,7 +55,6 @@ interface AddonServiceRow {
 
 interface AddonServicesView {
   readonly state: 'read' | 'unavailable'
-  readonly reason: string | null
   readonly observedAt: string
   readonly services: readonly AddonServiceRow[]
   readonly actions: { readonly control: boolean }
@@ -69,7 +68,6 @@ interface AddonConfigItem {
   readonly memoryLimitMb: number | null
   readonly bindAddress: '127.0.0.1' | '::1' | '0.0.0.0' | null
   readonly maxConnections: number | null
-  readonly updatedAt: string | null
   readonly dropInPath: string
   readonly previewText: string
 }

@@ -164,8 +164,8 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
               value: 'api-shell',
               label: bi(locale, 'xWHM API Explorer', 'مستكشف xWHM API'),
               content: (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                  <Card className="lg:col-span-6">
+                <div className="space-y-6">
+                  <Card>
                     <CardHeader
                       title={bi(locale, 'API shell call', 'استدعاء دالة API')}
                       subtitle={bi(
@@ -249,7 +249,7 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                     </CardFooter>
                   </Card>
 
-                  <div className="min-w-0 lg:col-span-6">
+                  <div className="min-w-0">
                     {typeof callResult === 'string' ? (
                       // The API shell returns raw response bodies, including session-only data.
                       <CodeBlock

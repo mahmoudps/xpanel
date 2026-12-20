@@ -40,7 +40,6 @@ import {
   CopyButton,
   EmailPageShell,
   extractDomainList,
-  generateStrongPassword,
   getErrorDetail,
   launchXmailHandoff,
   LtrCode,
@@ -707,26 +706,17 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             hint={tx('Minimum 8 characters. Keep a strong unique password.', '8 أحرف على الأقل. استخدم كلمة مرور قوية وفريدة.')}
           >
             {({ id }) => (
-              <div className="space-y-2">
-                <Input
-                  id={id}
-                  type="password"
-                  allowPasswordToggle
-                  technicalLtr
-                  value={createPassword}
-                  onChange={e => setCreatePassword(e.target.value)}
-                  autoComplete="new-password"
-                  minLength={8}
-                  required
-                />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setCreatePassword(generateStrongPassword())}
-                >
-                  {tx('Generate strong password', 'توليد كلمة مرور قوية')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                technicalLtr
+                value={createPassword}
+                onChange={e => setCreatePassword(e.target.value)}
+                autoComplete="new-password"
+                minLength={8}
+                required
+                onGenerate={setCreatePassword}
+              />
             )}
           </Field>
 
@@ -809,26 +799,17 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           ) : (
             <Field label={tx('New password', 'كلمة المرور الجديدة')} required>
               {({ id }) => (
-                <div className="space-y-2">
-                  <Input
-                    id={id}
-                    type="password"
-                    allowPasswordToggle
-                    technicalLtr
-                    value={editPassword}
-                    onChange={e => setEditPassword(e.target.value)}
-                    minLength={8}
-                    autoComplete="new-password"
-                    required
-                  />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setEditPassword(generateStrongPassword())}
-                  >
-                    {tx('Generate strong password', 'توليد كلمة مرور قوية')}
-                  </Button>
-                </div>
+                <Input
+                  id={id}
+                  type="password"
+                  technicalLtr
+                  value={editPassword}
+                  onChange={e => setEditPassword(e.target.value)}
+                  minLength={8}
+                  autoComplete="new-password"
+                  required
+                  onGenerate={setEditPassword}
+                />
               )}
             </Field>
           )}

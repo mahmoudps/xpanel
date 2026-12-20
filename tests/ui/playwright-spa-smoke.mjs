@@ -362,11 +362,10 @@ function buildSmokeFixtures() {
       ],
       vacationEnabled: false,
       sieveRules: [
-        { id: 'rule-1', name: 'Newsletters', condition: 'from contains news', action: 'fileinto Archive', enabled: true },
+        { id: 'rule-1', name: 'Newsletters', enabled: true, conditions: [{ field: 'from', comparator: 'contains', value: 'news' }] },
       ],
-      identityDkim: 'active',
-      identitySpf: 'pass',
-      identitySize: '25 MiB',
+      identityDkim: true,
+      identitySpf: true,
       identitySizeBytes: 26214400,
       preferences: {
         density: 'comfortable',

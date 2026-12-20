@@ -140,6 +140,39 @@ function inspectViewport() {
         return rect.left < -1 || rect.right > doc.clientWidth + 1
       }).map(el => el.tagName + '.' + el.classList[0]).slice(-6)
     : []
+  // Columns of cards end together: a column that stops far above its neighbour leaves dead space
+  // that a card below the grid should fill. Measured on wide screens, per grid of cards.
+  const deadSpace = []
+  if (innerWidth >= 1024) {
+    for (const grid of visible('*')) {
+      const style = getComputedStyle(grid)
+      if (style.display !== 'grid') continue
+      const tracks = style.gridTemplateColumns.split(' ').map(parseFloat).filter(n => n > 0)
+      if (tracks.length < 2) continue
+      const items = [...grid.children].filter(isVisible)
+      if (!items.some(child => child.matches('.ds-card') || child.querySelector(':scope > .ds-card'))) continue
+      const box = grid.getBoundingClientRect()
+      const gap = parseFloat(style.columnGap) || 0
+      let start = doc.dir === 'rtl' ? box.right : box.left
+      const bottoms = tracks.map(width => {
+        const [left, right] = doc.dir === 'rtl' ? [start - width, start] : [start, start + width]
+        start = doc.dir === 'rtl' ? left - gap : right + gap
+        let bottom = null
+        for (const child of items) {
+          const r = child.getBoundingClientRect()
+          if (Math.min(r.right, right) - Math.max(r.left, left) < width / 2) continue
+          // A wrapper stretched to the row ends where its last box ends.
+          const end = child.matches('.ds-card') ? r.bottom
+            : Math.max(...[...child.children].filter(isVisible).map(c => c.getBoundingClientRect().bottom), r.top)
+          bottom = Math.max(bottom ?? end, end)
+        }
+        return bottom
+      }).filter(bottom => bottom !== null)
+      if (bottoms.length < 2) continue
+      const space = Math.round(Math.max(...bottoms) - Math.min(...bottoms))
+      if (space > 120) deadSpace.push(space)
+    }
+  }
   const headings = visible('h1')
   const row = visible('thead th')[0]
   const first = visible('tbody tr')[0]
@@ -151,7 +184,7 @@ function inspectViewport() {
     outside, headings: headings.length, content: Boolean(area.innerText.trim()),
     busy: visible('[aria-busy="true"]').length, notices: visible('[role="alert"]').length,
     controls: controls.length, compact: compact.length,
-    spaces, primaryTop, tableTop: row ? Math.round(row.getBoundingClientRect().top + scrollY) : null,
+    spaces, deadSpace, primaryTop, tableTop: row ? Math.round(row.getBoundingClientRect().top + scrollY) : null,
     rowTop: first ? Math.round(first.getBoundingClientRect().top + scrollY) : null,
     lang: doc.lang, dir: doc.dir, theme: doc.dataset.theme, ui: doc.dataset.uiTheme ?? 'standard',
   }
@@ -227,6 +260,7 @@ async function exercise(browser, base, storage, surface, settings, paths) {
         if (metrics.headings !== 1) failures.push('heading')
         if (new URL(page.url()).pathname !== new URL(url).pathname) failures.push('redirect')
         if (metrics.overflow > 1) failures.push('overflow')
+        if (metrics.deadSpace.length) failures.push('dead-space')
         if (metrics.lang !== settings.lang || metrics.dir !== (settings.lang === 'ar' ? 'rtl' : 'ltr')) failures.push('locale')
         if (metrics.theme !== settings.theme || metrics.ui !== settings.ui) failures.push('theme')
         if (errors.length) failures.push('pageerror')

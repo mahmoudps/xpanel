@@ -631,10 +631,11 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
               <Input
                 id={id}
                 type="password"
-                allowPasswordToggle
                 technicalLtr
+                autoComplete="new-password"
                 value={epSecret}
                 onChange={(e) => setEpSecret(e.target.value)}
+                onGenerate={setEpSecret}
               />
             )}
           </Field>

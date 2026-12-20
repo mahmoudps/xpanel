@@ -30,6 +30,7 @@ import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { FolderPathField, withoutHome } from '../files/FolderPathField.tsx'
 import { useDomainCopy } from './labels.ts'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -69,7 +70,8 @@ export function DomainsPage(props: WorkspacePageProps) {
   const [createKind, setCreateKind] = useState<'addon' | 'subdomain' | 'alias'>('addon')
   const [createName, setCreateName] = useState('')
   const [createParentId, setCreateParentId] = useState('')
-  const [createDocRoot, setCreateDocRoot] = useState('')
+  // `null` until edited: the field then shows the folder the server creates by default.
+  const [createDocRoot, setCreateDocRoot] = useState<string | null>(null)
   const [createSiteType, setCreateSiteType] = useState<'php' | 'static'>('php')
   const [createAutoDns, setCreateAutoDns] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -127,7 +129,7 @@ export function DomainsPage(props: WorkspacePageProps) {
 
   const openDomainDrawer = useCallback(async (domain: DomainItem) => {
     setActiveDomain(domain)
-    setEditDocRoot(domain.docRoot)
+    setEditDocRoot(withoutHome(domain.docRoot, workspace?.context.home ?? ''))
     setEditError(null)
     setDocRootRevision(workspace?.revision ?? '')
     setCertView(null)
@@ -140,7 +142,7 @@ export function DomainsPage(props: WorkspacePageProps) {
     } finally {
       setCertLoading(false)
     }
-  }, [workspace?.revision])
+  }, [workspace?.revision, workspace?.context.home])
 
   const handleToggleForceHttps = useCallback(async (domain: DomainItem, enabled: boolean) => {
     if (!workspace) return
@@ -370,7 +372,7 @@ export function DomainsPage(props: WorkspacePageProps) {
     setCreateKind('addon')
     setCreateName('')
     setCreateParentId(parentCandidates[0]?.id ?? '')
-    setCreateDocRoot('')
+    setCreateDocRoot(null)
     setCreateSiteType('php')
     setCreateAutoDns(false)
     setCreateError(null)
@@ -382,7 +384,8 @@ export function DomainsPage(props: WorkspacePageProps) {
     }
   }, [createOpen, createParentId, parentCandidates])
 
-  const preflightKey = `${createKind}|${createName}|${createParentId}|${createDocRoot}|${createSiteType}`
+  const createDocRootValue = createDocRoot ?? createName.trim().toLowerCase()
+  const preflightKey = `${createKind}|${createName}|${createParentId}|${createDocRootValue}|${createSiteType}`
   const runCreatePreflight = useCallback(async () => {
     const normalized = createName.trim().toLowerCase()
     if (!DOMAIN_NAME_RE.test(normalized)) {
@@ -413,7 +416,7 @@ export function DomainsPage(props: WorkspacePageProps) {
       }
       if (createKind !== 'alias') {
         payload.siteType = createSiteType
-        if (createDocRoot.trim()) {
+        if (createDocRoot?.trim()) {
           payload.docRoot = createDocRoot.trim()
         }
       }
@@ -492,11 +495,10 @@ export function DomainsPage(props: WorkspacePageProps) {
     if (createKind === 'alias') {
       return parentCandidates.find(p => p.id === createParentId)?.docRoot ?? '—'
     }
-    if (createDocRoot.trim()) return createDocRoot.trim()
-    const home = workspace?.context.home ?? '/home/user'
-    const name = createName.trim().toLowerCase() || 'example.com'
-    return `${home}/domains/${name}/public_html`
-  }, [createKind, createParentId, parentCandidates, createDocRoot, workspace?.context.home, createName])
+    // Left blank, the server uses the folder named after the domain in the home.
+    const root = createDocRootValue.trim() || createName.trim().toLowerCase() || 'example.com'
+    return root.startsWith('/') ? root : `${workspace?.context.home ?? '/home/user'}/${root}`
+  }, [createKind, createParentId, parentCandidates, createDocRootValue, workspace?.context.home, createName])
 
   return (
     <div className="space-y-6">
@@ -690,18 +692,15 @@ export function DomainsPage(props: WorkspacePageProps) {
                             />
                           )}
                         </Field>
-                        <Field label={copy.common.docRoot} hint={copy.domains.docRootHint}>
-                          {({ id, describedBy }) => (
-                            <Input
-                              id={id}
-                              aria-describedby={describedBy}
-                              value={createDocRoot}
-                              onChange={e => setCreateDocRoot(e.target.value)}
-                              placeholder={resolvedCreateDocRoot}
-                              technicalLtr
-                            />
-                          )}
-                        </Field>
+                        <FolderPathField
+                          label={copy.common.docRoot}
+                          hint={copy.domains.docRootHint}
+                          expect="any"
+                          value={createDocRootValue}
+                          onChange={setCreateDocRoot}
+                          home={workspace?.context.home}
+                          placeholder={createName.trim().toLowerCase() || 'example.com'}
+                        />
                       </>
                     )}
                     <Switch
@@ -762,17 +761,14 @@ export function DomainsPage(props: WorkspacePageProps) {
             {editError && <ErrorState message={editError} />}
 
             <div className="ds-form">
-              <Field label={copy.common.docRoot}>
-                {({ id }) => (
-                  <Input
-                    id={id}
-                    value={editDocRoot}
-                    onChange={e => setEditDocRoot(e.target.value)}
-                    disabled={activeDomain.kind === 'alias' || savingDocRoot}
-                    technicalLtr
-                  />
-                )}
-              </Field>
+              <FolderPathField
+                label={copy.common.docRoot}
+                expect="any"
+                value={editDocRoot}
+                onChange={setEditDocRoot}
+                home={workspace?.context.home}
+                disabled={activeDomain.kind === 'alias' || savingDocRoot}
+              />
             </div>
 
             <div className="rounded-card border border-line bg-subtle p-4 space-y-3">

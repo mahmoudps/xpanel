@@ -253,7 +253,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
                 title={bi(locale, 'Appearance & density', 'المظهر وكثافة العرض')}
                 subtitle={bi(locale, 'Stored immediately for this workspace.', 'يُحفظ مباشرة في هذه الواجهة.')}
               />
-              <CardBody className="ds-form">
+              <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label={bi(locale, 'Color theme', 'سمة الألوان')}>
                   {({ id }) => (
                     <Select
@@ -286,167 +286,169 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
 
             <Card>
               <CardHeader
-                title={bi(locale, 'Notifications & workspace', 'الإشعارات وإعدادات العرض')}
+                title={bi(locale, 'Account contact email', 'البريد الإلكتروني للتواصل')}
+                subtitle={bi(locale, 'Used for account recovery notices and administrative alerts.', 'يُستخدم لإشعارات الاسترداد والتنبيهات الإدارية للحساب.')}
                 actions={
-                  personal.updatedAt
-                    ? <span className="text-[12px] leading-[18px] text-muted tabular-nums"><Bdi>{formatDateTime(personal.updatedAt, locale)}</Bdi></span>
-                    : undefined
+                  contactForbidden
+                    ? <StatusBadge tone="warn" label={bi(locale, 'Owner only', 'للمالك فقط')} />
+                    : contact
+                      ? <StatusBadge tone="ok" label={t('common.active')} />
+                      : undefined
                 }
               />
-              <CardBody className="ds-form">
-                <LiveFormNotice form={personalForm} />
-                <Field label={bi(locale, 'Toast notification position', 'موضع الإشعارات')}>
-                  {({ id }) => (
-                    <Select
-                      id={id}
-                      value={noticePosition}
-                      onValueChange={setNoticePosition}
-                      disabled={savingPersonal}
-                      options={personal.choices.positions.map(pos => ({
-                        value: pos,
-                        label: positionLabel(pos, locale),
-                      }))}
-                    />
-                  )}
-                </Field>
+              {contactForbidden ? (
+                <CardBody>
+                  <p className="text-[14px] leading-[22px] text-text-2">
+                    {bi(locale, 'Only the account owner can view or update the account contact email.', 'مالك الحساب فقط يمكنه عرض أو تعديل البريد الإلكتروني للتواصل.')}
+                  </p>
+                </CardBody>
+              ) : (
+                <form onSubmit={(e) => { void handleSaveContact(e) }} noValidate>
+                  <CardBody className="ds-form">
+                    <LiveFormNotice form={contactForm} />
+                    {contact && (
+                      <div className="rounded-control border border-line bg-subtle px-3 py-2">
+                        <span className="block text-[12px] leading-[18px] text-muted">
+                          {bi(locale, 'Saved contact email', 'البريد المحفوظ حالياً')}
+                        </span>
+                        <span className="font-mono text-[14px] leading-[22px] text-text">
+                          <Bdi>{contact.preferences.contactEmail}</Bdi>
+                        </span>
+                      </div>
+                    )}
 
-                <Field label={bi(locale, 'Time zone', 'المنطقة الزمنية')}>
-                  {({ id }) => (
-                    <Select
-                      id={id}
-                      value={timeZone}
-                      onValueChange={setTimeZone}
-                      disabled={savingPersonal}
-                      options={personal.choices.timeZones.map(tz => ({
-                        value: tz,
-                        label: tz === 'local' ? bi(locale, 'Browser local time', 'الوقت المحلي للمتصفح') : tz,
-                      }))}
-                    />
-                  )}
-                </Field>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                      <Field label={bi(locale, 'Contact email', 'بريد التواصل')} required>
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="email"
+                            value={contactEmail}
+                            onChange={e => setContactEmail(e.target.value)}
+                            disabled={savingContact || !contact}
+                            technicalLtr
+                            autoComplete="email"
+                          />
+                        )}
+                      </Field>
 
-                <div className="pt-2 space-y-2 border-t border-line">
-                  <Switch
-                    checked={notifyDisk}
-                    onCheckedChange={setNotifyDisk}
-                    disabled={savingPersonal}
-                    label={bi(locale, 'Disk quota warnings', 'تنبيهات مساحة القرص')}
-                    description={bi(locale, 'Show alerts when disk usage approaches your plan limit.', 'عرض تنبيه عند اقتراب استخدام القرص من حد الخطة.')}
-                  />
-                  <Switch
-                    checked={notifyBandwidth}
-                    onCheckedChange={setNotifyBandwidth}
-                    disabled={savingPersonal}
-                    label={bi(locale, 'Bandwidth warnings', 'تنبيهات نقل البيانات')}
-                    description={bi(locale, 'Show alerts for monthly bandwidth thresholds.', 'عرض تنبيهات عند بلوغ حدود نقل البيانات الشهرية.')}
-                  />
-                  <Switch
-                    checked={notifyAnnouncements}
-                    onCheckedChange={setNotifyAnnouncements}
-                    disabled={savingPersonal}
-                    label={bi(locale, 'Provider announcements', 'إعلانات المزوّد')}
-                    description={bi(locale, 'Display active maintenance and service announcements on Home.', 'عرض إعلانات الصيانة والخدمة النشطة في الصفحة الرئيسية.')}
-                  />
-                  <Switch
-                    checked={onboardingDismissed}
-                    onCheckedChange={setOnboardingDismissed}
-                    disabled={savingPersonal}
-                    label={bi(locale, 'Hide onboarding checklist', 'إخفاء قائمة البدء السريع')}
-                  />
-                </div>
-              </CardBody>
-              <CardFooter>
-                <Button
-                  variant="primary"
-                  loading={savingPersonal}
-                  disabled={savingPersonal}
-                  onClick={() => { void handleSavePersonal() }}
-                >
-                  {t('common.save')}
-                </Button>
-              </CardFooter>
+                      <Field
+                        label={t('auth.currentPasswordLabel')}
+                        required={Boolean(contact && contactEmail.trim() !== contact.preferences.contactEmail)}
+                        hint={bi(locale, 'Required when changing the saved contact email.', 'مطلوبة عند تغيير البريد المحفوظ.')}
+                      >
+                        {({ id }) => (
+                          <Input
+                            id={id}
+                            type="password"
+                            value={currentPassword}
+                            onChange={e => setCurrentPassword(e.target.value)}
+                            disabled={savingContact || !contact}
+                            allowPasswordToggle
+                            autoComplete="current-password"
+                          />
+                        )}
+                      </Field>
+                    </div>
+
+                    {shownContactError && <ErrorState message={shownContactError} />}
+                  </CardBody>
+                  <CardFooter>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      loading={savingContact}
+                      disabled={savingContact || !contact}
+                    >
+                      {bi(locale, 'Update contact email', 'تحديث بريد التواصل')}
+                    </Button>
+                  </CardFooter>
+                </form>
+              )}
             </Card>
           </div>
 
           <Card>
             <CardHeader
-              title={bi(locale, 'Account contact email', 'البريد الإلكتروني للتواصل')}
-              subtitle={bi(locale, 'Used for account recovery notices and administrative alerts.', 'يُستخدم لإشعارات الاسترداد والتنبيهات الإدارية للحساب.')}
+              title={bi(locale, 'Notifications & workspace', 'الإشعارات وإعدادات العرض')}
               actions={
-                contactForbidden
-                  ? <StatusBadge tone="warn" label={bi(locale, 'Owner only', 'للمالك فقط')} />
-                  : contact
-                    ? <StatusBadge tone="ok" label={t('common.active')} />
-                    : undefined
+                personal.updatedAt
+                  ? <span className="text-[12px] leading-[18px] text-muted tabular-nums"><Bdi>{formatDateTime(personal.updatedAt, locale)}</Bdi></span>
+                  : undefined
               }
             />
-            {contactForbidden ? (
-              <CardBody>
-                <p className="text-[14px] leading-[22px] text-text-2">
-                  {bi(locale, 'Only the account owner can view or update the account contact email.', 'مالك الحساب فقط يمكنه عرض أو تعديل البريد الإلكتروني للتواصل.')}
-                </p>
-              </CardBody>
-            ) : (
-              <form onSubmit={(e) => { void handleSaveContact(e) }} noValidate>
-                <CardBody className="ds-form">
-                  <LiveFormNotice form={contactForm} />
-                  {contact && (
-                    <div className="rounded-control border border-line bg-subtle px-3 py-2">
-                      <span className="block text-[12px] leading-[18px] text-muted">
-                        {bi(locale, 'Saved contact email', 'البريد المحفوظ حالياً')}
-                      </span>
-                      <span className="font-mono text-[14px] leading-[22px] text-text">
-                        <Bdi>{contact.preferences.contactEmail}</Bdi>
-                      </span>
-                    </div>
-                  )}
+            <CardBody className="ds-form">
+              <LiveFormNotice form={personalForm} />
+              <Field label={bi(locale, 'Toast notification position', 'موضع الإشعارات')}>
+                {({ id }) => (
+                  <Select
+                    id={id}
+                    value={noticePosition}
+                    onValueChange={setNoticePosition}
+                    disabled={savingPersonal}
+                    options={personal.choices.positions.map(pos => ({
+                      value: pos,
+                      label: positionLabel(pos, locale),
+                    }))}
+                  />
+                )}
+              </Field>
 
-                  <Field label={bi(locale, 'Contact email', 'بريد التواصل')} required>
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="email"
-                        value={contactEmail}
-                        onChange={e => setContactEmail(e.target.value)}
-                        disabled={savingContact || !contact}
-                        technicalLtr
-                        autoComplete="email"
-                      />
-                    )}
-                  </Field>
+              <Field label={bi(locale, 'Time zone', 'المنطقة الزمنية')}>
+                {({ id }) => (
+                  <Select
+                    id={id}
+                    value={timeZone}
+                    onValueChange={setTimeZone}
+                    disabled={savingPersonal}
+                    options={personal.choices.timeZones.map(tz => ({
+                      value: tz,
+                      label: tz === 'local' ? bi(locale, 'Browser local time', 'الوقت المحلي للمتصفح') : tz,
+                    }))}
+                  />
+                )}
+              </Field>
 
-                  <Field
-                    label={t('auth.currentPasswordLabel')}
-                    required={Boolean(contact && contactEmail.trim() !== contact.preferences.contactEmail)}
-                    hint={bi(locale, 'Required when changing the saved contact email.', 'مطلوبة عند تغيير البريد المحفوظ.')}
-                  >
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="password"
-                        value={currentPassword}
-                        onChange={e => setCurrentPassword(e.target.value)}
-                        disabled={savingContact || !contact}
-                        allowPasswordToggle
-                        autoComplete="current-password"
-                      />
-                    )}
-                  </Field>
-
-                  {shownContactError && <ErrorState message={shownContactError} />}
-                </CardBody>
-                <CardFooter>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    loading={savingContact}
-                    disabled={savingContact || !contact}
-                  >
-                    {bi(locale, 'Update contact email', 'تحديث بريد التواصل')}
-                  </Button>
-                </CardFooter>
-              </form>
-            )}
+              <div className="pt-2 space-y-2 border-t border-line">
+                <Switch
+                  checked={notifyDisk}
+                  onCheckedChange={setNotifyDisk}
+                  disabled={savingPersonal}
+                  label={bi(locale, 'Disk quota warnings', 'تنبيهات مساحة القرص')}
+                  description={bi(locale, 'Show alerts when disk usage approaches your plan limit.', 'عرض تنبيه عند اقتراب استخدام القرص من حد الخطة.')}
+                />
+                <Switch
+                  checked={notifyBandwidth}
+                  onCheckedChange={setNotifyBandwidth}
+                  disabled={savingPersonal}
+                  label={bi(locale, 'Bandwidth warnings', 'تنبيهات نقل البيانات')}
+                  description={bi(locale, 'Show alerts for monthly bandwidth thresholds.', 'عرض تنبيهات عند بلوغ حدود نقل البيانات الشهرية.')}
+                />
+                <Switch
+                  checked={notifyAnnouncements}
+                  onCheckedChange={setNotifyAnnouncements}
+                  disabled={savingPersonal}
+                  label={bi(locale, 'Provider announcements', 'إعلانات المزوّد')}
+                  description={bi(locale, 'Display active maintenance and service announcements on Home.', 'عرض إعلانات الصيانة والخدمة النشطة في الصفحة الرئيسية.')}
+                />
+                <Switch
+                  checked={onboardingDismissed}
+                  onCheckedChange={setOnboardingDismissed}
+                  disabled={savingPersonal}
+                  label={bi(locale, 'Hide onboarding checklist', 'إخفاء قائمة البدء السريع')}
+                />
+              </div>
+            </CardBody>
+            <CardFooter>
+              <Button
+                variant="primary"
+                loading={savingPersonal}
+                disabled={savingPersonal}
+                onClick={() => { void handleSavePersonal() }}
+              >
+                {t('common.save')}
+              </Button>
+            </CardFooter>
           </Card>
         </div>
       ) : null}

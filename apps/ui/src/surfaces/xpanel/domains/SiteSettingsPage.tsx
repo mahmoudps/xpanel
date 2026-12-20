@@ -29,6 +29,7 @@ import { formatBytes } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource, type LiveForm } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
+import { FolderPathField, withoutHome } from '../files/FolderPathField.tsx'
 import { useDomainCopy, type DomainCopy } from './labels.ts'
 import { TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
 import type {
@@ -137,13 +138,14 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
 
   // General & Lifecycle form state
   const revision = workspace?.revision ?? ''
+  const home = workspace?.context.home
   const savedGeneral = useMemo(
     () =>
       selectedDomain
         ? {
             domainId: selectedDomain.id,
             revision,
-            docRoot: selectedDomain.docRoot,
+            docRoot: withoutHome(selectedDomain.docRoot, home ?? ''),
             runDirectory: selectedDomain.site?.runDirectory ?? '',
             unlimitedQuota: selectedDomain.pathQuotaMb === 'unlimited',
             pathQuotaMb: typeof selectedDomain.pathQuotaMb === 'number' ? String(selectedDomain.pathQuotaMb) : '1024',
@@ -152,7 +154,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             stoppedMessage: selectedDomain.site?.stoppedMessage ?? '',
           }
         : null,
-    [selectedDomain, revision],
+    [selectedDomain, revision, home],
   )
   const generalForm = useDomainForm(savedGeneral, {
     domainId: '',
@@ -496,17 +498,14 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                 <div className="ds-form">
                   <LiveFormNotice form={generalForm} />
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <Field label={copy.siteSettings.docRootLabel}>
-                      {({ id }) => (
-                        <Input
-                          id={id}
-                          value={docRoot}
-                          onChange={e => setDocRoot(e.target.value)}
-                          disabled={isAlias || saving}
-                          technicalLtr
-                        />
-                      )}
-                    </Field>
+                    <FolderPathField
+                      label={copy.siteSettings.docRootLabel}
+                      expect="any"
+                      value={docRoot}
+                      onChange={setDocRoot}
+                      home={home}
+                      disabled={isAlias || saving}
+                    />
                     <Field label={copy.siteSettings.runDirLabel} hint={copy.siteSettings.runDirHint}>
                       {({ id, describedBy }) => (
                         <Input

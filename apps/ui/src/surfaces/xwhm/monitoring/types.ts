@@ -39,11 +39,7 @@ export interface OverviewHostSample {
 export interface OverviewHostService {
   readonly name: string
   readonly unit: string
-  readonly version: string
   readonly active: boolean
-  readonly enabled: boolean | null
-  readonly rssMb: number | null
-  readonly role: string
   readonly installed: boolean
   readonly checked: boolean
 }
@@ -443,14 +439,13 @@ export interface TrafficReport {
       readonly sentBytes: number
       readonly errors: number
     }[]
+    /** `YYYY-MM` (UTC) the totals count, and when the meter started counting. */
+    readonly month: string
+    readonly since: string | null
     readonly readSites: number
     readonly omittedRows: number
-    readonly omittedSites: number
     readonly unavailableSites: number
     readonly skippedLines: number
-    readonly truncated: boolean
-    readonly from: string | null
-    readonly to: string | null
   }
   readonly history: { readonly state: 'unavailable'; readonly reason: string }
 }
@@ -475,7 +470,6 @@ export interface MonitoringHistoryRingResponse {
 
 export interface IoWorkspaceView {
   readonly state: 'read' | 'partial' | 'unavailable'
-  readonly reason: string | null
   readonly observedAt: string | null
   readonly host: {
     readonly cpuPercent: number | null
@@ -528,11 +522,10 @@ export type LimitResource =
 export interface AccountLimitRow {
   readonly id: LimitResource
   readonly limit: number | 'unlimited' | null
-  readonly enforced: string | null
+  readonly enforced: number | 'unlimited' | null
   readonly enforcement: 'match' | 'drift' | 'unavailable'
   readonly usage: number | null
   readonly percent: number | null
-  readonly usageState: 'ok' | 'high' | 'unlimited' | 'unavailable'
 }
 
 export interface AccountLimits {
@@ -543,18 +536,13 @@ export interface AccountLimits {
   readonly quota: 'read' | 'unavailable'
   readonly high: number
   readonly drift: number
-  readonly unavailable: number
   readonly rows: readonly AccountLimitRow[]
 }
 
 export interface ServerLimitsReport {
   readonly observedAt: string
-  readonly host: 'read' | 'unavailable'
   readonly highPercent: number
-  readonly sample: { readonly state: 'read' | 'unavailable'; readonly observedAt: string | null; readonly reason: string | null }
   readonly accounts: readonly AccountLimits[]
-  readonly pending: readonly string[]
-  readonly truncated: boolean
 }
 
 export interface ProcessView {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { reloadOnceForStaleBuild } from '../lib/stale-build.ts'
+import { entryScript, reloadOnceForStaleBuild } from '../lib/stale-build.ts'
 
 const memory = () => {
   const map = new Map<string, string>()
@@ -15,5 +15,15 @@ describe('reloadOnceForStaleBuild', () => {
     expect(reloads).toBe(1)
     expect(reloadOnceForStaleBuild(storage, () => reloads++, 120_000)).toBe(true)
     expect(reloads).toBe(2)
+  })
+})
+
+describe('entryScript', () => {
+  it('names the module script a release starts from', () => {
+    const page = '<head><script>window.a=1</script><link rel="modulepreload" href="/assets/x.js">' +
+      '<script type="module" crossorigin src="/assets/index-AbC12.js"></script></head>'
+    expect(entryScript(page)).toBe('/assets/index-AbC12.js')
+    expect(entryScript("<script src='/b.js' type='module'></script>")).toBe('/b.js')
+    expect(entryScript('<p>maintenance</p>')).toBeNull()
   })
 })

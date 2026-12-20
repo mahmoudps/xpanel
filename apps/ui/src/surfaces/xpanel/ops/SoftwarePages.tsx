@@ -83,11 +83,8 @@ interface AccountRuntimeView {
     readonly env: readonly { readonly name: string; readonly value: string }[]
     readonly enabled: boolean
     readonly state: 'running' | 'starting' | 'stopped' | 'failed' | 'unknown'
-    readonly since: string | null
     readonly restarts: number | null
-    readonly health: number | null
     readonly deps: string
-    readonly preflight: readonly string[] | null
     readonly updatedAt: string
   }[]
   readonly cache: readonly {
@@ -116,9 +113,7 @@ interface AccountRuntimeView {
     readonly mounts: readonly { readonly source: string; readonly target: string; readonly readOnly: boolean }[]
     readonly enabled: boolean
     readonly state: 'running' | 'starting' | 'stopped' | 'failed' | 'unknown'
-    readonly since: string | null
     readonly memoryBytes: number | null
-    readonly cpuNs: number | null
     readonly restarts: number | null
     readonly updatedAt: string
   }[]

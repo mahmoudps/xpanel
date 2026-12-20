@@ -868,7 +868,17 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                         </Field>
                         <Field label={t('auth.newPasswordLabel')} required>
                           {({ id }) => (
-                            <Input id={id} type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} allowPasswordToggle required />
+                            <Input
+                              id={id}
+                              type="password"
+                              value={newPassword}
+                              onChange={(e) => setNewPassword(e.target.value)}
+                              onGenerate={generated => {
+                                setNewPassword(generated)
+                                setConfirmPassword(generated)
+                              }}
+                              required
+                            />
                           )}
                         </Field>
                         <Field label={t('auth.confirmPasswordLabel')} required>
@@ -911,7 +921,6 @@ interface AccountWafView {
     readonly lists: { readonly addresses: number; readonly paths: number; readonly userAgents: number }
   } | null
   readonly live: {
-    readonly connector: boolean | null
     readonly crsVersion: string | null
     readonly active: { readonly lists: boolean | null; readonly modsecurity: boolean | null }
   } | null

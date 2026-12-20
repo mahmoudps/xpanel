@@ -22,7 +22,6 @@ import {
   ApplicationBadge,
   EmailPageShell,
   extractDomainList,
-  generateStrongPassword,
   getErrorDetail,
   LtrCode,
   useEmailTx,
@@ -765,21 +764,17 @@ export function MailingListsPage(props: WorkspacePageProps) {
         <form id="list-pw-form" className="ds-form" onSubmit={e => { void handleSavePassword(e) }}>
           <Field label={tx('New administrator password', 'كلمة مرور المدير الجديدة')} required>
             {({ id }) => (
-              <div className="space-y-2">
-                <Input
-                  id={id}
-                  type="password"
-                  allowPasswordToggle
-                  technicalLtr
-                  minLength={8}
-                  value={pwValue}
-                  onChange={e => setPwValue(e.target.value)}
-                  required
-                />
-                <Button variant="ghost" size="sm" onClick={() => setPwValue(generateStrongPassword())}>
-                  {tx('Generate strong password', 'توليد كلمة مرور قوية')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                technicalLtr
+                minLength={8}
+                value={pwValue}
+                onChange={e => setPwValue(e.target.value)}
+                autoComplete="new-password"
+                required
+                onGenerate={setPwValue}
+              />
             )}
           </Field>
           {pwError && <ErrorState message={pwError} />}

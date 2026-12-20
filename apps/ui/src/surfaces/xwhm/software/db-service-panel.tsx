@@ -62,7 +62,6 @@ interface DbServicePayload {
   readonly version?: string | null
   readonly passwordConfigured?: boolean
   readonly admin?: string | null
-  readonly pendingRestart?: readonly string[]
   readonly service?: {
     readonly unit?: string
     readonly active?: string
@@ -131,13 +130,6 @@ function parsePgSize(setting: { readonly value?: unknown; readonly unit?: unknow
   const kib = Number(setting.value) * (setting.unit === '8kB' ? 8 : 1)
   if (!Number.isFinite(kib) || kib <= 0) return ''
   return kib % 1024 === 0 ? `${kib / 1024}MB` : `${kib}kB`
-}
-
-function generateStrongSecret(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_!@#%'
-  const buf = new Uint32Array(20)
-  crypto.getRandomValues(buf)
-  return Array.from(buf, v => chars[v % chars.length] ?? 'x').join('')
 }
 
 const defaultSettings = {
@@ -626,14 +618,6 @@ export function DbServicePanel({
       })
     }
 
-    if (Array.isArray(data?.pendingRestart) && data.pendingRestart.length > 0) {
-      items.push({
-        id: 'pending',
-        label: bi(locale, 'Pending restart', 'بانتظار إعادة التشغيل'),
-        value: data.pendingRestart.join(', '),
-        technical: true,
-      })
-    }
     return items
   }, [data, engine, locale])
 
@@ -1148,12 +1132,10 @@ export function DbServicePanel({
                         onChange={e => setRedisPassword(e.target.value)}
                         disabled={locked}
                         autoComplete="new-password"
+                        onGenerate={setRedisPassword}
                       />
                     )}
                   </Field>
-                  <Button size="sm" variant="secondary" disabled={locked} onClick={() => setRedisPassword(generateStrongSecret())}>
-                    {bi(locale, 'Generate', 'توليد')}
-                  </Button>
                   <Button
                     size="sm"
                     variant="primary"
@@ -1426,7 +1408,7 @@ export function DbServicePanel({
                   {({ id }) => <Input id={id} technicalLtr value={newDbUser} onChange={e => setNewDbUser(e.target.value)} disabled={locked} />}
                 </Field>
                 <Field label={bi(locale, 'Password', 'كلمة المرور')}>
-                  {({ id }) => <Input id={id} type="password" allowPasswordToggle technicalLtr value={newDbPass} onChange={e => setNewDbPass(e.target.value)} disabled={locked} />}
+                  {({ id }) => <Input id={id} type="password" technicalLtr autoComplete="new-password" value={newDbPass} onChange={e => setNewDbPass(e.target.value)} disabled={locked} onGenerate={setNewDbPass} />}
                 </Field>
               </div>
               <Button

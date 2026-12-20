@@ -1,4 +1,4 @@
-import { CheckCircle2, KeyRound } from 'lucide-react'
+import { CheckCircle2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
@@ -29,7 +29,6 @@ import {
   extractErrorMessage,
   formatLimitValue,
   formatMibLimit,
-  generateStrongPassword,
   type PlanRecord,
   type ResellerRecord,
   type WorkspacePageProps,
@@ -43,16 +42,11 @@ interface PreflightResult {
     readonly status: 'fits' | 'exceeds' | 'unavailable'
     readonly ownerUsername: string | null
     readonly accountsAfter: number | null
-    readonly assignedDiskMbAfter: number | 'unlimited' | null
-    readonly limitsSummary: string
     readonly reason: string | null
   }
   readonly preview: {
     readonly linuxUser: string | null
     readonly home: string | null
-    readonly apacheVhost: string | null
-    readonly nginxServer: string | null
-    readonly phpPool: string | null
     readonly dnsZone: string | null
     readonly mailDomain: string | null
   }
@@ -206,7 +200,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
     const lines: string[] = []
     const user = preflight?.preview.linuxUser ?? (username.trim().toLowerCase() || '—')
     const domain = preflight?.preview.dnsZone ?? (primaryDomain.trim().toLowerCase() || '—')
-    lines.push(bi(locale, `Create Linux account "${user}" with home /home/${user}`, `إنشاء حساب النظام "${user}" والمسار ‎/home/${user}`))
+    const home = preflight?.preview.home ?? `/home/${user}`
+    lines.push(bi(locale, `Create Linux account "${user}" with home ${home}`, `إنشاء حساب النظام "${user}" والمسار ‎${home}`))
     lines.push(bi(locale, `Bind primary domain ${domain} (Apache/Nginx + PHP-FPM pool)`, `ربط النطاق الرئيسي ${domain} (خادم الويب وبيئة PHP-FPM)`))
     if (selectedPlan) {
       lines.push(bi(
@@ -245,8 +240,8 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
         <StatusBadge
           tone={preflight.capacity.status === 'exceeds' ? 'bad' : 'neutral'}
           label={preflight.capacity.status === 'exceeds' ? bi(locale, 'Exceeds', 'متجاوز')
-            : preflight.capacity.accountsAfter === null ? bi(locale, 'Not measured', 'لم تُقَس')
-              : preflight.capacity.status === 'fits' ? bi(locale, 'Fits', 'متاح') : t('common.unavailable')}
+            : preflight.capacity.status === 'fits' ? bi(locale, 'Fits', 'متاح')
+              : preflight.capacity.reason ?? t('common.unavailable')}
         />
       ) : '—',
     },
@@ -429,26 +424,15 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
           </div>
           <Field label={t('auth.passwordLabel')} required hint={t('auth.passwordMinLength')}>
             {({ id, describedBy }) => (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex-1 min-w-[200px]">
-                  <Input
-                    id={id}
-                    type="password"
-                    allowPasswordToggle
-                    autoComplete="new-password"
-                    aria-describedby={describedBy}
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                  />
-                </div>
-                <Button
-                  variant="secondary"
-                  leadingIcon={<KeyRound className="size-4" />}
-                  onClick={() => setPassword(generateStrongPassword())}
-                >
-                  {bi(locale, 'Generate', 'توليد')}
-                </Button>
-              </div>
+              <Input
+                id={id}
+                type="password"
+                autoComplete="new-password"
+                aria-describedby={describedBy}
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                onGenerate={setPassword}
+              />
             )}
           </Field>
           <Switch
@@ -611,14 +595,10 @@ export default function CreateAccountPage({ surface, section, page }: WorkspaceP
             <ErrorState message={preflight.capacity.reason ?? bi(locale, 'Reseller capacity exceeded.', 'تم تجاوز سعة الموزع.')} />
           )}
           {preflight?.preview && (
-            <div className="rounded-control border border-line bg-subtle p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px] leading-[20px]">
+            <div className="rounded-control border border-line bg-subtle p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px] leading-[20px]">
               <div>
                 <span className="text-muted">{bi(locale, 'Home path', 'مسار المنزل')}: </span>
                 <Bdi className="font-mono text-text">{preflight.preview.home ?? '—'}</Bdi>
-              </div>
-              <div>
-                <span className="text-muted">{bi(locale, 'PHP-FPM pool', 'تجمع PHP-FPM')}: </span>
-                <Bdi className="font-mono text-text">{preflight.preview.phpPool ?? '—'}</Bdi>
               </div>
               <div>
                 <span className="text-muted">{bi(locale, 'DNS zone', 'منطقة DNS')}: </span>

@@ -53,7 +53,6 @@ interface MailboxSpamView {
     readonly spamBoxEnabled: boolean
     readonly source: 'account' | 'mailbox'
   }
-  readonly review: 'mailbox_metadata_binding_unverified' | null
   readonly capabilities: { readonly canSave: boolean; readonly mta: 'unverified'; readonly sieve: 'unverified' }
   readonly application: { readonly status: 'saved_only'; readonly applied: false }
 }
@@ -234,7 +233,7 @@ export function SpamPage(props: WorkspacePageProps) {
     ]
   }, [view, locale, t, allowlist.length, blocklist.length])
 
-  const canSave = Boolean(view?.capabilities.canSave) && view?.review === null
+  const canSave = Boolean(view?.capabilities.canSave)
 
   return (
     <div className="space-y-6">
@@ -243,14 +242,7 @@ export function SpamPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={
           view ? (
-            <StatusBadge
-              tone={view.review ? 'warn' : 'info'}
-              label={
-                view.review
-                  ? bi(locale, 'Binding review required', 'مراجعة الربط مطلوبة')
-                  : bi(locale, 'Policy saved (MTA unverified)', 'السياسة محفوظة (غير مؤكد على الخادم)')
-              }
-            />
+            <StatusBadge tone="info" label={bi(locale, 'Policy saved (MTA unverified)', 'السياسة محفوظة (غير مؤكد على الخادم)')} />
           ) : undefined
         }
         primaryAction={activeTab !== 'policy' ? undefined : {
@@ -277,17 +269,6 @@ export function SpamPage(props: WorkspacePageProps) {
             ) : view ? (
               <div className="space-y-6">
                 <StatStrip items={stats} />
-
-                {view.review && (
-                  <ErrorState
-                    title={bi(locale, 'Mailbox binding review required', 'يلزم مراجعة ربط صندوق البريد')}
-                    message={bi(
-                      locale,
-                      'Saved spam overrides belong to a prior mailbox lifecycle and are locked until reviewed by the account owner.',
-                      'تخصيصات البريد المزعج المحفوظة تعود لدورة سابقة لصندوق البريد وهي مقفلة لحين مراجعة مالك الحساب.',
-                    )}
-                  />
-                )}
 
                 <LiveFormNotice form={spamForm} />
                 {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}

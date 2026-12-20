@@ -43,7 +43,8 @@
     "details": "التفاصيل",
     "skipToContent": "الانتقال إلى المحتوى الرئيسي",
     "showPassword": "إظهار كلمة المرور",
-    "hidePassword": "إخفاء كلمة المرور"
+    "hidePassword": "إخفاء كلمة المرور",
+    "generatePassword": "توليد كلمة مرور قوية"
   },
   "softwareCenter": {
     "choose": "اختيار الحزم",
