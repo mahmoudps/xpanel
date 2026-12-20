@@ -3,7 +3,6 @@ import { AddonServicesPage, SystemUpdatesPage } from './addon-updates-pages.tsx'
 import { DatabaseServersPage, DatabaseTuningPage, PhpMyAdminPage } from './db-admin-pages.tsx'
 import { DatabaseUpgradePage, MongodbPage, RedisPage } from './db-engine-pages.tsx'
 import { DatabaseProcessesPage, DatabaseUsersPage, DatabasesPage } from './db-overview-pages.tsx'
-import { PhpPage } from './php-page.tsx'
 import { ApplicationDeploymentsPage, ApplicationProjectsPage, ComposerPage } from './project-pages.tsx'
 import type { WorkspacePageProps } from './shared.tsx'
 import {
@@ -13,9 +12,10 @@ import {
   SoftwareCatalogPage,
 } from './software-center-pages.tsx'
 
-// Load the large container pages only when requested.
+// Load the large container and PHP pages only when requested.
 const ContainerEnginePage = lazy(async () => ({ default: (await import('./container-pages.tsx')).ContainerEnginePage }))
 const ContainersPage = lazy(async () => ({ default: (await import('./container-pages.tsx')).ContainersPage }))
+const PhpPage = lazy(async () => ({ default: (await import('./php-page.tsx')).PhpPage }))
 
 export type { WorkspacePageProps } from './shared.tsx'
 export {
