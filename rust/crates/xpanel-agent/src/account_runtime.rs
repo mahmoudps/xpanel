@@ -753,7 +753,7 @@ pub fn python_env_path(home: &str, name: &str) -> String {
 }
 
 /// systemd.service(5) command line word: C escapes inside double quotes, `$$` and `%%`.
-fn quote_exec_arg(arg: &str) -> String {
+pub(crate) fn quote_exec_arg(arg: &str) -> String {
     format!(
         "\"{}\"",
         arg.replace('\\', "\\\\")

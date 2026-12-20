@@ -325,6 +325,8 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || (head.starts_with("POST /accounts/") && head.contains("/runtime "))
                     || head.starts_with("GET /accounts/alice/runtime ")
                     || head.contains(" /host/ddns")
+                    || head.starts_with("POST /host/daemons ")
+                    || head.starts_with("POST /host/hooks/")
                     || head.starts_with("POST /host/domain-forwards/certificate ")
                     // alice's host cleanup stays unanswered: its failure must reach the caller.
                     || (head.starts_with("POST /host/accounts/")
@@ -501,6 +503,10 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         r#"{"capabilities":{"canSave":true,"reason":null},"folders":[]}"#
                     } else if head.contains("/htaccess/") {
                         r#"{"capabilities":{"canSave":true,"reason":null},"application":{"status":"saved"},"document":{"revision":"r1"}}"#
+                    } else if head.starts_with("POST /host/hooks/") {
+                        r#"{"status":202}"#
+                    } else if head.starts_with("POST /host/daemons ") {
+                        r#"{"revision":"r","rows":[],"id":"abc123def456"}"#
                     } else if head.starts_with("POST /host/ddns ") {
                         r#"{"revision":"r","reconcile":null,"id":"abc123def456"}"#
                     } else if head.starts_with("GET /host/databases/postgresql ") {
@@ -11251,6 +11257,149 @@ async fn host_security_changes_reach_the_agent_for_root_only() {
         assert_eq!(st, StatusCode::FORBIDDEN, "{path}");
     }
     assert_eq!(agent_log(&fix).lines().count(), before);
+}
+
+#[tokio::test]
+async fn server_tools_change_the_host_for_root_only_and_are_audited() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let calls = [
+        (
+            Method::PUT,
+            "/api/server/sec/process-killer",
+            json!({ "expectedRevision": "r", "policy": { "enabled": true } }),
+            "PUT /host/security-tools/process-killer ",
+        ),
+        (
+            Method::POST,
+            "/api/server/sec/admin-group",
+            json!({ "username": "alice", "action": "add", "confirmUsername": "alice" }),
+            "POST /host/security-tools/admin-group ",
+        ),
+        (
+            Method::POST,
+            "/api/server/host-tools/daemons",
+            json!({ "name": "queue", "expectedRevision": "r" }),
+            "POST /host/daemons ",
+        ),
+    ];
+    for (who, allowed) in [("resellera", false), ("root", true)] {
+        let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, who);
+        let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+        for (method, path, body, agent) in calls.clone() {
+            let (method, sent) = (method, Some(body));
+            let (st, res) = authed_request(
+                &router,
+                EntryPoint::Xwhm,
+                method,
+                path,
+                &cookie,
+                Some(&csrf),
+                sent,
+            )
+            .await;
+            assert_eq!(st == StatusCode::OK, allowed, "{who} {path}: {st} {res}");
+            let reached = agent_log(&fix).lines().any(|line| line.starts_with(agent));
+            assert_eq!(reached, allowed, "{who} {path}");
+        }
+    }
+    let db = fix.base_state.db.clone().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap();
+    let audit = serde_json::to_string(&audit).unwrap();
+    for action in [
+        "server.sec.process-killer.saved",
+        "server.sec.admin_group.changed",
+        "server.daemon.created",
+    ] {
+        assert!(audit.contains(action), "{action}");
+    }
+}
+
+#[tokio::test]
+async fn an_account_change_stops_when_a_blocking_hook_cannot_run() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let register = |point: &str| {
+        let hook = json!({
+            "id": Uuid::new_v4().to_string(), "point": point, "stage": "pre", "args": [], "timeoutSeconds": 10,
+            "executable": "/usr/local/libexec/xpanel/hooks/check", "sha256": "a".repeat(64),
+            "enabled": true, "blocking": true, "description": "",
+        });
+        let path = fix._sandbox.root.join("server/hooks.json");
+        fs::write(path, json!({ "hooks": [hook] }).to_string()).unwrap();
+    };
+    let suspend = || {
+        root(
+            Method::POST,
+            "/api/accounts/alice/suspend".to_owned(),
+            Some(json!({ "reason": "billing hold" })),
+        )
+    };
+    let status = || {
+        let alice = fix.base_state.store.get_account("alice").unwrap().unwrap();
+        json!(alice.status)
+    };
+    // The stub host does not answer the hook run.
+    register("account.suspend");
+    let (st, res) = suspend().await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
+    assert_eq!(status(), json!("active"));
+    let db = fix.base_state.db.clone().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap();
+    assert!(
+        serde_json::to_string(&audit)
+            .unwrap()
+            .contains("server.hook.ran")
+    );
+
+    register("account.terminate");
+    let (st, res) = suspend().await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(status(), json!("suspended"));
+}
+
+#[tokio::test]
+async fn a_webhook_needs_its_key_in_the_header_and_never_shows_which_hooks_exist() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let call = |method: Method, path: &str, key: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(
+                header::HOST,
+                ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
+            )
+            .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+            .header("x-forwarded-proto", "https");
+        if let Some(key) = key {
+            request = request.header("x-hook-key", key);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        let router = router.clone();
+        async move { router.oneshot(request).await.unwrap().status() }
+    };
+    for (path, key) in [
+        ("/hook/abc123def456", None),
+        ("/hook/abc123def456?key=k", None),
+        ("/hook/ABC123def456", Some("k")),
+        ("/hook/..%2Ftasks", Some("k")),
+    ] {
+        let status = call(Method::POST, path, key).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let status = call(Method::GET, "/hook/abc123def456", Some("k")).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(agent_log(&fix), "", "nothing reached the host");
+
+    let status = call(Method::POST, "/hook/abc123def456", Some("k")).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let log = agent_log(&fix);
+    assert!(
+        log.starts_with("POST /host/hooks/abc123def456/call "),
+        "{log}"
+    );
+    assert!(log.contains(r#""key":"k""#), "{log}");
 }
 
 #[tokio::test]

@@ -656,22 +656,28 @@ pub async fn handle_hook_op(
                 )
                 .await
         }
-        "inbound-hook-get" | "inbound-hook-post" => {
-            let id = path_param
-                .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "hook id is required"))?;
-            let path = if query.is_empty() {
-                format!("/hook/{id}")
-            } else {
-                format!("/hook/{id}?{query}")
+        "inbound-hook-post" => {
+            let id = path_param.filter(|id| {
+                id.len() == 12
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            });
+            let key = headers.get("x-hook-key").and_then(|v| v.to_str().ok());
+            // A webhook that does not exist answers like a wrong key.
+            let (Some(id), Some(key)) = (id, key) else {
+                return Ok(plain_status(StatusCode::FORBIDDEN, &[]));
             };
-            let method = if op.ends_with("post") {
-                Method::POST
-            } else {
-                Method::GET
-            };
-            state
-                .forward_agent_raw(None, method, &path, Some(body), None)
-                .await
+            let call = json!({ "key": key, "ip": state.extract_client_ip(headers) });
+            let path = format!("/host/hooks/{id}/call");
+            let res = state
+                .forward_agent_json(None, Method::POST, &path, Some(call))
+                .await?;
+            let status = res["status"]
+                .as_u64()
+                .and_then(|code| StatusCode::from_u16(u16::try_from(code).ok()?).ok())
+                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+            Ok(plain_status(status, &[]))
         }
         "git-webhook" => {
             let wid = path_param.ok_or_else(|| {

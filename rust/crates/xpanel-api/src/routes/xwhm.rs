@@ -12427,20 +12427,63 @@ async fn server_host_tools_get(
     Ok(json_response(res))
 }
 
-/// The audit action of a dynamic DNS change, with its target; other host tools audit elsewhere.
+/// The audit action of a host tool change, with its target; the watchdog and the PHP guardian
+/// audit elsewhere.
 fn host_tool_audit(method: &Method, rest: &str, res: &Value) -> Option<(&'static str, String)> {
-    let id = rest.strip_prefix("ddns/").filter(|id| *id != "check");
-    let action = match (method.as_str(), rest, id) {
-        ("PUT", "ddns-settings", _) => {
+    let mut parts = rest.split('/');
+    let (tool, id, verb) = (parts.next()?, parts.next(), parts.next());
+    let action = match (method.as_str(), tool, id, verb) {
+        ("PUT", "ddns-settings", None, _) => {
             return Some(("server.ddns.updated", "server:ddns".to_owned()));
         }
-        ("POST", "ddns", _) => "server.ddns_record.created",
-        ("PUT", _, Some(_)) => "server.ddns_record.updated",
-        ("DELETE", _, Some(_)) => "server.ddns_record.removed",
+        ("POST", "ddns", None, _) => "server.ddns_record.created",
+        ("PUT", "ddns", ..) => "server.ddns_record.updated",
+        ("DELETE", "ddns", ..) => "server.ddns_record.removed",
+        ("PUT", "timezone", ..) => "server.timezone.changed",
+        ("PUT", "swap", ..) => "server.swap.changed",
+        ("POST", "log-cleanup", ..) => "server.log_cleanup.ran",
+        ("POST", "ram-disks", ..) => "server.ram_disk.created",
+        ("DELETE", "ram-disks", ..) => "server.ram_disk.removed",
+        ("POST", "hosts-file", ..) => "server.hosts_entry.created",
+        ("PUT", "hosts-file", ..) => "server.hosts_entry.updated",
+        ("DELETE", "hosts-file", ..) => "server.hosts_entry.removed",
+        ("PUT", "daemon-profile", ..) => "server.daemon_profile.updated",
+        ("POST", "daemons", None, _) => "server.daemon.created",
+        ("POST", "daemons", ..) => "server.daemon.action",
+        ("PUT", "daemons", ..) => "server.daemon.updated",
+        ("DELETE", "daemons", ..) => "server.daemon.removed",
+        ("PUT", "frp-client", ..) => "server.frp_client.updated",
+        ("PUT", "frp-server", ..) => "server.frp_server.updated",
+        ("POST", "frp-install", ..) => "server.frp.installed",
+        ("POST", "frp-tunnels", ..) => "server.frp_tunnel.created",
+        ("PUT", "frp-tunnels", ..) => "server.frp_tunnel.updated",
+        ("DELETE", "frp-tunnels", ..) => "server.frp_tunnel.removed",
+        ("POST", "hooks", None, _) => "server.hook.created",
+        ("POST", "hooks", _, Some("rotate")) => "server.hook.rotated",
+        ("DELETE", "hooks", ..) => "server.hook.removed",
+        ("POST", "saved-commands", ..) => "server.saved_command.created",
+        ("PUT", "saved-commands", ..) => "server.saved_command.updated",
+        ("DELETE", "saved-commands", ..) => "server.saved_command.removed",
+        ("POST", "scripts" | "tasks", _, Some("run")) => "server.task.run_requested",
+        ("DELETE", "scripts" | "tasks", _, Some("log")) => "server.task.log_cleared",
+        ("POST", "scripts", ..) => "server.script.created",
+        ("PUT", "scripts", ..) => "server.script.updated",
+        ("DELETE", "scripts", ..) => "server.script.removed",
+        ("POST", "tasks", ..) => "server.task.created",
+        ("PUT", "tasks", ..) => "server.task.updated",
+        ("DELETE", "tasks", ..) => "server.task.removed",
+        ("POST", "triggers", ..) => "server.trigger.created",
+        ("PUT", "triggers", ..) => "server.trigger.updated",
+        ("DELETE", "triggers", ..) => "server.trigger.removed",
         _ => return None,
     };
-    let id = id.or_else(|| res.get("id").and_then(Value::as_str))?;
-    Some((action, format!("ddns_record:{id}")))
+    if tool == "ddns" && id == Some("check") {
+        return None;
+    }
+    let id = id.or_else(|| res.get("id").and_then(Value::as_str));
+    let kind = action.split('.').nth(1)?;
+    let target = id.map_or_else(|| "server".to_owned(), |id| format!("{kind}:{id}"));
+    Some((action, target))
 }
 
 async fn server_host_tools_write(
@@ -12465,6 +12508,12 @@ async fn server_host_tools_write(
     } else {
         parse_json_object(&body)?
     };
+    if matches!(
+        rest.split('/').next(),
+        Some("daemons" | "hooks" | "saved-commands" | "scripts" | "tasks" | "triggers")
+    ) {
+        require_own_session(&caller)?;
+    }
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -12472,16 +12521,19 @@ async fn server_host_tools_write(
             &format!("/host/{rest}"),
             Some(Value::Object(parsed)),
         )
-        .await?;
-    if let Some((action, target)) = host_tool_audit(&method, &rest, &res) {
+        .await;
+    let answer = res.as_ref().unwrap_or(&Value::Null);
+    if let Some((action, target)) = host_tool_audit(&method, &rest, answer) {
+        let mut detail = std::collections::BTreeMap::new();
+        let outcome = crate::audit_outcome(&res, &mut detail);
         let _ = state
             .emit_audit(
                 xpanel_db::NewAuditEntry {
                     actor: caller.username().to_owned(),
                     action: action.to_owned(),
                     target,
-                    detail: Default::default(),
-                    outcome: xpanel_core::AuditOutcome::Ok,
+                    detail,
+                    outcome,
                     principal_id: Some(caller.principal_id().to_owned()),
                     ip: None,
                 },
@@ -12489,7 +12541,7 @@ async fn server_host_tools_write(
             )
             .await;
     }
-    Ok(json_response(res))
+    Ok(json_response(res?))
 }
 
 async fn server_host_tools_post(

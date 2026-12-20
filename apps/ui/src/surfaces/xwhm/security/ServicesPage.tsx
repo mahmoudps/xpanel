@@ -15,6 +15,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { DaemonList } from '../server/DaemonList.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -65,7 +66,7 @@ export function ServicesPage(props: WorkspacePageProps) {
   const { locale, text, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
-  const [tab, setTab] = useState<'core' | 'units'>('core')
+  const [tab, setTab] = useState<'core' | 'units' | 'daemons'>('core')
   const [stateFilter, setStateFilter] = useState<string>('all')
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
 
@@ -400,7 +401,7 @@ export function ServicesPage(props: WorkspacePageProps) {
     >
       <Tabs
         value={tab}
-        onValueChange={(next) => setTab(next as 'core' | 'units')}
+        onValueChange={(next) => setTab(next as typeof tab)}
         items={[
           {
             value: 'core',
@@ -474,6 +475,11 @@ export function ServicesPage(props: WorkspacePageProps) {
                   onRefresh={() => void loadData()}
                 />
               ),
+          },
+          {
+            value: 'daemons',
+            label: text('Your daemons', 'خدماتك الخاصة'),
+            content: <DaemonList />,
           },
         ]}
       />

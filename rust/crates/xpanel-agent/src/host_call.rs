@@ -233,6 +233,8 @@ methods!(get => GET, post => POST, put => PUT, delete => DELETE);
 pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
     Router::new()
         .merge(crate::host_access::routes())
+        .merge(crate::host_daemons::routes())
+        .merge(crate::host_scheduler::routes())
         .merge(crate::lifecycle_hooks::routes())
         .merge(crate::log_cleanup::routes())
         .merge(crate::nightly::routes())

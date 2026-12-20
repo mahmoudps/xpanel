@@ -1990,20 +1990,18 @@ pub struct HostTaskSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostTasksRenderInput {
-    pub program: String,
     pub family: OsFamily,
     pub domains: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostTasksRenderBundle {
     pub files: Vec<RenderedFile>,
-    pub pre_actions: Vec<HostAction>,
-    pub post_actions: Vec<HostAction>,
+    /// Every timer unit, and whether it is on.
+    pub timers: Vec<(String, bool)>,
 }
 
-fn assert_host_command_argv(command: &str) -> Result<Vec<String>> {
+pub fn assert_host_command_argv(command: &str) -> Result<Vec<String>> {
     let lines: Vec<String> = command
         .split('\n')
         .map(|line| line.trim_end_matches('\r').trim().to_string())
@@ -2021,7 +2019,7 @@ fn assert_host_command_argv(command: &str) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-fn assert_task_directory_path(path: &str) -> Result<String> {
+pub fn assert_task_directory_path(path: &str) -> Result<String> {
     let p = assert_abs_path("host task target directory", path)?;
     let first = p[1..].split('/').next().unwrap_or("");
     if matches!(first, "proc" | "sys" | "dev" | "run") {
@@ -2341,16 +2339,9 @@ pub fn render_host_tasks(
     if total_units == 0 {
         return Ok(HostTasksRenderBundle::default());
     }
-    if input.program.is_empty() {
-        return Err(validation_err("host task program is required"));
-    }
 
-    let mut files = vec![RenderedFile {
-        path: HOST_TASK_PROGRAM.to_string(),
-        content: input.program.clone(),
-        mode: 0o755,
-    }];
-    let mut post_actions = vec![HostAction::SystemdDaemonReload];
+    let mut files = Vec::new();
+    let mut timers = Vec::new();
 
     let mut scripts_by_id: BTreeMap<String, &HostScript> = BTreeMap::new();
     let mut script_argvs: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2471,40 +2462,12 @@ pub fn render_host_tasks(
         files.push(render_host_task_service(id, None)?);
 
         if task.cycle != HostTaskCycle::Manual {
-            let timer = host_task_timer(id)?;
             files.push(render_host_task_timer(task, None)?);
-            if task.enabled {
-                post_actions.push(HostAction::Systemd {
-                    verb: SystemdVerb::Enable,
-                    unit: timer.clone(),
-                });
-                post_actions.push(HostAction::Systemd {
-                    verb: SystemdVerb::Start,
-                    unit: timer,
-                });
-            } else {
-                post_actions.push(HostAction::Systemd {
-                    verb: SystemdVerb::Stop,
-                    unit: timer.clone(),
-                });
-                post_actions.push(HostAction::Systemd {
-                    verb: SystemdVerb::Disable,
-                    unit: timer,
-                });
-            }
+            timers.push((host_task_timer(id)?, task.enabled));
         }
     }
 
-    Ok(HostTasksRenderBundle {
-        files,
-        pre_actions: vec![HostAction::EnsureDir {
-            path: HOST_TASK_DIR.to_string(),
-            mode: 0o700,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        }],
-        post_actions,
-    })
+    Ok(HostTasksRenderBundle { files, timers })
 }
 
 #[cfg(test)]
@@ -2646,7 +2609,6 @@ mod tests {
         let bundle = render_host_tasks(
             &scheduler,
             &HostTasksRenderInput {
-                program: "#!/bin/sh\nexit 0\n".to_string(),
                 family: OsFamily::Debian,
                 domains,
             },
@@ -2689,6 +2651,11 @@ mod tests {
                 .contains("Unit=xpanel-task-task00000001.service")
         );
 
+        assert_eq!(
+            bundle.timers,
+            [("xpanel-task-task00000001.timer".to_string(), true)]
+        );
+
         // Manual task has no timer
         assert!(
             !bundle
@@ -2719,7 +2686,6 @@ mod tests {
                 ..HostScheduler::default()
             },
             &HostTasksRenderInput {
-                program: "#!/bin/sh\nexit 0\n".to_string(),
                 family: OsFamily::Debian,
                 domains: BTreeMap::new(),
             },

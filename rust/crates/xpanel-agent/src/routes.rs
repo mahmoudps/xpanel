@@ -506,19 +506,6 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             "/host/mailx/accounts/{username}/list-moderation",
             post(host_mailx_list_moderation_handler),
         )
-        .route(
-            "/host/tasks",
-            get(host_tasks_handler).post(host_tasks_handler),
-        )
-        .route(
-            "/host/tasks/{id}",
-            put(host_task_item_handler).delete(host_task_item_handler),
-        )
-        .route(
-            "/host/tasks/{id}/log",
-            get(host_task_log_handler).delete(host_task_log_handler),
-        )
-        .route("/host/tasks/{id}/run", post(host_task_run_handler))
         // Host operational tools, DB profiles, updates & upgrades
         .route(
             "/host/db-profiles",
@@ -5539,75 +5526,6 @@ async fn host_monitoring_traffic_handler(
         Ok(json_response(StatusCode::OK, &out))
     })
     .await
-}
-
-async fn host_tasks_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
-    body: Bytes,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::host_php_software::dispatch_host_tasks(
-        &state,
-        method.as_str(),
-        None,
-        false,
-        &parsed,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn host_task_item_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::host_php_software::dispatch_host_tasks(
-        &state,
-        method.as_str(),
-        Some(&id),
-        false,
-        &parsed,
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
-}
-
-async fn host_task_log_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    method: Method,
-    uri: Uri,
-    Path(id): Path<String>,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let out = crate::host_php_software::dispatch_host_tasks(
-        &state,
-        method.as_str(),
-        Some(&id),
-        true,
-        &serde_json::json!({}),
-    )
-    .await
-    .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_response(StatusCode::OK, &out))
 }
 
 async fn host_configuration_health_get_handler(
@@ -11613,56 +11531,6 @@ async fn host_mailx_list_moderation_handler(
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
-async fn host_task_run_handler(
-    State(state): State<Arc<AgentAppState>>,
-    peer: Option<Extension<VerifiedRequestPeer>>,
-    headers: HeaderMap,
-    uri: Uri,
-    Path(id): Path<String>,
-) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::Validation, "Invalid host task ID"),
-            &uri,
-        ));
-    }
-    let spec_path =
-        std::path::PathBuf::from(crate::reconciler::HOST_TASK_DIR).join(format!("{id}.json"));
-    if !spec_path.is_file() {
-        return Err(RouteError::from_err(
-            xpanel_err(ErrorCode::NotFound, "Host task spec not found"),
-            &uri,
-        ));
-    }
-    let unit = format!("xpanel-task-{id}.service");
-    let res = state
-        .executor
-        .run_command(&[
-            "/usr/bin/systemctl".to_string(),
-            "start".to_string(),
-            "--no-block".to_string(),
-            "--".to_string(),
-            unit.clone(),
-        ])
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    Ok(json_no_store(
-        StatusCode::OK,
-        &serde_json::json!({
-            "triggered": res.ok,
-            "unit": unit,
-            "stderr": res.stderr,
-        }),
-    ))
-}
-
 /// One signed test delivery to a saved webhook endpoint.
 async fn host_integrations_test_handler(
     State(state): State<Arc<AgentAppState>>,
@@ -12435,26 +12303,6 @@ pub(crate) mod tests {
                 .is_ok()
             );
         }
-        let created = crate::host_php_software::dispatch_host_tasks(
-            &state,
-            "POST",
-            None,
-            false,
-            &serde_json::json!({ "name": "t1", "schedule": "0 * * * *", "command": "/bin/true" }),
-        )
-        .await
-        .unwrap();
-        let tid = created["rows"][0]["id"].as_str().unwrap().to_owned();
-        let after_del = crate::host_php_software::dispatch_host_tasks(
-            &state,
-            "DELETE",
-            Some(&tid),
-            false,
-            &serde_json::json!({}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(after_del["rows"].as_array().unwrap().len(), 0);
     }
 
     /// Reads this host's container engine and package manager (`docker`, `apt-get -s upgrade`):

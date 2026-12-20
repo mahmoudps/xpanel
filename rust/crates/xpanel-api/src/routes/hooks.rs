@@ -30,7 +30,7 @@ pub fn router() -> Router<AppState> {
             get(mail_unsubscribe_get).post(mail_unsubscribe_post),
         )
         .route("/nic/update", get(nic_update_get))
-        .route("/hook/{id}", get(inbound_hook_get).post(inbound_hook_post))
+        .route("/hook/{id}", post(inbound_hook_post))
         .route("/api/account/git/webhook/{webhook_id}", post(git_webhook))
         .route("/share/{*token}", get(share_download))
         .route("/api/dav/authorize", get(dav_authorize))
@@ -223,25 +223,6 @@ async fn nic_update_get(
             q.as_deref().unwrap_or(""),
             Bytes::new(),
             None,
-        )
-        .await
-}
-
-async fn inbound_hook_get(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
-) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    require_public_host_and_https(&state, &headers)?;
-    state
-        .handle_hook_op(
-            "inbound-hook-get",
-            &headers,
-            q.as_deref().unwrap_or(""),
-            Bytes::new(),
-            Some(&id),
         )
         .await
 }

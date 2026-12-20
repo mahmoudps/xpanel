@@ -5326,7 +5326,7 @@ server {{\n\
             &mut pre_actions,
             &mut post_actions,
             &mut needs_daemon_reload,
-        ),
+        )?,
         None => false,
     };
 
