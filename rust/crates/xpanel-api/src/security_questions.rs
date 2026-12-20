@@ -136,6 +136,7 @@ fn parse_question_set(value: Option<&Value>) -> Result<Vec<(String, String)>, Ap
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn audit(
     state: &AppState,
     actor: &str,
