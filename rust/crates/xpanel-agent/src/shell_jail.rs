@@ -39,6 +39,7 @@ const MAX_EXCEPTIONS: usize = 200;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Exception {
     pub username: String,
+    #[serde(default)]
     pub reason: String,
 }
 
@@ -68,7 +69,7 @@ pub fn read(root: &Path) -> Result<Policy> {
 }
 
 /// A whole policy: the three switches, and the accounts whose login shell keeps the host's view,
-/// each with a reason.
+/// each with an optional note.
 pub fn parse(value: &Value) -> Result<Policy> {
     let refused = |why: &str| {
         xpanel_err_detail(
@@ -87,9 +88,9 @@ pub fn parse(value: &Value) -> Result<Policy> {
     for e in &mut policy.exceptions {
         e.username = validate_username(&e.username)?;
         e.reason = e.reason.trim().to_owned();
-        if e.reason.is_empty() || e.reason.len() > 200 || e.reason.chars().any(char::is_control) {
+        if e.reason.len() > 200 || e.reason.chars().any(char::is_control) {
             return Err(refused(
-                "each exception needs a reason of up to 200 characters",
+                "a note on an exception is one line of at most 200 characters",
             ));
         }
         if !seen.insert(e.username.clone()) {
@@ -582,16 +583,18 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_names_every_switch_and_gives_each_exception_a_reason() {
+    fn a_policy_names_every_switch_and_an_exception_needs_no_reason() {
         let ok = parse(&json!({
             "privateTmp": true, "hiddenHomes": false, "systemView": false,
             "exceptions": [{ "username": "alice", "reason": " deploy " }]
         }))
         .unwrap();
         assert_eq!(ok.exceptions[0].reason, "deploy");
+        let plain = json!({ "privateTmp": true, "hiddenHomes": true, "systemView": true, "exceptions": [{ "username": "alice" }] });
+        assert_eq!(parse(&plain).unwrap().exceptions[0].reason, "");
         for bad in [
             json!({ "privateTmp": true }),
-            json!({ "privateTmp": true, "hiddenHomes": true, "systemView": true, "exceptions": [{ "username": "alice", "reason": "" }] }),
+            json!({ "privateTmp": true, "hiddenHomes": true, "systemView": true, "exceptions": [{ "username": "alice", "reason": "a\nb" }] }),
             json!({ "privateTmp": true, "hiddenHomes": true, "systemView": true, "exceptions": [{ "username": "a b", "reason": "x" }] }),
             json!({ "privateTmp": true, "hiddenHomes": true, "systemView": true, "extra": 1 }),
         ] {

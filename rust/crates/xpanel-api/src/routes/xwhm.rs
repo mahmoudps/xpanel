@@ -11494,7 +11494,7 @@ async fn server_sec_get(
         .map(|s| format!("?{s}"))
         .unwrap_or_default();
     if is_store_sec_path(&rest) {
-        let res = state
+        let mut res = state
             .store_read(
                 "server.sec.dispatch",
                 json!({
@@ -11506,6 +11506,20 @@ async fn server_sec_get(
                 }),
             )
             .await?;
+        if rest == "waf" {
+            // The saved policy stays readable while the host cannot say what nginx runs.
+            let mut live = state
+                .forward_agent_json(
+                    Some(&caller),
+                    Method::GET,
+                    "/host/security-tools/waf-status",
+                    None,
+                )
+                .await
+                .unwrap_or(Value::Null);
+            translate_texts(&mut live, &["message"], reader_locale(&headers));
+            res["observation"] = live;
+        }
         return Ok(json_response(res));
     }
     if rest == "ssh" || rest == "ssh/keys" {
@@ -12405,7 +12419,7 @@ async fn server_software_center_sub_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::POST,
@@ -12413,6 +12427,7 @@ async fn server_software_center_sub_post(
             Some(Value::Object(parsed)),
         )
         .await?;
+    translate_texts(&mut res, &["message"], reader_locale(&headers));
     Ok(json_response(res))
 }
 

@@ -2073,6 +2073,14 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
             .iter()
             .any(|v| v["retainedImports"] == 1 && v["id"] == alice.id)
     );
+    // The agent refuses an account in the trash. It must not fail the whole archive list.
+    let (st, archives) = call(Method::GET, "/api/backups/snapshots", None).await;
+    assert_eq!(st, StatusCode::OK, "{archives}");
+    let names = archives.to_string();
+    assert!(
+        !names.contains("\"alice\"") && !names.contains("\"bob\""),
+        "{names}"
+    );
     let (_, transfers) = call(Method::GET, "/api/transfers/sessions", None).await;
     assert_eq!(transfers["cpanelImports"], json!([]));
     assert_eq!(
@@ -3641,7 +3649,7 @@ async fn team_user_role_boundaries_enforced() {
         tokens,
         &db_cookie,
         Some(&db_csrf),
-        Some(narrow),
+        Some(narrow.clone()),
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
@@ -3724,6 +3732,68 @@ async fn team_user_role_boundaries_enforced() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    // A revoked token stays in the list but no longer holds its name; an active one does.
+    let named = |name: &str| {
+        let mut body = narrow.clone();
+        body["name"] = json!(name);
+        body
+    };
+    let mut ids = Vec::new();
+    for (method, name, want) in [
+        (Method::POST, "database", StatusCode::CREATED),
+        (Method::POST, "Database", StatusCode::CONFLICT),
+        (Method::POST, "spare", StatusCode::CREATED),
+        (Method::PATCH, "database", StatusCode::CONFLICT),
+    ] {
+        let (path, body) = if method == Method::PATCH {
+            (format!("{tokens}/{}", ids[1]), json!({ "name": name }))
+        } else {
+            (tokens.to_owned(), named(name))
+        };
+        let (st, made) = authed_request(
+            &xpanel_router,
+            ep,
+            method,
+            &path,
+            &db_cookie,
+            Some(&db_csrf),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, want, "{name}: {made}");
+        if st == StatusCode::CREATED {
+            ids.push(data(made)["token"]["id"].as_str().unwrap().to_owned());
+        }
+    }
+    for (method, path, body) in [
+        (
+            Method::POST,
+            format!("{tokens}/{}/revoke", ids[0]),
+            json!({}),
+        ),
+        (
+            Method::PATCH,
+            format!("{tokens}/{}", ids[1]),
+            json!({ "name": "database" }),
+        ),
+        (
+            Method::POST,
+            format!("{tokens}/{}/revoke", ids[1]),
+            json!({}),
+        ),
+    ] {
+        let (st, answer) = authed_request(
+            &xpanel_router,
+            ep,
+            method,
+            &path,
+            &db_cookie,
+            Some(&db_csrf),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{path}: {answer}");
+    }
     assert_eq!(
         token_request(&xpanel_router, ep, Method::GET, "/api/access", bearer, None)
             .await
@@ -32147,7 +32217,7 @@ async fn ops_assistant_suggestion_keeps_advisory_scope_separate_from_permission_
 }
 
 #[tokio::test]
-async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
+async fn hermes_reviews_through_the_connected_provider_and_keeps_the_reason_of_a_refusal() {
     use StatusCode as Status;
     let fix = setup_fixture(MfaRuntimeMode::Optional).await;
     let (logs, hermes) = ("analyze-logs", "hermes-review");
@@ -32156,7 +32226,6 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
         let body = json!({"action":id,"mode":mode,"revision":revision,"confirm":id});
         root.post("policy", body, Status::OK).await;
     };
-    set(logs, "automatic", 0).await;
     set(hermes, "automatic", 0).await;
     let review = async |revision: u64, expected: Status| {
         let body = json!({"action":hermes,"revision":revision});
@@ -32168,7 +32237,7 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
             .count()
     };
     let assistant = "/api/server/assistant";
-    let configure = async |model: &str, enabled: bool, hermes: bool, expected: Status| {
+    let configure = async |model: &str| {
         let view = root.request(Method::GET, assistant, None, Status::OK).await;
         let mut settings = view["settings"].clone();
         // The server writes who saved the settings and when.
@@ -32177,32 +32246,40 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
         }
         settings["provider"] = json!("deepseek");
         settings["model"] = json!(model);
-        settings["enabled"] = json!(enabled);
-        settings["hermes"] = json!(hermes);
+        settings["enabled"] = json!(true);
         let body =
             json!({"expectedRevision":view["revision"],"settings":settings,"key":"k".repeat(32)});
         root.request(
             Method::POST,
             "/api/server/assistant/settings",
             Some(body),
-            expected,
+            Status::OK,
         )
         .await;
     };
-    configure("deepseek-flash", false, true, Status::BAD_REQUEST).await;
 
-    // A connected provider alone changes nothing: no local model here, so there is no review.
-    configure("deepseek-flash", true, false, Status::OK).await;
+    // Without a provider there is no review, and the timer records nothing.
     let report = root.report().await;
     assert_eq!(report["hermes"]["state"], "unavailable");
     assert_eq!(report["hermes"]["engine"], Value::Null);
+    let before = report["history"].clone();
+    root.post("cycle", json!({}), Status::OK).await;
+    let hermes_entries = |history: &Value| {
+        let rows = history.as_array().unwrap().iter();
+        rows.filter(|e| e["action"] == hermes && e["status"] != "policy")
+            .count()
+    };
+    assert_eq!(hermes_entries(&before), 0);
+    assert_eq!(hermes_entries(&root.report().await["history"]), 0);
     review(1, Status::PRECONDITION_FAILED).await;
     assert_eq!(asked(), 0);
 
+    // Only now: the timer would have run it, and an action that just ran is not offered.
+    set(logs, "automatic", 0).await;
     // A second run within a minute needs a new revision of its policy.
     set(hermes, "denied", 1).await;
     set(hermes, "automatic", 2).await;
-    configure("deepseek-flash", true, true, Status::OK).await;
+    configure("deepseek-flash").await;
     let report = root.report().await;
     assert_eq!(report["hermes"]["state"], "ready");
     assert_eq!(
@@ -32225,7 +32302,7 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
     assert_eq!(
         entry(hermes)["advice"],
         json!({"text":"Load is 1.5 on 4 processors. Read the logs.","action":logs,
-            "decision":"executed","engine":"deepseek","fallback":null})
+            "decision":"executed","engine":"deepseek","problem":null})
     );
     assert_eq!(entry(logs)["status"], "completed");
     let sent = agent_log(&fix);
@@ -32243,12 +32320,23 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
         (&json!(960), &json!(1))
     );
 
-    // A provider that refuses never leaves a review: the local model would have to answer.
-    configure("deepseek-v4-pro", true, true, Status::OK).await;
+    // A provider that refuses leaves no choice. The history keeps why.
+    configure("deepseek-v4-pro").await;
     set(hermes, "denied", 3).await;
     set(hermes, "automatic", 4).await;
-    review(5, Status::PRECONDITION_FAILED).await;
+    assert_eq!(review(5, Status::OK).await["status"], "unavailable");
     assert_eq!(asked(), 2);
+    let history = root.report().await["history"].clone();
+    let refused = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == hermes && e["status"] == "unavailable")
+        .unwrap();
+    assert_eq!(
+        refused["advice"],
+        json!({"text":"","action":null,"decision":"none","engine":"deepseek","problem":"declined"})
+    );
 }
 
 #[tokio::test]
@@ -32665,7 +32753,7 @@ async fn ops_assistant_linux_evidence_and_model_choices_require_separate_permiss
     assert!(!root.report().await.to_string().contains("fixture-omitted"));
     let review = root.post("preview", ask(hermes), Status::OK).await;
     assert_eq!(review["impact"]["actions"], 2);
-    // A changed scope invalidates the signed plan before contacting any add-on.
+    // A changed scope invalidates the signed plan before contacting any provider.
     root.post(
         "policy",
         json!({"action":"rebuild-index","confirm":"rebuild-index","revision":0,"mode":"denied"}),

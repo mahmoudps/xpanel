@@ -273,7 +273,7 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved dovecot-fts-xapian)
   [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns-server pdns-backend-bind bind9-utils dnsutils)
   [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
-  [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(libapache2-mod-security2 modsecurity-crs)
+  [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(libnginx-mod-http-modsecurity modsecurity-crs)
 else
   BOOTSTRAP_PACKAGES=(dnf-plugins-core acl policycoreutils-python-utils openssl zstd python3-dnf-plugin-post-transaction-actions logrotate)
   REPOSITORY_SOURCES=(crb)
@@ -334,7 +334,7 @@ else
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(dovecot-devel xapian-core-devel libicu-devel sqlite-devel gcc-c++ make autoconf automake libtool)
   [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns bind-utils)
   [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
-  [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(mod_security mod_security_crs)
+  [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(nginx-mod-modsecurity)
 fi
 
 [[ "$PHP_VERSION" == "7.4" ]] && PACKAGES+=("$PHP_JSON_PACKAGE")
@@ -1370,14 +1370,6 @@ fi
 assert_bootable_kernel_quota_format
 apply_os_configuration
 
-if [[ "$WITH_MODSECURITY" -eq 1 ]]; then
-  if [[ "$OS_FAMILY" == "debian" && -f /etc/modsecurity/modsecurity.conf-recommended && ! -f /etc/modsecurity/modsecurity.conf ]]; then
-    cp -p /etc/modsecurity/modsecurity.conf-recommended /etc/modsecurity/modsecurity.conf
-    sed -i 's/^SecRuleEngine .*/SecRuleEngine DetectionOnly/' /etc/modsecurity/modsecurity.conf
-  elif [[ -f /etc/httpd/conf.d/mod_security.conf ]]; then
-    sed -i 's/^[[:space:]]*SecRuleEngine .*/    SecRuleEngine DetectionOnly/' /etc/httpd/conf.d/mod_security.conf
-  fi
-fi
 if selinuxenabled 2> /dev/null; then
   configure_selinux
 fi

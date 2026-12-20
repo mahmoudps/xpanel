@@ -750,7 +750,7 @@ async fn ram_remove(op: HostCall) -> Result<Value> {
     if op.body["confirm"] != json!(disk.name) {
         return Err(invalid(
             "confirmation",
-            "type the RAM disk name to confirm; its files are lost",
+            "this request does not name the item it deletes",
         ));
     }
     let path = format!("{RAM_ROOT}{}", disk.name);

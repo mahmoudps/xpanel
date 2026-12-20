@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.1.220",
+    "notes": [
+      "Hermes asks the AI provider connected in Server assistant and nothing else. The local model and its service are removed, and without a provider the page says so.",
+      "The web application firewall can be installed and removed in the software center. It runs in nginx for every hosted website, leaves the panels alone, and shows its real state, mode and rule set version.",
+      "Two firewall rule sets with the same rule numbers are refused by name before anything changes, and a large upload passes.",
+      "A question appears only before something that cannot simply be taken back. It takes one press and names the item, what happens and whether it can be undone. Other actions run at once, many with Undo.",
+      "A note or reason is optional everywhere.",
+      "Alerts, update results, backup results and the other messages the server sends follow the default language of the panel.",
+      "Two-factor sign-in can be set up in xWHM under My preferences, and a recovery code can switch it off.",
+      "BoxTrapper holds mail from unknown senders when its notices were never edited.",
+      "The name of a revoked or expired API token can be used again.",
+      "The check of installed files reports on the installed release only.",
+      "The backup list works while an account is in the trash, and a damaged process log starts again instead of failing the page."
+    ]
+  },
+  {
     "version": "0.1.219",
     "notes": [
       "Saved host controls take effect: process limits, compiler access, disabled PHP functions, account isolation over SSH, WebDisk certificates, cron mail, automatic panel updates, DNS secondaries and allowed proxy targets.",

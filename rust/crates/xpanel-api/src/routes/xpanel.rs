@@ -6348,7 +6348,7 @@ async fn pg_drop_confirmed(
     if body.get("confirmation").and_then(Value::as_str) != Some(name) {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
-            "type the name to confirm",
+            "this request does not name the item it deletes",
         ));
     }
     state

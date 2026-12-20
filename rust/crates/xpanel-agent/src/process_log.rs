@@ -53,6 +53,11 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
     Router::new().route("/host/services/process-log", call::get(view))
 }
 
+/// The saved samples. Damaged samples start again; a report never depends on one file.
+fn saved(path: &Path) -> ProcessLog {
+    read_json_if_exists(path).ok().flatten().unwrap_or_default()
+}
+
 /// Adds one sample. A user with no process in a sample adds nothing to the day's average.
 fn add_sample(
     log: &mut ProcessLog,
@@ -139,7 +144,7 @@ async fn view(op: HostCall) -> Result<Value> {
     }
     .ok_or_else(|| invalid("process_log_day", "the day is today or yesterday"))?
     .to_string();
-    let log: ProcessLog = read_json_if_exists(Path::new(LOG_PATH))?.unwrap_or_default();
+    let log = saved(Path::new(LOG_PATH));
     Ok(json!({ "day": day, "report": log.get(&day).map(report) }))
 }
 
@@ -177,8 +182,7 @@ pub(crate) async fn tick(state: &AgentAppState) -> Result<String> {
         .await
         .unwrap_or_default();
     let path = Path::new(LOG_PATH);
-    // Damaged samples start again; a report never depends on one file.
-    let mut log: ProcessLog = read_json_if_exists(path).ok().flatten().unwrap_or_default();
+    let mut log = saved(path);
     let day = OffsetDateTime::now_utc().date().to_string();
     let connections = connections_by_account(&listing, &domains);
     add_sample(&mut log, &day, &rows, &domains, &connections);
@@ -190,6 +194,14 @@ pub(crate) async fn tick(state: &AgentAppState) -> Result<String> {
 mod tests {
     use super::*;
     use crate::host_monitoring::account_process;
+
+    #[test]
+    fn a_file_in_another_shape_reads_as_no_samples() {
+        let dir = crate::test_dir::TestDir::new("xpanel-process-log");
+        let file = dir.join("log.json");
+        std::fs::write(&file, r#"{"days":[{"day":"2026-01-01","samples":2}]}"#).unwrap();
+        assert!(saved(&file).is_empty());
+    }
 
     #[test]
     fn a_day_shows_averages_over_its_samples_and_keeps_two_days() {

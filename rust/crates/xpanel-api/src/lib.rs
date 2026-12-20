@@ -5178,6 +5178,8 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             let accounts: Vec<Value> = store
                 .list_stored_accounts(None)?
                 .into_iter()
+                // The agent refuses an account in the trash, which would fail the whole list.
+                .filter(|a| a.trash.is_none())
                 .filter(|a| match caller.as_ref().map(|c| &c.principal) {
                     Some(Principal::Root { .. }) => aid_param.is_none_or(|id| id == a.id),
                     Some(Principal::Reseller { id: rid, .. }) => {
@@ -7926,7 +7928,7 @@ fn dispatch_store_mutate(
             if body.get("confirmation").and_then(Value::as_str) != Some(db.name.as_str()) {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
-                    "type the database name to confirm",
+                    "this request does not name the database it changes",
                 ));
             }
             if let Some(expected) = body.get("expectedTrashedAt")
@@ -8283,7 +8285,7 @@ fn dispatch_store_mutate(
             if body.get("confirmation").and_then(Value::as_str) != Some(db.name.as_str()) {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
-                    "type the database name to confirm",
+                    "this request does not name the database it changes",
                 ));
             }
             if let Some(expected) = body.get("expectedTrashedAt")
@@ -11012,7 +11014,10 @@ fn dispatch_db_op(
                 ));
             }
             let existing = issuer_tokens(db, c)?;
-            if existing.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+            // A revoked or expired token stays in the list as history and does not hold its name.
+            if existing.iter().any(|t| {
+                t.name.eq_ignore_ascii_case(name) && token_state(t, &now_rfc3339) == "active"
+            }) {
                 return Err(XpanelError::new(
                     ErrorCode::Conflict,
                     "this token name is already in use",
