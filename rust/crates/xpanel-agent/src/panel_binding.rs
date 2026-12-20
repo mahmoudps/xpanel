@@ -26,6 +26,7 @@ use xpanel_lifecycle::tls::{
 use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
 use crate::executor::CommandResult;
 use crate::routes::AgentAppState;
+use crate::selinux;
 
 /// How long a moved panel waits for a session on the new binding to keep it.
 pub const TRIAL_SECS: i64 = 120;
@@ -154,9 +155,25 @@ pub fn saved_firewall_ports() -> Result<BTreeSet<u16>> {
     Ok(firewall_ports(&saved()?))
 }
 
-/// The port the account panel answers on.
-pub fn account_panel_port() -> Result<u16> {
-    Ok(saved()?.ports.xpanel)
+/// Where the account panel answers: `panelHost`, null while it has no name of its own, and
+/// `panelPort`.
+pub fn account_panel_address() -> Result<Value> {
+    let config = std::fs::read_to_string(PATH_CONFIG).ok();
+    Ok(account_address(&saved()?, config.as_deref()))
+}
+
+fn account_address(access: &AccessFile, config: Option<&str>) -> Value {
+    let host = config.and_then(hostname_in).map(|managed| {
+        let own = access.hosts.xpanel.clone();
+        own.unwrap_or(managed)
+    });
+    json!({ "panelHost": host, "panelPort": access.ports.xpanel })
+}
+
+/// The server's name in the management TLS config.
+fn hostname_in(config: &str) -> Option<String> {
+    let config: Value = serde_json::from_str(config).ok()?;
+    config["hostname"].as_str().map(str::to_owned)
 }
 
 /// Local TCP ports in LISTEN state from `ss -H -l -t -n`.
@@ -262,15 +279,12 @@ async fn management_hostname<H: BindingHost>(host: &H) -> Result<String> {
             "management TLS is not prepared on this server, so the panel address cannot move",
         )
     })?;
-    serde_json::from_str::<Value>(&config)
-        .ok()
-        .and_then(|v| v.get("hostname").and_then(Value::as_str).map(str::to_owned))
-        .ok_or_else(|| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "management-tls.json has no hostname",
-            )
-        })
+    hostname_in(&config).ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "management-tls.json has no hostname",
+        )
+    })
 }
 
 async fn ensure_not_applying<H: BindingHost>(host: &H) -> Result<()> {
@@ -338,6 +352,37 @@ fn port_of(ports: &ManagementAccessPorts, listener: &str) -> u16 {
         .into_iter()
         .find(|(n, _)| *n == listener)
         .map_or(0, |(_, p)| p)
+}
+
+/// Gives nginx the new ports where SELinux enforces; without the label it cannot bind them.
+async fn label_ports<H: BindingHost>(host: &H, ports: &[u16]) -> Result<()> {
+    let enforce = host.read(selinux::ENFORCE).await;
+    if ports.is_empty() || !selinux::enforces(enforce.as_deref()) {
+        return Ok(());
+    }
+    let refuse = |message: &str| {
+        refused(
+            ErrorCode::PreconditionFailed,
+            message,
+            "selinux_port_refused",
+        )
+    };
+    let listed = host
+        .run(selinux::PORT_LIST.map(str::to_owned).to_vec())
+        .await;
+    if !listed.ok {
+        return Err(refuse("the SELinux port labels could not be read"));
+    }
+    for port in ports {
+        if let Some(argv) = selinux::label_argv(&listed.stdout, "http_port_t", *port)
+            && !host.run(argv).await.ok
+        {
+            return Err(refuse(
+                "SELinux refused the new panel port, so nothing moved",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `POST /host/panel-access/apply`: checks the binding, opens its ports, stages it and starts
@@ -425,6 +470,8 @@ pub async fn apply<H: BindingHost>(
             ],
         ));
     }
+
+    label_ports(host, &new_ports).await?;
 
     // The new ports are open before anything moves; a refused firewall leaves the panel as is.
     host.write(
@@ -659,6 +706,23 @@ mod tests {
         parse_access(h.files.lock().unwrap().get(path).map(String::as_str)).unwrap()
     }
 
+    #[test]
+    fn the_account_panel_answers_on_its_own_name() {
+        let config = r#"{"hostname":"panel.example.com"}"#;
+        let mut access = parse_access(None).unwrap();
+        let address = |a: &AccessFile, c| account_address(a, c);
+        assert_eq!(
+            address(&access, Some(config)),
+            json!({ "panelHost": "panel.example.com", "panelPort": 2083 })
+        );
+        access.hosts.xpanel = Some("my.example.com".into());
+        assert_eq!(
+            address(&access, Some(config))["panelHost"],
+            "my.example.com"
+        );
+        assert_eq!(address(&access, None)["panelHost"], Value::Null);
+    }
+
     #[tokio::test]
     async fn a_move_opens_the_new_ports_then_stages_a_trial_and_starts_the_lifecycle() {
         let h = host();
@@ -686,6 +750,23 @@ mod tests {
         );
         let mode_text = h.files.lock().unwrap()[PATH_ACCESS_NEXT].clone();
         assert!(mode_text.contains("\"schemaVersion\": 1"), "{mode_text}");
+    }
+
+    #[tokio::test]
+    async fn a_new_port_gets_its_selinux_label_first() {
+        let h = host();
+        let enforce = (selinux::ENFORCE.to_owned(), "1".to_owned());
+        h.files.lock().unwrap().extend([enforce]);
+        apply(&h, &binding(2083, 8443, 2096), &whm(2087), t0())
+            .await
+            .unwrap();
+        let argv = h.argv.lock().unwrap();
+        assert_eq!(argv[1], selinux::PORT_LIST);
+        assert_eq!(
+            argv[2][2..],
+            ["-a", "-t", "http_port_t", "-p", "tcp", "8443"]
+        );
+        assert_eq!(argv.len(), 4);
     }
 
     #[tokio::test]

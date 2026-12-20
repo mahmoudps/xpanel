@@ -217,7 +217,7 @@ export function TaskList() {
       addLabel={bi(locale, 'Add task', 'إضافة مهمة')}
       emptyTitle={bi(locale, 'No scheduled tasks', 'لا توجد مهام مجدولة')}
       emptyDescription={bi(locale, 'A task runs as root on a schedule, by hand, or after another task.', 'تعمل المهمة بالمستخدم root حسب جدول أو يدويًا أو بعد مهمة أخرى.')}
-      removeDescription={bi(locale, 'The task stops running. Backups it already made stay on the server.', 'تتوقف المهمة عن العمل، وتبقى النسخ التي أنشأتها على الخادم.')}
+      removeDescription={bi(locale, 'The task stops running. Backups it already made stay on the server. This cannot be undone.', 'تتوقف المهمة عن العمل، وتبقى النسخ التي أنشأتها على الخادم. لا يمكن التراجع.')}
     />
   )
 }
@@ -257,7 +257,7 @@ export function ScriptList() {
       addLabel={bi(locale, 'Add script', 'إضافة سكربت')}
       emptyTitle={bi(locale, 'The script library is empty', 'مكتبة السكربتات فارغة')}
       emptyDescription={bi(locale, 'Tasks and webhooks run scripts from this library as root.', 'تشغّل المهام وخطافات الويب سكربتات هذه المكتبة بالمستخدم root.')}
-      removeDescription={bi(locale, 'A script that a task or webhook uses cannot be removed.', 'لا يمكن إزالة سكربت تستخدمه مهمة أو خطاف ويب.')}
+      removeDescription={bi(locale, 'The script is deleted and this cannot be undone. A script that a task or webhook uses is refused.', 'يُحذف السكربت ولا يمكن التراجع. تُرفض إزالة سكربت تستخدمه مهمة أو خطاف ويب.')}
     />
   )
 }
@@ -290,20 +290,19 @@ export function TriggerList() {
       addLabel={bi(locale, 'Add trigger', 'إضافة مشغّل')}
       emptyTitle={bi(locale, 'No triggers', 'لا توجد مشغّلات')}
       emptyDescription={bi(locale, 'A trigger runs one task after another when the output matches.', 'يشغّل المشغّل مهمة بعد أخرى عندما تطابق المخرجات الشرط.')}
-      removeDescription={bi(locale, 'Both tasks stay; only the link between them is removed.', 'تبقى المهمتان، ويُزال الربط بينهما فقط.')}
+      removeDescription={bi(locale, 'Both tasks stay; only the link between them is removed. You can link them again.', 'تبقى المهمتان، ويُزال الربط بينهما فقط. يمكنك ربطهما من جديد.')}
     />
   )
 }
 
 export function WebhookList() {
   const { locale, t } = useI18n()
-  const [issued, setIssued] = useState<{ id: string; key: string; panelPort: number } | null>(null)
+  const [issued, setIssued] = useState<{ key: string; address: string } | null>(null)
   const reveal = (answer: unknown) => {
-    const { id, key, panelPort } = (answer ?? {}) as { id?: string; key?: string; panelPort?: number }
-    if (id && key && panelPort) setIssued({ id, key, panelPort })
+    const { id, key, panelHost, panelPort } = (answer ?? {}) as { id?: string; key?: string; panelHost?: string | null; panelPort?: number }
+    // The account panel answers it, on its own name and port.
+    if (id && key && panelPort) setIssued({ key, address: `https://${panelHost ?? window.location.hostname}:${panelPort}/hook/${id}` })
   }
-  // The public address is on the account panel's own port, not on this one.
-  const address = issued ? `https://${window.location.hostname}:${issued.panelPort}/hook/${issued.id}` : ''
   return (
     <>
       <RecordList<Webhook, SchedulerView<Webhook>>
@@ -331,7 +330,7 @@ export function WebhookList() {
         addLabel={bi(locale, 'Add webhook', 'إضافة خطاف ويب')}
         emptyTitle={bi(locale, 'No webhooks', 'لا توجد خطافات ويب')}
         emptyDescription={bi(locale, 'Another system calls a webhook with its key to run one library script.', 'يستدعي نظام آخر خطاف الويب بمفتاحه ليشغّل سكربتًا واحدًا من المكتبة.')}
-        removeDescription={bi(locale, 'Its address and key stop working at once.', 'يتوقف عنوانه ومفتاحه عن العمل فورًا.')}
+        removeDescription={bi(locale, 'Its address and key stop working at once. This cannot be undone.', 'يتوقف عنوانه ومفتاحه عن العمل فورًا، ولا يمكن التراجع.')}
       />
       <Dialog
         open={issued !== null}
@@ -340,7 +339,7 @@ export function WebhookList() {
         description={bi(locale, 'The server keeps only its digest, so the key is not shown again.', 'يحفظ الخادم بصمة المفتاح فقط، فلن يظهر المفتاح مرة أخرى.')}
         footer={<Button variant="primary" onClick={() => setIssued(null)}>{t('common.close')}</Button>}
       >
-        <CodeBlock title={bi(locale, 'Call it', 'استدعاؤه')} language="sh" code={`curl -X POST -H 'X-Hook-Key: ${issued?.key ?? ''}' ${address}`} />
+        <CodeBlock title={bi(locale, 'Call it', 'استدعاؤه')} language="sh" code={`curl -X POST -H 'X-Hook-Key: ${issued?.key ?? ''}' ${issued?.address ?? ''}`} />
       </Dialog>
     </>
   )

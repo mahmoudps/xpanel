@@ -406,6 +406,15 @@ fn new_key() -> String {
     )
 }
 
+/// The answer that shows a key once, with the address the webhook is called at.
+fn issued(id: &str, revision: &impl serde::Serialize, key: &str, address: Value) -> Value {
+    let mut view = address;
+    view["id"] = json!(id);
+    view["revision"] = json!(revision);
+    view["key"] = json!(key);
+    view
+}
+
 async fn hook_add(op: HostCall) -> Result<Value> {
     let (id, key) = (new_id(), new_key());
     // A request never brings its own digest or date.
@@ -416,25 +425,25 @@ async fn hook_add(op: HostCall) -> Result<Value> {
         key_hash: sha256_hex(key.as_bytes()),
         created_at: now_iso_millis_utc(),
     };
-    let port = crate::panel_binding::account_panel_port()?;
+    let address = crate::panel_binding::account_panel_address()?;
     let revision = change(&op, |all| {
         all.hooks.push(hook);
         Ok(())
     })
     .await?;
-    Ok(json!({ "id": id, "revision": revision, "key": key, "panelPort": port }))
+    Ok(issued(&id, &revision, &key, address))
 }
 
 async fn hook_rotate(op: HostCall) -> Result<Value> {
     let (id, key) = (op.param("id").to_owned(), new_key());
-    let port = crate::panel_binding::account_panel_port()?;
+    let address = crate::panel_binding::account_panel_address()?;
     let revision = change(&op, |all| {
         let hook = all.hooks.iter_mut().find(|h| h.id == id);
         hook.ok_or_else(unknown)?.key_hash = sha256_hex(key.as_bytes());
         Ok(())
     })
     .await?;
-    Ok(json!({ "id": id, "revision": revision, "key": key, "panelPort": port }))
+    Ok(issued(&id, &revision, &key, address))
 }
 
 async fn hook_remove(op: HostCall) -> Result<Value> {

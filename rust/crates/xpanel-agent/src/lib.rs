@@ -132,6 +132,7 @@ pub mod root_ssh_keys;
 pub mod routes;
 pub mod schedulers;
 mod secondary_dns;
+pub mod selinux;
 pub mod server_health;
 mod server_logs;
 pub mod server_network;

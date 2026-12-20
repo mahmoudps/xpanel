@@ -14,15 +14,14 @@ use xpanel_os::SupportedOs;
 
 use crate::error::xpanel_err_detail;
 use crate::executor::LinuxHostExecutor;
+use crate::selinux;
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
-const SEMANAGE: &str = "/usr/sbin/semanage";
 const SSHD: &str = "/usr/sbin/sshd";
 const SSH_UNITS: [&str; 3] = ["ssh.service", "sshd.service", "ssh.socket"];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a started or stopped daemon is given before its port is asked.
 const SETTLE: Duration = Duration::from_secs(1);
-pub const SSH_PORT_LIST: [&str; 3] = [SEMANAGE, "port", "-l"];
 pub const LOCKOUT_REASONS: [&str; 3] = [
     "root_has_no_key",
     "root_has_no_password",
@@ -147,30 +146,6 @@ pub fn service_argv(verb: &str, unit: &str) -> Result<Vec<String>> {
     Ok([SYSTEMCTL, verb, "--", unit].map(str::to_owned).to_vec())
 }
 
-pub fn port_label_argv(modify: bool, port: u16) -> Vec<String> {
-    let mode = if modify { "-m" } else { "-a" };
-    [SEMANAGE, "port", mode, "-t", "ssh_port_t", "-p", "tcp"]
-        .map(str::to_owned)
-        .into_iter()
-        .chain([port.to_string()])
-        .collect()
-}
-
-/// From `semanage port -l`: whether `ssh_port_t` already owns the TCP port, and whether any type
-/// defines it (then the label is modified, not added).
-pub fn selinux_port_label(listing: &str, port: u16) -> (bool, bool) {
-    let port = port.to_string();
-    let lists = |line: &str| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        fields.get(1) == Some(&"tcp") && fields[2..].concat().split(',').any(|p| p == port)
-    };
-    let owned = listing
-        .lines()
-        .any(|l| l.starts_with("ssh_port_t") && lists(l));
-    let defined = listing.lines().any(lists);
-    (owned, defined)
-}
-
 async fn answer_at(addr: SocketAddr) -> &'static str {
     let attempt = async {
         match tokio::net::TcpStream::connect(addr).await {
@@ -198,10 +173,6 @@ pub async fn probe(port: u16) -> &'static str {
         return "banner";
     }
     v4
-}
-
-fn selinux_enforcing() -> bool {
-    std::fs::read_to_string("/sys/fs/selinux/enforce").is_ok_and(|v| v.trim() == "1")
 }
 
 /// The access facts a policy is checked against, whether the new port is free, and its SELinux
@@ -240,10 +211,10 @@ pub async fn prepare(
     };
     let mut port_label = "not_needed";
     if let Some(port) = port
-        && selinux_enforcing()
+        && selinux::enforces(read(selinux::ENFORCE).as_deref())
     {
         let listed = executor
-            .run_command(&SSH_PORT_LIST.map(str::to_owned))
+            .run_command(&selinux::PORT_LIST.map(str::to_owned))
             .await?;
         if !listed.ok {
             return Err(xpanel_err_detail(
@@ -255,12 +226,8 @@ pub async fn prepare(
                 ],
             ));
         }
-        let (owned, defined) = selinux_port_label(&listed.stdout, port);
-        if !owned
-            && !executor
-                .run_command(&port_label_argv(defined, port))
-                .await?
-                .ok
+        if let Some(argv) = selinux::label_argv(&listed.stdout, "ssh_port_t", port)
+            && !executor.run_command(&argv).await?.ok
         {
             return Err(xpanel_err_detail(
                 ErrorCode::PreconditionFailed,
@@ -446,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn service_and_label_argv_are_fixed() {
+    fn service_argv_is_fixed() {
         assert_eq!(
             service_argv("stop", "ssh.socket").unwrap(),
             ["/usr/bin/systemctl", "stop", "--", "ssh.socket"]
@@ -457,25 +424,6 @@ mod tests {
         );
         assert!(service_argv("restart", "ssh.service").is_err());
         assert!(service_argv("stop", "nginx.service").is_err());
-        assert_eq!(
-            port_label_argv(false, 2222),
-            [
-                "/usr/sbin/semanage",
-                "port",
-                "-a",
-                "-t",
-                "ssh_port_t",
-                "-p",
-                "tcp",
-                "2222"
-            ]
-        );
-        assert_eq!(port_label_argv(true, 8080)[2], "-m");
-        let listing = "ssh_port_t                     tcp      22, 2222\nhttp_cache_port_t              tcp      8080, 3128\nhttp_cache_port_t              udp      3130\n";
-        assert_eq!(selinux_port_label(listing, 2222), (true, true));
-        assert_eq!(selinux_port_label(listing, 8080), (false, true));
-        assert_eq!(selinux_port_label(listing, 3130), (false, false));
-        assert_eq!(selinux_port_label(listing, 4022), (false, false));
     }
 
     #[tokio::test]
