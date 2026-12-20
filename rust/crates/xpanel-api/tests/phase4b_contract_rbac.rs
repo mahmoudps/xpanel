@@ -30181,6 +30181,105 @@ async fn ops_assistant_network_actions_leave_firewall_confirmation_to_the_root_s
 }
 
 #[tokio::test]
+async fn adaptive_traffic_rechecks_proposals_and_requires_confirmation_in_both_directions() {
+    use StatusCode as Status;
+    use xpanel_api::session::{format_ms_iso, now_ms};
+    use xpanel_db::repos::metrics::{
+        HostMetricsObservation, TrafficCounters, record_host_metrics_sample,
+    };
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let db = fix.base_state.db.as_deref().unwrap();
+    let root = OpsClient::root(&fix, &["flood-check", "adapt-web", "adapt-echo"]);
+    let last = now_ms() - 60_000;
+    let sample = |minute: i64, web| {
+        record_host_metrics_sample(
+            db,
+            Some(&format_ms_iso(last + (minute - 15) * 60_000)),
+            &HostMetricsObservation {
+                traffic: Some(TrafficCounters {
+                    web,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    for minute in 0..=15 {
+        let total = 60 * (minute.min(12) * 14 + (minute - 12).max(0) * 400);
+        sample(minute, Some(total as u64));
+    }
+    let initial = root.flood().await;
+    let proposed = &initial["traffic"]["proposals"]["adapt-web"];
+    assert_eq!(proposed["webRequestsPerSecond"], 28);
+    assert_eq!(initial["traffic"]["web"]["baseline"], 14);
+    // The scheduler may observe aggregate rates. It cannot apply a
+    // suggestion, even when that interactive action has automatic mode.
+    for action in ["flood-check", "adapt-echo"] {
+        root.post(
+            "policy",
+            json!({"action":action,"mode":"automatic","revision":0,"confirm":action}),
+            Status::OK,
+        )
+        .await;
+    }
+    let cycle = root.post("cycle", json!({}), Status::OK).await;
+    assert_eq!(cycle, json!({"queued":0,"executed":1,"unavailable":0}));
+    let report = root.report().await;
+    let observed = &report["history"][0];
+    assert_eq!(observed["action"], "flood-check");
+    assert_eq!(observed["metrics"]["webRate"], 400);
+    assert_eq!(observed["metrics"]["webSustained"], 1);
+    assert!(observed["metrics"].get("tcpRate").is_none());
+    assert_eq!(state_applies(&fix), 0);
+    let mut body = json!({"expectedRevision": initial["revision"], "policy":proposed,
+        "adapt":"adapt-web", "dryRun":true});
+    assert_eq!(
+        root.change_flood(body.clone(), Status::OK).await["dryRun"],
+        true
+    );
+    body["dryRun"] = json!(false);
+    let mut forged = body.clone();
+    forged["policy"]["newConnectionsPerSecond"] = json!(30);
+    root.change_flood(forged, Status::CONFLICT).await;
+    root.post(
+        "preview",
+        json!({"action":"adapt-transport"}),
+        Status::FORBIDDEN,
+    )
+    .await;
+    let first = root
+        .post("preview", json!({"action":"adapt-web"}), Status::OK)
+        .await;
+    assert_eq!(first["impact"]["proposedWebLimit"], 28);
+    assert_eq!(state_applies(&fix), 0);
+    for undo in [false, true] {
+        let prepared = if undo {
+            root.post("rollback", json!({"id":first["preview"]}), Status::OK)
+                .await
+        } else {
+            first.clone()
+        };
+        let approval = json!({"preview":prepared["preview"],"confirm":"adapt-web"});
+        assert_eq!(
+            root.post("execute", approval, Status::OK).await["status"],
+            "verify"
+        );
+        let ack = json!({"id":prepared["preview"],"confirm":"adapt-web"});
+        root.post("acknowledge", ack.clone(), Status::CONFLICT)
+            .await;
+        let view = root.flood().await;
+        assert_eq!(view["pending"]["kind"], "flood");
+        root.confirm_firewall(&view["pending"], Status::OK).await;
+        root.post("acknowledge", ack, Status::OK).await;
+    }
+    assert_eq!(root.flood().await["policy"], initial["policy"]);
+    sample(16, None);
+    root.change_flood(body, Status::CONFLICT).await;
+    assert_eq!(state_applies(&fix), 2);
+}
+
+#[tokio::test]
 async fn ops_assistant_conditional_delivery_requires_current_consent_and_verification() {
     use StatusCode as Status;
     for automatic in [false, true] {

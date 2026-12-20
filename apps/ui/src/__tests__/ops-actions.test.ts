@@ -132,7 +132,7 @@ describe('Ops Assistant requests', () => {
       expect(ar.effect(id)).toMatch(/[ء-ي]/)
       expect(en.effect(id)).not.toBe(ar.effect(id))
     }
-    for (const id of ['flood-protect', 'network-protect', 'network-disable']) {
+    for (const id of ['flood-protect', 'network-protect', 'network-disable', 'adapt-echo', 'adapt-transport', 'adapt-web']) {
       expect(en.networkChange(id)).toBe(true)
       expect(en.effect(id)).toContain('Flood Protection within 120 seconds')
       expect(en.effect(id)).toContain('same xWHM session')

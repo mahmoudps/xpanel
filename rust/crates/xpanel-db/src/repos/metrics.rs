@@ -23,6 +23,16 @@ impl MetricsScope {
     }
 }
 
+/// Cumulative host counters from scheduled samples only. No peer or request data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficCounters {
+    pub echo: Option<u64>,
+    pub tcp: Option<u64>,
+    pub udp: Option<u64>,
+    pub web: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostMetricsObservation {
@@ -38,6 +48,8 @@ pub struct HostMetricsObservation {
     pub disk_available_bytes: Option<u64>,
     pub cpu_percent: Option<f64>,
     pub processes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<TrafficCounters>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -190,6 +202,7 @@ fn is_empty_host_observation(o: &HostMetricsObservation) -> bool {
         && o.disk_available_bytes.is_none()
         && o.cpu_percent.is_none()
         && o.processes.is_none()
+        && o.traffic.is_none()
 }
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MetricsSample> {

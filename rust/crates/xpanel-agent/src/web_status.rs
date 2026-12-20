@@ -55,7 +55,7 @@ fn snapshot(engine: Option<Engine>, apache: Option<Value>, nginx: Option<Value>)
     })
 }
 
-async fn nginx_status() -> Option<Value> {
+pub(crate) async fn nginx_status() -> Option<Value> {
     let mut socket = UnixStream::connect(xpanel_os::web::nginx_status_socket())
         .await
         .ok()?;

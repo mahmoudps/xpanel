@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react'
 import {
   Bdi, Button, Card, CardBody, CardFooter, Dialog, Field, Input, LiveFormNotice, StatusBadge, Switch, useToast,
@@ -9,10 +9,11 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { confirmChange, useConfirmationWindow } from './firewall-confirmation.ts'
 import {
   floodDraft, floodPath, hasFloodState, limitNames, needsNetworkReview, requestFloodChange, validateLimits,
-  type FloodChange, type FloodPolicy, type FloodResponse, type LimitName,
+  trafficChange, type Adjustment, type FloodChange, type FloodPolicy, type FloodResponse, type LimitName,
 } from './flood-policy.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { SecurityPageShell } from './shared.tsx'
+import { TrafficEvidence } from './TrafficEvidence.tsx'
 import type { WorkspacePageProps } from './types.ts'
 
 interface Review {
@@ -28,8 +29,19 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     const view = await apiGet<FloodResponse>(floodPath, { signal })
     if (!hasFloodState(view) || view.dryRun) throw new Error(unavailable)
     return view
-  })
+  }, { topics: ['state', 'job', 'host:metrics'] })
   const data = hasFloodState(result) ? result : null
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  const observedAt = data?.traffic?.observedAt
+  useEffect(() => {
+    if (!observedAt || !Number.isSafeInteger(observedAt)) return
+    const clock = Date.now()
+    setNow(Math.floor(clock / 1000))
+    const untilStale = (observedAt + 91) * 1000 - clock
+    if (untilStale <= 0 || untilStale > 91000) return
+    const timer = window.setTimeout(() => setNow(Math.floor(Date.now() / 1000)), untilStale)
+    return () => window.clearTimeout(timer)
+  }, [observedAt])
   const saved = useMemo(() => data ? floodDraft(data) : null, [data])
   const form = useLiveForm(saved, {
     enabled: false, adaptive: false, revision: '', pingPerSecond: '', connectionsPerAddress: '',
@@ -71,18 +83,25 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     'قد يشترك عدة مستخدمين في عنوان واحد عبر خادم وسيط أو NAT. راجع الحدود على أساس حركة المستخدمين مجتمعة.',
   )
 
-  const preview = async (reset: boolean) => {
+  const preview = async (reset: boolean, adapt?: Adjustment) => {
     if (!data || locked || (!reset && !canReview)) return
     setMessage(null)
-    if (!reset && !policy) {
+    if (!reset && !adapt && !policy) {
       setTouched(limitNames)
       const first = limitNames.find(key => errors[key]) ?? 'pingPerSecond'
       fields.current[first]?.focus()
       return
     }
-    const change: FloodChange = !reset && policy
+    const change: FloodChange | null = adapt
+      ? trafficChange(data, adapt, Math.floor(Date.now() / 1000))
+      : !reset && policy
       ? { expectedRevision: form.values.revision, policy }
       : { expectedRevision: data.revision }
+    if (!change || (adapt && form.dirty)) {
+      setMessage(unavailable)
+      await reload()
+      return
+    }
     setBusy(true)
     try {
       const proposed = await requestFloodChange(change, true)
@@ -104,6 +123,12 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
   )
   const apply = async () => {
     if (!review || locked || review.change.expectedRevision !== data?.revision) return
+    if (review.change.adapt && (!data || form.dirty || !sameProposal(review.change, data, Math.floor(Date.now() / 1000)))) {
+      setReview(null)
+      setMessage(unavailable)
+      await reload()
+      return
+    }
     setBusy(true)
     setMessage(null)
     try {
@@ -176,6 +201,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
     )
   }
   const currentReview = review && data && !stale && !pending && review.change.expectedRevision === data.revision ? review : null
+  const expired = currentReview && data && !sameProposal(currentReview.change, data, now)
   const status = !data || stale ? text('Unverified', 'لم يُتحقق منها')
     : pending?.kind === 'flood' ? text('Awaiting confirmation', 'بانتظار التأكيد')
     : data.effective.enabled ? text('Enabled', 'مفعّلة') : text('Disabled', 'متوقفة')
@@ -234,6 +260,8 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
           <Card>
             <CardBody className="space-y-6">
               <LiveFormNotice form={form} />
+              {!stale && <TrafficEvidence data={data} now={now} dirty={form.dirty} disabled={!canReview}
+                review={action => { void preview(false, action) }} />}
               <div className="grid gap-4 md:grid-cols-2">
                 <Switch
                   checked={form.values.enabled}
@@ -307,7 +335,7 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
         footer={
           <>
             <Button disabled={busy} onClick={() => setReview(null)}>{text('Cancel', 'إلغاء')}</Button>
-            <Button variant="primary" loading={busy} disabled={!currentReview} onClick={() => void apply()}>
+            <Button variant="primary" loading={busy} disabled={!currentReview || !!expired} onClick={() => void apply()}>
               {text('Apply change', 'تطبيق التغيير')}
             </Button>
           </>
@@ -315,6 +343,10 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
       >
         {currentReview && data && (
           <div className="space-y-4">
+            {expired && <p role="alert" className="text-sm text-bad">{text(
+              'Traffic changed or the sample expired. Close this review and check the latest sample.',
+              'تغيّرت حركة الخادم أو انتهت صلاحية القياس. أغلق المراجعة وتحقّق من آخر قياس.',
+            )}</p>}
             <p className="text-[14px]">{text(
               'Confirm connectivity in this xWHM session within {duration} of applying the change or the server will restore the previous settings.',
               'أكّد استمرار الاتصال من جلسة xWHM هذه خلال {duration} من تطبيق التغيير، وإلا سيستعيد الخادم الإعدادات السابقة.',
@@ -338,4 +370,11 @@ export function FloodProtectionPage(props: WorkspacePageProps) {
       </Dialog>
     </SecurityPageShell>
   )
+}
+
+function sameProposal(change: FloodChange, data: FloodResponse, now: number) {
+  if (!change.adapt) return true
+  const latest = trafficChange(data, change.adapt, now)?.policy
+  return Boolean(latest && latest.enabled === change.policy?.enabled && latest.adaptive === change.policy?.adaptive
+    && limitNames.every(key => latest[key] === change.policy?.[key]))
 }
