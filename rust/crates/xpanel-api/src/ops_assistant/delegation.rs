@@ -1,8 +1,8 @@
 //! A model can select a position in the reviewed grant set. The API alone
 //! resolves that position to a capability and constructs the native request.
 use super::{
-    Actor, ApiError, AppState, Ledger, Mode, dispatch, hermes, measurements, now, perform_one,
-    permit, queue, schedule, trigger, unavailable, unverified,
+    Actor, ApiError, AppState, Ledger, Mode, dispatch, evidence::Evidence, hermes, measurements,
+    now, perform_one, permit, queue, schedule, trigger, unavailable, unverified,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,6 +29,35 @@ pub(super) fn grants(state: &AppState, book: &Ledger) -> Grants {
         .collect()
 }
 
+pub(super) async fn status(state: &AppState, book: &Ledger, at: i64) -> Value {
+    let rule = book.rule(state, "hermes-review");
+    if rule.mode == Mode::Denied || state.config.offline_mode {
+        return json!({"state":"disabled"});
+    }
+    let automatic = rule.mode == Mode::Automatic;
+    let worker = automatic.then_some(rule.operator.as_str());
+    let evidence = Evidence::collect(book, &grants(state, book), worker, at);
+    let status = if book.blocked("hermes-review") {
+        "blocked"
+    } else if automatic
+        && !schedule::authorized(state, &rule.operator)
+            .await
+            .unwrap_or(false)
+    {
+        "revoked"
+    } else if hermes::ready().await {
+        "ready"
+    } else {
+        "unavailable"
+    };
+    let next = book
+        .checked
+        .get("hermes-review")
+        .filter(|_| automatic && !book.pending.iter().any(|r| r.action == "hermes-review"))
+        .map(|last| last.saturating_add(schedule::interval("hermes-review")));
+    json!({"state":status,"sources":evidence.count(),"eligibleAt":next})
+}
+
 fn select(choices: &[String], text: String, index: Option<usize>) -> Result<Advice, ApiError> {
     let action = index
         .map(|i| {
@@ -51,6 +80,9 @@ pub(super) async fn analyze(
     actor: &Actor<'_>,
     reviewed: Grants,
 ) -> Result<Advice, ApiError> {
+    if state.config.offline_mode {
+        return Err(unavailable());
+    }
     let book = Ledger::load(state).await?;
     if grants(state, &book) != reviewed {
         return Err(super::conflict());
@@ -60,18 +92,26 @@ pub(super) async fn analyze(
         .is_some_and(|(_, m)| m.trusted_ingress && m.is_tls && m.cli_peer.is_none());
     let summary = measurements(state, &book, secure).await;
     // Never collect a separate host diagnostic under the model's grant.
-    let host = book
-        .history
-        .iter()
-        .find(|e| e.action == "linux-health")
-        .filter(|e| {
-            e.status == "completed"
-                && (0..=300).contains(&(summary.measured_at - e.at))
-                && book.rule(state, "linux-health").mode != Mode::Denied
-        })
-        .map_or(&Value::Null, |e| &e.metrics);
-    let actions: Vec<_> = reviewed.into_iter().map(|(id, _, _)| id).collect();
-    let (text, index) = hermes::advise(&summary, host, &actions, actor.locale).await?;
+    let worker = actor.web.is_none().then_some(actor.principal);
+    let evidence = Evidence::collect(&book, &reviewed, worker, summary.measured_at);
+    let mut actions = Vec::new();
+    let mut effects = Vec::new();
+    for (id, mode, _) in reviewed {
+        if !schedule::due(&book, &id, summary.measured_at)
+            || worker
+                .is_some_and(|principal| !worker_allowed(&book.rule(state, &id), &id, principal))
+        {
+            continue;
+        }
+        effects.push(match disposition(mode, trigger(&id), worker.is_none()) {
+            "executed" => "automatic",
+            "queued" => "approval",
+            _ => "review",
+        });
+        actions.push(id);
+    }
+    let (text, index) =
+        hermes::advise(&summary, &evidence, &actions, &effects, actor.locale).await?;
     select(&actions, text, index)
 }
 

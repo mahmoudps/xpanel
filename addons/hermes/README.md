@@ -5,6 +5,9 @@ and a local [llama.cpp server](https://github.com/ggml-org/llama.cpp/releases/ta
 The default install contains neither runtime. No account data, provider credential,
 Internet access or hosted inference endpoint is required.
 
+Use the [local activation and recovery procedure](../../docs/operations/hermes.md) after
+provisioning a reviewed runtime. Activation requires an explicit list of action grants.
+
 ## Operator controls
 
 Use the [Ops Assistant access and policy guide](../../docs/OPERATIONS.md#xpanel-ops-assistant).
@@ -28,7 +31,10 @@ The worker and local model share a private network namespace. The inference addr
 is loopback inside that namespace. The local client uses a non-secret placeholder for
 the library's required API field. The model service has no published port. The only
 application transport is a private Unix stream at `/run/xpanel-hermes/agent.sock`.
-Each direction is one UTF-8 JSON line. Rust half-closes the request, checks both
+Each direction is one UTF-8 JSON line. The readiness request checks the local model's
+health endpoint without running inference. Reviews include the summary, optional host
+sample, recent authorized numeric signals and the effect for each available action.
+Rust half-closes the request, checks both
 socket ownership and peer identity, and accepts only `text` and `choice` in the reply.
 The text limit is 2048 bytes. The entire exchange expires after 45 seconds. Never
 retry an unconfirmed host change based only on the recommendation.
@@ -41,7 +47,7 @@ Use root-owned, read-only artifacts in `/usr/local/lib/xpanel-hermes`.
 
 | Component | Build input |
 |---|---|
-| `worker.py` | This directory |
+| `worker.py`, `activate.py`, `xpanel-hermes.service` | This directory, from the same revision as the API |
 | `venv/bin/python` and the Hermes package | CPython 3.14 and the upstream frozen dependency lock at commit `364f6582025d4c9c85690e1030924699f175b02d`. Running `uv sync --frozen --no-dev` at that checkout creates an editable environment. Keep the matching source in its final location or build a non-editable environment there with `--no-editable`. |
 | `llama-server` with its matching shared libraries | llama.cpp build `b13523` for the target OS and CPU. Verify the release digest and dynamic loader on that OS. |
 | `model.gguf` | A reviewed local GGUF with at least 65536 tokens of actual context. The small [Qwen3.5 test artifact](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0) is for integration tests only. Evaluate decision accuracy and capacity separately before authorizing unattended changes. |
@@ -54,7 +60,7 @@ Keep the runtime directory mode at `0750` and socket mode at `0660`. Use a separ
 private temporary directory for the worker. Never reuse an operator's Hermes profile.
 Keep the model and its libraries outside writable locations.
 
-The example unit limits the worker and model together to two CPU cores and 6 GiB
+The unit limits the worker and model together to 150% CPU and 3 GiB
 of memory. These are ceilings. The model stays loaded while the unit is running.
 For zero idle model use, disable inference and stop the optional unit. Disabling
 only the web page stops new reviews and leaves any independently started unit running.
@@ -76,7 +82,8 @@ quality independently before authorizing unattended changes.
 
 ## Verification without touching installed services
 
-Run `python3 -B addons/hermes/test_worker.py` to test the input and reply boundaries
+Run `python3 -B addons/hermes/test_activate.py` to test the file transitions with a simulated
+service manager. Run `python3 -B addons/hermes/test_worker.py` to test the input and reply boundaries
 and peer rejection. The inference test is skipped unless explicitly configured.
 In a disposable network namespace with a fresh empty home, the pinned environment
 and an approved local GGUF, set `XPANEL_TEST_LLAMA` and `XPANEL_TEST_GGUF` to absolute

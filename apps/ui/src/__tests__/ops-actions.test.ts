@@ -9,6 +9,20 @@ const entry: Entry = { id: 'event', action, status: 'completed', at: 90, metrics
 const ops: Operations = { actions: [action], policies: [policy], pending: [review], history: [entry] }
 
 describe('Ops Assistant requests', () => {
+  it('requires a ready model for inference while leaving policy changes and local checks independent', () => {
+    const model: Policy = { ...policy, trigger: 'scheduled', action: 'hermes-review' }
+    const data = { ...ops, actions: [action, model.action], policies: [policy, model] }
+    const preview = { kind: 'preview', policy: model } as const
+    for (const state of ['unavailable', 'disabled', 'revoked', 'blocked'] as const) {
+      const current = { ...data, hermes: { state } }
+      expect(payload(current, preview, 100)).toBeNull()
+      expect(payload(current, { kind: 'preview', policy }, 100)).toEqual({ action })
+      expect(payload(current, { kind: 'policy', policy: model, mode: 'denied' }, 100)).not.toBeNull()
+    }
+    expect(payload(data, preview, 100)).toBeNull()
+    expect(payload({ ...data, hermes: { state: 'ready' } }, preview, 100)).toEqual({ action: model.action })
+  })
+
   it('schedules proposals without switching to automatic or accepting an obsolete confirmation', () => {
     const conditional: Policy = { ...policy, trigger: 'condition', proposalsScheduled: false }
     const data = { ...ops, policies: [conditional] }

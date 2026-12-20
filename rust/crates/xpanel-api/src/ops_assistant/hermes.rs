@@ -1,6 +1,6 @@
 //! One advisory exchange on /run/xpanel-hermes/agent.sock. The peer receives a closed summary, numbers
 //! and the operator's action choices. It never receives a command channel.
-use super::{Summary, unavailable};
+use super::{Summary, evidence::Evidence, unavailable};
 use crate::{
     routes::ApiError,
     session::{now_ms, parse_iso_ms},
@@ -18,7 +18,7 @@ use std::{
 };
 use tokio::{
     fs::symlink_metadata,
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
 };
 use xpanel_core::{Locale, validation::has_control_chars};
@@ -174,50 +174,77 @@ fn parse_reply(line: &[u8], count: usize) -> Option<(String, Option<usize>)> {
 async fn exchange(
     mut stream: UnixStream,
     summary: &Summary,
-    host: &Value,
+    evidence: &Evidence,
     actions: &[String],
+    effects: &[&str],
     locale: Locale,
 ) -> Option<(String, Option<usize>)> {
+    let host = &evidence.host;
     if (!host.is_null() && numbers(host).as_ref() != Some(host))
         || actions.len() > 64
+        || actions.len() != effects.len()
         || actions.iter().any(|id| super::module(id).is_none())
     {
         return None;
     }
     let mut request = serde_json::to_vec(&json!({
-        "summary": summary, "host": host, "actions": actions, "language": locale.as_str()
+        "summary": summary, "host": host, "signals": evidence.signals,
+        "actions": actions, "effects": effects, "language": locale.as_str()
     }))
     .ok()?;
     request.push(b'\n');
-    stream.write_all(&request).await.ok()?;
-    stream.shutdown().await.ok()?;
-    let mut reader = BufReader::new(stream.take(MAX_LINE + 1));
-    let mut line = Vec::new();
-    reader.read_until(b'\n', &mut line).await.ok()?;
-    if !reader.buffer().is_empty() {
+    if request.len() > 16384 {
         return None;
     }
+    stream.write_all(&request).await.ok()?;
+    stream.shutdown().await.ok()?;
+    let mut line = Vec::new();
+    stream
+        .take(MAX_LINE + 1)
+        .read_to_end(&mut line)
+        .await
+        .ok()?;
     parse_reply(&line, actions.len())
+}
+
+async fn local() -> Option<UnixStream> {
+    let run = symlink_metadata("/run").await.ok()?;
+    if !run.is_dir() || run.uid() != 0 || run.mode() & 0o022 != 0 {
+        return None;
+    }
+    connect(
+        Path::new("/run/xpanel-hermes"),
+        geteuid().as_raw(),
+        getegid().as_raw(),
+    )
+    .await
+}
+
+async fn health(mut stream: UnixStream) -> Option<()> {
+    stream.write_all(b"{\"health\":true}\n").await.ok()?;
+    stream.shutdown().await.ok()?;
+    let mut reply = Vec::new();
+    stream.take(64).read_to_end(&mut reply).await.ok()?;
+    (reply == b"{\"ready\":true}\n").then_some(())
+}
+
+pub(super) async fn ready() -> bool {
+    tokio::time::timeout(Duration::from_millis(800), async {
+        health(local().await?).await
+    })
+    .await
+    .is_ok_and(|result| result.is_some())
 }
 
 pub(super) async fn advise(
     summary: &Summary,
-    host: &Value,
+    evidence: &Evidence,
     actions: &[String],
+    effects: &[&str],
     locale: Locale,
 ) -> Result<(String, Option<usize>), ApiError> {
     tokio::time::timeout(Duration::from_secs(45), async {
-        let run = symlink_metadata("/run").await.ok()?;
-        if !run.is_dir() || run.uid() != 0 || run.mode() & 0o022 != 0 {
-            return None;
-        }
-        let stream = connect(
-            Path::new("/run/xpanel-hermes"),
-            geteuid().as_raw(),
-            getegid().as_raw(),
-        )
-        .await?;
-        exchange(stream, summary, host, actions, locale).await
+        exchange(local().await?, summary, evidence, actions, effects, locale).await
     })
     .await
     .ok()
@@ -323,10 +350,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_health_probe_requires_an_exact_reply_without_sending_measurements() {
+        for reply in [
+            "{\"ready\":true}\n",
+            "{\"ready\":false}\n",
+            "{\"ready\":true}\nextra",
+            "",
+        ] {
+            let (client, mut peer) = UnixStream::pair().unwrap();
+            let service = async {
+                let mut bytes = vec![];
+                peer.read_to_end(&mut bytes).await.unwrap();
+                assert_eq!(bytes, b"{\"health\":true}\n");
+                peer.write_all(reply.as_bytes()).await.unwrap();
+                peer.shutdown().await.unwrap();
+            };
+            let (result, ()) = tokio::join!(health(client), service);
+            assert_eq!(result.is_some(), reply == "{\"ready\":true}\n");
+        }
+    }
+
+    #[tokio::test]
     async fn one_request_and_one_suggestion_over_a_socket_pair() {
         let summary = summary();
         let actions = vec!["mail-check".into(), "drift-check".into()];
         let host = json!({"logicalCpus":4, "missingMetrics":18});
+        let mut evidence = Evidence {
+            host: host.clone(),
+            ..Evidence::default()
+        };
+        evidence
+            .signals
+            .insert("mail-check".into(), json!({"messages":3,"ageSeconds":1}));
+        let effects = ["automatic", "approval"];
         let (client, mut peer) = UnixStream::pair().unwrap();
         let service = async {
             let mut bytes = vec![];
@@ -335,22 +391,24 @@ mod tests {
             assert_eq!(
                 serde_json::from_slice::<Value>(&bytes).unwrap(),
                 json!({
-                    "summary":summary,"host":host,"actions":actions,"language":"ar"
+                    "summary":summary,"host":host,"signals":evidence.signals,
+                    "actions":actions,"effects":effects,"language":"ar"
                 })
             );
             peer.write_all(b"{\"text\":\"ok\",\"choice\":1}\n")
                 .await
                 .unwrap();
+            peer.shutdown().await.unwrap();
         };
         let (answer, ()) = tokio::join!(
-            exchange(client, &summary, &host, &actions, Locale::Ar),
+            exchange(client, &summary, &evidence, &actions, &effects, Locale::Ar),
             service
         );
         assert_eq!(answer, Some(("ok".into(), Some(1))));
         let (client, mut peer) = UnixStream::pair().unwrap();
-        let invalid = json!({"logicalCpus":4,"missingMetrics":18,"extra":"private"});
+        evidence.host = json!({"logicalCpus":4,"missingMetrics":18,"extra":"private"});
         assert!(
-            exchange(client, &summary, &invalid, &actions, Locale::En)
+            exchange(client, &summary, &evidence, &actions, &effects, Locale::En)
                 .await
                 .is_none()
         );
@@ -360,7 +418,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            exchange(client, &summary, &Value::Null, &[], Locale::En)
+            exchange(client, &summary, &Evidence::default(), &[], &[], Locale::En)
                 .await
                 .is_none()
         );
