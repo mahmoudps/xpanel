@@ -3444,6 +3444,42 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleRegisteredAppsRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
+      "method": "POST",
+      "path": "/api/server/registered-apps",
+      "sample": "/api/server/registered-apps",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "helpers.assertRoot (root principal only)",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleRegisteredAppsRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/server/registered-apps/:name",
+      "sample": "/api/server/registered-apps/billing",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "helpers.assertRoot (root principal only)",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleRegisteredAppsRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+    },
+    {
       "method": "GET",
       "path": "/api/server/plugins",
       "sample": "/api/server/plugins",

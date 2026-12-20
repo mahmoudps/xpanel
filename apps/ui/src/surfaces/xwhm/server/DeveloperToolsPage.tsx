@@ -20,6 +20,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { RegisteredAppsSection } from './RegisteredAppsSection.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -312,6 +313,11 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
               ),
             },
             { value: 'hooks', label: bi(locale, 'Lifecycle hooks', 'خطافات دورة الحياة'), content: <LifecycleHooks /> },
+            {
+              value: 'applications',
+              label: bi(locale, 'Registered applications', 'التطبيقات المسجلة'),
+              content: <RegisteredAppsSection />,
+            },
           ]}
         />
       )}

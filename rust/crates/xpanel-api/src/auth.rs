@@ -1212,6 +1212,18 @@ async fn caller_to_me_json(
         if crate::ops_assistant::enabled(state, caller) {
             obj.insert("opsAssistant".into(), Value::Bool(true));
         }
+        if caller_surface == EntryPoint::Xwhm && (caller.is_root() || caller.is_reseller()) {
+            // The links are a convenience: a registry that cannot be read leaves them out.
+            if let Ok(apps) = state
+                .store_read(
+                    "server.registered_apps.visible",
+                    json!({ "caller": caller }),
+                )
+                .await
+            {
+                obj.insert("applications".to_owned(), apps);
+            }
+        }
         if let Some(ep_val) = ep {
             obj.insert(
                 "entryPoint".to_owned(),

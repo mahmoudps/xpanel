@@ -23428,6 +23428,59 @@ async fn reseller_patch_null_clears_and_suspension_takes_only_a_reason_and_plugi
 }
 
 #[tokio::test]
+async fn a_registered_application_shows_only_to_administrators_with_its_privilege() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let register = |name: &str, acls: Value| {
+        root(
+            Method::POST,
+            "/api/server/registered-apps".into(),
+            Some(json!({
+                "name": name, "displayName": name, "acls": acls,
+                "url": format!("https://{name}.example.test/"),
+            })),
+        )
+    };
+    for (name, acls) in [
+        ("billing", json!(["create-account"])),
+        ("mover", json!(["transfer"])),
+        ("stock", json!([])),
+    ] {
+        let (st, body) = register(name, acls).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+    }
+    let (_, me) = root(Method::GET, "/api/auth/me".into(), None).await;
+    assert_eq!(me["applications"].as_array().unwrap().len(), 3);
+
+    let (st, cookie, _, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
+    assert_eq!(st, StatusCode::OK);
+    let (st, me) = authed_request(
+        &build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm)),
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/auth/me",
+        &cookie.unwrap(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        me["applications"],
+        json!([{ "name": "billing", "label": "billing", "url": "https://billing.example.test/" }])
+    );
+
+    let (st, left) = root(
+        Method::DELETE,
+        "/api/server/registered-apps/billing".into(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(left["apps"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn server_announcements_keep_ids_check_revisions_and_reach_only_their_audience() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let root = whm_root(&fix).await;

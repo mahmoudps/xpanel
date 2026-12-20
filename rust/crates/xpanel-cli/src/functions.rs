@@ -3306,6 +3306,18 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "server",
+        "registered_apps_save",
+        POST,
+        "/api/server/registered-apps",
+    ),
+    f(
+        "server",
+        "registered_apps_delete",
+        DELETE,
+        "/api/server/registered-apps/{name}",
+    ),
+    f(
+        "server",
         "site_software_catalog_import",
         POST,
         "/api/server/site-software/catalog",

@@ -997,7 +997,14 @@ pub fn router() -> Router<AppState> {
             "/api/server/demo-mode",
             get(server_demo_mode_get).put(server_demo_mode_put),
         )
-        .route("/api/server/registered-apps", get(server_registered_apps))
+        .route(
+            "/api/server/registered-apps",
+            get(server_registered_apps).post(server_registered_apps_save),
+        )
+        .route(
+            "/api/server/registered-apps/{name}",
+            delete(server_registered_apps_delete),
+        )
         .route(
             "/api/server/site-software",
             get(server_site_software_get).put(server_site_software_put),
@@ -16366,6 +16373,57 @@ async fn server_registered_apps(
     .await?;
     let res = state
         .store_read("server.registered_apps.list", json!({}))
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn server_registered_apps_save(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/registered-apps",
+        "server.registered_apps.write",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "server.registered_apps.save",
+            Value::Object(parsed),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn server_registered_apps_delete(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        &format!("/api/server/registered-apps/{name}"),
+        "server.registered_apps.write",
+    )
+    .await?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "server.registered_apps.delete",
+            json!({ "name": name }),
+        )
         .await?;
     Ok(json_response(res))
 }

@@ -62,6 +62,7 @@ mod panel_languages;
 mod panel_notifications;
 mod plugin_generator;
 pub(crate) mod proxy_projects;
+pub(crate) mod registered_apps;
 mod root_password;
 pub mod routes;
 mod security_questions;
@@ -5772,9 +5773,17 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                     .as_ref(),
             ))
         }
-        "server.registered_apps.list" => store
-            .server_settings()
-            .read_or_default("registered-apps.json", json!({ "apps": [] }))?,
+        "server.registered_apps.list" => registered_apps::list(store)?,
+        "server.registered_apps.visible" => {
+            match reseller_id.as_deref() {
+                None => registered_apps::visible(store, None)?,
+                // A reseller without a saved record holds no privilege.
+                Some(id) => match store.get_reseller(id)? {
+                    Some(reseller) => registered_apps::visible(store, Some(&reseller))?,
+                    None => json!([]),
+                },
+            }
+        }
         "server.remote_service_ips.get" => server_network::remote_ips_view(store)?,
         "server.site_software.get" => site_software::offer_view(store)?,
         "server.support.contact" => workspace_views::support_contact(store)?,
@@ -6159,6 +6168,7 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "ui_preferences.",
         "server.themes.",
         "server.plugins.",
+        "server.registered_apps.",
         "personal_preferences.",
         "admin_preferences.",
         "admin_notifications.",
@@ -9995,6 +10005,11 @@ fn dispatch_store_mutate(
         "server.themes.delete" => {
             theme_packages::delete(store, req_str_param(params, "id", "theme id is required")?)
         }
+        "server.registered_apps.save" => registered_apps::save(store, body),
+        "server.registered_apps.delete" => registered_apps::remove(
+            store,
+            req_str_param(params, "name", "an application name is required")?,
+        ),
         "server.plugins.delete" => plugin_generator::remove(
             store,
             req_str_param(params, "name", "plugin name is required")?,
