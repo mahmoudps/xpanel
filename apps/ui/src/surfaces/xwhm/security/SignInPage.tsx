@@ -147,7 +147,7 @@ export function SignInPage(props: WorkspacePageProps) {
       userAttempts: p ? String(p.lockout.username.attempts) : '5',
       userWindow: p ? String(p.lockout.username.windowMin) : '15',
       userDuration: p ? String(p.lockout.username.durationMin) : '15',
-      ipAttempts: p ? String(p.lockout.ip.attempts) : '5',
+      ipAttempts: p ? String(p.lockout.ip.attempts) : '25',
       ipWindow: p ? String(p.lockout.ip.windowMin) : '15',
       ipDuration: p ? String(p.lockout.ip.durationMin) : '15',
       ipAllowText: p ? joinLineList(p.lockout.ipAllow) : '',

@@ -2015,8 +2015,9 @@ impl Default for SignInPolicy {
                     window_min: 15,
                     duration_min: 15,
                 },
+                // One address can be a whole office, so it takes more failures than one name.
                 ip: FailureLimit {
-                    attempts: 5,
+                    attempts: 25,
                     window_min: 15,
                     duration_min: 15,
                 },
