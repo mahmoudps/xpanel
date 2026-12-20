@@ -4827,11 +4827,25 @@ impl StateStore {
     pub fn save_external_auth(&self, auth: &ExternalAuthFile) -> Result<ExternalAuthFile> {
         let mut normalized = auth.clone();
         normalized.version = 1;
+        let mut ids = std::collections::BTreeSet::new();
         for p in &normalized.providers {
-            assert_id(&p.id, "provider.id")?;
+            let named = (1..=32).contains(&p.id.len())
+                && p.id
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
+            if !named || !ids.insert(p.id.as_str()) {
+                return Err(validation(
+                    "each provider needs its own id of 1 to 32 lowercase letters, digits or hyphens",
+                ));
+            }
             assert_line(&p.label, 80, "provider.label", false)?;
-            assert_line(&p.issuer, 512, "provider.issuer", false)?;
+            assert_line(&p.issuer, 256, "provider.issuer", false)?;
+            if crate::monitoring_alerts::https_target(&p.issuer).is_none() || p.issuer.contains('?')
+            {
+                return Err(validation("the provider issuer must be an HTTPS address"));
+            }
             assert_line(&p.client_id, 256, "provider.clientId", false)?;
+            assert_line(&p.client_secret, 1024, "provider.clientSecret", false)?;
         }
         self.server_settings
             .write_json("panel/external-auth.json", &normalized)?;

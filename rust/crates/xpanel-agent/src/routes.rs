@@ -168,6 +168,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/host/assistant/review", get(assistant_review))
         .route("/host/assistant/complete", post(assistant_complete))
         .route(
+            "/host/identity-provider/request",
+            post(identity_provider_request),
+        )
+        .route(
             "/host/monitoring-alerts/evaluate",
             post(host_alerts_evaluate_handler),
         )
@@ -1686,6 +1690,26 @@ async fn assistant_complete(
     let request = parse_json_value(&body, &uri)?;
     with_route_timeout(250_000, uri.path().to_string(), async move {
         let reply = crate::assistant::complete(&request)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_no_store(StatusCode::OK, &reply))
+    })
+    .await
+}
+
+async fn identity_provider_request(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    // Nobody is signed in yet, so the panel asks for itself rather than for a user.
+    verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+    let request = parse_json_value(&body, &uri)?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let reply = crate::identity_provider::request(&request)
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
         Ok(json_no_store(StatusCode::OK, &reply))

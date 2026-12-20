@@ -8,7 +8,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatDuration, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
@@ -45,6 +45,7 @@ import {
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
+import { ExternalIdentitiesPanel, SecurityQuestionsPanel } from '../../SignInSecurity.tsx'
 
 // ---------------------------------------------------------------------------
 // Shared Certificate & SSL types
@@ -1051,6 +1052,7 @@ export function AccountSecurityPage(props: WorkspacePageProps) {
 }
 
 function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
+  const [searchParams] = useSearchParams()
   const { me, logout, refreshSession } = useAuth()
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
@@ -1181,7 +1183,7 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
           <StatStrip items={stats} />
 
           <Tabs
-            defaultValue="2fa"
+            defaultValue={searchParams.has('external') ? 'identities' : '2fa'}
             items={[
               {
                 value: '2fa',
@@ -1335,6 +1337,16 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                 ),
               },
               {
+                value: 'questions',
+                label: tr(locale, 'Security questions', 'أسئلة الأمان'),
+                content: <SecurityQuestionsPanel totpEnabled={totpEnabled} />,
+              },
+              {
+                value: 'identities',
+                label: tr(locale, 'Linked identities', 'الهويات المرتبطة'),
+                content: <ExternalIdentitiesPanel />,
+              },
+              {
                 value: 'sessions',
                 label: tr(locale, 'Active sessions', 'الجلسات النشطة'),
                 content: (
@@ -1429,7 +1441,9 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                   </Card>
                 ),
               },
-            ].filter(item => item.value !== 'tokens' || summary.authPersonal.canReadApiTokens)}
+            ].filter(item =>
+              item.value === 'tokens' ? summary.authPersonal.canReadApiTokens
+                : item.value === 'questions' || item.value === 'identities' ? !me?.impersonation : true)}
           />
         </div>
       )}

@@ -28,6 +28,7 @@ mod domain_forwards;
 mod domain_ops;
 mod dynamic_dns;
 mod edge_cache;
+mod external_sign_in;
 pub(crate) mod firewall_workspace;
 mod ftp_anonymous;
 pub mod handoff;
@@ -62,6 +63,7 @@ mod plugin_generator;
 pub(crate) mod proxy_projects;
 mod root_password;
 pub mod routes;
+mod security_questions;
 mod server_databases;
 mod server_network;
 mod server_nodes;
@@ -425,6 +427,18 @@ impl AppState {
 
     fn active_origins(&self) -> &OriginSet {
         self.origins.get(self.entry_point())
+    }
+
+    /// The addresses an identity provider sends people back to, for its registration form.
+    fn external_redirects(&self) -> Value {
+        let address = |ep| {
+            self.origins
+                .get(Some(ep))
+                .public_origin
+                .as_deref()
+                .map(|origin| format!("{origin}/api/auth/oidc/callback"))
+        };
+        json!({ "xpanel": address(EntryPoint::Xpanel), "xwhm": address(EntryPoint::Xwhm) })
     }
 
     pub fn target_origin(&self) -> Option<&str> {
@@ -1833,16 +1847,10 @@ impl AppState {
             if path == "external-auth" {
                 let store = self.store.clone();
                 let db = self.db.clone();
+                let redirects = self.external_redirects();
                 return tokio::task::spawn_blocking(move || {
                     let auth = store.get_external_auth()?;
-                    let identities = match db {
-                        Some(db) => xpanel_db::repos::identity_factors::list_external_identities(
-                            &db,
-                            &xpanel_db::repos::identity_factors::ExternalIdentityFilter::All,
-                        )?,
-                        None => Vec::new(),
-                    };
-                    Ok(build_external_auth_response(&auth, &identities))
+                    external_sign_in::settings_view(&auth, db.as_deref(), redirects)
                 })
                 .await
                 .map_err(|_| {
@@ -2195,8 +2203,10 @@ impl AppState {
                 return Ok(json!({ "ok": true, "username": username, "ip": ip }));
             }
             if path == "external-auth" {
+                external_sign_in::check_new_issuers(self, body_of(&params)).await?;
                 let store = self.store.clone();
                 let db = self.db.clone();
+                let redirects = self.external_redirects();
                 let params_owned = params.clone();
                 return tokio::task::spawn_blocking(move || {
                     let cur = store.get_external_auth()?;
@@ -2260,14 +2270,7 @@ impl AppState {
                         version: 1,
                         providers: next_providers,
                     })?;
-                    let identities = match db {
-                        Some(db) => xpanel_db::repos::identity_factors::list_external_identities(
-                            &db,
-                            &xpanel_db::repos::identity_factors::ExternalIdentityFilter::All,
-                        )?,
-                        None => Vec::new(),
-                    };
-                    Ok(build_external_auth_response(&saved, &identities))
+                    external_sign_in::settings_view(&saved, db.as_deref(), redirects)
                 })
                 .await
                 .map_err(|_| {
@@ -2279,6 +2282,7 @@ impl AppState {
                 let store = self.store.clone();
                 let db = self.db.clone();
                 let link_id_owned = link_id.to_owned();
+                let redirects = self.external_redirects();
                 return tokio::task::spawn_blocking(move || {
                     if let Some(ref db) = db {
                         let _ = xpanel_db::repos::identity_factors::unlink_external_identity(
@@ -2288,14 +2292,7 @@ impl AppState {
                         )?;
                     }
                     let auth = store.get_external_auth()?;
-                    let identities = match db {
-                        Some(db) => xpanel_db::repos::identity_factors::list_external_identities(
-                            &db,
-                            &xpanel_db::repos::identity_factors::ExternalIdentityFilter::All,
-                        )?,
-                        None => Vec::new(),
-                    };
-                    Ok(build_external_auth_response(&auth, &identities))
+                    external_sign_in::settings_view(&auth, db.as_deref(), redirects)
                 })
                 .await
                 .map_err(|_| {
@@ -4145,51 +4142,6 @@ fn build_whmcs_response(
     Ok(out)
 }
 
-fn build_external_auth_response(
-    auth: &ExternalAuthFile,
-    identities: &[xpanel_db::repos::identity_factors::ExternalIdentityRecord],
-) -> Value {
-    let revision = panel_config_revision(
-        "external-auth",
-        &serde_json::to_value(auth).unwrap_or(Value::Null),
-    );
-    let providers: Vec<Value> = auth
-        .providers
-        .iter()
-        .map(|p| {
-            json!({
-                "id": p.id,
-                "label": p.label,
-                "issuer": p.issuer,
-                "clientId": p.client_id,
-                "entryPoints": p.entry_points,
-            })
-        })
-        .collect();
-    let id_views: Vec<Value> = identities
-        .iter()
-        .map(|i| {
-            json!({
-                "id": i.id,
-                "principal": i.principal_id,
-                "providerId": i.provider_id,
-                "label": i.label.clone().unwrap_or_else(|| i.subject.clone()),
-                "lastUsedAt": i.last_used_at,
-            })
-        })
-        .collect();
-    json!({
-        "state": if auth.providers.is_empty() { "default" } else { "saved" },
-        "revision": revision,
-        "providers": providers,
-        "redirectUris": {
-            "xpanel": "/api/auth/oidc/callback",
-            "xwhm": "/api/auth/oidc/callback",
-        },
-        "identities": id_views,
-    })
-}
-
 fn format_sec_record_view<T: serde::Serialize>(
     kind: &str,
     rec: Option<xpanel_state::SecRecord<T>>,
@@ -4281,15 +4233,7 @@ fn build_sign_in_response(store: &StateStore, client_addr: Value) -> xpanel_core
 }
 
 fn build_security_questions_response(store: &StateStore) -> xpanel_core::Result<Value> {
-    let raw = store
-        .server_settings()
-        .read_value_if_exists("panel/security-questions.json")?;
-    let verified = raw
-        .as_ref()
-        .and_then(|v| v.get("verifiedIpSignIn"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let policy = json!({ "verifiedIpSignIn": verified });
+    let policy = json!({ "verifiedIpSignIn": security_questions::policy_enabled(store) });
     let revision = panel_config_revision("security-questions", &policy);
     Ok(json!({
         "revision": revision,
@@ -10476,9 +10420,14 @@ fn dispatch_store_mutate(
                         .get("verifiedIpSignIn")
                         .or_else(|| inner.get("verifiedIpSignIn"))
                         .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                        .ok_or_else(|| {
+                            XpanelError::new(
+                                ErrorCode::Validation,
+                                "verifiedIpSignIn must be true or false",
+                            )
+                        })?;
                     store.server_settings().write_json(
-                        "panel/security-questions.json",
+                        security_questions::POLICY_FILE,
                         &json!({ "verifiedIpSignIn": verified_ip, "updatedAt": now_iso_utc() }),
                     )?;
                     build_security_questions_response(store)

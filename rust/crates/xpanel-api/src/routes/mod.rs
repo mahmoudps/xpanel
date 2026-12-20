@@ -273,6 +273,8 @@ impl IntoResponse for ApiError {
                 "lockedUntil",
                 "reason",
                 "fields",
+                "securityQuestionsRequired",
+                "questions",
             ];
             let mut details_map = Map::new();
             for (k, v) in self.detail {

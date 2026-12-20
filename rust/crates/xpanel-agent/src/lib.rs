@@ -71,6 +71,7 @@ pub mod host_watch;
 pub mod htaccess_blocks;
 pub mod htaccess_editor;
 pub mod htaccess_policy;
+pub mod identity_provider;
 pub mod integrations;
 pub mod leech_protection;
 pub mod lifecycle_client;

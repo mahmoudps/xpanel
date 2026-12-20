@@ -199,6 +199,24 @@ fn drift_answer(head: &str) -> Option<(u16, String)> {
     })
 }
 
+/// An identity provider behind the agent: its description, and the token the test prepared.
+fn identity_provider_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
+    if !head.starts_with("POST /host/identity-provider/request ") {
+        return None;
+    }
+    let text = if head.contains("/.well-known/openid-configuration") {
+        json!({
+            "issuer": "https://id.example",
+            "authorization_endpoint": "https://id.example/authorize",
+            "token_endpoint": "https://id.example/token",
+        })
+        .to_string()
+    } else {
+        std::fs::read_to_string(drop_log.with_file_name("identity-token.json")).ok()?
+    };
+    Some((200, json!({ "status": 200, "text": text }).to_string()))
+}
+
 fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
     if head.starts_with("GET /host/assistant/review ") {
         let report = json!({
@@ -258,6 +276,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         .or_else(|| taken_mongodb_database_answer(&head))
                         .or_else(|| drift_answer(&head))
                         .or_else(|| assistant_agent_answer(&head))
+                        .or_else(|| identity_provider_answer(&drop_log, &head))
                         .or_else(|| quota_answer(&head)),
                 };
                 if let Some((status, body)) = answer {
@@ -5674,6 +5693,425 @@ async fn root_password_and_ssh_keys_reach_the_host_and_certificate_issue_fails_c
             .unwrap()
             .is_empty()
     );
+}
+
+/// `login_portal` from a named client address, with the security answers when given.
+async fn login_from(router: &Router, address: &str, answers: Option<Value>) -> (StatusCode, Value) {
+    let mut body = json!({ "username": "alice", "password": TEST_PASSWORD });
+    if let Some(answers) = answers {
+        body["securityAnswers"] = answers;
+    }
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/login")
+                .header(
+                    header::HOST,
+                    ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
+                )
+                .header(header::ORIGIN, ORIGIN_XPANEL)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+                .header("x-forwarded-proto", "https")
+                .header("x-forwarded-for", address)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn an_unverified_address_answers_the_saved_security_questions_once() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let db = fix.base_state.db.clone().expect("db present");
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let alice = find_principal_by_username(&db, "alice").unwrap().unwrap();
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let (_, root_cookie, root_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (root_cookie, root_csrf) = (root_cookie.unwrap(), root_csrf.unwrap());
+    let own = "/api/auth/security-questions";
+    let policy = "/api/server/sec/security-questions";
+    let questions = json!([
+        { "question": "First pet name?", "answer": "Rex" },
+        { "question": "City of birth?", "answer": "Amman" },
+    ]);
+
+    // The questions need the caller's own password, and a wrong one counts toward the lockout.
+    let put = |password: &'static str| json!({ "currentPassword": password, "questions": questions.clone() });
+    let (st, body) = authed_request(
+        &xpanel,
+        EntryPoint::Xpanel,
+        Method::PUT,
+        own,
+        &cookie,
+        Some(&csrf),
+        Some(put("wrong-password")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    let (st, body) = authed_request(
+        &xpanel,
+        EntryPoint::Xpanel,
+        Method::PUT,
+        own,
+        &cookie,
+        Some(&csrf),
+        Some(put(TEST_PASSWORD)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["questions"][1]["question"], json!("City of birth?"));
+    assert!(!body.to_string().contains("argon2"), "{body}");
+
+    // Off by default: the questions are saved and no sign-in asks them.
+    let (st, body) = login_from(&xpanel, "198.51.100.7", None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    let (_, view) = authed_request(
+        &xwhm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        policy,
+        &root_cookie,
+        None,
+        None,
+    )
+    .await;
+    let revision = data(view)["revision"].clone();
+    let (st, body) = authed_request(
+        &xwhm,
+        EntryPoint::Xwhm,
+        Method::PUT,
+        policy,
+        &root_cookie,
+        Some(&root_csrf),
+        Some(json!({ "verifiedIpSignIn": true, "expectedRevision": revision })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    let (st, body) = login_from(&xpanel, "198.51.100.7", None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["securityQuestionsRequired"], json!(true), "{body}");
+    assert_eq!(body["questions"][0]["question"], json!("First pet name?"));
+
+    let (st, body) = login_from(&xpanel, "198.51.100.7", Some(json!(["rex", "paris"]))).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    let failures = db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM login_attempts WHERE username = 'alice' AND reason = 'bad_security_answers'",
+                [],
+                |r| r.get::<_, i64>(0),
+            ))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(failures, 1);
+
+    let (st, body) = login_from(&xpanel, "198.51.100.7", Some(json!([" REX ", "amman"]))).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let verified = xpanel_db::repos::identity_factors::list_verified_ips(&db, &alice.id).unwrap();
+    assert_eq!(verified.len(), 1);
+    assert_eq!(verified[0].address, "198.51.100.7");
+
+    // The answered address is verified; another one is asked again until root clears the questions.
+    let (st, _) = login_from(&xpanel, "198.51.100.7", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = login_from(&xpanel, "198.51.100.8", None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, body) = authed_request(
+        &xwhm,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/server/sec/security-questions/reset",
+        &root_cookie,
+        Some(&root_csrf),
+        Some(json!({ "username": " ALICE " })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(data(body), json!({ "username": "alice", "removed": 2 }));
+    let (st, _) = login_from(&xpanel, "198.51.100.8", None).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+/// One browser visit to the provider and back: the page it ends on and the flow cookie.
+async fn external_round_trip(
+    fix: &TestFixture,
+    router: &Router,
+    authorization_url: &str,
+    flow_cookie: &str,
+    subject: &str,
+) -> String {
+    use base64::Engine as _;
+    let query: BTreeMap<String, String> =
+        url::form_urlencoded::parse(authorization_url.split_once('?').unwrap().1.as_bytes())
+            .into_owned()
+            .collect();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let part = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+    let token = format!(
+        "{}.{}.c2ln",
+        part(json!({ "alg": "RS256" })),
+        part(json!({
+            "iss": "https://id.example", "aud": "panel", "sub": subject, "nonce": query["nonce"],
+            "iat": now, "exp": now + 300, "email": "alice@id.example",
+        }))
+    );
+    std::fs::write(
+        fix._sandbox.root.join("identity-token.json"),
+        json!({ "id_token": token }).to_string(),
+    )
+    .unwrap();
+    let path = format!("/api/auth/oidc/callback?code=c&state={}", query["state"]);
+    let (status, headers) = visit(router, &path, flow_cookie).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    headers[header::LOCATION].to_str().unwrap().to_owned()
+}
+
+async fn visit(router: &Router, path: &str, cookie: &str) -> (StatusCode, axum::http::HeaderMap) {
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header(
+                    header::HOST,
+                    ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
+                )
+                .header(header::COOKIE, cookie)
+                .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+                .header("x-forwarded-proto", "https")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    (resp.status(), resp.headers().clone())
+}
+
+#[tokio::test]
+async fn an_external_identity_signs_in_only_after_its_user_linked_it() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (root_cookie, root_csrf) = whm_login(&xwhm, "root").await;
+    let settings = "/api/server/sec/external-auth";
+    let (_, view) = authed_request(
+        &xwhm,
+        EntryPoint::Xwhm,
+        Method::GET,
+        settings,
+        &root_cookie,
+        None,
+        None,
+    )
+    .await;
+    let revision = data(view)["revision"].clone();
+    let (st, body) = authed_request(
+        &xwhm,
+        EntryPoint::Xwhm,
+        Method::PUT,
+        settings,
+        &root_cookie,
+        Some(&root_csrf),
+        Some(json!({ "expectedRevision": revision, "providers": [{
+            "id": "example", "label": "Example", "issuer": "https://id.example",
+            "clientId": "panel", "clientSecret": "provider-secret",
+            "entryPoints": { "xpanel": true, "xwhm": false },
+        }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("provider-secret"), "{body}");
+
+    let start = "/api/auth/oidc/start?provider=example";
+    let flow = |headers: &axum::http::HeaderMap| {
+        let cookie = headers[header::SET_COOKIE].to_str().unwrap().to_owned();
+        assert!(cookie.contains("HttpOnly; SameSite=Lax"), "{cookie}");
+        cookie.split(';').next().unwrap().to_owned()
+    };
+    let sign_in_with = async |subject: &str| {
+        let (st, headers) = visit(&xpanel, start, "").await;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        let cookie = flow(&headers);
+        let url = headers[header::LOCATION].to_str().unwrap().to_owned();
+        let page = external_round_trip(&fix, &xpanel, &url, &cookie, subject).await;
+        assert_eq!(page, "/login?external=verified");
+        // The same answer from the provider is worth nothing a second time.
+        let again = url
+            .split("state=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        let replay = format!("/api/auth/oidc/callback?code=c&state={again}");
+        let other = visit(&xpanel, &replay, "__Host-xpanel_external=other").await;
+        assert_eq!(
+            other.1[header::LOCATION].to_str().unwrap(),
+            "/login?external=failed"
+        );
+        authed_request(
+            &xpanel,
+            EntryPoint::Xpanel,
+            Method::POST,
+            "/api/auth/login",
+            &cookie,
+            None,
+            Some(json!({ "external": true })),
+        )
+        .await
+    };
+
+    // Nobody linked this identity: the provider's word alone opens nothing.
+    let (st, body) = sign_in_with("person-1").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+
+    // A link needs the password, and names the provider only: the subject is the provider's to say.
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    for (body, expected) in [
+        (
+            json!({ "providerId": "example", "issuer": "https://id.example", "subject": "person-1" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "providerId": "example", "currentPassword": "wrong" }),
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let (st, body) = authed_request(
+            &xpanel,
+            EntryPoint::Xpanel,
+            Method::POST,
+            "/api/auth/external-identities/start",
+            &cookie,
+            Some(&csrf),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, expected, "{body}");
+    }
+    let resp = xpanel
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/external-identities/start")
+                .header(
+                    header::HOST,
+                    ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
+                )
+                .header(header::ORIGIN, ORIGIN_XPANEL)
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+                .header("x-forwarded-proto", "https")
+                .body(Body::from(
+                    json!({ "providerId": "example", "currentPassword": TEST_PASSWORD })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let link_cookie = flow(resp.headers());
+    let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+    let started: Value = serde_json::from_slice(&bytes).unwrap();
+    let url = data(started)["authorizationUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = external_round_trip(&fix, &xpanel, &url, &link_cookie, "person-1").await;
+    assert_eq!(page, "/security/account?external=linked");
+
+    let (st, body) = sign_in_with("person-1").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["principal"]["username"], "alice", "{body}");
+    let (st, body) = sign_in_with("person-2").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+
+    // Unlinking closes it again.
+    let own = "/api/auth/external-identities";
+    let list = async || {
+        let (st, body) = authed_request(
+            &xpanel,
+            EntryPoint::Xpanel,
+            Method::GET,
+            own,
+            &cookie,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        data(body)
+    };
+    let mine = list().await;
+    assert_eq!(mine["identities"][0]["label"], "alice@id.example");
+    assert_eq!(
+        mine["providers"],
+        json!([{ "id": "example", "label": "Example" }])
+    );
+    let id = mine["identities"][0]["id"].as_str().unwrap();
+    let (st, body) = authed_request(
+        &xpanel,
+        EntryPoint::Xpanel,
+        Method::DELETE,
+        &format!("{own}/{id}"),
+        &cookie,
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(list().await["identities"], json!([]));
+    let (st, body) = sign_in_with("person-1").await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+}
+
+#[tokio::test]
+async fn verified_addresses_belong_to_the_signed_in_principal() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let post = |body: Value| {
+        authed_request(
+            &xpanel,
+            EntryPoint::Xpanel,
+            Method::POST,
+            "/api/auth/security-questions/addresses",
+            &cookie,
+            Some(&csrf),
+            Some(body),
+        )
+    };
+    let (st, body) = post(json!({ "action": "add", "address": "2001:DB8::5" })).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["addresses"][0]["address"], json!("2001:db8::5"));
+    let (st, _) = post(json!({ "action": "remove", "address": "192.0.2.1" })).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = post(json!({ "action": "add", "address": "not-an-address" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) =
+        post(json!({ "action": "add", "address": "192.0.2.1", "principalId": "x" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

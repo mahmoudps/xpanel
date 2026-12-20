@@ -1,6 +1,6 @@
 //! Authentication workflows: bounded Argon2id KDF, SHA512-CRYPT service password verification,
 //! RFC 6238 TOTP (via `totp-rs`) + AES-256-GCM secret sealing, ISO 18004 QR SVG rendering,
-//! security questions, OIDC external identity federation, sessions, API tokens, and `/api/auth/*`.
+//! sessions, API tokens, and `/api/auth/*`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,26 +8,18 @@ use std::time::Instant;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL};
 use rand::RngExt;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 use tokio::sync::{RwLock, Semaphore};
 use totp_rs::{Algorithm as TotpAlgorithm, Builder as TotpBuilder};
-use url::Url;
 use uuid::Uuid;
 use xpanel_core::{AccountStatus, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
-    identity_factors::{
-        ExternalIdentityFilter, SecurityQuestionInput, VerifiedIpSource, add_verified_ip,
-        find_external_identity, link_external_identity, list_external_identities,
-        list_security_questions, list_verified_ips, remove_verified_ip, replace_security_questions,
-        touch_external_identity, unlink_external_identity,
-    },
     lockouts::{
         FailureLimits, LoginFailureInput, LoginSurface, check_lockout, clear_lockout,
         record_login_attempt, record_login_failure,
@@ -56,10 +48,10 @@ use crate::handoff::{issue_xmail_handoff, issue_xpanel_handoff};
 use crate::routes::{ApiError, CallerContext, json_response, json_status};
 use crate::session::{
     clear_session_cookie, extract_session_token_from_headers_with_secure, format_ms_iso,
-    format_session_cookie, now_ms, parse_cookies, parse_iso_ms, seal_mailbox_password,
-    seal_secret_blob, session_token_hash, sha256_hex, unseal_secret_blob,
+    format_session_cookie, now_ms, parse_iso_ms, seal_mailbox_password, seal_secret_blob,
+    session_token_hash, sha256_hex, unseal_secret_blob,
 };
-use crate::{AppState, AuthContextResponse};
+use crate::{AppState, AuthContextResponse, external_sign_in};
 use xpanel_state::StateStore;
 use xpanel_state::paths::{self, Preference, Scope};
 
@@ -73,9 +65,6 @@ const MAX_ARGON2_PASSES: u32 = 6;
 const MAX_ARGON2_PARALLELISM: u32 = 4;
 const CONTEXT_RATE_LIMIT_PER_MIN: usize = 120;
 const MAX_RATE_BUCKETS: usize = 4096;
-const MAX_OIDC_PENDING: usize = 512;
-const OIDC_STATE_TTL_MS: i64 = 10 * 60_000;
-const SECURITY_CHALLENGE_TTL_MS: i64 = 10 * 60_000;
 
 static PASSWORD_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_PASSWORD_DERIVATIONS);
 static PENDING_PASSWORD_DERIVATIONS: AtomicUsize = AtomicUsize::new(0);
@@ -86,45 +75,10 @@ struct RateBucket {
     window_started: Instant,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingOidcState {
-    pub state: String,
-    pub code_verifier: String,
-    pub provider_id: String,
-    pub mode: String,
-    pub entry_point: Option<EntryPoint>,
-    pub link_principal_id: Option<String>,
-    pub return_to: String,
-    pub created_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingOidcCompletion {
-    pub token: String,
-    pub provider_id: String,
-    pub issuer: String,
-    pub subject: String,
-    pub email: Option<String>,
-    pub name: Option<String>,
-    pub created_at_ms: i64,
-}
-
-#[derive(Debug, Clone)]
-pub struct SecurityQuestionChallenge {
-    pub token: String,
-    pub principal_id: String,
-    pub ip: String,
-    pub expires_at_ms: i64,
-}
-
 #[derive(Debug, Default)]
 pub struct AuthRuntimeCache {
     context_rate: RwLock<HashMap<String, RateBucket>>,
-    oidc_states: RwLock<HashMap<String, PendingOidcState>>,
-    oidc_pending: RwLock<HashMap<String, PendingOidcCompletion>>,
-    sq_challenges: RwLock<HashMap<String, SecurityQuestionChallenge>>,
+    pub(crate) external_flows: external_sign_in::Flows,
 }
 
 impl AuthRuntimeCache {
@@ -967,7 +921,7 @@ pub fn render_otpauth_qr_svg(uri: &str) -> String {
 
 // ---- Query & JSON Field Helpers -------------------------------------------
 
-fn query_map(raw: &str) -> HashMap<String, String> {
+pub(crate) fn query_map(raw: &str) -> HashMap<String, String> {
     url::form_urlencoded::parse(raw.as_bytes())
         .into_owned()
         .collect()
@@ -1340,6 +1294,37 @@ pub(crate) async fn record_failed_login(
     let _ = tokio::task::spawn_blocking(move || record_login_failure(&db, &input)).await;
 }
 
+/// Confirms the caller's own password before a change to its sign-in settings, under the sign-in
+/// lockout: a wrong one counts like a failed sign-in.
+pub(crate) async fn confirm_own_password(
+    state: &AppState,
+    headers: &HeaderMap,
+    caller: &CallerContext,
+    password: Option<&str>,
+    reason: &str,
+) -> Result<PrincipalRecord, ApiError> {
+    let ip = client_ip_or_loopback(state, headers);
+    check_login_lockout(state, caller.username(), &ip).await?;
+    let password = password.filter(|p| !p.is_empty()).ok_or_else(|| {
+        ApiError::unchanged(ErrorCode::Validation, "the current password is required")
+    })?;
+    let db = state.require_db()?;
+    let pid = caller.principal_id().to_owned();
+    let principal = tokio::task::spawn_blocking(move || get_principal(&db, &pid))
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
+        .map_err(ApiError::from_xpanel)?
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable"))?;
+    if !verify_password_argon2id(password, &principal.password_hash).await? {
+        record_failed_login(state, LoginSurface::Panel, caller.username(), &ip, reason).await;
+        return Err(ApiError::unchanged(
+            ErrorCode::Unauthenticated,
+            "the current password is incorrect",
+        ));
+    }
+    Ok(principal)
+}
+
 async fn record_successful_login_attempt(
     state: &AppState,
     surface: LoginSurface,
@@ -1401,30 +1386,6 @@ async fn load_public_branding(state: &AppState) -> Value {
     })
 }
 
-async fn load_external_providers(state: &AppState) -> Vec<Value> {
-    let Ok(Some(val)) = state
-        .read_state_json("server/panel/external-auth.json")
-        .await
-    else {
-        return Vec::new();
-    };
-    val.get("providers")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter(|p| p.get("enabled").and_then(Value::as_bool) == Some(true))
-                .map(|p| {
-                    json!({
-                        "id": p.get("id").and_then(Value::as_str).unwrap_or(""),
-                        "label": p.get("label").and_then(Value::as_str).unwrap_or(""),
-                        "surfaces": p.get("surfaces").cloned().unwrap_or_else(|| json!([])),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 pub async fn handle_auth_op(
     state: &AppState,
     op: &str,
@@ -1444,17 +1405,23 @@ pub async fn handle_auth_op(
         "2fa-verify" | "mfa-verify" => handle_2fa_verify(state, headers, &body, false).await,
         "mfa-recovery" => handle_2fa_verify(state, headers, &body, true).await,
         "2fa-disable" | "mfa-disable" => handle_2fa_disable(state, headers, &body).await,
-        "security-questions-get" => handle_sq_get(state, headers).await,
-        "security-questions-put" => handle_sq_put(state, headers, &body).await,
-        "security-questions-addresses" => handle_sq_addresses(state, headers, &body).await,
-        "oidc-start-get" => handle_oidc_start(state, headers, query, None).await,
-        "oidc-start-post" => handle_oidc_start(state, headers, query, body.as_ref()).await,
-        "oidc-callback" => handle_oidc_callback(state, headers, query).await,
-        "oidc-pending-get" => handle_oidc_pending_get(state, headers, query).await,
-        "oidc-pending-post" => handle_oidc_pending_post(state, headers, &body).await,
-        "external-identities-list" => handle_ext_ids_list(state, headers).await,
-        "external-identities-start" => handle_ext_ids_start(state, headers, &body).await,
-        "external-identities-delete" => handle_ext_ids_delete(state, headers, &body).await,
+        "security-questions-get" => crate::security_questions::get_own(state, headers).await,
+        "security-questions-put" => {
+            crate::security_questions::put_own(state, headers, require_obj(&body)?).await
+        }
+        "security-questions-addresses" => {
+            crate::security_questions::change_addresses(state, headers, require_obj(&body)?).await
+        }
+        "oidc-start" => external_sign_in::start_sign_in(state, headers, query).await,
+        "oidc-callback" => external_sign_in::callback(state, headers, query).await,
+        "oidc-pending" => external_sign_in::pending(state, headers).await,
+        "external-identities-list" => external_sign_in::list_own(state, headers).await,
+        "external-identities-start" => {
+            external_sign_in::start_link(state, headers, require_obj(&body)?).await
+        }
+        "external-identities-delete" => {
+            external_sign_in::unlink_own(state, headers, req_str(require_obj(&body)?, "id")?).await
+        }
         "handoff-xpanel" => issue_xpanel_handoff(state, headers, body.as_ref()).await,
         "handoff-xmail" => issue_xmail_handoff(state, headers, body.as_ref()).await,
         "sessions-list" => handle_sessions_list(state, headers).await,
@@ -1490,7 +1457,7 @@ async fn handle_auth_context(
     let surface = state.entry_point().unwrap_or(EntryPoint::Xpanel);
     let handoff_failed = q.get("handoff").map(String::as_str) == Some("failed");
     let branding = load_public_branding(state).await;
-    let providers = load_external_providers(state).await;
+    let providers = external_sign_in::public_providers(state).await;
     let support_email = branding
         .get("supportEmail")
         .and_then(Value::as_str)
@@ -1546,27 +1513,8 @@ async fn handle_auth_login(
     let ua = user_agent_or_default(headers);
     let ep = state.entry_point();
 
-    // Support OIDC pending completion redemption inside login or dedicated endpoint.
     if obj.contains_key("external") {
-        if obj.get("external").and_then(Value::as_bool) != Some(true)
-            || obj.contains_key("username")
-            || obj.contains_key("password")
-        {
-            return Err(ApiError::unchanged(
-                ErrorCode::Validation,
-                "an external sign-in carries no username or password",
-            ));
-        }
-        let tok = extract_oidc_pending_token(headers).ok_or_else(|| {
-            ApiError::unchanged(
-                ErrorCode::Unauthenticated,
-                "external sign-in session not found or expired",
-            )
-        })?;
-        return redeem_oidc_login_token(state, headers, &tok, obj).await;
-    }
-    if let Some(oidc_token) = obj.get("oidcToken").and_then(Value::as_str) {
-        return redeem_oidc_login_token(state, headers, oidc_token, obj).await;
+        return external_sign_in::redeem(state, headers, obj).await;
     }
 
     let username_raw = req_str(obj, "username")?.trim();
@@ -1852,89 +1800,71 @@ async fn handle_auth_login(
         }
     }
 
-    // Check Security Questions challenge if enabled and client IP is not yet verified.
-    if let Some(challenge_resp) =
-        maybe_require_security_questions(state, &db, &principal, &ip, obj).await?
-    {
-        return Ok(challenge_resp);
+    if !panel_second_factor_enrolled(state, &principal) {
+        crate::security_questions::check_sign_in(state, headers, &principal, &login_lower, obj)
+            .await?;
     }
+    check_panel_second_factor(state, &principal, &login_lower, &ip, obj).await?;
+    finish_panel_sign_in(state, headers, &principal, &login_lower).await
+}
 
-    let mfa_mode = state.mfa_mode();
-    let mfa_active =
-        mfa_mode != "disabled" && principal.totp_enabled && principal.totp_secret_enc.is_some();
+pub(crate) fn panel_second_factor_enrolled(state: &AppState, principal: &PrincipalRecord) -> bool {
+    state.mfa_mode() != "disabled" && principal.totp_enabled && principal.totp_secret_enc.is_some()
+}
 
-    let mut mfa_verified = !mfa_active;
-    if mfa_active {
-        if let Some(code) = totp_code.filter(|s| !s.is_empty()) {
-            let sealed = principal.totp_secret_enc.as_ref().ok_or_else(|| {
-                ApiError::unchanged(ErrorCode::PreconditionFailed, "TOTP secret missing")
-            })?;
-            let secret = unseal_totp_secret(sealed, state.server_secret())?;
-            let now_sec = (now_ms() / 1000).max(0) as u64;
-            let Some(step) = verify_totp_step(&secret, code, now_sec) else {
-                record_failed_login(state, LoginSurface::Panel, &login_lower, &ip, "bad_totp")
-                    .await;
-                return Err(ApiError::unchanged(
-                    ErrorCode::Unauthenticated,
-                    "invalid two-factor authentication code",
-                ));
-            };
-            let consumed = tokio::task::spawn_blocking({
-                let db = db.clone();
-                let pid = principal.id.clone();
-                let sec = sealed.clone();
-                move || consume_totp_step(&db, &pid, step, &sec)
-            })
-            .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "TOTP check failed"))?
-            .map_err(ApiError::from_xpanel)?;
-            if !consumed {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Unauthenticated,
-                    "two-factor code was already used",
-                ));
-            }
-            mfa_verified = true;
-        } else if let Some(rec) = recovery_code.filter(|s| !s.is_empty()) {
-            let rec_hash = sha256_hex(&rec.to_ascii_uppercase());
-            let consumed = tokio::task::spawn_blocking({
-                let db = db.clone();
-                let pid = principal.id.clone();
-                let sec = principal.totp_secret_enc.clone();
-                move || consume_recovery_hash(&db, &pid, &rec_hash, sec.as_deref())
-            })
-            .await
-            .map_err(|_| {
-                ApiError::unchanged(ErrorCode::ServiceUnavailable, "recovery check failed")
-            })?
-            .map_err(ApiError::from_xpanel)?;
-            if !consumed {
-                record_failed_login(
-                    state,
-                    LoginSurface::Panel,
-                    &login_lower,
-                    &ip,
-                    "bad_recovery",
-                )
-                .await;
-                return Err(ApiError::unchanged(
-                    ErrorCode::Unauthenticated,
-                    "invalid recovery code",
-                ));
-            }
-            mfa_verified = true;
-        } else {
-            let mut detail = BTreeMap::new();
-            detail.insert("mfaRequired".to_owned(), Value::Bool(true));
-            detail.insert("stateChanged".to_owned(), Value::Bool(false));
-            return Err(ApiError::with_detail(
-                ErrorCode::Unauthenticated,
-                "two-factor authentication code required",
-                detail,
-            ));
-        }
+/// The principal's TOTP or one recovery code, checked after its first factor was accepted.
+pub(crate) async fn check_panel_second_factor(
+    state: &AppState,
+    principal: &PrincipalRecord,
+    login: &str,
+    ip: &str,
+    body: &Map<String, Value>,
+) -> Result<(), ApiError> {
+    if !panel_second_factor_enrolled(state, principal) {
+        return Ok(());
     }
+    let sealed = principal.totp_secret_enc.as_deref().unwrap_or_default();
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let (code, recovery) = (text("totpCode"), text("recoveryCode"));
+    if code.is_none() && recovery.is_none() {
+        return Err(ApiError::with_detail(
+            ErrorCode::Unauthenticated,
+            "two-factor authentication code required",
+            BTreeMap::from([
+                ("mfaRequired".to_owned(), Value::Bool(true)),
+                ("stateChanged".to_owned(), Value::Bool(false)),
+            ]),
+        ));
+    }
+    let db = state.require_db()?;
+    if consume_second_factor(state, &db, &principal.id, sealed, code, recovery).await? {
+        return Ok(());
+    }
+    let (reason, message) = if code.is_some() {
+        ("bad_totp", "invalid two-factor authentication code")
+    } else {
+        ("bad_recovery", "invalid recovery code")
+    };
+    record_failed_login(state, LoginSurface::Panel, login, ip, reason).await;
+    Err(ApiError::unchanged(ErrorCode::Unauthenticated, message))
+}
 
+/// Opens the session of a principal whose sign-in factors were all accepted.
+pub(crate) async fn finish_panel_sign_in(
+    state: &AppState,
+    headers: &HeaderMap,
+    principal: &PrincipalRecord,
+    login: &str,
+) -> Result<Response, ApiError> {
+    let db = state.require_db()?;
+    let ep = state.entry_point();
+    let ip = client_ip_or_loopback(state, headers);
+    let ua = user_agent_or_default(headers);
     let raw_token = random_token_b64url(32);
     let token_hash = session_token_hash(&raw_token, ep);
     let (expires_at, max_age_sec) = compute_session_expiry_iso(state);
@@ -1953,7 +1883,7 @@ async fn handle_auth_login(
                         expires_at,
                         ip: Some(ip_c),
                         user_agent: Some(ua_c),
-                        mfa_verified,
+                        mfa_verified: true,
                         impersonator: None,
                     },
                     expected_password_hash: p.password_hash.clone(),
@@ -1970,7 +1900,7 @@ async fn handle_auth_login(
     .map_err(ApiError::from_xpanel)?
     .ok_or_else(|| ApiError::unchanged(ErrorCode::Unauthenticated, "session creation rejected"))?;
 
-    record_successful_login_attempt(state, LoginSurface::Panel, &login_lower, &ip).await;
+    record_successful_login_attempt(state, LoginSurface::Panel, login, &ip).await;
     let csrf_token =
         derive_csrf_token(&raw_token, state.server_secret(), ep).map_err(ApiError::from_xpanel)?;
     let cookie = format_session_cookie(
@@ -2012,7 +1942,7 @@ async fn handle_auth_login(
         },
         "csrfToken": csrf_token,
         "totpEnabled": principal.totp_enabled,
-        "mfaMode": mfa_mode,
+        "mfaMode": state.mfa_mode(),
         "passwordChangeRequired": principal.force_password_change,
         "mfaEnrollmentRequired": false,
     });
@@ -2316,92 +2246,6 @@ async fn handle_team_login(
         payload,
         cookie,
     ))
-}
-
-async fn maybe_require_security_questions(
-    state: &AppState,
-    db: &xpanel_db::client::Db,
-    principal: &PrincipalRecord,
-    ip: &str,
-    obj: &Map<String, Value>,
-) -> Result<Option<Response>, ApiError> {
-    if state.trusted_local_only() || ip == "127.0.0.1" || ip == "::1" {
-        return Ok(None);
-    }
-    let db_c = db.clone();
-    let pid = principal.id.clone();
-    let (questions, verified_ips) = tokio::task::spawn_blocking(move || {
-        let qs = list_security_questions(&db_c, &pid)?;
-        let ips = list_verified_ips(&db_c, &pid)?;
-        Ok::<_, xpanel_core::XpanelError>((qs, ips))
-    })
-    .await
-    .map_err(|_| {
-        ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
-            "security questions lookup failed",
-        )
-    })?
-    .map_err(ApiError::from_xpanel)?;
-
-    if questions.is_empty() || verified_ips.iter().any(|v| v.address == ip) {
-        return Ok(None);
-    }
-
-    if let Some(answers) = obj.get("securityAnswers").and_then(Value::as_array) {
-        if answers.len() == questions.len() {
-            let mut all_ok = true;
-            for (q, ans_val) in questions.iter().zip(answers.iter()) {
-                let ans = ans_val.as_str().unwrap_or("").trim().to_ascii_lowercase();
-                if !verify_password_argon2id(&ans, &q.answer_hash).await? {
-                    all_ok = false;
-                }
-            }
-            if all_ok {
-                let db_c2 = db.clone();
-                let pid2 = principal.id.clone();
-                let ip2 = ip.to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    add_verified_ip(&db_c2, &pid2, &ip2, VerifiedIpSource::Answered, None)
-                })
-                .await;
-                return Ok(None);
-            }
-        }
-        return Err(ApiError::unchanged(
-            ErrorCode::Unauthenticated,
-            "security question answers did not match",
-        ));
-    }
-
-    let challenge_token = random_token_b64url(24);
-    let challenge = SecurityQuestionChallenge {
-        token: challenge_token.clone(),
-        principal_id: principal.id.clone(),
-        ip: ip.to_owned(),
-        expires_at_ms: now_ms() + SECURITY_CHALLENGE_TTL_MS,
-    };
-    {
-        let mut cache = state.auth_cache.sq_challenges.write().await;
-        if cache.len() >= MAX_OIDC_PENDING {
-            let now = now_ms();
-            cache.retain(|_, v| v.expires_at_ms > now);
-        }
-        cache.insert(challenge_token.clone(), challenge);
-    }
-    let prompt_questions: Vec<Value> = questions
-        .iter()
-        .map(|q| json!({ "position": q.position, "question": q.question }))
-        .collect();
-    Ok(Some(json_status(
-        json!({
-            "ok": false,
-            "securityQuestionsRequired": true,
-            "challengeToken": challenge_token,
-            "questions": prompt_questions,
-        }),
-        StatusCode::OK,
-    )))
 }
 
 async fn handle_team_password_set(
@@ -2985,711 +2829,6 @@ async fn handle_2fa_disable(
         )
         .await;
     Ok(json_response(json!({ "ok": true, "totpEnabled": false })))
-}
-
-async fn handle_sq_get(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(
-            headers,
-            &axum::http::Method::GET,
-            "/api/auth/security-questions",
-        )
-        .await?;
-    if caller.impersonator.is_some() || caller.team.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let (qs, ips) = tokio::task::spawn_blocking(move || {
-        let qs = list_security_questions(&db, &pid)?;
-        let ips = list_verified_ips(&db, &pid)?;
-        Ok::<_, xpanel_core::XpanelError>((qs, ips))
-    })
-    .await
-    .map_err(|_| {
-        ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
-            "security questions lookup failed",
-        )
-    })?
-    .map_err(ApiError::from_xpanel)?;
-
-    let questions: Vec<Value> = qs
-        .into_iter()
-        .map(|q| json!({ "position": q.position, "question": q.question }))
-        .collect();
-    Ok(json_response(json!({
-        "questions": questions,
-        "verifiedIps": ips,
-    })))
-}
-
-async fn handle_sq_put(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(
-            headers,
-            &axum::http::Method::PUT,
-            "/api/auth/security-questions",
-        )
-        .await?;
-    if caller.impersonator.is_some() || caller.team.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let obj = require_obj(body)?;
-    let arr = obj
-        .get("questions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "questions array is required"))?;
-    let mut inputs = Vec::with_capacity(arr.len());
-    for item in arr {
-        let q = item
-            .get("question")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ApiError::unchanged(ErrorCode::Validation, "question must be non-empty")
-            })?;
-        let ans = item
-            .get("answer")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ApiError::unchanged(ErrorCode::Validation, "answer must be non-empty")
-            })?;
-        let answer_hash = hash_password_argon2id(&ans).await?;
-        inputs.push(SecurityQuestionInput {
-            question: q.to_owned(),
-            answer_hash,
-        });
-    }
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let saved = tokio::task::spawn_blocking(move || {
-        replace_security_questions(&db, &pid, &inputs, None)?;
-        list_security_questions(&db, &pid)
-    })
-    .await
-    .map_err(|_| {
-        ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
-            "save security questions failed",
-        )
-    })?
-    .map_err(ApiError::from_xpanel)?;
-
-    let out: Vec<Value> = saved
-        .into_iter()
-        .map(|q| json!({ "position": q.position, "question": q.question }))
-        .collect();
-    Ok(json_response(json!({ "ok": true, "questions": out })))
-}
-
-async fn handle_sq_addresses(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(
-            headers,
-            &axum::http::Method::POST,
-            "/api/auth/security-questions/addresses",
-        )
-        .await?;
-    if caller.impersonator.is_some() || caller.team.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let obj = require_obj(body)?;
-    let action = obj
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("add")
-        .to_owned();
-    let address = req_str(obj, "address")?.trim().to_owned();
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let ips = tokio::task::spawn_blocking(move || {
-        match action.as_str() {
-            "remove" | "delete" => {
-                remove_verified_ip(&db, &pid, &address)?;
-            }
-            _ => {
-                add_verified_ip(&db, &pid, &address, VerifiedIpSource::Added, None)?;
-            }
-        }
-        list_verified_ips(&db, &pid)
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "verified IP update failed"))?
-    .map_err(ApiError::from_xpanel)?;
-    Ok(json_response(json!({ "ok": true, "verifiedIps": ips })))
-}
-
-// ---- OIDC External Authentication -----------------------------------------
-
-async fn handle_oidc_start(
-    state: &AppState,
-    headers: &HeaderMap,
-    query: &str,
-    body: Option<&Value>,
-) -> Result<Response, ApiError> {
-    let q = query_map(query);
-    let provider_id = body
-        .and_then(|v| v.get("providerId"))
-        .and_then(Value::as_str)
-        .or_else(|| q.get("provider").map(String::as_str))
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "provider is required"))?;
-    let providers_val = state
-        .read_state_json("server/panel/external-auth.json")
-        .await?
-        .unwrap_or(Value::Null);
-    let provider = providers_val
-        .get("providers")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter().find(|p| {
-                p.get("id").and_then(Value::as_str) == Some(provider_id)
-                    && p.get("enabled").and_then(Value::as_bool) == Some(true)
-            })
-        })
-        .cloned()
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "external provider not found"))?;
-
-    let auth_url_raw = provider
-        .get("authorizationEndpoint")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            ApiError::unchanged(
-                ErrorCode::PreconditionFailed,
-                "provider authorizationEndpoint is not configured",
-            )
-        })?;
-    let client_id = provider
-        .get("clientId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            ApiError::unchanged(
-                ErrorCode::PreconditionFailed,
-                "provider clientId is missing",
-            )
-        })?;
-
-    let mut auth_url = Url::parse(auth_url_raw).map_err(|_| {
-        ApiError::unchanged(
-            ErrorCode::Validation,
-            "invalid provider authorizationEndpoint",
-        )
-    })?;
-    if auth_url.scheme() != "https" {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "OIDC authorizationEndpoint must use HTTPS",
-        ));
-    }
-
-    let public_origin = state.public_origin().ok_or_else(|| {
-        ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
-            "panel publicOrigin is not configured",
-        )
-    })?;
-    let redirect_uri = format!("{public_origin}/api/auth/oidc/callback");
-    let state_tok = random_token_b64url(24);
-    let code_verifier = random_token_b64url(32);
-    let challenge = B64URL.encode(Sha256::digest(code_verifier.as_bytes()));
-
-    {
-        let mut states = state.auth_cache.oidc_states.write().await;
-        if states.len() >= MAX_OIDC_PENDING {
-            let now = now_ms();
-            states.retain(|_, s| now - s.created_at_ms < OIDC_STATE_TTL_MS);
-        }
-        states.insert(
-            state_tok.clone(),
-            PendingOidcState {
-                state: state_tok.clone(),
-                code_verifier,
-                provider_id: provider_id.to_owned(),
-                mode: "login".to_owned(),
-                entry_point: state.entry_point(),
-                link_principal_id: None,
-                return_to: "/".to_owned(),
-                created_at_ms: now_ms(),
-            },
-        );
-    }
-
-    auth_url
-        .query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", client_id)
-        .append_pair("redirect_uri", &redirect_uri)
-        .append_pair("scope", "openid profile email")
-        .append_pair("state", &state_tok)
-        .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256");
-
-    if body.is_some() {
-        Ok(json_response(
-            json!({ "redirectUrl": auth_url.to_string(), "state": state_tok }),
-        ))
-    } else {
-        let _ = headers;
-        Ok((
-            StatusCode::FOUND,
-            [
-                (header::LOCATION, auth_url.to_string()),
-                (header::CACHE_CONTROL, "no-store".to_owned()),
-            ],
-        )
-            .into_response())
-    }
-}
-
-async fn handle_oidc_callback(
-    state: &AppState,
-    _headers: &HeaderMap,
-    query: &str,
-) -> Result<Response, ApiError> {
-    let q = query_map(query);
-    if q.contains_key("error") {
-        return Ok((
-            StatusCode::SEE_OTHER,
-            [(header::LOCATION, "/login?oidc=denied".to_owned())],
-        )
-            .into_response());
-    }
-    let state_tok = q
-        .get("state")
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "missing OIDC state"))?;
-    let _code = q
-        .get("code")
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "missing OIDC code"))?;
-    let pending = {
-        let mut states = state.auth_cache.oidc_states.write().await;
-        states.remove(state_tok)
-    }
-    .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "OIDC state invalid or expired"))?;
-
-    if now_ms() - pending.created_at_ms >= OIDC_STATE_TTL_MS {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "OIDC state expired",
-        ));
-    }
-
-    // Without outbound TLS token exchange dependencies in this binary, fail closed cleanly
-    // until provider token exchange is bridged via agent or configured callback validator.
-    Err(ApiError::unchanged(
-        ErrorCode::ServiceUnavailable,
-        "OIDC authorization code exchange requires configured provider backchannel verification",
-    ))
-}
-
-fn extract_oidc_pending_token(headers: &HeaderMap) -> Option<String> {
-    let cookies = parse_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()));
-    cookies
-        .get("__Host-xpanel_oidc_pending")
-        .or_else(|| cookies.get("xpanel_oidc_pending"))
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-}
-
-async fn handle_oidc_pending_get(
-    state: &AppState,
-    headers: &HeaderMap,
-    query: &str,
-) -> Result<Response, ApiError> {
-    let q = query_map(query);
-    let query_tok = q.get("token").cloned();
-    let token = query_tok
-        .clone()
-        .or_else(|| extract_oidc_pending_token(headers));
-    let Some(token) = token else {
-        return Ok(json_response(json!({ "pending": false })));
-    };
-    let pending = state
-        .auth_cache
-        .oidc_pending
-        .read()
-        .await
-        .get(&token)
-        .cloned()
-        .filter(|p| now_ms() - p.created_at_ms < OIDC_STATE_TTL_MS);
-    let Some(pending) = pending else {
-        if query_tok.is_some() {
-            return Err(ApiError::unchanged(
-                ErrorCode::NotFound,
-                "pending OIDC session not found",
-            ));
-        }
-        return Ok(json_response(json!({ "pending": false })));
-    };
-    let mut username: Option<String> = None;
-    let mut second_factor = "none";
-    if let Some(db) = state.db.as_ref() {
-        let db_c = db.clone();
-        let iss = pending.issuer.clone();
-        let sub = pending.subject.clone();
-        if let Ok(Ok(Some(principal))) = tokio::task::spawn_blocking(move || {
-            let Some(linked) = find_external_identity(&db_c, &iss, &sub)? else {
-                return Ok::<_, xpanel_core::XpanelError>(None);
-            };
-            get_principal(&db_c, &linked.principal_id)
-        })
-        .await
-        {
-            username = Some(principal.username);
-            if state.config.mfa_mode.as_str() != "disabled"
-                && principal.totp_enabled
-                && principal.totp_secret_enc.is_some()
-            {
-                second_factor = "enrolled";
-            }
-        }
-    }
-    Ok(json_response(json!({
-        "pending": true,
-        "providerId": pending.provider_id,
-        "email": pending.email,
-        "name": pending.name,
-        "username": username,
-        "secondFactor": second_factor,
-    })))
-}
-
-async fn handle_oidc_pending_post(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let obj = require_obj(body)?;
-    let token = req_str(obj, "token")?;
-    redeem_oidc_login_token(state, headers, token, obj).await
-}
-
-async fn redeem_oidc_login_token(
-    state: &AppState,
-    headers: &HeaderMap,
-    token: &str,
-    obj: &Map<String, Value>,
-) -> Result<Response, ApiError> {
-    let pending = state
-        .auth_cache
-        .oidc_pending
-        .read()
-        .await
-        .get(token)
-        .cloned()
-        .filter(|p| now_ms() - p.created_at_ms < OIDC_STATE_TTL_MS)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "pending OIDC session expired"))?;
-
-    let db = state.require_db()?;
-    let iss = pending.issuer.clone();
-    let sub = pending.subject.clone();
-    let linked = tokio::task::spawn_blocking({
-        let db = db.clone();
-        move || find_external_identity(&db, &iss, &sub)
-    })
-    .await
-    .map_err(|_| {
-        ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
-            "external identity lookup failed",
-        )
-    })?
-    .map_err(ApiError::from_xpanel)?
-    .ok_or_else(|| {
-        ApiError::unchanged(
-            ErrorCode::Unauthenticated,
-            "external identity is not linked",
-        )
-    })?;
-
-    let principal = tokio::task::spawn_blocking({
-        let db = db.clone();
-        let pid = linked.principal_id.clone();
-        let eid = linked.id.clone();
-        move || {
-            let _ = touch_external_identity(&db, &eid, None);
-            get_principal(&db, &pid)
-        }
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed"))?
-    .map_err(ApiError::from_xpanel)?
-    .ok_or_else(|| ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable"))?;
-
-    if principal.disabled {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal disabled",
-        ));
-    }
-    let ep = state.entry_point();
-    if let Some(surface) = ep
-        && !entry_point_admits_principal(surface, principal.kind.as_str(), &principal.username)
-    {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "this account cannot sign in on this entry point",
-        ));
-    }
-
-    let mfa_active = state.config.mfa_mode.as_str() != "disabled"
-        && principal.totp_enabled
-        && principal.totp_secret_enc.is_some();
-    if mfa_active {
-        let totp_code = obj.get("totpCode").and_then(Value::as_str).map(str::trim);
-        let recovery_code = obj
-            .get("recoveryCode")
-            .and_then(Value::as_str)
-            .map(str::trim);
-        if let Some(code) = totp_code.filter(|s| !s.is_empty()) {
-            let sealed = principal.totp_secret_enc.as_ref().ok_or_else(|| {
-                ApiError::unchanged(ErrorCode::PreconditionFailed, "TOTP secret missing")
-            })?;
-            let secret = unseal_totp_secret(sealed, state.server_secret())?;
-            let now_sec = (now_ms() / 1000).max(0) as u64;
-            let Some(step) = verify_totp_step(&secret, code, now_sec) else {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Unauthenticated,
-                    "invalid two-factor authentication code",
-                ));
-            };
-            let consumed = tokio::task::spawn_blocking({
-                let db = db.clone();
-                let pid = principal.id.clone();
-                let sec = sealed.clone();
-                move || consume_totp_step(&db, &pid, step, &sec)
-            })
-            .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "TOTP check failed"))?
-            .map_err(ApiError::from_xpanel)?;
-            if !consumed {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Unauthenticated,
-                    "two-factor code was already used",
-                ));
-            }
-        } else if let Some(rec) = recovery_code.filter(|s| !s.is_empty()) {
-            let rec_hash = sha256_hex(&rec.to_ascii_uppercase());
-            let consumed = tokio::task::spawn_blocking({
-                let db = db.clone();
-                let pid = principal.id.clone();
-                let sec = principal.totp_secret_enc.clone();
-                move || consume_recovery_hash(&db, &pid, &rec_hash, sec.as_deref())
-            })
-            .await
-            .map_err(|_| {
-                ApiError::unchanged(ErrorCode::ServiceUnavailable, "recovery check failed")
-            })?
-            .map_err(ApiError::from_xpanel)?;
-            if !consumed {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Unauthenticated,
-                    "invalid recovery code",
-                ));
-            }
-        } else {
-            let mut detail = BTreeMap::new();
-            detail.insert("mfaRequired".to_owned(), Value::Bool(true));
-            detail.insert("stateChanged".to_owned(), Value::Bool(false));
-            return Err(ApiError::with_detail(
-                ErrorCode::Unauthenticated,
-                "two-factor authentication code required",
-                detail,
-            ));
-        }
-    }
-
-    {
-        let mut cache = state.auth_cache.oidc_pending.write().await;
-        if cache.remove(token).is_none() {
-            return Err(ApiError::unchanged(
-                ErrorCode::NotFound,
-                "pending OIDC session expired",
-            ));
-        }
-    }
-
-    let raw_token = random_token_b64url(32);
-    let token_hash = session_token_hash(&raw_token, ep);
-    let (expires_at, max_age_sec) = compute_session_expiry_iso(state);
-    let ip = client_ip_or_loopback(state, headers);
-    let ua = user_agent_or_default(headers);
-    tokio::task::spawn_blocking({
-        let db = db.clone();
-        let p = principal.clone();
-        let ip_c = ip.clone();
-        move || {
-            create_authenticated_session(
-                &db,
-                &AuthenticatedSessionInput {
-                    session: NewSession {
-                        principal_id: p.id.clone(),
-                        token_hash,
-                        expires_at,
-                        ip: Some(ip_c),
-                        user_agent: Some(ua),
-                        mfa_verified: true,
-                        impersonator: None,
-                    },
-                    expected_password_hash: p.password_hash,
-                    expected_totp_enabled: p.totp_enabled,
-                    expected_sealed_secret: p.totp_secret_enc,
-                },
-            )
-        }
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "session create failed"))?
-    .map_err(ApiError::from_xpanel)?;
-
-    let csrf_token =
-        derive_csrf_token(&raw_token, state.server_secret(), ep).map_err(ApiError::from_xpanel)?;
-    let cookie = format_session_cookie(
-        &raw_token,
-        ep,
-        state.use_secure_cookies(headers, false, false),
-        max_age_sec,
-    );
-    Ok(build_auth_response_with_cookie(
-        StatusCode::OK,
-        json!({ "ok": true, "csrfToken": csrf_token }),
-        cookie,
-    ))
-}
-
-async fn handle_ext_ids_list(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(
-            headers,
-            &axum::http::Method::GET,
-            "/api/auth/external-identities",
-        )
-        .await?;
-    if caller.impersonator.is_some() || caller.team.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let list = tokio::task::spawn_blocking(move || {
-        list_external_identities(&db, &ExternalIdentityFilter::Principal(pid))
-    })
-    .await
-    .map_err(|_| {
-        ApiError::unchanged(
-            ErrorCode::ServiceUnavailable,
-            "external identities list failed",
-        )
-    })?
-    .map_err(ApiError::from_xpanel)?;
-    Ok(json_response(json!({ "identities": list })))
-}
-
-async fn handle_ext_ids_start(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(
-            headers,
-            &axum::http::Method::POST,
-            "/api/auth/external-identities",
-        )
-        .await?;
-    if caller.impersonator.is_some() || caller.team.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let obj = require_obj(body)?;
-    if let (Some(provider_id), Some(issuer), Some(subject)) = (
-        obj.get("providerId").and_then(Value::as_str),
-        obj.get("issuer").and_then(Value::as_str),
-        obj.get("subject").and_then(Value::as_str),
-    ) {
-        let label = obj.get("label").and_then(Value::as_str).map(str::to_owned);
-        let db = state.require_db()?;
-        let pid = caller.principal_id().to_owned();
-        let p = provider_id.to_owned();
-        let i = issuer.to_owned();
-        let s = subject.to_owned();
-        let created = tokio::task::spawn_blocking(move || {
-            link_external_identity(&db, &pid, &p, &i, &s, label.as_deref(), None)
-        })
-        .await
-        .map_err(|_| {
-            ApiError::unchanged(
-                ErrorCode::ServiceUnavailable,
-                "link external identity failed",
-            )
-        })?
-        .map_err(ApiError::from_xpanel)?;
-        return Ok(json_status(
-            json!({ "identity": created }),
-            StatusCode::CREATED,
-        ));
-    }
-    handle_oidc_start(state, headers, "", body.as_ref()).await
-}
-
-async fn handle_ext_ids_delete(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &Option<Value>,
-) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(
-            headers,
-            &axum::http::Method::DELETE,
-            "/api/auth/external-identities",
-        )
-        .await?;
-    if caller.impersonator.is_some() || caller.team.is_some() || caller.is_mailbox {
-        return Err(ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "principal owner session required",
-        ));
-    }
-    let obj = require_obj(body)?;
-    let id = req_str(obj, "id")?;
-    let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let id_c = id.to_owned();
-    let removed =
-        tokio::task::spawn_blocking(move || unlink_external_identity(&db, &id_c, Some(&pid)))
-            .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "unlink failed"))?
-            .map_err(ApiError::from_xpanel)?;
-    if removed.is_none() {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "external identity not found",
-        ));
-    }
-    Ok(json_response(json!({ "ok": true })))
 }
 
 // ---- Sessions & API Tokens & Preferences ---------------------------------

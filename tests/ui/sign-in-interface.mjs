@@ -157,7 +157,7 @@ async function signIn(browser, product, port, language, theme) {
     await expect(username).toHaveValue(login)
 
     auth.supportEmail = 'help@example.test'
-    await page.goto(origin + '/login?oidc=denied&reason=untrusted-example')
+    await page.goto(origin + '/login?external=failed&reason=untrusted-example')
     await expect(page.getByRole('link', { name: auth.supportEmail })).toHaveAttribute('href', 'mailto:' + auth.supportEmail)
     await expect(page.getByRole('alert')).toContainText(copy.auth.externalFailed)
     await expect(page.locator('body')).not.toContainText('untrusted-example')

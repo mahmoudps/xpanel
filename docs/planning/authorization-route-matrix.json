@@ -6926,7 +6926,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/security_questions.rs"
     },
     {
       "method": "PUT",
@@ -6944,7 +6944,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/security_questions.rs"
     },
     {
       "method": "POST",
@@ -6962,7 +6962,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/security_questions.rs"
     },
     {
       "method": "GET",
@@ -6976,7 +6976,7 @@
       "allowedPrincipals": [
         "anonymous"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/auth.rs:handle (browser-bound single-use state; no session)"
+      "enforcementPoint": "rust/crates/xpanel-api/src/external_sign_in.rs (browser-bound single-use state; no session)"
     },
     {
       "method": "GET",
@@ -6986,11 +6986,11 @@
       "requiredScope": null,
       "resellerAcl": null,
       "featureEntitlement": [],
-      "ownershipSource": "state + binding cookie of the browser that started the flow",
+      "ownershipSource": "state + binding cookie of the browser that started the flow; a link also needs the session that started it",
       "allowedPrincipals": [
         "anonymous"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/auth.rs:handle (browser-bound single-use state; no session)"
+      "enforcementPoint": "rust/crates/xpanel-api/src/external_sign_in.rs (browser-bound single-use state; no session)"
     },
     {
       "method": "GET",
@@ -7004,7 +7004,7 @@
       "allowedPrincipals": [
         "anonymous"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/auth.rs:handle (browser-bound single-use state; no session)"
+      "enforcementPoint": "rust/crates/xpanel-api/src/external_sign_in.rs (browser-bound single-use state; no session)"
     },
     {
       "method": "GET",
@@ -7020,23 +7020,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
-    },
-    {
-      "method": "POST",
-      "path": "/api/auth/external-identities",
-      "surface": "api",
-      "resource": "auth",
-      "requiredScope": "auth:write",
-      "resellerAcl": null,
-      "featureEntitlement": [],
-      "ownershipSource": "caller.sessionId + caller.principal.id (own interactive session; no API token, team member, handoff or mailbox) + binding cookie of the link this session started",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/external_sign_in.rs"
     },
     {
       "method": "POST",
@@ -7052,7 +7036,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/external_sign_in.rs"
     },
     {
       "method": "DELETE",
@@ -7068,7 +7052,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/external_sign_in.rs"
     },
     {
       "method": "GET",
@@ -7197,7 +7181,7 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
     },
     {
-      "method": "POST",
+      "method": "PUT",
       "path": "/api/server/root-password",
       "surface": "api",
       "resource": "server",

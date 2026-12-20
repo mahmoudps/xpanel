@@ -161,7 +161,11 @@
     "returnHome": "العودة إلى الرئيسية",
     "sessionExpired": "انتهت صلاحية جلستك. يُرجى تسجيل الدخول مرة أخرى.",
     "listenerMismatch": "هذا الطلب يخص منفذ لوحة مختلف.",
-    "poweredBy": "مشغّل بواسطة xPanel"
+    "poweredBy": "مشغّل بواسطة xPanel",
+    "questionsTitle": "أجب عن أسئلة الأمان",
+    "questionsSubtitle": "لم يسبق لك تسجيل الدخول من هذا العنوان.",
+    "answerRequired": "أدخل إجابتك.",
+    "answersFailed": "تعذّر التحقق من إجاباتك"
   },
   "states": {
     "stale": "تعذّر تحديث هذه الصفحة. أعد تحميل البيانات قبل المتابعة.",

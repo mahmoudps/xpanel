@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../components/Toast.tsx'
 import { findRouteMatch } from '../surfaces/manifests.ts'
@@ -34,7 +35,7 @@ function VisibleTools() {
 function renderAccount(path: string, Page: typeof AccountSecurityPage) {
   const { section, page } = findRouteMatch('xpanel', path)!
   return renderToStaticMarkup(
-    <I18nProvider><ToastProvider><Page surface="xpanel" section={section} page={page} /></ToastProvider></I18nProvider>,
+    <I18nProvider><MemoryRouter><ToastProvider><Page surface="xpanel" section={section} page={page} /></ToastProvider></MemoryRouter></I18nProvider>,
   )
 }
 

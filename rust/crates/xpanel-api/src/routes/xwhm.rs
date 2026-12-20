@@ -11503,6 +11503,11 @@ async fn server_sec_post(
     .await?;
     reject_flood_alias(&rest)?;
     let parsed = parse_json_object(&body)?;
+    if rest == "security-questions/reset" {
+        return Ok(json_response(
+            crate::security_questions::reset(&state, &caller, &parsed).await?,
+        ));
+    }
     if is_store_sec_path(&rest) {
         let res = state
             .store_mutate(

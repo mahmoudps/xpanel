@@ -161,7 +161,11 @@
     "returnHome": "Return to dashboard",
     "sessionExpired": "Your session expired. Please sign in again.",
     "listenerMismatch": "This request belongs to a different panel listener.",
-    "poweredBy": "Powered by xPanel"
+    "poweredBy": "Powered by xPanel",
+    "questionsTitle": "Answer your security questions",
+    "questionsSubtitle": "You have not signed in from this address before.",
+    "answerRequired": "Enter your answer.",
+    "answersFailed": "Could not verify your answers"
   },
   "states": {
     "stale": "This view could not be refreshed. Reload the latest data before continuing.",

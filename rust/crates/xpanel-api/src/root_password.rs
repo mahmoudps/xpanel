@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use xpanel_core::{AuditOutcome, ErrorCode, Result, XpanelError};
 use xpanel_db::repos::audit::{AuditWriteOptions, append_audit};
+use xpanel_db::repos::identity_factors::replace_security_questions;
 use xpanel_db::repos::principals::{
     create_root_principal, find_principal_by_username, set_password_hash,
 };
@@ -95,7 +96,11 @@ pub async fn take_request(db: &Db, path: &Path) -> Result<bool> {
     };
     match existing {
         // Every session and API token of root ends; a lockout of the name is cleared.
-        Some(root) => set_password_hash(db, &root.id, &hash, true, true, Some(&audit))?,
+        // Its security questions go too: the operator at the host may have lost those answers.
+        Some(root) => {
+            set_password_hash(db, &root.id, &hash, true, true, Some(&audit))?;
+            replace_security_questions(db, &root.id, &[], None)?;
+        }
         None => {
             create_root_principal(db, None, "root", &hash, Some(true))?;
             append_audit(db, &audit, &AuditWriteOptions::default())?;

@@ -8,6 +8,7 @@ import {
   CardFooter,
   CardHeader,
   DataTable,
+  Dialog,
   Drawer,
   Field,
   Input,
@@ -98,7 +99,7 @@ interface ExternalAuthResponse {
   readonly state: 'default' | 'saved' | 'invalid'
   readonly revision: string
   readonly providers: readonly OidcProviderView[]
-  readonly redirectUris: Record<string, string>
+  readonly redirectUris: { readonly xpanel: string | null; readonly xwhm: string | null }
   readonly identities: readonly ExternalIdentityView[]
 }
 
@@ -316,6 +317,35 @@ export function SignInPage(props: WorkspacePageProps) {
     },
     [locale, text, pushToast, loadData],
   )
+
+  const [resetOpen, setResetOpen] = useState(false)
+  const [resetUser, setResetUser] = useState('')
+  const handleResetQuestions = async () => {
+    setSaving(true)
+    try {
+      const { username, removed } = await apiPost<{ readonly username: string; readonly removed: number }>(
+        '/api/server/sec/security-questions/reset',
+        { username: resetUser },
+      )
+      setResetOpen(false)
+      setResetUser('')
+      pushToast({
+        tone: 'ok',
+        title: removed
+          ? text('Security questions cleared', 'تم مسح أسئلة الأمان')
+          : text('This user had no security questions', 'لم يكن لهذا المستخدم أسئلة أمان'),
+        description: username,
+      })
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: text('Reset failed', 'فشلت إعادة الضبط'),
+        description: describeApiError(err, locale).message,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const handleAddOidcProvider = async () => {
     if (!oidcResp) return
@@ -763,6 +793,11 @@ export function SignInPage(props: WorkspacePageProps) {
                           onCheckedChange={setVerifiedIpSignIn}
                           label={text('Require security questions on unverified IP addresses', 'طلب أسئلة الأمان عند الدخول من عنوان IP غير موثق')}
                         />
+                        <div>
+                          <Button variant="secondary" size="sm" disabled={saving} onClick={() => setResetOpen(true)}>
+                            {text("Clear a user's security questions", 'مسح أسئلة الأمان لمستخدم')}
+                          </Button>
+                        </div>
                       </div>
                     </CardBody>
                     <CardFooter>
@@ -877,6 +912,34 @@ export function SignInPage(props: WorkspacePageProps) {
         ]}
       />
 
+      <Dialog
+        open={resetOpen}
+        onOpenChange={setResetOpen}
+        busy={saving}
+        title={text("Clear a user's security questions", 'مسح أسئلة الأمان لمستخدم')}
+        description={text(
+          'The user signs in with the password alone and can then save new questions. Saved answers are never shown.',
+          'يسجّل المستخدم الدخول بكلمة المرور وحدها ثم يمكنه حفظ أسئلة جديدة. لا تُعرض الإجابات المحفوظة أبدًا.',
+        )}
+        footer={
+          <>
+            <Button variant="secondary" disabled={saving} onClick={() => setResetOpen(false)}>
+              {text('Cancel', 'إلغاء')}
+            </Button>
+            <Button variant="danger" loading={saving} disabled={!resetUser.trim()} onClick={() => void handleResetQuestions()}>
+              {text('Clear questions', 'مسح الأسئلة')}
+            </Button>
+          </>
+        }
+      >
+        <Field label={text('Username', 'اسم المستخدم')} required>
+          {({ id }) => (
+            <Input id={id} value={resetUser} autoComplete="off" technicalLtr required data-dialog-initial
+              onChange={(e) => setResetUser(e.target.value)} />
+          )}
+        </Field>
+      </Dialog>
+
       <Drawer
         open={addOidcOpen}
         onOpenChange={setAddOidcOpen}
@@ -897,7 +960,21 @@ export function SignInPage(props: WorkspacePageProps) {
         }
       >
         <div className="ds-form">
-          <Field label={text('Provider ID (slug)', 'معرّف المزود')}>
+          {(['xpanel', 'xwhm'] as const).map(panel => (
+            <Field
+              key={panel}
+              label={text(`Redirect address for ${panel === 'xwhm' ? 'xWHM' : 'xPanel'}`, `عنوان العودة إلى ${panel === 'xwhm' ? 'xWHM' : 'xPanel'}`)}
+              hint={text('Register this address at the provider.', 'سجّل هذا العنوان لدى المزود.')}
+            >
+              {({ id, describedBy }) => (
+                <Input id={id} aria-describedby={describedBy} value={oidcResp?.redirectUris[panel] ?? ''} technicalLtr readOnly />
+              )}
+            </Field>
+          ))}
+          <Field
+            label={text('Provider ID (slug)', 'معرّف المزود')}
+            hint={text('Lowercase letters, digits and hyphens.', 'أحرف إنجليزية صغيرة وأرقام وشرطات.')}
+          >
             {({ id }) => (
               <Input
                 id={id}
