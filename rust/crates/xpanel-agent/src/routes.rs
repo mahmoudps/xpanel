@@ -7766,7 +7766,6 @@ async fn host_logs_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let observed = now_iso_millis_utc();
     let sub = rest.split('/').next().unwrap_or("");
     if sub == "database" {
         let query: std::collections::HashMap<&str, &str> = uri
@@ -7798,57 +7797,9 @@ async fn host_logs_handler(
             .map_err(fail)?;
         return Ok(json_no_store(StatusCode::OK, &out));
     }
-    let unit = if sub.is_empty() { "xpanel" } else { sub };
-    let res = state
-        .executor
-        .run_command(&[
-            "/usr/bin/journalctl".to_string(),
-            "-n".to_string(),
-            "150".to_string(),
-            "--no-pager".to_string(),
-            "--output=short-iso".to_string(),
-        ])
-        .await;
-    let (state_str, lines) = match res {
-        Ok(r) if r.ok => {
-            let items: Vec<serde_json::Value> = r
-                .stdout
-                .lines()
-                .rev()
-                .filter(|l| !l.trim().is_empty())
-                .map(|line| {
-                    let (at, msg) = match line.split_once(' ') {
-                        Some((ts, rest_msg)) => (ts.to_string(), rest_msg.to_string()),
-                        None => (observed.clone(), line.to_string()),
-                    };
-                    serde_json::json!({
-                        "at": at,
-                        "priority": serde_json::Value::Null,
-                        "unit": unit,
-                        "pid": serde_json::Value::Null,
-                        "message": msg,
-                        "messageTruncated": false,
-                    })
-                })
-                .collect();
-            ("read", items)
-        }
-        _ => ("unavailable", Vec::new()),
-    };
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "state": state_str,
-            "source": unit,
-            "unit": unit,
-            "lines": lines.len(),
-            "since": serde_json::Value::Null,
-            "priority": serde_json::Value::Null,
-            "observedAt": observed,
-            "order": "newest-first",
-            "truncated": false,
-            "items": lines,
-        }),
+    Err(RouteError::from_err(
+        xpanel_err(ErrorCode::NotFound, "unknown server log"),
+        &uri,
     ))
 }
 

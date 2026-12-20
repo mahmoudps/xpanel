@@ -354,7 +354,8 @@ impl LifecycleClient {
         // 2. Lock / retirement / maintenance
         let lock = read_lock_state();
         let retirement_pending = Path::new(DEFAULT_LIFECYCLE_RETIREMENT_PATH).exists();
-        let in_flight = self.db.host_operation_in_flight().await.unwrap_or(false);
+        // A job list that cannot be read may hide a running one.
+        let in_flight = self.db.host_operation_in_flight().await.unwrap_or(true);
         let lock_ok = !lock.locked && !retirement_pending && !in_flight;
         checks.push(serde_json::json!({
             "id": "lifecycle_lock",
