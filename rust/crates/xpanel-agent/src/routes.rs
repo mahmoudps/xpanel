@@ -6561,11 +6561,13 @@ async fn host_mail_mailing_lists_restart_handler(
         return Ok(fenced);
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let svc = restart_host_service(&state.executor, "postfix", &state.os).await;
+    restart_host_service(&state.executor, "postfix", &state.os)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({
-            "restarted": svc.is_ok(),
+            "restarted": true,
             "observedAt": now_iso_millis_utc(),
         }),
     ))

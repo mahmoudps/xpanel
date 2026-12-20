@@ -12,6 +12,7 @@ import {
   PageHeader,
   StatusBadge,
   TableSkeleton,
+  Tabs,
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts';
@@ -20,6 +21,7 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts';
 import { useLiveResource } from '../../../lib/live-resource.ts';
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts';
 import { useI18n } from '../../../lib/i18n.tsx';
+import { MailingListsSection } from './MailingListsSection.tsx';
 import {
   bi,
   buildBreadcrumbs,
@@ -80,6 +82,7 @@ interface MaintenanceResponse {
 export function MailboxMaintenancePage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
+  const [activeTab, setActiveTab] = useState('mailboxes');
 
   const maintenance = useLiveResource((signal) =>
     apiGet<MaintenanceResponse>('/api/server/mail-maintenance', { signal }),
@@ -287,71 +290,86 @@ export function MailboxMaintenancePage({ surface, section, page }: WorkspacePage
         ]}
       />
 
-      {error ? (
-        <ErrorState
-          title={bi(locale, 'Unable to load mailbox inventory', 'تعذر تحميل جرد صناديق البريد')}
-          message={error}
-          onRetry={() => void loadList()}
-        />
-      ) : loading && !data ? (
-        <TableSkeleton rows={6} columns={4} />
-      ) : (
-        <DataTable
-          rows={data?.mailboxes ?? []}
-          columns={columns}
-          getRowId={(r) => r.login}
-          getRowLabel={(r) => r.login}
-          selectable={Boolean(data?.jobsAvailable)}
-          searchable
-          searchPlaceholder={bi(locale, 'Search mailbox or account', 'ابحث بصندوق البريد أو الحساب')}
-          searchMatcher={(r, q) =>
-            r.login.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
-          }
-          bulkActions={
-            data?.jobsAvailable
-              ? [
-                  {
-                    id: 'quota-recalc',
-                    label: opLabel('quota-recalc'),
-                    onAction: (rows) =>
-                      setPendingJob({
-                        operation: 'quota-recalc',
-                        mailboxes: rows.map((r) => r.login),
-                      }),
-                  },
-                  {
-                    id: 'resync',
-                    label: opLabel('resync'),
-                    onAction: (rows) =>
-                      setPendingJob({
-                        operation: 'resync',
-                        mailboxes: rows.map((r) => r.login),
-                      }),
-                  },
-                  ...(data.fts === 'configured'
+      <Tabs
+        value={activeTab}
+        onValueChange={setActiveTab}
+        items={[
+          {
+            value: 'mailboxes',
+            label: bi(locale, 'Mailboxes', 'صناديق البريد'),
+            content: error ? (
+              <ErrorState
+                title={bi(locale, 'Unable to load mailbox inventory', 'تعذر تحميل جرد صناديق البريد')}
+                message={error}
+                onRetry={() => void loadList()}
+              />
+            ) : loading && !data ? (
+              <TableSkeleton rows={6} columns={4} />
+            ) : (
+              <DataTable
+                rows={data?.mailboxes ?? []}
+                columns={columns}
+                getRowId={(r) => r.login}
+                getRowLabel={(r) => r.login}
+                selectable={Boolean(data?.jobsAvailable)}
+                searchable
+                searchPlaceholder={bi(locale, 'Search mailbox or account', 'ابحث بصندوق البريد أو الحساب')}
+                searchMatcher={(r, q) =>
+                  r.login.toLowerCase().includes(q) || r.account.toLowerCase().includes(q)
+                }
+                bulkActions={
+                  data?.jobsAvailable
                     ? [
                         {
-                          id: 'index',
-                          label: opLabel('index'),
-                          onAction: (rows: readonly MailboxSummary[]) =>
+                          id: 'quota-recalc',
+                          label: opLabel('quota-recalc'),
+                          onAction: (rows) =>
                             setPendingJob({
-                              operation: 'index',
+                              operation: 'quota-recalc',
                               mailboxes: rows.map((r) => r.login),
                             }),
                         },
+                        {
+                          id: 'resync',
+                          label: opLabel('resync'),
+                          onAction: (rows) =>
+                            setPendingJob({
+                              operation: 'resync',
+                              mailboxes: rows.map((r) => r.login),
+                            }),
+                        },
+                        ...(data.fts === 'configured'
+                          ? [
+                              {
+                                id: 'index',
+                                label: opLabel('index'),
+                                onAction: (rows: readonly MailboxSummary[]) =>
+                                  setPendingJob({
+                                    operation: 'index',
+                                    mailboxes: rows.map((r) => r.login),
+                                  }),
+                              },
+                            ]
+                          : []),
                       ]
-                    : []),
-                ]
-              : undefined
-          }
-          emptyTitle={bi(locale, 'No mailboxes found', 'لا توجد صناديق بريد')}
-          emptyDescription={bi(
-            locale,
-            'Mailboxes provisioned across hosting accounts appear here for quota, resync, and index maintenance.',
-            'تظهر صناديق البريد المنشأة عبر حسابات الاستضافة هنا لصيانة الحصة والمزامنة والفهرسة.',
-          )}
-        />
-      )}
+                    : undefined
+                }
+                emptyTitle={bi(locale, 'No mailboxes found', 'لا توجد صناديق بريد')}
+                emptyDescription={bi(
+                  locale,
+                  'Mailboxes provisioned across hosting accounts appear here for quota, resync, and index maintenance.',
+                  'تظهر صناديق البريد المنشأة عبر حسابات الاستضافة هنا لصيانة الحصة والمزامنة والفهرسة.',
+                )}
+              />
+            ),
+          },
+          {
+            value: 'lists',
+            label: bi(locale, 'Mailing lists', 'القوائم البريدية'),
+            content: <MailingListsSection />,
+          },
+        ]}
+      />
 
       <Drawer
         open={inspectingLogin !== null}
