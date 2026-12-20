@@ -9773,10 +9773,13 @@ async fn account_perl_modules_search_handler(
         "perl.search",
     )
     .await?;
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "results": [] }),
-    ))
+    let words = url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .find_map(|(k, v)| (k == "q").then(|| v.into_owned()))
+        .unwrap_or_default();
+    let out = crate::account_software::perl_search(&words)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &out))
 }
 
 async fn account_pgp_handler(

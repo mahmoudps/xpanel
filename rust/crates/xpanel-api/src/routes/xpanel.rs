@@ -10816,6 +10816,17 @@ async fn account_perl_modules_run(
         .assert_account_features(&caller, &account, &["perl-modules"])
         .await?;
     let parsed = parse_json_object(&body)?;
+    let detail = [
+        (
+            "action".to_owned(),
+            parsed.get("action").cloned().unwrap_or_default(),
+        ),
+        (
+            "module".to_owned(),
+            parsed.get("module").cloned().unwrap_or_default(),
+        ),
+    ]
+    .into();
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -10823,8 +10834,21 @@ async fn account_perl_modules_run(
             &format!("/accounts/{}/perl-modules", account.username),
             Some(Value::Object(parsed)),
         )
-        .await?;
-    Ok(json_response(res))
+        .await;
+    account_audit(
+        &state,
+        &caller,
+        &account,
+        "account.perl_modules",
+        detail,
+        if res.is_ok() {
+            xpanel_core::AuditOutcome::Ok
+        } else {
+            xpanel_core::AuditOutcome::Failed
+        },
+    )
+    .await;
+    Ok(json_response(res?))
 }
 
 async fn account_perl_modules_log(

@@ -796,6 +796,82 @@ pub async fn perl_log(state: &AgentAppState, acc: &AccountRecord) -> Result<Valu
     Ok(json!({ "unit": unit, "lines": &lines[start..] }))
 }
 
+const CPAN_SEARCH_URL: &str = "https://fastapi.metacpan.org/v1/search/web";
+const CPAN_SEARCH_BYTES: u64 = 2 * 1024 * 1024;
+const CPAN_SEARCH_ROWS: usize = 20;
+
+/// One row per distribution, its documented module first. The answer is untrusted: every field is
+/// checked and nothing from it reaches a command.
+fn cpan_results(text: &str) -> Option<Vec<Value>> {
+    let answer: Value = serde_json::from_str(text).ok()?;
+    let mut found = Vec::new();
+    for result in answer["results"].as_array()?.iter().take(CPAN_SEARCH_ROWS) {
+        let hits = result["hits"].as_array()?;
+        let Some((hit, name)) = hits.iter().find_map(|h| {
+            let name = h["documentation"].as_str().filter(|n| is_perl_module(n))?;
+            Some((h, name))
+        }) else {
+            continue;
+        };
+        let version = hit["module"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["name"] == name)
+            .and_then(|m| m["version"].as_str())
+            .filter(|v| {
+                v.len() <= 32
+                    && v.chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '_' | 'v'))
+            });
+        let description: String = hit["abstract"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(300)
+            .collect();
+        found.push(json!({
+            "name": name, "version": version, "description": description.trim(),
+        }));
+    }
+    Some(found)
+}
+
+/// `GET /accounts/{username}/perl-modules/search?q=<words>`: CPAN modules by keyword.
+pub async fn perl_search(query: &str) -> Result<Value> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if !is_match(&RE, r"^[A-Za-z0-9_:. +-]{2,100}$", query) {
+        return Err(unchanged(
+            ErrorCode::Validation,
+            "search for 2 to 100 letters, digits or module name characters",
+        ));
+    }
+    let words = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("q", query)
+        .append_pair("size", &CPAN_SEARCH_ROWS.to_string())
+        .finish();
+    let address = format!("{CPAN_SEARCH_URL}?{words}");
+    let executor = LinuxHostExecutor::with_limits(10_000, CPAN_SEARCH_BYTES as usize);
+    let answer = crate::alerts::https_get_bounded(&executor, &address, 8, CPAN_SEARCH_BYTES).await;
+    let modules = match answer {
+        Ok((200, text)) => cpan_results(&text),
+        _ => None,
+    };
+    modules
+        .map(|m| json!({ "query": query, "modules": m }))
+        .ok_or_else(|| {
+            xpanel_err_detail(
+                ErrorCode::ServiceUnavailable,
+                "the CPAN search is unavailable right now",
+                &[
+                    ("stateChanged", json!(false)),
+                    ("reason", json!("cpan_search_unavailable")),
+                ],
+            )
+        })
+}
+
 // ---------------------------------------------------------------- Images
 
 pub const PYTHON: &str = "/usr/bin/python3";
@@ -1130,6 +1206,24 @@ pub(crate) mod tests {
                 "JSON::Tiny"
             ]
         );
+    }
+
+    #[test]
+    fn a_cpan_answer_lists_only_checked_module_names_and_versions() {
+        let answer = json!({ "results": [
+            { "hits": [{ "documentation": "JSON::Tiny", "abstract": "Minimal\nJSON",
+                "module": [{ "name": "JSON::Tiny", "version": "0.58" }] }] },
+            { "hits": [{ "documentation": "--help; rm", "module": [] }] },
+            { "hits": [{ "documentation": "JSON::PP", "module": [{ "name": "JSON::PP", "version": "<b>" }] }] },
+        ] });
+        assert_eq!(
+            cpan_results(&answer.to_string()).unwrap(),
+            [
+                json!({ "name": "JSON::Tiny", "version": "0.58", "description": "Minimal JSON" }),
+                json!({ "name": "JSON::PP", "version": null, "description": "" }),
+            ]
+        );
+        assert!(cpan_results("{}").is_none());
     }
 
     #[test]
