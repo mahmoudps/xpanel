@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_state::StateStore;
+use xpanel_state::update_policy::UpdatePreferences;
 
 use crate::AppState;
 use crate::portable_settings::{SECTIONS, Section, section};
@@ -45,34 +46,17 @@ fn invalid(message: &str) -> ApiError {
     ApiError::unchanged(ErrorCode::Validation, message)
 }
 
-/// The update preferences as they are saved: tier, updates, security patches, major delay.
-pub fn update_preferences(body: &Value) -> Result<Value> {
-    let bad = |m: &str| XpanelError::new(ErrorCode::Validation, m);
-    let tier = body
-        .get("tier")
-        .and_then(Value::as_str)
-        .filter(|t| matches!(*t, "long-term" | "stable" | "release" | "current" | "edge"))
-        .ok_or_else(|| bad("valid update tier is required"))?;
-    let updates = body
-        .get("updates")
-        .and_then(Value::as_str)
-        .filter(|u| matches!(*u, "automatic" | "manual"))
-        .ok_or_else(|| bad("updates must be automatic or manual"))?;
-    let security_patches = body
-        .get("securityPatches")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| bad("securityPatches boolean is required"))?;
-    let major_delay_days = body
-        .get("majorDelayDays")
-        .and_then(Value::as_u64)
-        .filter(|&d| d <= 365)
-        .ok_or_else(|| bad("majorDelayDays must be between 0 and 365"))?;
-    Ok(json!({
-        "tier": tier,
-        "updates": updates,
-        "securityPatches": security_patches,
-        "majorDelayDays": major_delay_days,
-    }))
+/// The update preferences as they are saved: tier, updates, major delay.
+pub fn update_preferences(body: &Value) -> Result<UpdatePreferences> {
+    serde_json::from_value::<UpdatePreferences>(body.clone())
+        .ok()
+        .filter(UpdatePreferences::valid)
+        .ok_or_else(|| {
+            XpanelError::new(
+                ErrorCode::Validation,
+                "tier must be long-term, stable or current, updates automatic or manual, and majorDelayDays 0 to 365",
+            )
+        })
 }
 
 fn content_revision(v: Option<&Value>) -> String {
@@ -887,10 +871,10 @@ mod tests {
     fn sections_validate_with_their_own_rules() {
         let prefs = section("update-preferences").unwrap();
         assert!((prefs.valid)(
-            &json!({ "tier": "stable", "updates": "manual", "securityPatches": true, "majorDelayDays": 0 })
+            &json!({ "tier": "stable", "updates": "manual", "majorDelayDays": 0 })
         ));
         assert!(!(prefs.valid)(
-            &json!({ "tier": "stable", "updates": "manual", "securityPatches": true, "majorDelayDays": 0, "owner": "x" })
+            &json!({ "tier": "stable", "updates": "manual", "majorDelayDays": 0, "owner": "x" })
         ));
         assert!(!(prefs.valid)(&json!({ "tier": "nightly" })));
         let maint = section("maintenance-schedule").unwrap();

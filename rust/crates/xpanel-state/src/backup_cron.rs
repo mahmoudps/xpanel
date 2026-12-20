@@ -2,6 +2,8 @@
 //! `*/n` or `a-b/n`, and comma lists. Day of month and day of week match like cron(8): when
 //! both are restricted, either one matching is enough.
 
+use time::OffsetDateTime;
+
 /// A parsed expression: one allowed-value bitmap per field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupCron {
@@ -75,6 +77,28 @@ impl BackupCron {
             _ => dom && dow,
         };
         has(0, minute) && has(1, hour) && has(3, month) && day_ok
+    }
+
+    /// Whether a matching minute lies after `from`, up to the minute of `now`.
+    pub fn fired_between(&self, from: OffsetDateTime, now: OffsetDateTime) -> bool {
+        let mut t = now
+            .replace_second(0)
+            .unwrap_or(now)
+            .replace_nanosecond(0)
+            .unwrap_or(now);
+        while t > from {
+            if self.matches(
+                u32::from(t.minute()),
+                u32::from(t.hour()),
+                u32::from(t.day()),
+                t.month() as u32,
+                u32::from(t.weekday().number_days_from_sunday()),
+            ) {
+                return true;
+            }
+            t -= time::Duration::minutes(1);
+        }
+        false
     }
 }
 

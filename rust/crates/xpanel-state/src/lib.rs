@@ -113,6 +113,7 @@ pub mod paths;
 pub mod server_settings;
 pub mod store;
 pub mod types;
+pub mod update_policy;
 pub mod validate;
 
 pub use atomic::{

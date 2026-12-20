@@ -14,11 +14,11 @@ Scope: Change Hostname, Resolver Configuration, Add an A Entry for Hostname, Per
 - **Domain forwards** take one pool address each and render one nginx server on port 80. Pool binding stays with the IP alias reconcile.
 - **System mail** edits `/etc/aliases` in the generation with one managed block, like `/etc/hosts`, and runs `newaliases`.
 - **`domains.docrootPublicHtml` starts off**, unlike cPanel: addon domains here live in `~/domains/<name>/public_html` by default and owners may already choose other roots.
-- **Updater.** The signed release manifest names no tier and no remote feed exists, so a tier bounds how far an automatic update may move: long-term patches only, stable and release the same major, current and edge any newer. Security patches stay inside major.minor whatever the tier. A release comes only from verified staged releases, through the same route an operator uses, as the root principal who saved the preferences; a disabled owner stops the updater.
+- **Updater.** The signed release manifest names no tier and no remote feed exists, so a tier bounds how far an automatic update may move: long-term patches only, stable the same major, current any newer. There is no separate security switch, because the manifest marks no release as a security release. A release comes only from the releases staged under `/opt/xpanel/releases`, through the same upgrade an operator starts, and is audited as `system:updater`.
 
 ## Resource use
 
-No new daemon. The updater runs on the agent's existing minute timer and reads two small files per tick. A disabled role frees its daemon's memory.
+No new daemon. The updater runs every five minutes in the agent and reads a few small files per tick. A disabled role frees its daemon's memory.
 
 ## Not built, with the reason
 

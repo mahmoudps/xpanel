@@ -20,7 +20,6 @@ import {
   Skeleton,
   StatStrip,
   StatusBadge,
-  Switch,
   Tabs,
   useToast,
   type DataTableColumn,
@@ -36,17 +35,17 @@ import {
   type ParsedErrorInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
+import type { LocaleCode } from '../../../lib/types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
-type UpdateTier = 'long-term' | 'stable' | 'release' | 'current' | 'edge'
+type UpdateTier = 'long-term' | 'stable' | 'current'
 
-const VALID_TIERS = new Set<UpdateTier>(['long-term', 'stable', 'release', 'current', 'edge'])
+const VALID_TIERS = new Set<UpdateTier>(['long-term', 'stable', 'current'])
 
 interface UpdatePreferencesFields {
   readonly revision?: string
   readonly tier?: UpdateTier
   readonly updates?: 'automatic' | 'manual'
-  readonly securityPatches?: boolean
   readonly majorDelayDays?: number
 }
 
@@ -60,28 +59,48 @@ function normalizeUpdatePreferences(raw: UpdatePreferencesResponse | null | unde
   readonly revision: string | undefined
   readonly tier: UpdateTier
   readonly updates: 'automatic' | 'manual'
-  readonly securityPatches: boolean
   readonly majorDelayDays: number
 } {
   const src = raw && typeof raw.data === 'object' && raw.data !== null ? raw.data : raw
   const tier = src?.tier && VALID_TIERS.has(src.tier) ? src.tier : 'stable'
   const updates = src?.updates === 'automatic' ? 'automatic' : 'manual'
-  const securityPatches = typeof src?.securityPatches === 'boolean' ? src.securityPatches : true
   const majorDelayDays =
     typeof src?.majorDelayDays === 'number' && Number.isFinite(src.majorDelayDays) ? src.majorDelayDays : 0
   const revision = typeof src?.revision === 'string' && src.revision.length > 0 ? src.revision : undefined
-  return { revision, tier, updates, securityPatches, majorDelayDays }
+  return { revision, tier, updates, majorDelayDays }
 }
 
 interface UpgradePlanResponse {
   readonly currentVersion?: string
   readonly current?: { readonly version?: string; readonly revision?: string }
-  readonly targetVersion?: string | null
   readonly lastUpgrade?: { readonly toVersion?: string | null; readonly status?: string } | null
   readonly revision?: string
   readonly available?: boolean
   readonly reason?: string | null
-  readonly channels?: readonly { readonly tier: string; readonly version: string }[]
+  /** Releases extracted on this server that are newer than the running one, newest first. */
+  readonly staged?: readonly string[]
+  readonly updater?: {
+    readonly checkedAt?: string | null
+    readonly lastResult?: UpdaterResult | null
+  } | null
+}
+
+interface UpdaterResult {
+  readonly at: string
+  readonly outcome: 'nothing-due' | 'refused' | 'started' | 'updated' | 'failed'
+  readonly version: string | null
+  readonly reason: string | null
+}
+
+function updaterResultText(locale: LocaleCode, result: UpdaterResult): string {
+  const version = result.version ?? ''
+  switch (result.outcome) {
+    case 'nothing-due': return bi(locale, 'No staged release was due', 'لا يوجد إصدار مجهّز حان موعده')
+    case 'refused': return bi(locale, `The update to ${version} could not start`, `تعذر بدء التحديث إلى ${version}`)
+    case 'started': return bi(locale, `The update to ${version} started`, `بدأ التحديث إلى ${version}`)
+    case 'updated': return bi(locale, `Updated to ${version}`, `تم التحديث إلى ${version}`)
+    case 'failed': return bi(locale, `The update to ${version} did not finish`, `لم يكتمل التحديث إلى ${version}`)
+  }
 }
 
 interface UpgradeStatusResponse {
@@ -120,11 +139,9 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const tierOptions = useMemo(
     () => [
-      { value: 'long-term', label: bi(locale, 'Long-Term Support (LTS)', 'دعم طويل الأمد (LTS)') },
-      { value: 'stable', label: bi(locale, 'Stable', 'مستقر') },
-      { value: 'release', label: bi(locale, 'Release (Recommended)', 'الإصدار القياسي (موصى به)') },
-      { value: 'current', label: bi(locale, 'Current', 'حالي') },
-      { value: 'edge', label: bi(locale, 'Edge', 'تجريبي متقدم') },
+      { value: 'long-term', label: bi(locale, 'Patches of the running minor version', 'تصحيحات الإصدار الفرعي الحالي فقط') },
+      { value: 'stable', label: bi(locale, 'Releases of the running major version', 'إصدارات الإصدار الرئيسي الحالي') },
+      { value: 'current', label: bi(locale, 'Every newer release', 'كل إصدار أحدث') },
     ],
     [locale],
   )
@@ -162,26 +179,26 @@ export default function UpgradePage(props: WorkspacePageProps) {
     return {
       tier: normalized.tier,
       updatesMode: normalized.updates,
-      securityPatches: normalized.securityPatches,
       majorDelayDays: String(normalized.majorDelayDays),
       revision: normalized.revision ?? '',
     }
   }, [prefs])
   const prefsForm = useLiveForm(savedPrefs, {
-    tier: 'release' as UpdateTier,
+    tier: 'stable' as UpdateTier,
     updatesMode: 'manual' as 'automatic' | 'manual',
-    securityPatches: true,
     majorDelayDays: '0',
     revision: '',
   })
-  const { tier, updatesMode, securityPatches, majorDelayDays } = prefsForm.values
+  const { tier, updatesMode, majorDelayDays } = prefsForm.values
   const setTier = (value: UpdateTier) => prefsForm.set('tier', value)
   const setUpdatesMode = (value: 'automatic' | 'manual') => prefsForm.set('updatesMode', value)
-  const setSecurityPatches = (value: boolean) => prefsForm.set('securityPatches', value)
   const setMajorDelayDays = (value: string) => prefsForm.set('majorDelayDays', value)
 
+  const stagedReleases = upgradePlan?.staged ?? []
+  const updaterResult = upgradePlan?.updater?.lastResult ?? null
+
   const savedTarget = useMemo(
-    () => (data ? { targetVersion: data.upgradePlan?.targetVersion ?? '' } : null),
+    () => (data ? { targetVersion: data.upgradePlan?.staged?.[0] ?? '' } : null),
     [data],
   )
   const targetForm = useLiveForm(savedTarget, { targetVersion: '' })
@@ -212,7 +229,6 @@ export default function UpgradePage(props: WorkspacePageProps) {
       await apiPut<UpdatePreferencesResponse>('/api/server/update-preferences', {
         tier,
         updates: updatesMode,
-        securityPatches,
         majorDelayDays: delay,
         ...(editedRevision ? { expectedRevision: editedRevision } : {}),
       })
@@ -452,10 +468,12 @@ export default function UpgradePage(props: WorkspacePageProps) {
           <StatStrip
             items={[
               {
-                id: 'tier',
-                label: bi(locale, 'Release tier', 'قناة الإصدار'),
-                value: tierOptions.find((o) => o.value === tier)?.label ?? tier,
-                helper: updatesMode === 'automatic'
+                id: 'staged',
+                label: bi(locale, 'Newest staged release', 'أحدث إصدار مجهّز'),
+                value: upgradePlan
+                  ? <Bdi>{stagedReleases[0] ?? bi(locale, 'None', 'لا يوجد')}</Bdi>
+                  : '—',
+                helper: savedPrefs?.updatesMode === 'automatic'
                   ? bi(locale, 'Automatic updates', 'تحديثات تلقائية')
                   : bi(locale, 'Manual approval', 'موافقة يدوية'),
               },
@@ -504,20 +522,20 @@ export default function UpgradePage(props: WorkspacePageProps) {
             items={[
               {
                 value: 'channel',
-                label: bi(locale, 'Release tier & policy', 'قناة الإصدار والسياسة'),
+                label: bi(locale, 'Update policy', 'سياسة التحديث'),
                 content: (
                   <Card>
                     <CardHeader
-                      title={bi(locale, 'Panel release channel', 'قناة إصدار اللوحة')}
+                      title={bi(locale, 'Update policy', 'سياسة التحديث')}
                       subtitle={bi(
                         locale,
-                        'Control how panel releases, security patches, and major version transitions are staged.',
-                        'تحكم في آلية تلقي إصدارات اللوحة وتصحيحات الأمان والترقيات الرئيسية.',
+                        'An automatic update takes a signed release already staged on this server. Nothing is downloaded.',
+                        'يأخذ التحديث التلقائي إصداراً موقّعاً مجهّزاً مسبقاً على هذا الخادم. لا يُنزَّل أي شيء.',
                       )}
                     />
                     <CardBody className="ds-form">
                       <LiveFormNotice form={prefsForm} />
-                      <Field label={bi(locale, 'Release tier', 'قناة الإصدار')}>
+                      <Field label={bi(locale, 'Releases to take automatically', 'الإصدارات التي تُؤخذ تلقائياً')}>
                         {({ id }) => (
                           <Select
                             id={id}
@@ -536,7 +554,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
                             onValueChange={(v) => setUpdatesMode(v as 'automatic' | 'manual')}
                             options={[
                               { value: 'manual', label: bi(locale, 'Manual approval before upgrade', 'موافقة يدوية قبل الترقية') },
-                              { value: 'automatic', label: bi(locale, 'Automatic during maintenance window', 'تلقائي خلال نافذة الصيانة') },
+                              { value: 'automatic', label: bi(locale, 'Automatic at the updater time', 'تلقائي في وقت المحدّث') },
                             ]}
                           />
                         )}
@@ -559,11 +577,13 @@ export default function UpgradePage(props: WorkspacePageProps) {
                         )}
                       </Field>
 
-                      <Switch
-                        checked={securityPatches}
-                        onCheckedChange={setSecurityPatches}
-                        label={bi(locale, 'Install security patches automatically', 'تثبيت تصحيحات الأمان تلقائياً')}
-                      />
+                      {updaterResult ? (
+                        <p className="text-[13px] text-text-2">
+                          {bi(locale, 'Last automatic run', 'آخر تشغيل تلقائي')}{' '}
+                          <Bdi>{formatTimestamp(updaterResult.at, locale)}</Bdi>: {updaterResultText(locale, updaterResult)}
+                          {updaterResult.reason ? <>. <Bdi>{updaterResult.reason}</Bdi></> : null}
+                        </p>
+                      ) : null}
                     </CardBody>
                     <CardFooter>
                       <Button

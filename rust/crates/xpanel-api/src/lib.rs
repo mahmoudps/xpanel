@@ -138,6 +138,7 @@ use xpanel_db::repos::{
 use xpanel_db::{Db, NewAuditEntry};
 use xpanel_state::lifecycle_admission::{LifecycleAdmissionController, LifecyclePublicStatus};
 use xpanel_state::paths::Preference;
+use xpanel_state::update_policy::{self, UpdatePreferences};
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
     AccountLimits, AccountLogSettings, AccountPatch, BrandingAssetKind, CertificateSource,
@@ -5798,45 +5799,12 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
         }
         "server.ops.system_mail.get" => mail_policy::system_mail_get(store)?,
         "server.ops.update_preferences.get" => {
-            let saved = store.server_settings().read_or_default(
-                UPDATE_PREFERENCES_FILE,
-                json!({
-                    "tier": "stable",
-                    "updates": "manual",
-                    "securityPatches": true,
-                    "majorDelayDays": 0
-                }),
-            )?;
-            let tier = saved
-                .get("tier")
-                .and_then(Value::as_str)
-                .unwrap_or("stable");
-            let updates = saved
-                .get("updates")
-                .and_then(Value::as_str)
-                .unwrap_or("manual");
-            let security_patches = saved
-                .get("securityPatches")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let major_delay_days = saved
-                .get("majorDelayDays")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let core = json!({
-                "tier": tier,
-                "updates": updates,
-                "securityPatches": security_patches,
-                "majorDelayDays": major_delay_days,
-            });
-            let revision = panel_config_revision("update-preferences", &core);
-            json!({
-                "revision": revision,
-                "tier": tier,
-                "updates": updates,
-                "securityPatches": security_patches,
-                "majorDelayDays": major_delay_days,
-            })
+            update_preferences_view(&UpdatePreferences::from_saved(
+                store
+                    .server_settings()
+                    .read_value_if_exists(update_policy::PREFERENCES_FILE)?
+                    .as_ref(),
+            ))
         }
         "server.registered_apps.list" => store
             .server_settings()
@@ -10394,23 +10362,11 @@ fn dispatch_store_mutate(
             Ok(json!({ "revoked": id }))
         }
         "server.ops.update_preferences.put" => {
-            let rel = UPDATE_PREFERENCES_FILE;
-            let existing = store.server_settings().read_or_default(
-                rel,
-                json!({
-                    "tier": "stable",
-                    "updates": "manual",
-                    "securityPatches": true,
-                    "majorDelayDays": 0
-                }),
-            )?;
-            let cur_core = json!({
-                "tier": existing.get("tier").and_then(Value::as_str).unwrap_or("stable"),
-                "updates": existing.get("updates").and_then(Value::as_str).unwrap_or("manual"),
-                "securityPatches": existing.get("securityPatches").and_then(Value::as_bool).unwrap_or(true),
-                "majorDelayDays": existing.get("majorDelayDays").and_then(Value::as_u64).unwrap_or(0),
-            });
-            let cur_rev = panel_config_revision("update-preferences", &cur_core);
+            let rel = update_policy::PREFERENCES_FILE;
+            let current = UpdatePreferences::from_saved(
+                store.server_settings().read_value_if_exists(rel)?.as_ref(),
+            );
+            let cur_rev = panel_config_revision("update-preferences", &json!(current));
             if let Some(exp) = body.get("expectedRevision").and_then(Value::as_str)
                 && exp != cur_rev
             {
@@ -10419,11 +10375,9 @@ fn dispatch_store_mutate(
                     "update preferences changed; reload before saving",
                 ));
             }
-            let core = config_cluster::update_preferences(body)?;
-            store.server_settings().write_json(rel, &core)?;
-            let mut view = core.clone();
-            view["revision"] = json!(panel_config_revision("update-preferences", &core));
-            Ok(view)
+            let next = config_cluster::update_preferences(body)?;
+            store.server_settings().write_json(rel, &next)?;
+            Ok(update_preferences_view(&next))
         }
         "server.sec.dispatch" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
@@ -11524,7 +11478,11 @@ fn log_archive_defaults(
 }
 
 /// Where the update preferences are saved; the configuration cluster carries the file as is.
-pub(crate) const UPDATE_PREFERENCES_FILE: &str = "ops-update-prefs.json";
+fn update_preferences_view(prefs: &UpdatePreferences) -> Value {
+    let mut view = json!(prefs);
+    view["revision"] = json!(panel_config_revision("update-preferences", &json!(prefs)));
+    view
+}
 
 /// Seconds between two reads of the job table for `job.changed` events.
 const JOB_WATCH_INTERVAL_SECS: u64 = 3;

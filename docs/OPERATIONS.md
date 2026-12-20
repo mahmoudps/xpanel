@@ -87,6 +87,25 @@ The upgrade checks the active release's signed inventory and schema, verifies an
 
 - **From xWHM:** **Server > Upgrade** (`xwhmapi server upgrade_preflight` / `xwhmapi server upgrade_start`) displays staged releases, runs preflight, and triggers the upgrade over `/run/xpanel-lifecycle/upgrade.sock`, waking the socket-activated `xpanel-lifecycle` coordinator.
 
+### Staging a release and automatic updates
+
+xPanel has no release feed and downloads nothing. A release is staged by extracting its signed archive beside the running one; the command verifies the publisher signature, the archive key and the digest first:
+
+```sh
+xpanel-ctl release extract --archive <archive> --manifest <manifest> --sha256 <digest> \
+  --hmac-key-file /etc/xpanel/release-hmac.key --keys-file /etc/xpanel/release-keys.json \
+  --dest /opt/xpanel/releases/<version>
+```
+
+**Server > Upgrade** lists staged releases newer than the running one and offers the newest. Release retention keeps them until they have been installed here once.
+
+With automatic updates on, the agent serves the updater time of **Server > Scheduled tasks** (UTC, `30 3 * * *` unless saved). It starts the newest staged release the policy admits: patches of the running minor version, releases of the running major version, or every newer release. A release of another major version also waits the saved number of days after this server first saw it staged. The upgrade is the same one the page starts, with the same preflight, database backup and restore on failure.
+
+- It never starts while another job, a backup transfer or a lifecycle operation is active. It tries again every five minutes for one hour after the scheduled time, then waits for the next one.
+- A release that ran here before, or whose upgrade was already started here, is never taken again automatically. After a rollback or a failed upgrade, start it from the page.
+- The start is audited as `panel.upgrade.dispatch` by `system:updater`. The administrator address gets a mail when the update finishes, fails or could not start; the last result is also on the page and in `/var/lib/xpanel/updater.json`.
+- The policy names no security patches, because the signed release manifest does not mark them.
+
 ### Verifying API readiness after a release
 
 The lifecycle coordinator can start the API before it publishes the final journal entry and
@@ -145,7 +164,7 @@ Configuration generations and releases are separate: a generation rollback never
 
 ## Release retention
 
-Installed releases live side by side under `/opt/xpanel/releases`. After an upgrade settles successfully, `xpanel-ctl releases prune` removes releases nothing needs any more. It never prunes after a failed or rolled-back upgrade. A release stays when a verified record or live reference names it: the current release, the rollback target, an open transition, a newer or unfinished prepared release, a unit file, or a running process.
+Installed releases live side by side under `/opt/xpanel/releases`. After an upgrade settles successfully, `xpanel-ctl releases prune` removes releases nothing needs any more. It never prunes after a failed or rolled-back upgrade. A release stays when a verified record or live reference names it: the current release, the rollback target, an open transition, a newer or unfinished prepared release, a newer staged release that was never installed here, a unit file, or a running process.
 
 The upgrade reports the result as `releaseRetention` in its outcome. Retention reads only the schema 2 transition journals the upgrade writes; any other file in `/var/lib/xpanel-lifecycle/installation-transitions` stops it with `RELEASE_RETENTION_RECORD_UNVERIFIED`, naming the file, and nothing is removed.
 

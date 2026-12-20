@@ -2786,6 +2786,13 @@ pub fn plan_release_retention(facts: &RetentionFacts) -> RetentionPlan {
             keep(&p.version, "prepared");
         }
     }
+    for ver in &facts.releases {
+        if compare_semver(ver, &facts.current).is_gt()
+            && !facts.transitions.iter().any(|t| t.target == *ver)
+        {
+            keep(ver, "staged");
+        }
+    }
     for u in &facts.units {
         keep(u, "unit");
     }

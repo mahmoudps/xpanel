@@ -525,8 +525,8 @@ export default function ScheduledTasksPage(props: WorkspacePageProps) {
                     title={bi(locale, 'Automatic updater schedule', 'جدول التحديث التلقائي')}
                     subtitle={bi(
                       locale,
-                      'Configure when daily xPanel package and security maintenance runs.',
-                      'حدد وقت تشغيل التحديث اليومي وصيانة الأمان للوحة.',
+                      'When an automatic panel update may start, in UTC. Turn automatic updates on in Upgrade Panel.',
+                      'الوقت الذي قد يبدأ فيه تحديث اللوحة التلقائي، بتوقيت UTC. فعّل التحديثات التلقائية من صفحة ترقية اللوحة.',
                     )}
                   />
                   <CardBody className="space-y-6">

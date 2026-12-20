@@ -166,9 +166,7 @@ use crate::db_adapter::SqliteAgentDb;
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::host_info::HostMetricsService;
-use crate::lifecycle_client::{
-    DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_TRUSTED_RELEASES_DIR, LifecycleClient,
-};
+use crate::lifecycle_client::{DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_RELEASES_DIR, LifecycleClient};
 use crate::listener::{resolve_socket_gid, serve_unix_listener};
 use crate::peer_auth::{
     assert_agent_credential, load_agent_credential_file, resolve_provisioned_peer_uids,
@@ -332,12 +330,12 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         DEFAULT_LIFECYCLE_OPERATOR_SOCK,
     );
     let launcher_pub = env_path("XPANEL_LIFECYCLE_PUB_PATH", DEFAULT_LIFECYCLE_PUB_PATH);
-    let trusted_releases = env_path("XPANEL_TRUSTED_RELEASES_DIR", DEFAULT_TRUSTED_RELEASES_DIR);
+    let releases_dir = env_path("XPANEL_RELEASES_DIR", DEFAULT_RELEASES_DIR);
     let lifecycle = Arc::new(LifecycleClient::new(
         upgrade_sock,
         operator_sock,
         launcher_pub,
-        trusted_releases,
+        releases_dir,
         store.clone(),
         db.clone(),
         executor.clone(),
@@ -645,10 +643,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             updater::UPDATER_INTERVAL_SECS,
             state.clone(),
             shutdown_rx.clone(),
-            |st| async move {
-                let at = schedulers::iso(time::OffsetDateTime::now_utc());
-                updater::tick(&st, Path::new(updater::UPDATER_LEDGER), &at)
-            },
+            |st| async move { updater::tick(&st, time::OffsetDateTime::now_utc()).await },
         ),
     ];
 

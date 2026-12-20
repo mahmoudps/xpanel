@@ -58,10 +58,10 @@ pub const SECTIONS: [Section; 11] = [
         id: "update-preferences",
         valid: |v| {
             crate::config_cluster::update_preferences(v).is_ok()
-                && v.as_object().is_some_and(|o| o.len() == 4)
+                && v.as_object().is_some_and(|o| o.len() == 3)
         },
         source: Source::File {
-            path: crate::UPDATE_PREFERENCES_FILE,
+            path: xpanel_state::update_policy::PREFERENCES_FILE,
             mode: 0o600,
         },
     },

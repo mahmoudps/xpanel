@@ -2380,24 +2380,7 @@ pub fn schedule_due(
         // runs it missed instead of running them all at once.
         let window = time::Duration::seconds(2 * SCHEDULER_TICK.as_secs() as i64);
         let from = last.map_or(now - window, |l| l.max(now - window));
-        let mut t = now
-            .replace_second(0)
-            .unwrap_or(now)
-            .replace_nanosecond(0)
-            .unwrap_or(now);
-        while t > from {
-            if cron.matches(
-                u32::from(t.minute()),
-                u32::from(t.hour()),
-                u32::from(t.day()),
-                t.month() as u32,
-                u32::from(t.weekday().number_days_from_sunday()),
-            ) {
-                return true;
-            }
-            t -= time::Duration::minutes(1);
-        }
-        return false;
+        return cron.fired_between(from, now);
     }
     let Some(period) = schedule_period(&schedule.frequency) else {
         return false;
