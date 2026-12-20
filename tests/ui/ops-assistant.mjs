@@ -599,8 +599,8 @@ async function reviewAndRun(browser) {
     }
     assert.deepEqual(posts.slice(beforeProfile), ['policy', 'policy'])
     console.log('Confirmed profiles applied to all grants with scheduled checks and conditional proposals verified')
-  } catch {
-    throw new Error('Rust fixture failed during ' + step)
+  } catch (cause) {
+    throw new Error('Rust fixture failed during ' + step, { cause })
   } finally {
     await page.close()
     await panel.close()
