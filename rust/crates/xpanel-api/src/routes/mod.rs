@@ -607,18 +607,18 @@ mod reader_language_tests {
     #[test]
     fn a_known_text_is_put_in_the_reader_language_and_a_typed_one_stays() {
         let mut view = json!({
-            "accounts": { "reason": "filesystem quota reporting is not enabled on /home" },
-            "vendors": [{ "description": "my own rules", "name": "filesystem quota reporting is not enabled on /home" }],
+            "accounts": { "reason": "disk quotas are not enabled on the filesystem that holds the account homes" },
+            "vendors": [{ "description": "my own rules", "name": "disk quotas are not enabled on the filesystem that holds the account homes" }],
         });
         translate_texts(&mut view, &["reason", "description"], Locale::Ar);
         assert_eq!(
             view["accounts"]["reason"],
-            json!("تقارير حصص نظام الملفات غير مفعّلة على /home")
+            json!("حصص القرص غير مفعّلة على نظام الملفات الذي يحوي مجلدات الحسابات")
         );
         assert_eq!(view["vendors"][0]["description"], json!("my own rules"));
         assert_eq!(
             view["vendors"][0]["name"],
-            json!("filesystem quota reporting is not enabled on /home")
+            json!("disk quotas are not enabled on the filesystem that holds the account homes")
         );
     }
 

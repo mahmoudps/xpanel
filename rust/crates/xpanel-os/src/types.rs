@@ -157,6 +157,8 @@ pub enum SystemdVerb {
     Reload,
     Enable,
     Disable,
+    #[serde(rename = "reset-failed")]
+    ResetFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -191,13 +193,6 @@ pub enum HostAction {
     },
     RemovePath {
         path: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    SetQuota {
-        user: String,
-        block_soft_kb: u64,
-        block_hard_kb: u64,
-        filesystem: String,
     },
     #[serde(rename_all = "camelCase")]
     SiteQuota {

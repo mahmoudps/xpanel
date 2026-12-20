@@ -18,6 +18,8 @@ use xpanel_core::{EntryPoint, ErrorCode};
 use xpanel_state::{PanelGateBasicAuth, PanelGatePolicy, SecAccessEntry, SecPanelAccessPolicy};
 
 use crate::auth::{verify_password_argon2id, verify_service_password};
+use xpanel_db::repos::lockouts::LoginSurface;
+use xpanel_db::repos::principals::find_principal_by_username;
 use crate::csrf::{constant_time_eq, has_valid_ingress_secret};
 use crate::handoff::{consume_panel_handoff_login, handle_temporary_login};
 use crate::routes::{ApiError, json_response};
@@ -689,53 +691,7 @@ pub async fn handle_hook_op(
                 .forward_agent_raw(None, Method::GET, &agent_path, None, None)
                 .await
         }
-        "dav-authorize" => {
-            let auth_hdr = headers
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            let Some(b64) = auth_hdr
-                .strip_prefix("Basic ")
-                .or_else(|| auth_hdr.strip_prefix("basic "))
-            else {
-                return Ok(plain_status(
-                    StatusCode::UNAUTHORIZED,
-                    &[(
-                        "www-authenticate",
-                        "Basic realm=\"xPanel DAV\", charset=\"UTF-8\"",
-                    )],
-                ));
-            };
-            let Ok(bytes) = B64.decode(b64.trim().as_bytes()) else {
-                return Ok(plain_status(StatusCode::UNAUTHORIZED, &[]));
-            };
-            let Ok(cred) = String::from_utf8(bytes) else {
-                return Ok(plain_status(StatusCode::UNAUTHORIZED, &[]));
-            };
-            let Some((login, pass)) = cred.split_once(':') else {
-                return Ok(plain_status(StatusCode::UNAUTHORIZED, &[]));
-            };
-            let mailbox = login.trim().to_ascii_lowercase();
-            let Some(su) = state.find_service_user_by_login(&mailbox).await? else {
-                return Ok(plain_status(StatusCode::UNAUTHORIZED, &[]));
-            };
-            if !su.services.email || !verify_service_password(pass, &su.password_hash).await? {
-                return Ok(plain_status(StatusCode::UNAUTHORIZED, &[]));
-            }
-            let Some(acct) = state.read_account_by_id(&su.account_id).await? else {
-                return Ok(plain_status(StatusCode::FORBIDDEN, &[]));
-            };
-            if acct.status != xpanel_core::AccountStatus::Active {
-                return Ok(plain_status(StatusCode::FORBIDDEN, &[]));
-            }
-            Ok(plain_status(
-                StatusCode::OK,
-                &[
-                    ("x-xpanel-dav-user", &su.login),
-                    ("x-xpanel-dav-account", &acct.username),
-                ],
-            ))
-        }
+        "dav-authorize" => dav_authorize(state, headers).await,
         "whmcs-provision" => {
             let tok = headers
                 .get("x-xpanel-whmcs-token")
@@ -786,6 +742,118 @@ pub async fn handle_hook_op(
             format!("unsupported hook operation: {other}"),
         )),
     }
+}
+
+/// Web Disk and calendar sign-in behind nginx `auth_request`. nginx turns every answer but 2xx,
+/// 401 and 403 into a 500, so each refusal is one of those. The server block names the account
+/// and the service: a login of another account is refused. A Web Disk login is the account itself
+/// (its panel password, while two-factor sign-in is off) or a user with Web Disk on; the answer
+/// names the Web Disk instance that serves the login's folder. A calendar login is a mailbox.
+async fn dav_authorize(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
+    let ask = dav_ask;
+    let forbidden = || plain_status(StatusCode::FORBIDDEN, &[]);
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let service = header("x-xpanel-dav-service");
+    let account_name = header("x-xpanel-dav-account").to_owned();
+    if !matches!(service, "webdisk" | "caldav") || account_name.is_empty() {
+        return Ok(forbidden());
+    }
+    let Some(cred) = header("authorization")
+        .strip_prefix("Basic ")
+        .or_else(|| header("authorization").strip_prefix("basic "))
+        .and_then(|b64| B64.decode(b64.trim().as_bytes()).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
+        return Ok(ask());
+    };
+    let Some((login, pass)) = cred.split_once(':') else {
+        return Ok(ask());
+    };
+    let login = login.trim().to_ascii_lowercase();
+    let ip = crate::auth::client_ip_or_loopback(state, headers);
+    if crate::auth::check_login_lockout(state, &login, &ip).await.is_err() {
+        return Ok(forbidden());
+    }
+    let store = state.store.clone();
+    let name = account_name.clone();
+    let account = tokio::task::spawn_blocking(move || store.get_account(&name))
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "account read failed"))?
+        .map_err(ApiError::from_xpanel)?;
+    let Some(account) = account else {
+        return Ok(forbidden());
+    };
+    let (user, instance) = if service == "webdisk" && login == account.username {
+        let db = state.require_db()?;
+        let username = login.clone();
+        let principal = tokio::task::spawn_blocking(move || find_principal_by_username(&db, &username))
+            .await
+            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
+            .map_err(ApiError::from_xpanel)?
+            .filter(|p| p.account_id.as_deref() == Some(account.id.as_str()) && !p.disabled && !p.totp_enabled);
+        let Some(principal) = principal else {
+            let _ = verify_password_argon2id(pass, crate::auth::DUMMY_PASSWORD_HASH).await;
+            return Ok(dav_refused(state, LoginSurface::Panel, &login, &ip, "webdisk_unavailable").await);
+        };
+        if !verify_password_argon2id(pass, &principal.password_hash).await? {
+            return Ok(dav_refused(state, LoginSurface::Panel, &login, &ip, "bad_password").await);
+        }
+        (account.username.clone(), xpanel_state::webdisk_instance_id("main", "", false))
+    } else {
+        let found = if login.contains('@') {
+            state.find_service_user_by_login(&login).await?
+        } else {
+            None
+        };
+        let Some(su) = found.filter(|su| {
+            su.account_id == account.id
+                && if service == "webdisk" { su.services.webdisk } else { su.services.email }
+        }) else {
+            let _ = verify_password_argon2id(pass, crate::auth::DUMMY_PASSWORD_HASH).await;
+            return Ok(dav_refused(state, LoginSurface::Webmail, &login, &ip, "unknown_login").await);
+        };
+        if !verify_service_password(pass, &su.password_hash).await? {
+            return Ok(dav_refused(state, LoginSurface::Webmail, &login, &ip, "bad_password").await);
+        }
+        let instance = xpanel_state::webdisk_instance_id(
+            &su.id,
+            su.ftp_dir.trim_matches('/'),
+            su.webdisk_read_only.unwrap_or(false),
+        );
+        (su.login, instance)
+    };
+    if account.status != xpanel_core::AccountStatus::Active {
+        return Ok(forbidden());
+    }
+    let mut extra = vec![
+        ("x-xpanel-dav-user", user.as_str()),
+        ("x-xpanel-dav-account", account.username.as_str()),
+    ];
+    if service == "webdisk" {
+        extra.push(("x-xpanel-dav-instance", instance.as_str()));
+    }
+    Ok(plain_status(StatusCode::OK, &extra))
+}
+
+fn dav_ask() -> Response {
+    plain_status(
+        StatusCode::UNAUTHORIZED,
+        &[(
+            "www-authenticate",
+            "Basic realm=\"xPanel DAV\", charset=\"UTF-8\"",
+        )],
+    )
+}
+
+async fn dav_refused(
+    state: &AppState,
+    surface: LoginSurface,
+    login: &str,
+    ip: &str,
+    reason: &str,
+) -> Response {
+    crate::auth::record_failed_login(state, surface, login, ip, reason).await;
+    dav_ask()
 }
 
 fn peer_answer(status: u16, body: Value) -> Response {

@@ -467,9 +467,9 @@ const CATALOG: &[Component] = &[
         "catalog",
         "developer",
         "cpanminus",
-        "CPAN client behind the account Perl Modules tool.",
-        &["cpanminus"],
-        Some(&["perl-App-cpanminus"]),
+        "CPAN client and make, behind the account Perl Modules tool.",
+        &["cpanminus", "make"],
+        Some(&["perl-App-cpanminus", "make"]),
         0,
         5
     ),

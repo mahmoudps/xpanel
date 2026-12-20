@@ -128,7 +128,6 @@ fn mailbox_view(list: &[Value], mailbox: &str, account_id: &str, su_id: &str) ->
             "source": if custom.is_some() { "mailbox" } else { "account" },
         },
         "preferences": preferences,
-        "review": Value::Null,
         "capabilities": { "canSave": true, "mta": "unverified", "sieve": "rendered" },
         "application": { "state": "unverified", "reason": null },
     })

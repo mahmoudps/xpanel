@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
-use xpanel_core::{ErrorCode, Limit, Principal, XpanelError};
+use xpanel_core::{ErrorCode, Principal, XpanelError};
 use xpanel_state::backup_target;
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
@@ -14,13 +14,6 @@ use xpanel_state::{
 };
 
 use crate::CallerContext;
-
-fn limit_to_json(limit: Limit) -> Value {
-    match limit {
-        Limit::Unlimited => json!("unlimited"),
-        Limit::Bounded(n) => json!(n),
-    }
-}
 
 fn scope_key(reseller_id: Option<&str>) -> &str {
     reseller_id.unwrap_or("root")
@@ -83,30 +76,52 @@ pub(crate) fn build_accounts_preflight(
         ("available", Value::Null)
     };
 
-    let owner_username = q
+    // The new account's owner: the reseller root names, or the reseller asking; root owns the rest.
+    let owner_id = q
         .get("ownerId")
-        .and_then(|oid| store.get_reseller(oid).ok().flatten().map(|r| r.username))
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
         .or_else(|| {
-            caller.map(|c| match &c.principal {
-                Principal::Root { username, .. }
-                | Principal::Reseller { username, .. }
-                | Principal::User { username, .. } => username.clone(),
-            })
+            caller
+                .filter(|c| matches!(c.principal, Principal::Reseller { .. }))
+                .map(|c| c.principal_id().to_owned())
         });
+    let owner = match owner_id.as_deref() {
+        Some(id) => store.get_reseller(id)?,
+        None => None,
+    };
+    let owner_username = owner.as_ref().map(|r| r.username.clone()).or_else(|| {
+        caller.map(|c| match &c.principal {
+            Principal::Root { username, .. }
+            | Principal::Reseller { username, .. }
+            | Principal::User { username, .. } => username.clone(),
+        })
+    });
 
     let selected_plan = plans.iter().find(|p| p.id == plan_id);
-    let summary = selected_plan
-        .map(|p| format!("Plan {}", p.name))
-        .unwrap_or_default();
-    let linux_user = if raw_user.is_empty() {
+    let (capacity, capacity_reason, accounts_after) = match (selected_plan, owner_id.as_deref()) {
+        (None, _) => ("unavailable", json!("Choose a hosting plan"), Value::Null),
+        (Some(plan), Some(id)) => match store.reseller_room(id, plan) {
+            Ok(usage) => ("fits", Value::Null, json!(usage.accounts + 1)),
+            Err(e) if matches!(e.code, ErrorCode::LimitExceeded | ErrorCode::Forbidden) => {
+                let after = store.reseller_usage(id).map(|u| u.accounts + 1).ok();
+                ("exceeds", json!(e.message), json!(after))
+            }
+            Err(e) => return Err(e),
+        },
+        (Some(_), None) => {
+            let owned = store
+                .list_stored_accounts(None)?
+                .iter()
+                .filter(|a| a.owner_id.is_none())
+                .count();
+            ("fits", Value::Null, json!(owned + 1))
+        }
+    };
+    let user_val = if raw_user.is_empty() {
         Value::Null
     } else {
         json!(raw_user)
-    };
-    let domain_val = if raw_domain.is_empty() {
-        Value::Null
-    } else {
-        json!(raw_domain)
     };
 
     Ok(json!({
@@ -127,21 +142,17 @@ pub(crate) fn build_accounts_preflight(
             "reason": domain_reason,
         },
         "capacity": {
-            "status": "fits",
+            "status": capacity,
             "ownerUsername": owner_username,
-            "accountsAfter": Value::Null,
-            "assignedDiskMbAfter": selected_plan.map(|p| limit_to_json(p.resources.disk_mb)).unwrap_or(Value::Null),
-            "limitsSummary": summary,
-            "reason": Value::Null,
+            "accountsAfter": accounts_after,
+            "reason": capacity_reason,
         },
         "preview": {
-            "linuxUser": linux_user,
+            "linuxUser": user_val,
+            // Account creation puts the home under /home unless the request names another base.
             "home": if raw_user.is_empty() { Value::Null } else { json!(format!("/home/{raw_user}")) },
-            "apacheVhost": if raw_domain.is_empty() { Value::Null } else { json!(format!("/etc/apache2/sites-available/{raw_domain}.conf")) },
-            "nginxServer": if raw_domain.is_empty() { Value::Null } else { json!(format!("/etc/nginx/sites-available/{raw_domain}.conf")) },
-            "phpPool": if raw_user.is_empty() { Value::Null } else { json!(format!("/etc/php/8.3/fpm/pool.d/{raw_user}.conf")) },
-            "dnsZone": domain_val,
-            "mailDomain": domain_val,
+            "dnsZone": if raw_domain.is_empty() { Value::Null } else { json!(raw_domain) },
+            "mailDomain": if raw_domain.is_empty() { Value::Null } else { json!(raw_domain) },
         },
     }))
 }
@@ -592,7 +603,6 @@ pub(crate) fn build_panel_access(store: &StateStore) -> xpanel_core::Result<Valu
         "gate": gate_json,
         "revision": rev,
         "temporaryLogins": temporary_logins,
-        "publicOrigin": Value::Null,
     }))
 }
 
@@ -1265,7 +1275,29 @@ pub(crate) fn reseller_ip_pool(
 }
 
 /// Canonical payload for `GET /api/ips/usage` (`{ ips: IpUsageRow[] }`).
-pub(crate) fn build_ips_usage(store: &StateStore) -> xpanel_core::Result<Value> {
+/// Where the host holds an address: on the interface the pool names, on another, or nowhere.
+/// `interfaces` is the host's `ip addr` reading, `None` when it could not be read.
+fn ip_binding(ip: &ServerIpEntry, interfaces: Option<&[Value]>) -> &'static str {
+    let Some(interfaces) = interfaces else {
+        return "unverified";
+    };
+    let held_on = |name: Option<&str>| {
+        interfaces.iter().any(|i| {
+            i["address"].as_str() == Some(ip.address.as_str())
+                && name.is_none_or(|n| i["interfaceName"].as_str() == Some(n))
+        })
+    };
+    if held_on(Some(&ip.interface_name)) {
+        "configured"
+    } else if held_on(None) {
+        "other-interface"
+    } else {
+        "missing"
+    }
+}
+
+pub(crate) fn build_ips_usage(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
+    let interfaces = params["interfaces"].as_array().map(Vec::as_slice);
     let ips: Vec<ServerIpEntry> = store.get_ip_pool()?;
     let accounts = store.list_stored_accounts(None)?;
     let domains = store.list_domains(None)?;
@@ -1290,7 +1322,7 @@ pub(crate) fn build_ips_usage(store: &StateStore) -> xpanel_core::Result<Value> 
                 "role": ip.role,
                 "isPrimary": ip.is_primary,
                 "reserved": ip.reserved.unwrap_or(false),
-                "binding": "unverified",
+                "binding": ip_binding(&ip, interfaces),
                 "accounts": matching_accounts,
                 "domains": matching_domains,
             })
@@ -1335,10 +1367,11 @@ pub(crate) fn build_account_web_disk(store: &StateStore, aid: &str) -> xpanel_co
     let acc = store
         .get_account_by_id(aid)?
         .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
-    let domains = store.list_domains(Some(aid))?;
-    let addresses: Vec<Value> = domains
+    // The listener answers only the names a certificate covers, as it does for calendars.
+    let (served, unsecured) = dav_served_names(store, aid)?;
+    let addresses: Vec<Value> = served
         .iter()
-        .map(|d| json!({ "domain": d.name, "url": format!("https://{}:2078", d.name) }))
+        .map(|d| json!({ "domain": d, "url": format!("https://{d}:2078") }))
         .collect();
     let mut logins = vec![json!({
         "kind": "main",
@@ -1371,7 +1404,7 @@ pub(crate) fn build_account_web_disk(store: &StateStore, aid: &str) -> xpanel_co
         "context": { "accountId": acc.id, "username": acc.username },
         "port": 2078,
         "addresses": addresses,
-        "unsecuredDomains": [],
+        "unsecuredDomains": unsecured,
         "logins": logins,
         "authentication": "basic-over-tls",
     }))
@@ -1556,7 +1589,6 @@ pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::R
     });
     Ok(json!({
         "server": server_view,
-        "live": Value::Null,
         "revision": revision,
         "domains": domains,
     }))
@@ -1751,6 +1783,23 @@ pub(crate) fn build_server_ssh(store: &StateStore) -> xpanel_core::Result<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_found_on_its_interface_another_or_none() {
+        let ip: ServerIpEntry = serde_json::from_value(json!({
+            "id": "a", "address": "192.0.2.10", "version": 4, "prefixLength": 24,
+            "interfaceName": "eth0", "role": "shared", "ownerKind": "root", "ownerId": null,
+            "ptrHostname": null, "isPrimary": true, "notes": "",
+        }))
+        .unwrap();
+        let host = |iface: &str, address: &str| {
+            vec![json!({ "address": address, "prefixLength": 24, "interfaceName": iface })]
+        };
+        assert_eq!(ip_binding(&ip, Some(&host("eth0", "192.0.2.10"))), "configured");
+        assert_eq!(ip_binding(&ip, Some(&host("eth1", "192.0.2.10"))), "other-interface");
+        assert_eq!(ip_binding(&ip, Some(&host("eth0", "192.0.2.11"))), "missing");
+        assert_eq!(ip_binding(&ip, None), "unverified");
+    }
 
     #[test]
     fn an_incremental_schedule_is_validated_and_stored_as_sent() {

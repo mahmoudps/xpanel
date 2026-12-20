@@ -126,6 +126,9 @@ pub struct DriftReport {
     pub has_drift: bool,
     pub manifest_missing: bool,
     pub generation_id: Option<u64>,
+    /// The files the active generation manages.
+    #[serde(default)]
+    pub managed_files: usize,
     pub items: Vec<DriftItem>,
 }
 
@@ -720,6 +723,7 @@ pub async fn detect_host_drift(
             has_drift: true,
             manifest_missing: true,
             generation_id: None,
+            managed_files: 0,
             items: Vec::new(),
         });
     };
@@ -776,6 +780,7 @@ pub async fn detect_host_drift(
         has_drift: !items.is_empty(),
         manifest_missing: false,
         generation_id: Some(manifest.generation_id),
+        managed_files: manifest.files.len(),
         items,
     })
 }
@@ -787,28 +792,13 @@ pub struct CompiledGeneration {
     pub post_actions: Vec<HostAction>,
 }
 
-pub fn compile_desired_generation(
-    snapshot: &StateSnapshot,
-    os: &SupportedOs,
-    quota_filesystem: Option<&str>,
-) -> Result<CompiledGeneration> {
-    compile_desired_generation_for_root(
-        snapshot,
-        os,
-        quota_filesystem,
-        None,
-        resolve_host_bin_dir().as_deref(),
-    )
-}
-
 pub fn compile_desired_generation_for_root(
     snapshot: &StateSnapshot,
     os: &SupportedOs,
-    quota_filesystem: Option<&str>,
     state_root: Option<&Path>,
     bin_dir: Option<&Path>,
 ) -> Result<CompiledGeneration> {
-    crate::compiler::compile_full_generation(snapshot, os, quota_filesystem, state_root, bin_dir)
+    crate::compiler::compile_full_generation(snapshot, os, state_root, bin_dir)
 }
 
 /// Returns whether a BoxTrapper script runs an external program during delivery; list gates
@@ -1194,7 +1184,6 @@ pub struct HostReconciler {
     pub db: Arc<dyn AgentDbPort>,
     pub executor: Arc<LinuxHostExecutor>,
     pub os: SupportedOs,
-    pub quota_filesystem: Option<String>,
     pub journal: ReconcilerJournal,
     pub events_tx: broadcast::Sender<LiveEvent>,
     lock: Mutex<()>,
@@ -1206,7 +1195,6 @@ impl HostReconciler {
         db: Arc<dyn AgentDbPort>,
         executor: Arc<LinuxHostExecutor>,
         os: SupportedOs,
-        quota_filesystem: Option<String>,
     ) -> Self {
         let journal = ReconcilerJournal::new(store.root_dir());
         let (events_tx, _) = broadcast::channel(256);
@@ -1215,7 +1203,6 @@ impl HostReconciler {
             db,
             executor,
             os,
-            quota_filesystem,
             journal,
             events_tx,
             lock: Mutex::new(()),
@@ -1267,7 +1254,6 @@ impl HostReconciler {
         let compiled = compile_desired_generation_for_root(
             &snapshot,
             &self.os,
-            self.quota_filesystem.as_deref(),
             Some(self.store.root_dir()),
             resolve_host_bin_dir().as_deref(),
         )?;
@@ -1388,7 +1374,6 @@ impl HostReconciler {
         let mut compiled = compile_desired_generation_for_root(
             &snapshot,
             &self.os,
-            self.quota_filesystem.as_deref(),
             Some(self.store.root_dir()),
             resolve_host_bin_dir().as_deref(),
         )?;
@@ -1412,7 +1397,7 @@ impl HostReconciler {
         {
             let drift = detect_host_drift(&self.executor, Some(prev_m)).await?;
             if !drift.has_drift && !drift.manifest_missing {
-                self.release_verified_ips().await;
+                self.settle(&snapshot).await;
                 return Ok(ReconcileOutcome {
                     status: "noop".to_string(),
                     generation: Some(cur.clone()),
@@ -1832,7 +1817,7 @@ impl HostReconciler {
         journal_record.phase = "committed".to_string();
         self.journal.save_journal(&mut journal_record)?;
         self.journal.cleanup_staging_dir(pending_gen.id);
-        self.release_verified_ips().await;
+        self.settle(&snapshot).await;
         self.db.reindex_from_state(&snapshot).await?;
         // nginx now writes only the logs of the sites this generation serves for each account.
         for acc in &snapshot.accounts {
@@ -1920,6 +1905,14 @@ impl HostReconciler {
     /// Clears the IP release holds the generation just applied makes safe: the account that left
     /// a held address no longer uses it and every address it uses now is bound on the host. A
     /// failure leaves the holds for a later reconcile.
+    /// The work that follows an applied generation and never undoes it.
+    async fn settle(&self, snapshot: &StateSnapshot) {
+        if let Err(e) = crate::disk_limits::apply(&self.executor, snapshot).await {
+            tracing::warn!(error = %e.message, "the disk limits were not applied");
+        }
+        self.release_verified_ips().await;
+    }
+
     async fn release_verified_ips(&self) {
         let store = xpanel_state::StateStore::new(xpanel_state::StateStoreConfig {
             root: self.store.root_dir().to_path_buf(),
@@ -2493,6 +2486,7 @@ mod tests {
             has_drift: true,
             manifest_missing: false,
             generation_id: Some(3),
+            managed_files: 1,
             items: vec![super::DriftItem {
                 path: file.path.clone(),
                 reason: "missing".into(),
@@ -2814,7 +2808,6 @@ mod tests {
         let compiled = compile_desired_generation_for_root(
             &snap,
             &test_os(),
-            None,
             Some(&state_root),
             Some(&bin_dir),
         )
@@ -3207,13 +3200,8 @@ mod tests {
             r#"{"version":1,"updatedAt":"2026-12-16T00:00:00Z","policy":{"sites":{"alice.example.test":{"accountId":"11111111-1111-4111-8111-111111111111","modsecurity":false}}}}"#,
         )
         .unwrap();
-        let compiled = compile_desired_generation_for_root(
-            &snap,
-            &test_os(),
-            Some("/home"),
-            Some(&state_root),
-            None,
-        );
+        let compiled =
+            compile_desired_generation_for_root(&snap, &test_os(), Some(&state_root), None);
         let compiled = compiled.expect("compile_desired_generation_for_root");
         let site = |user: &str| {
             compiled
@@ -3691,14 +3679,9 @@ mod tests {
             was_suspended: false,
         });
         assert!(crate::backups::assert_backup_account_target(alice).is_err());
-        let restricted = compile_desired_generation_for_root(
-            &held,
-            &test_os(),
-            Some("/home"),
-            Some(&state_root),
-            None,
-        )
-        .unwrap();
+        let restricted =
+            compile_desired_generation_for_root(&held, &test_os(), Some(&state_root), None)
+                .unwrap();
         assert!(restricted.post_actions.iter().any(|a| matches!(a, HostAction::MariadbGrants { users } if users.iter().any(|u| u.user == "alice_u" && u.grants.is_empty()))));
         assert_eq!(held.database_users, snap.database_users);
         let alice = held
@@ -3991,14 +3974,8 @@ mod tests {
             fingerprint_sha256: None,
         });
         for snapshot in [&snap, &with_host] {
-            let out = compile_desired_generation_for_root(
-                snapshot,
-                &test_os(),
-                Some("/home"),
-                None,
-                None,
-            )
-            .expect("compile");
+            let out = compile_desired_generation_for_root(snapshot, &test_os(), None, None)
+                .expect("compile");
             assert!(!file(&out, dovecot).contains("ssl_cert"));
             let master_cf = file(&out, "/etc/postfix/master.cf");
             assert!(master_cf.contains("127.0.0.1:587 inet n - n - - smtpd\n"));
@@ -4074,7 +4051,6 @@ mod tests {
         let compiled = compile_desired_generation_for_root(
             &StateSnapshot::default(),
             &test_os(),
-            None,
             Some(&dir),
             None,
         )
@@ -4204,9 +4180,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let compiled =
-            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None)
-                .expect("compile with an owner archive and routing");
+        let compiled = compile_desired_generation_for_root(&snap, &test_os(), Some(&dir), None)
+            .expect("compile with an owner archive and routing");
         let file = |path: &str| {
             compiled
                 .files
@@ -4398,9 +4373,8 @@ mod tests {
             ..Default::default()
         };
 
-        let compiled =
-            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None)
-                .expect("compile_desired_generation_for_root");
+        let compiled = compile_desired_generation_for_root(&snap, &test_os(), Some(&dir), None)
+            .expect("compile_desired_generation_for_root");
         let file = |path: &str| {
             compiled
                 .files
@@ -4547,7 +4521,6 @@ mod tests {
         compile_desired_generation_for_root(
             &firewall_snapshot(firewall),
             &test_os(),
-            None,
             Some(&dir),
             None,
         )
@@ -4617,7 +4590,7 @@ mod tests {
             let snapshot = firewall_snapshot(
                 serde_json::json!({ "enabled": false, "rules": [], "prefixLists": [] }),
             );
-            compile_desired_generation_for_root(&snapshot, &test_os(), None, Some(&dir), None)
+            compile_desired_generation_for_root(&snapshot, &test_os(), Some(&dir), None)
         };
         let nft = |generation: super::CompiledGeneration| {
             let file = generation.files.into_iter();
@@ -4821,7 +4794,6 @@ mod tests {
                 serde_json::json!({ "enabled": true, "rules": [], "prefixLists": [] }),
             ),
             &test_os(),
-            None,
             Some(&dir),
             None,
         )
@@ -4967,7 +4939,7 @@ mod tests {
             ..Default::default()
         };
         let compiled =
-            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None).unwrap();
+            compile_desired_generation_for_root(&snap, &test_os(), Some(&dir), None).unwrap();
         let file = |path: &str| {
             compiled
                 .files
@@ -4998,9 +4970,7 @@ mod tests {
             "panel-tls.json",
             r#"{"protocols":["SSLv3"],"ciphers":"ALL"}"#,
         );
-        assert!(
-            compile_desired_generation_for_root(&snap, &test_os(), None, Some(&dir), None).is_err()
-        );
+        assert!(compile_desired_generation_for_root(&snap, &test_os(), Some(&dir), None).is_err());
     }
 }
 
@@ -5064,7 +5034,6 @@ mod recovery_tests {
                     major: 24,
                     codename: "noble".to_string(),
                 },
-                None,
             );
             Self {
                 dir,

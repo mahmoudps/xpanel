@@ -1110,6 +1110,7 @@ mod tests {
             has_drift: true,
             manifest_missing: false,
             generation_id: Some(4),
+            managed_files: 0,
             items: vec![],
         };
         let d = diagnose_drift(Some(&report));

@@ -1932,7 +1932,6 @@ pub async fn folder_change(
         "folder": folder,
         "outcome": if effect { "confirmed" } else { "unknown" },
         "stateChanged": true,
-        "serverCode": Value::Null,
         "view": view,
     });
     if !effect {

@@ -489,7 +489,7 @@ mod tests {
             codename: "noble".to_string(),
         };
         let compiled =
-            crate::reconciler::compile_desired_generation_for_root(&snap, &os, None, None, None)
+            crate::reconciler::compile_desired_generation_for_root(&snap, &os, None, None)
                 .expect("compile");
         let file = |path: &str| {
             compiled

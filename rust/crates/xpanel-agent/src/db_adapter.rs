@@ -842,10 +842,7 @@ mod tests {
             io_read_bytes: 20,
             io_write_bytes: 7,
             pids_current: 3,
-            io_max: None,
-            memory_max: None,
-            pids_max: None,
-            cpu_max: None,
+            ..AccountSliceMetrics::default()
         })
         .unwrap();
         adapter

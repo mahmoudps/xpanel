@@ -609,6 +609,8 @@ pub async fn pear_packages(
 // ---------------------------------------------------------------- Perl modules
 
 pub const CPANM: &str = "/usr/bin/cpanm";
+/// cpanm builds every distribution with make, so a module needs both.
+const MAKE: &str = "/usr/bin/make";
 const PERL_LIBRARY: &str = "perl5";
 const PERL_SECS: u32 = 900;
 
@@ -719,7 +721,7 @@ pub async fn perl_modules(
     body: Option<&Value>,
 ) -> Result<(StatusCode, Value)> {
     let unit = perl_unit(&acc.account.username);
-    let engine = Path::new(CPANM).exists();
+    let engine = Path::new(CPANM).exists() && Path::new(MAKE).exists();
     let Some(body) = body else {
         let home = &acc.account.home;
         return Ok((
@@ -740,7 +742,7 @@ pub async fn perl_modules(
     require_active(acc)?;
     if !engine {
         return Err(host_gated(format!(
-            "the CPAN client {CPANM} is not installed on this server"
+            "the CPAN client {CPANM} or {MAKE} is not installed on this server"
         )));
     }
     if unit_state(state, &unit).await == Some("running") {

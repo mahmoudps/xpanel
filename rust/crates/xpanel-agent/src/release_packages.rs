@@ -157,10 +157,11 @@ pub fn retry_steps(
             continue;
         }
         for unit in &f.daemons_off {
-            for verb in ["stop", "disable"] {
+            // A stock unit that crashed on install (its port is taken) stays failed until cleared.
+            for (verb, word) in [("stop", "stop"), ("disable", "disable"), ("reset-failed", "clear")] {
                 steps.push(
                     JobStep::new(
-                        &format!("{verb}-{unit}"),StoredMessage::new("{verb, select, stop {Stop the distribution service {unit}} other {Disable the distribution service {unit}}}", json!({ "verb": verb, "unit": unit })),
+                        &format!("{verb}-{unit}"),StoredMessage::new("{verb, select, stop {Stop the distribution service {unit}} clear {Clear the failed state of {unit}} other {Disable the distribution service {unit}}}", json!({ "verb": word, "unit": unit })),
                         vec![profile.bin.systemctl.clone(), verb.into(), unit.clone()],
                         60,
                     )
@@ -332,6 +333,30 @@ pub async fn retry(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
     Ok(json!({ "job": { "id": job.id, "status": job.status } }))
 }
 
+/// Spacing of [`tick`]; the first run is at agent start, right after an upgrade.
+pub const INTERVAL_SECS: u64 = 3600;
+
+/// Queues the install job of the running release when it declares packages the host lacks and
+/// no job of this release ran yet. A failed job is left for the operator's retry.
+pub async fn tick(state: &AgentAppState) -> Result<String> {
+    let view = read_view(state).await?;
+    if view["summary"] != "missing" || view["jobStatus"] != "none" {
+        return Ok(format!(
+            "{}, job {}",
+            view["summary"].as_str().unwrap_or("unavailable"),
+            view["jobStatus"].as_str().unwrap_or("none")
+        ));
+    }
+    let revision = view["revision"].clone();
+    retry(
+        state,
+        &json!({ "expectedRevision": revision }),
+        "system:release-packages",
+    )
+    .await?;
+    Ok(format!("queued {}", view["missing"]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,7 +429,15 @@ mod tests {
                 "apache2.service".into()
             ]
         );
+        assert_eq!(
+            argv[5],
+            [
+                profile.bin.systemctl.clone(),
+                "reset-failed".into(),
+                "apache2.service".into()
+            ]
+        );
         assert_eq!(steps[1].ok_codes, DEBIAN_TRY);
-        assert_eq!(steps.len(), 5);
+        assert_eq!(steps.len(), 6);
     }
 }

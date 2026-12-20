@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.1.221",
+    "notes": [
+      "Web Disk works: an account signs in with its own password or a Web Disk user, each lands in its own folder, and a login of another account is refused. Calendar sign-in is held to the account too.",
+      "Disk, CPU, memory, process and I/O limits are enforced by the kernel and shown as it reads them, with live rates, in Resource limits and Resources.",
+      "Create account checks the reseller's room before it starts. The Traffic monitor shows this month's requests, errors and bytes per site.",
+      "A release's new system packages install on their own after an upgrade, and a stock service they bring is switched off cleanly.",
+      "Shell access follows the plan, and the isolated SSH view lets the account read its own name.",
+      "Perl modules need make, which the cpanminus component now installs.",
+      "Every new password field has a button that makes a strong random password, and every folder field uses the folder picker; a document root may name folders that do not exist yet.",
+      "Columns on every page end together: wizards show their summary under the step, and mail security puts password, two-factor and API access in tabs. An open tab loads a new release on the next page change.",
+      "System updates opens at once: the package list is read again only when packages, lists or sources change.",
+      "Fields the server never filled are gone from the pages, and the mail, database and configuration pages show values read from the server."
+    ]
+  },
+  {
     "version": "0.1.220",
     "notes": [
       "Hermes asks the AI provider connected in Server assistant and nothing else. The local model and its service are removed, and without a provider the page says so.",

@@ -868,6 +868,8 @@ fn distro_daemons_off() -> Result<Vec<HostAction>> {
     for &unit in DISTRO_DAEMONS_OFF {
         out.push(systemd_action(SystemdVerb::Stop, unit)?);
         out.push(systemd_action(SystemdVerb::Disable, unit)?);
+        // A unit that crashed on install (nginx holds its port) stays failed until cleared.
+        out.push(systemd_action(SystemdVerb::ResetFailed, unit)?);
     }
     Ok(out)
 }

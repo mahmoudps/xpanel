@@ -140,6 +140,8 @@ fn inside_namespace(policy: &Policy, bases: &[String]) -> Vec<String> {
         for db in ["passwd", "group"] {
             l.push(format!("getent {db} root \"$user\" > \"$view/{db}\""));
         }
+        // jailshell runs sudo under umask 0027: without this the account cannot read its own name.
+        l.push("chmod 0644 \"$view/passwd\" \"$view/group\"".into());
         for db in ["passwd", "group"] {
             l.push(format!("mount --bind \"$view/{db}\" /etc/{db}"));
         }
@@ -513,6 +515,7 @@ mod tests {
             "tmpfs /home2",
             "hidepid=2",
             "tmpfs /etc/xpanel",
+            "chmod 0644 \"$view/passwd\" \"$view/group\"",
         ] {
             assert!(body.contains(part), "{part}");
         }

@@ -83,7 +83,6 @@ pub fn build_account_live_resources(
             "mailboxes": mailboxes,
             "mariadbDatabases": dbs,
         },
-        "slice": raw_live.get("slice").cloned().unwrap_or(Value::Null),
         "limits": raw_live.get("limits").cloned().unwrap_or(Value::Null),
     })
 }

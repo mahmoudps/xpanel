@@ -6,6 +6,7 @@ mod account_database_insights;
 pub mod account_files;
 pub mod account_git;
 pub mod account_health;
+mod account_limits;
 pub mod account_pgp;
 pub mod account_repair;
 pub mod account_runtime;
@@ -45,6 +46,7 @@ pub mod db_tuning;
 pub mod ddns;
 pub mod default_site_requests;
 pub mod directory_privacy;
+mod disk_limits;
 pub mod dns_cluster;
 pub mod dns_host;
 mod dns_providers;
@@ -292,14 +294,11 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let store = Arc::new(FileDesiredStateStore::new(&config.state_root));
     let executor = Arc::new(LinuxHostExecutor::default());
 
-    let quota_fs =
-        first_env_str(&["XPANEL_QUOTA_FS", "XPANEL_QUOTA_FILESYSTEM"]).filter(|s| s != "none");
     let reconciler = Arc::new(HostReconciler::new(
         store.clone(),
         db.clone(),
         executor.clone(),
         os.clone(),
-        quota_fs,
     ));
     let metrics = Arc::new(HostMetricsService::new(executor.clone(), db.clone()));
     let bandwidth = Arc::new(BandwidthMeterService::new(store.clone()));
@@ -686,6 +685,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             state.clone(),
             shutdown_rx.clone(),
             |st| async move { updater::tick(&st, time::OffsetDateTime::now_utc()).await },
+        ),
+        spawn_scheduler(
+            "release-packages",
+            release_packages::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { release_packages::tick(&st).await },
         ),
     ];
 

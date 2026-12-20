@@ -358,7 +358,6 @@ async fn handle_addon_services(state: &AgentAppState) -> Result<Value> {
     }
     Ok(json!({
         "state": "read",
-        "reason": Value::Null,
         "observedAt": observed_at,
         "services": services,
         "actions": { "control": true },
@@ -712,7 +711,6 @@ fn handle_addon_config() -> Value {
                 "memoryLimitMb": memory,
                 "bindAddress": bind,
                 "maxConnections": conns,
-                "updatedAt": Value::Null,
                 "dropInPath": drop_in,
                 "previewText": drop_text.unwrap_or_default(),
             })

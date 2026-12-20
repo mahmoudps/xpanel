@@ -469,7 +469,7 @@ async fn webmail_context(
     meta: Option<Extension<RequestMeta>>,
     OriginalUri(uri): OriginalUri,
 ) -> Result<Response, ApiError> {
-    let (_caller, ctx) = require_mailbox(
+    let (caller, ctx) = require_mailbox(
         &state,
         &headers,
         meta.as_deref(),
@@ -492,9 +492,9 @@ async fn webmail_context(
             "lang must be 'en' or 'ar'",
         ));
     }
-    let result = state
+    let mut result = state
         .mailbox_op(
-            Some(&_caller),
+            Some(&caller),
             "webmail.context",
             json!({
                 "mailbox": ctx.mailbox,
@@ -504,6 +504,11 @@ async fn webmail_context(
             }),
         )
         .await?;
+    // The mailbox's own saved filters; null when they cannot be read.
+    result["sieveRules"] = state
+        .store_read("mail.filters.list", json!({ "caller": caller }))
+        .await
+        .map_or(Value::Null, |list| list["filters"].clone());
     Ok(json_response(result))
 }
 

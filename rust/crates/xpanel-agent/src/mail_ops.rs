@@ -365,6 +365,25 @@ async fn handle_context(
     });
     let stored = read_json_if_exists::<serde_json::Value>(&ctx.state_dir.join("preferences.json"))?;
     let preferences = build_preferences_view(ctx, stored)?["preferences"].clone();
+    let domain = ctx
+        .email
+        .rsplit_once('@')
+        .map_or("", |(_, d)| d)
+        .to_ascii_lowercase();
+    let dkim_signed = executor
+        .read_file(crate::opendkim::SIGNING_PATH)
+        .await
+        .ok()
+        .map(|raw| crate::opendkim::parse_signing(raw.as_deref()).contains_key(&domain));
+    let size_limit = xpanel_state::ServerSettingsStore::from_root(store.root_dir())
+        .read_value_if_exists(&xpanel_os::mail_policy::section_path("server"))
+        .ok()
+        .map(|saved| {
+            saved.as_ref()
+                .and_then(|s| s["policy"]["postfix"]["message_size_limit"].as_str())
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(POSTFIX_MESSAGE_SIZE_LIMIT)
+        });
     Ok(serde_json::json!({
         "mailbox": ctx.email,
         "quotaUsedBytes": used_bytes,
@@ -377,13 +396,44 @@ async fn handle_context(
         "folderCounts": folder_counts,
         "mailListFailed": statuses.is_err(),
         "vacationEnabled": vacation.unwrap_or(false),
-        "sieveRules": serde_json::Value::Null,
-        "identityDkim": serde_json::Value::Null,
-        "identitySpf": serde_json::Value::Null,
-        "identitySize": serde_json::Value::Null,
-        "identitySizeBytes": serde_json::Value::Null,
+        "identityDkim": dkim_signed,
+        "identitySpf": spf_and_dmarc_published(&snapshot, &domain),
+        "identitySizeBytes": size_limit,
         "preferences": preferences,
     }))
+}
+
+/// Postfix's own limit when the server settings leave `message_size_limit` unset (postconf(5)).
+const POSTFIX_MESSAGE_SIZE_LIMIT: u64 = 10_240_000;
+
+/// Whether the zone on this server that holds `domain` publishes both its SPF and its DMARC
+/// record; `None` when no zone here holds it.
+fn spf_and_dmarc_published(snapshot: &crate::ports::StateSnapshot, domain: &str) -> Option<bool> {
+    let zone = snapshot
+        .zones
+        .iter()
+        .filter(|z| {
+            let apex = z.name.trim_end_matches('.').to_ascii_lowercase();
+            domain == apex || domain.ends_with(&format!(".{apex}"))
+        })
+        .max_by_key(|z| z.name.len())?;
+    let apex = zone.name.trim_end_matches('.').to_ascii_lowercase();
+    let owner = |name: &str| {
+        let n = name.trim_end_matches('.').to_ascii_lowercase();
+        if n.is_empty() || n == "@" || n == apex {
+            return "@".to_owned();
+        }
+        n.strip_suffix(&format!(".{apex}")).map_or(n.clone(), str::to_owned)
+    };
+    let has = |name: &str, prefix: &str| {
+        let at = owner(name);
+        zone.records.iter().any(|r| {
+            r.record_type.eq_ignore_ascii_case("TXT")
+                && owner(&r.name) == at
+                && r.content.trim_matches('"').to_ascii_lowercase().starts_with(prefix)
+        })
+    };
+    Some(has(domain, "v=spf1") && has(&format!("_dmarc.{domain}"), "v=dmarc1"))
 }
 
 fn build_preferences_view(
@@ -442,7 +492,6 @@ fn build_preferences_view(
             "state": "supported",
             "delimiter": "+",
         },
-        "review": serde_json::Value::Null,
     }))
 }
 
@@ -2842,7 +2891,6 @@ async fn handle_boxtrapper_read(
         "config": config,
         "updatedAt": updated_at,
         "defaults": default_boxtrapper_templates(),
-        "review": serde_json::Value::Null,
         "host": {
             "state": host_state,
             "ready": ready,
@@ -3648,6 +3696,22 @@ mod tests {
         );
         assert_eq!(answer.unwrap(), "hold");
         assert_eq!(sent.0.len(), 1, "the sender is asked to confirm");
+    }
+
+    #[test]
+    fn spf_and_dmarc_are_read_from_the_zone_that_holds_the_domain() {
+        let snapshot: crate::ports::StateSnapshot = serde_json::from_value(serde_json::json!({
+            "zones": [{ "id": "z", "name": "example.com", "records": [
+                { "name": "@", "type": "TXT", "content": "\"v=spf1 a mx -all\"" },
+                { "name": "_dmarc", "type": "TXT", "content": "v=DMARC1; p=quarantine" },
+                { "name": "shop.example.com.", "type": "TXT", "content": "v=spf1 -all" },
+            ]}],
+        }))
+        .unwrap();
+        assert_eq!(super::spf_and_dmarc_published(&snapshot, "example.com"), Some(true));
+        // The subdomain has SPF but no DMARC record of its own.
+        assert_eq!(super::spf_and_dmarc_published(&snapshot, "shop.example.com"), Some(false));
+        assert_eq!(super::spf_and_dmarc_published(&snapshot, "other.test"), None);
     }
 
     #[test]

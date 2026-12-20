@@ -1496,11 +1496,7 @@ async fn server_overview(
                     Some(json!({
                         "name": label,
                         "unit": row.get("unit").and_then(Value::as_str).unwrap_or(""),
-                        "version": "",
                         "active": svc_state == "active",
-                        "enabled": Value::Null,
-                        "rssMb": Value::Null,
-                        "role": "",
                         "installed": installed,
                         "checked": checked,
                     }))
@@ -2815,12 +2811,13 @@ async fn accounts_preflight(
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_or_reseller(&state, &headers, meta.as_deref()).await?;
-    let res = state
+    let mut res = state
         .store_read(
             "accounts.preflight",
             json!({ "caller": caller, "query": q.unwrap_or_default() }),
         )
         .await?;
+    translate_texts(&mut res, &["reason"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -4593,7 +4590,7 @@ async fn ips_usage_get(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -4602,7 +4599,14 @@ async fn ips_usage_get(
         "ips.read",
     )
     .await?;
-    let res = state.store_read("ips.usage", json!({})).await?;
+    // Without the host's reading every address stays unverified, never assumed bound.
+    let interfaces = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/addresses", None)
+        .await
+        .map_or(Value::Null, |host| host["interfaces"].clone());
+    let res = state
+        .store_read("ips.usage", json!({ "interfaces": interfaces }))
+        .await?;
     Ok(json_response(res))
 }
 

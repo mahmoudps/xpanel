@@ -1825,6 +1825,58 @@ fn ws_sequenced_live_event_wire_json_shape() {
 }
 
 #[tokio::test]
+async fn account_preflight_measures_the_reseller_room() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (status, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellerb");
+    assert_eq!(status, StatusCode::OK);
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let path = format!(
+        "/api/accounts/preflight?username=newsite&primaryDomain=newsite.example.test&planId={}",
+        fix.reseller_b_plan_id
+    );
+    let store = &fix.base_state.store;
+    let owned = store.reseller_usage(&fix.reseller_b_id).unwrap().accounts;
+    let (code, body) =
+        authed_request(&router, EntryPoint::Xwhm, Method::GET, &path, &cookie, Some(&csrf), None).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["capacity"]["status"], "fits", "{body}");
+    assert_eq!(body["capacity"]["accountsAfter"], json!(owned + 1));
+    assert_eq!(body["capacity"]["ownerUsername"], "resellerb");
+    assert_eq!(body["preview"]["home"], "/home/newsite");
+
+    store
+        .update_reseller(
+            &fix.reseller_b_id,
+            &xpanel_state::ResellerPatch {
+                max_accounts: Some(Limit::Bounded(owned as u64)),
+                ..Default::default()
+            },
+            &MutationOptions::default(),
+        )
+        .unwrap();
+    let (_, full) =
+        authed_request(&router, EntryPoint::Xwhm, Method::GET, &path, &cookie, Some(&csrf), None).await;
+    assert_eq!(full["capacity"]["status"], "exceeds", "{full}");
+    assert!(
+        full["capacity"]["reason"].as_str().unwrap().contains("reseller accounts limit exceeded"),
+        "{full}"
+    );
+
+    let (_, no_plan) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        "/api/accounts/preflight?username=newsite",
+        &cookie,
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(no_plan["capacity"]["status"], "unavailable", "{no_plan}");
+}
+
+#[tokio::test]
 async fn rbac_xpanel_user_and_xwhm_reseller_boundaries_enforced() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel_router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
@@ -20474,6 +20526,21 @@ async fn dav_connection_reads_saved_state_for_the_owner() {
         )
     );
 
+    // Web Disk shares the listener's names: a domain without a certificate gets no address.
+    let (st, disk) = call(Method::GET, "/api/account/web-disk", None).await;
+    assert_eq!(st, StatusCode::OK, "{disk}");
+    assert_eq!(
+        disk["addresses"],
+        json!([{ "domain": "alice.example.test", "url": "https://alice.example.test:2078" }])
+    );
+    assert_eq!(disk["unsecuredDomains"], json!([]));
+    store
+        .delete_certificate(&cert_id, &MutationOptions::default())
+        .unwrap();
+    let (_, disk) = call(Method::GET, "/api/account/web-disk", None).await;
+    assert_eq!(disk["addresses"], json!([]));
+    assert_eq!(disk["unsecuredDomains"], json!(["alice.example.test"]));
+
     let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (st, _) = authed_request(
@@ -32765,4 +32832,135 @@ async fn ops_assistant_linux_evidence_and_model_choices_require_separate_permiss
     let current = root.post("preview", ask(hermes), Status::OK).await;
     assert_eq!(current["impact"]["actions"], 1);
     assert_eq!(state_applies(&fix), 0);
+}
+
+#[tokio::test]
+async fn account_shell_follows_its_plan() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let root = whm_root(&fix).await;
+    let store = test_store(&fix);
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let with_shell = store.get_plan(&alice.plan_id).unwrap().unwrap();
+    assert_eq!(with_shell.shell, ShellAccess::Jailed);
+    let plan = NewPlan {
+        name: "NoShellPlan".into(),
+        owner_id: None,
+        feature_list_id: with_shell.feature_list_id.clone(),
+        resources: with_shell.resources.clone(),
+        caps: with_shell.caps.clone(),
+        dedicated_ip: false,
+        shell: ShellAccess::None,
+        default_mailbox_quota_mb: Limit::Bounded(512),
+        enforce_bandwidth: None,
+        updated_at: None,
+        updated_by: None,
+    };
+    let without = store.create_plan(&plan, &MutationOptions::default()).unwrap();
+    let shell = || saved_json(&fix, "accounts/alice/account.json")["shell"].clone();
+    let patch = |body: Value| root(Method::PATCH, "/api/accounts/alice".into(), Some(body));
+
+    let (st, body) = patch(json!({ "shell": "jailed" })).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(shell(), "jailed");
+    // A plan without shell access takes the shell away.
+    let (st, body) = patch(json!({ "planId": without.id })).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(shell(), "none");
+    // On that plan a jailed shell is refused, not saved without effect.
+    let (st, body) = patch(json!({ "shell": "jailed" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("NoShellPlan has no shell access"), "{body}");
+    assert_eq!(shell(), "none");
+    // Back on a plan with shell access, the account gets it again.
+    let (st, body) = patch(json!({ "planId": with_shell.id })).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(shell(), "jailed");
+}
+
+#[tokio::test]
+async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
+    use base64::Engine as _;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let store = &fix.base_state.store;
+    let hash = format!("{{ARGON2ID}}{}", fix.root_pw_hash);
+    let add = |account: &str, login: &str, email: bool, webdisk: bool, dir: &str| {
+        let account = store.get_account(account).unwrap().unwrap();
+        store
+            .create_service_user(
+                &NewServiceUser {
+                    id: None,
+                    account_id: account.id,
+                    login: login.into(),
+                    password_hash: hash.clone(),
+                    services: ServiceUserServices { email, ftp: false, webdisk },
+                    mailbox_quota_mb: Limit::Bounded(256),
+                    ftp_dir: dir.into(),
+                    webdisk_read_only: webdisk.then_some(true),
+                },
+                &MutationOptions::default(),
+            )
+            .unwrap()
+    };
+    let disk = add("alice", "disk@alice.example.test", false, true, "public_html/up");
+    add("alice", "inbox@alice.example.test", true, false, "");
+    add("bob", "mail@foreign.example.test", true, true, "");
+    let host = ORIGIN_XPANEL.strip_prefix("https://").unwrap();
+    let ask = |service: &str, login: &str, password: &str| {
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/dav/authorize")
+            .header(header::HOST, host)
+            .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+            .header("x-forwarded-proto", "https")
+            .header("x-xpanel-dav-account", "alice")
+            .header(
+                header::AUTHORIZATION,
+                format!(
+                    "Basic {}",
+                    base64::engine::general_purpose::STANDARD.encode(format!("{login}:{password}"))
+                ),
+            );
+        if !service.is_empty() {
+            req = req.header("x-xpanel-dav-service", service);
+        }
+        let req = req.body(Body::empty()).unwrap();
+        let router = router.clone();
+        async move {
+            let resp = router.oneshot(req).await.unwrap();
+            let named = |h: &str| {
+                resp.headers().get(h).map(|v| v.to_str().unwrap().to_owned())
+            };
+            (resp.status(), named("x-xpanel-dav-user"), named("x-xpanel-dav-instance"))
+        }
+    };
+
+    let (st, user, instance) = ask("webdisk", "disk@alice.example.test", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(user.as_deref(), Some("disk@alice.example.test"));
+    let expected = xpanel_state::webdisk_instance_id(&disk.id, "public_html/up", true);
+    assert_eq!(instance.as_deref(), Some(expected.as_str()));
+    let (st, user, instance) = ask("webdisk", "alice", TEST_PASSWORD).await;
+    assert_eq!((st, user.as_deref()), (StatusCode::OK, Some("alice")));
+    let main = xpanel_state::webdisk_instance_id("main", "", false);
+    assert_eq!(instance.as_deref(), Some(main.as_str()));
+    let (st, user, instance) = ask("caldav", "inbox@alice.example.test", TEST_PASSWORD).await;
+    assert_eq!((st, user.as_deref(), instance), (StatusCode::OK, Some("inbox@alice.example.test"), None));
+
+    // Another account's login, a login without the service, a malformed or wrong one: all 401,
+    // never a 500 that nginx would make of any other refusal.
+    for (service, login, password) in [
+        ("webdisk", "mail@foreign.example.test", TEST_PASSWORD),
+        ("caldav", "mail@foreign.example.test", TEST_PASSWORD),
+        ("webdisk", "inbox@alice.example.test", TEST_PASSWORD),
+        ("caldav", "disk@alice.example.test", TEST_PASSWORD),
+        ("caldav", "alice", TEST_PASSWORD),
+        ("webdisk", "x", "y"),
+        ("webdisk", "alice", "wrong-password"),
+    ] {
+        let (st, user, _) = ask(service, login, password).await;
+        assert_eq!((st, user), (StatusCode::UNAUTHORIZED, None), "{service} {login}");
+    }
+    let (st, ..) = ask("", "alice", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
 }

@@ -5,7 +5,7 @@ use crate::HostMetricsCollector;
 use crate::bandwidth::BandwidthMeterService;
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
-use crate::executor::LinuxHostExecutor;
+use crate::executor::{AccountSliceMetrics, LinuxHostExecutor};
 use crate::ports::{
     AccountRecord, AgentDbPort, HostMetricsObservation, PlanRecord, is_account_home,
     is_valid_username, now_iso_millis_utc, now_iso_utc,
@@ -323,12 +323,71 @@ pub struct HostMetricsService {
     executor: Arc<LinuxHostExecutor>,
     db: Arc<dyn AgentDbPort>,
     state: Mutex<MetricsCollectorState>,
+    samples: Mutex<BTreeMap<u32, SliceSample>>,
 }
+
+/// What an account does in a second; the processor in percent of one processor.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AccountRates {
+    pub cpu_percent: f64,
+    pub read_bytes: f64,
+    pub write_bytes: f64,
+    pub read_ops: f64,
+    pub write_ops: f64,
+}
+
+/// `None` when the counters started again between the two samples.
+fn account_rates(
+    before: &AccountSliceMetrics,
+    now: &AccountSliceMetrics,
+    seconds: f64,
+) -> Option<AccountRates> {
+    let rate = |before: u64, now: u64| now.checked_sub(before).map(|delta| delta as f64 / seconds);
+    Some(AccountRates {
+        cpu_percent: rate(before.cpu_usage_usec, now.cpu_usage_usec)? / 10_000.0,
+        read_bytes: rate(before.io_read_bytes, now.io_read_bytes)?,
+        write_bytes: rate(before.io_write_bytes, now.io_write_bytes)?,
+        read_ops: rate(before.io_read_ops, now.io_read_ops)?,
+        write_ops: rate(before.io_write_ops, now.io_write_ops)?,
+    })
+}
+
+/// One reading of an account's slice. A slice that is not active holds nothing and uses nothing.
+#[derive(Debug, Clone)]
+pub struct SliceSample {
+    at: Instant,
+    pub active: bool,
+    pub slice: AccountSliceMetrics,
+    pub rates: Option<AccountRates>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountIoRow {
+    account_id: String,
+    username: String,
+    uid: u32,
+    read_bytes_per_sec: f64,
+    write_bytes_per_sec: f64,
+    read_bytes_total: u64,
+    write_bytes_total: u64,
+    read_iops: f64,
+    write_iops: f64,
+    cpu_percent: f64,
+    cpu_usage_usec: u64,
+    memory_current_bytes: u64,
+    memory_limit_mb: Limit,
+    pids_current: u64,
+    pids_limit: Limit,
+    status_level: &'static str,
+}
+
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+const RATE_MAX_AGE: Duration = Duration::from_secs(60);
 
 struct MetricsCollectorState {
     prev_cpu: Option<CpuTicks>,
     prev_disks: Option<(Instant, BTreeMap<String, DiskCounters>)>,
-    prev_account_io: BTreeMap<u32, (Instant, u64, u64)>,
     latest_disk_latency: DiskLatency,
     last_pruned: Option<Instant>,
 }
@@ -341,11 +400,72 @@ impl HostMetricsService {
             state: Mutex::new(MetricsCollectorState {
                 prev_cpu: None,
                 prev_disks: None,
-                prev_account_io: BTreeMap::new(),
                 latest_disk_latency: DiskLatency::default(),
                 last_pruned: None,
             }),
+            samples: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The slice of each account with its rates since the previous sample. An account without a
+    /// recent one is read twice a second apart, so the first reading has rates too. An account
+    /// whose slice could not be read is left out.
+    pub async fn sample_accounts(&self, uids: &[u32]) -> BTreeMap<u32, SliceSample> {
+        let mut samples = self.samples.lock().await;
+        samples.retain(|_, s| s.at.elapsed() <= RATE_MAX_AGE);
+        let mut first = false;
+        for uid in uids {
+            if !samples.contains_key(uid)
+                && let Ok(Some(slice)) = self.executor.read_slice_metrics(*uid).await
+            {
+                first = true;
+                samples.insert(
+                    *uid,
+                    SliceSample {
+                        at: Instant::now(),
+                        active: true,
+                        slice,
+                        rates: None,
+                    },
+                );
+            }
+        }
+        if first {
+            tokio::time::sleep(RATE_WINDOW).await;
+        }
+        let mut out = BTreeMap::new();
+        for uid in uids {
+            let before = samples.get(uid);
+            if let Some(recent) =
+                before.filter(|s| s.rates.is_some() && s.at.elapsed() < RATE_WINDOW)
+            {
+                out.insert(*uid, recent.clone());
+                continue;
+            }
+            let Ok(slice) = self.executor.read_slice_metrics(*uid).await else {
+                continue;
+            };
+            let at = Instant::now();
+            let sample = match slice {
+                Some(slice) => SliceSample {
+                    at,
+                    active: true,
+                    rates: before.and_then(|s| {
+                        account_rates(&s.slice, &slice, at.duration_since(s.at).as_secs_f64())
+                    }),
+                    slice,
+                },
+                None => SliceSample {
+                    at,
+                    active: false,
+                    slice: AccountSliceMetrics::default(),
+                    rates: Some(AccountRates::default()),
+                },
+            };
+            samples.insert(*uid, sample.clone());
+            out.insert(*uid, sample);
+        }
+        out
     }
 
     pub async fn latest_disk_latency(&self) -> DiskLatency {
@@ -381,7 +501,6 @@ impl HostMetricsService {
         };
         Ok(serde_json::json!({
             "state": state_label,
-            "reason": serde_json::Value::Null,
             "observedAt": observed_at,
             "host": host,
             "sample": obs,
@@ -401,38 +520,30 @@ impl HostMetricsService {
         let psi = read_io_psi(&self.executor).await;
         let at = now_iso_millis_utc();
         let (accounts, unmeasured) = self.collect_account_io_ranks(store).await;
-        let sum_u64 = |key: &str| -> u64 {
-            accounts
-                .iter()
-                .filter_map(|row| row.get(key).and_then(|v| v.as_u64()))
-                .sum()
-        };
+        let sum = |of: fn(&AccountIoRow) -> f64| accounts.iter().map(of).sum::<f64>();
         let mem_used = obs
             .memory_total_bytes
             .zip(obs.memory_available_bytes)
-            .map(|(t, a)| t.saturating_sub(a))
-            .unwrap_or(0);
-        let mem_total = obs.memory_total_bytes.unwrap_or(0);
+            .map(|(t, a)| t.saturating_sub(a));
         let current = serde_json::json!({
             "at": at,
-            "readBytesPerSec": sum_u64("readBytesPerSec"),
-            "writeBytesPerSec": sum_u64("writeBytesPerSec"),
-            "readIops": 0,
-            "writeIops": 0,
-            "cpuPercent": obs.cpu_percent.unwrap_or(0.0),
+            "readBytesPerSec": sum(|r| r.read_bytes_per_sec),
+            "writeBytesPerSec": sum(|r| r.write_bytes_per_sec),
+            "readIops": sum(|r| r.read_iops),
+            "writeIops": sum(|r| r.write_iops),
+            "cpuPercent": obs.cpu_percent,
             "memoryUsedBytes": mem_used,
-            "memoryTotalBytes": mem_total,
-            "loadAvg1m": obs.load1.unwrap_or(0.0),
-            "psiSomeAvg10": psi.0.unwrap_or(0.0),
-            "psiFullAvg10": psi.1.unwrap_or(0.0),
-            "awaitMs": latency.await_ms.unwrap_or(0.0),
+            "memoryTotalBytes": obs.memory_total_bytes,
+            "loadAvg1m": obs.load1,
+            "psiSomeAvg10": psi.0,
+            "psiFullAvg10": psi.1,
+            "awaitMs": latency.await_ms,
         });
         Ok(serde_json::json!({
             "available": true,
             "at": at,
             "observedAt": at,
             "current": current,
-            "history": [current],
             "accounts": accounts,
             "unmeasuredAccounts": unmeasured,
             "sample": obs,
@@ -443,90 +554,54 @@ impl HostMetricsService {
     async fn collect_account_io_ranks(
         &self,
         store: &FileDesiredStateStore,
-    ) -> (Vec<serde_json::Value>, usize) {
+    ) -> (Vec<AccountIoRow>, usize) {
         let Ok(snap) = store.read_snapshot() else {
             return (Vec::new(), 0);
         };
-        let plans: BTreeMap<String, PlanRecord> = snap
-            .plans
-            .iter()
-            .map(|p| (p.id.clone(), p.clone()))
-            .collect();
-        let now_inst = Instant::now();
-        let mut rows = Vec::new();
-        let mut unmeasured = 0usize;
-        let mut prev_map = self.state.lock().await;
-
-        for acc in snap
+        let active: Vec<&AccountRecord> = snap
             .accounts
             .iter()
             .filter(|a| a.account.status == AccountStatus::Active)
-        {
-            let Ok(Some(slice)) = self.executor.read_slice_metrics(acc.account.uid).await else {
-                unmeasured += 1;
-                continue;
-            };
-            let (read_bps, write_bps) = match prev_map.prev_account_io.get(&acc.account.uid) {
-                Some(&(prev_inst, prev_r, prev_w)) => {
-                    let dt = now_inst.duration_since(prev_inst).as_secs_f64();
-                    if dt > 0.05 && slice.io_read_bytes >= prev_r && slice.io_write_bytes >= prev_w
-                    {
-                        (
-                            ((slice.io_read_bytes - prev_r) as f64 / dt).round() as u64,
-                            ((slice.io_write_bytes - prev_w) as f64 / dt).round() as u64,
-                        )
-                    } else {
-                        (0, 0)
-                    }
-                }
-                None => (0, 0),
-            };
-            prev_map.prev_account_io.insert(
-                acc.account.uid,
-                (now_inst, slice.io_read_bytes, slice.io_write_bytes),
-            );
-            let eff = plans
-                .get(&acc.account.plan_id)
-                .map(|p| acc.effective_resources(p));
-            let memory_limit_mb = eff
-                .as_ref()
-                .map(|r| {
-                    serde_json::to_value(r.memory_mb).unwrap_or(serde_json::json!("unlimited"))
+            .collect();
+        let uids: Vec<u32> = active.iter().map(|a| a.account.uid).collect();
+        let samples = self.sample_accounts(&uids).await;
+        let mut rows: Vec<AccountIoRow> = active
+            .iter()
+            .filter_map(|acc| {
+                let sample = samples.get(&acc.account.uid)?;
+                let rates = sample.rates?;
+                let plan = snap.plans.iter().find(|p| p.id == acc.account.plan_id);
+                let limits = plan.map(|p| acc.effective_resources(p));
+                let limit = |of: fn(&xpanel_core::ResourceLimits) -> Limit| {
+                    limits.as_ref().map_or(Limit::Unlimited, of)
+                };
+                Some(AccountIoRow {
+                    account_id: acc.account.id.clone(),
+                    username: acc.account.username.clone(),
+                    uid: acc.account.uid,
+                    read_bytes_per_sec: rates.read_bytes.round(),
+                    write_bytes_per_sec: rates.write_bytes.round(),
+                    read_bytes_total: sample.slice.io_read_bytes,
+                    write_bytes_total: sample.slice.io_write_bytes,
+                    read_iops: (rates.read_ops * 10.0).round() / 10.0,
+                    write_iops: (rates.write_ops * 10.0).round() / 10.0,
+                    cpu_percent: (rates.cpu_percent * 10.0).round() / 10.0,
+                    cpu_usage_usec: sample.slice.cpu_usage_usec,
+                    memory_current_bytes: sample.slice.memory_current_bytes,
+                    memory_limit_mb: limit(|l| l.memory_mb),
+                    pids_current: sample.slice.pids_current,
+                    pids_limit: limit(|l| l.max_processes),
+                    status_level: crate::account_limits::level(
+                        &crate::account_limits::sampled_rows(acc, plan, Some(sample), None),
+                    ),
                 })
-                .unwrap_or_else(|| serde_json::json!("unlimited"));
-            let pids_limit = eff
-                .as_ref()
-                .map(|r| {
-                    serde_json::to_value(r.max_processes).unwrap_or(serde_json::json!("unlimited"))
-                })
-                .unwrap_or_else(|| serde_json::json!("unlimited"));
-
-            rows.push(serde_json::json!({
-                "accountId": acc.account.id,
-                "username": acc.account.username,
-                "uid": acc.account.uid,
-                "readBytesPerSec": read_bps,
-                "writeBytesPerSec": write_bps,
-                "readBytesTotal": slice.io_read_bytes,
-                "writeBytesTotal": slice.io_write_bytes,
-                "readIops": 0,
-                "writeIops": 0,
-                "cpuPercent": 0.0,
-                "cpuUsageUsec": slice.cpu_usage_usec,
-                "memoryCurrentBytes": slice.memory_current_bytes,
-                "memoryLimitMb": memory_limit_mb,
-                "pidsCurrent": slice.pids_current,
-                "pidsLimit": pids_limit,
-                "statusLevel": "ok",
-            }));
-        }
+            })
+            .collect();
         rows.sort_by(|a, b| {
-            let ta = a["readBytesPerSec"].as_u64().unwrap_or(0)
-                + a["writeBytesPerSec"].as_u64().unwrap_or(0);
-            let tb = b["readBytesPerSec"].as_u64().unwrap_or(0)
-                + b["writeBytesPerSec"].as_u64().unwrap_or(0);
-            tb.cmp(&ta)
+            (b.read_bytes_per_sec + b.write_bytes_per_sec)
+                .total_cmp(&(a.read_bytes_per_sec + a.write_bytes_per_sec))
         });
+        let unmeasured = active.len() - rows.len();
         (rows, unmeasured)
     }
 
@@ -1097,7 +1172,7 @@ async fn read_host_identity(
             break;
         }
     }
-    let observed_limits = observe_host_limits(executor, store, "/home").await;
+    let observed_limits = crate::account_limits::observe(executor, store).await;
     map.insert("observedLimits".into(), observed_limits);
     serde_json::Value::Object(map)
 }
@@ -1732,7 +1807,6 @@ pub async fn read_account_usage(
         "memoryBytes": memory_bytes,
         "processCount": process_count,
         "bandwidth": "unmeasured",
-        "ioEnforced": null,
     });
 
     if let Ok(report) = bandwidth.report().await
@@ -2179,431 +2253,6 @@ fn parse_net_dev_has_counters(raw: &str) -> bool {
     valid_ifaces > 0
 }
 
-fn parse_repquota_hard_kb(stdout: &str) -> Option<BTreeMap<String, u64>> {
-    if !stdout.to_ascii_lowercase().contains("block limits") {
-        return None;
-    }
-    let lower = stdout.to_ascii_lowercase();
-    if lower.contains("(mb)")
-        || lower.contains("(gb)")
-        || lower.contains("(mib)")
-        || lower.contains("(gib)")
-        || lower.contains("mbytes")
-        || lower.contains("gbytes")
-    {
-        return None;
-    }
-    let mut hard_map = BTreeMap::new();
-    for line in stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 5 {
-            continue;
-        }
-        let user = parts[0];
-        let flags = parts[1];
-        if flags.len() != 2 || !flags.bytes().all(|b| b == b'+' || b == b'-') {
-            continue;
-        }
-        let Ok(hard_kb) = parts[4].parse::<u64>() else {
-            continue;
-        };
-        if hard_map.contains_key(user) {
-            return None;
-        }
-        hard_map.insert(user.to_string(), hard_kb);
-    }
-    if hard_map.is_empty() {
-        None
-    } else {
-        Some(hard_map)
-    }
-}
-
-fn parse_io_max_rows(io_max: &str) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
-    let mut rows = BTreeMap::new();
-    for line in io_max.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(dev) = parts.next() else { continue };
-        let (maj, min) = dev.split_once(':')?;
-        if maj.is_empty()
-            || !maj.bytes().all(|b| b.is_ascii_digit())
-            || min.is_empty()
-            || !min.bytes().all(|b| b.is_ascii_digit())
-            || rows.contains_key(dev)
-        {
-            return None;
-        }
-        let mut kv = BTreeMap::new();
-        for tok in parts {
-            let (k, v) = tok.split_once('=')?;
-            if !matches!(k, "rbps" | "wbps" | "riops" | "wiops") || kv.contains_key(k) {
-                return None;
-            }
-            if v != "max" && v.parse::<u64>().is_err() {
-                return None;
-            }
-            kv.insert(k.to_string(), v.to_string());
-        }
-        rows.insert(dev.to_string(), kv);
-    }
-    Some(rows)
-}
-
-fn compare_account_limits(
-    account: &AccountRecord,
-    plan: &PlanRecord,
-    slice: Option<&crate::executor::AccountSliceMetrics>,
-    disk_hard_kb: Option<u64>,
-) -> (Vec<&'static str>, bool) {
-    let Some(slice) = slice else {
-        return (Vec::new(), true);
-    };
-    let limits = account.effective_resources(plan);
-    let mut gaps = BTreeSet::new();
-    let mut unavailable = false;
-
-    let mut check_u64_cap = |key: &'static str, expected: Limit, raw: Option<&str>, scale: u64| {
-        if let Limit::Bounded(val) = expected {
-            match raw.and_then(|s| s.trim().parse::<u64>().ok()) {
-                None => unavailable = true,
-                Some(obs) if obs != val.saturating_mul(scale) => {
-                    gaps.insert(key);
-                }
-                _ => {}
-            }
-        }
-    };
-
-    check_u64_cap(
-        "memory",
-        limits.memory_mb,
-        slice.memory_max.as_deref(),
-        1024 * 1024,
-    );
-    check_u64_cap("pids", limits.max_processes, slice.pids_max.as_deref(), 1);
-
-    if let Limit::Bounded(pct) = limits.cpu_percent {
-        match slice.cpu_max.as_deref() {
-            None => unavailable = true,
-            Some(raw) => {
-                let parts: Vec<&str> = raw.split_whitespace().collect();
-                let parsed = if parts.len() == 2 {
-                    parts[0]
-                        .parse::<u64>()
-                        .ok()
-                        .zip(parts[1].parse::<u64>().ok())
-                } else {
-                    None
-                };
-                match parsed {
-                    Some((quota, period)) if period > 0 => {
-                        if quota.saturating_mul(100) != pct.saturating_mul(period) {
-                            gaps.insert("cpu");
-                        }
-                    }
-                    _ => {
-                        gaps.insert("cpu");
-                    }
-                }
-            }
-        }
-    }
-
-    let io_caps = [
-        ("rbps", limits.io_read_bps),
-        ("wbps", limits.io_write_bps),
-        ("riops", limits.io_read_iops),
-        ("wiops", limits.io_write_iops),
-    ];
-    if io_caps.iter().any(|(_, l)| matches!(l, Limit::Bounded(_))) {
-        match slice.io_max.as_deref().and_then(parse_io_max_rows) {
-            None => unavailable = true,
-            Some(rows) if rows.is_empty() => unavailable = true,
-            Some(rows) => {
-                let missing_match = rows.values().any(|kv| {
-                    io_caps.iter().any(|(k, l)| match l {
-                        Limit::Bounded(expected) => {
-                            kv.get(*k).and_then(|s| s.parse::<u64>().ok()) != Some(*expected)
-                        }
-                        Limit::Unlimited => false,
-                    })
-                });
-                if missing_match {
-                    gaps.insert("io");
-                }
-            }
-        }
-    }
-
-    if let Limit::Bounded(disk_mb) = limits.disk_mb {
-        match disk_hard_kb {
-            None => unavailable = true,
-            Some(obs_kb) if obs_kb != disk_mb.saturating_mul(1024) => {
-                gaps.insert("disk");
-            }
-            _ => {}
-        }
-    }
-
-    let ordered: Vec<&'static str> = ["memory", "pids", "io", "cpu", "disk"]
-        .into_iter()
-        .filter(|k| gaps.contains(k))
-        .collect();
-    (ordered, unavailable)
-}
-
-pub async fn observe_host_limits(
-    executor: &LinuxHostExecutor,
-    store: &FileDesiredStateStore,
-    quota_fs_fallback: &str,
-) -> serde_json::Value {
-    let Ok(snapshot) = store.read_snapshot() else {
-        return serde_json::json!({
-            "status": "unavailable",
-            "checkedAccounts": 0,
-            "unavailableAccounts": 0,
-            "gaps": [],
-        });
-    };
-    let active: Vec<&AccountRecord> = snapshot
-        .accounts
-        .iter()
-        .filter(|a| a.account.status != AccountStatus::Terminating)
-        .collect();
-    if active.is_empty() {
-        return serde_json::json!({
-            "status": "unavailable",
-            "checkedAccounts": 0,
-            "unavailableAccounts": 0,
-            "gaps": [],
-        });
-    }
-
-    let quota_fs = resolve_home_quota_filesystem(executor, quota_fs_fallback)
-        .await
-        .unwrap_or_else(|_| quota_fs_fallback.to_string());
-    let hard_quotas = executor
-        .run_command(&["/usr/sbin/repquota".to_string(), "-u".to_string(), quota_fs])
-        .await
-        .ok()
-        .filter(|r| r.ok)
-        .and_then(|r| parse_repquota_hard_kb(&r.stdout));
-
-    let mut all_gaps = BTreeSet::new();
-    let mut checked_accounts = 0usize;
-    let mut unavailable_accounts = 0usize;
-
-    for account in active {
-        let Some(plan) = snapshot
-            .plans
-            .iter()
-            .find(|p| p.id == account.account.plan_id)
-        else {
-            unavailable_accounts += 1;
-            continue;
-        };
-        let slice = executor
-            .read_slice_metrics(account.account.uid)
-            .await
-            .ok()
-            .flatten();
-        let disk_kb = hard_quotas
-            .as_ref()
-            .and_then(|m| m.get(&account.account.username).copied());
-        let (gaps, unavail) = compare_account_limits(account, plan, slice.as_ref(), disk_kb);
-        for g in gaps {
-            all_gaps.insert(g);
-        }
-        if unavail {
-            unavailable_accounts += 1;
-        } else {
-            checked_accounts += 1;
-        }
-    }
-
-    let gaps: Vec<&'static str> = ["memory", "pids", "io", "cpu", "disk"]
-        .into_iter()
-        .filter(|k| all_gaps.contains(k))
-        .collect();
-    let status = if unavailable_accounts > 0 {
-        "unavailable"
-    } else if !gaps.is_empty() {
-        "gaps"
-    } else {
-        "verified"
-    };
-
-    serde_json::json!({
-        "status": status,
-        "checkedAccounts": checked_accounts,
-        "unavailableAccounts": unavailable_accounts,
-        "gaps": gaps,
-    })
-}
-
-pub async fn read_server_limits(
-    executor: &LinuxHostExecutor,
-    store: &FileDesiredStateStore,
-    usernames: &[String],
-) -> Result<serde_json::Value> {
-    let snapshot = store.read_snapshot()?;
-    let selected: Vec<&AccountRecord> = if usernames.is_empty() {
-        snapshot
-            .accounts
-            .iter()
-            .filter(|a| a.account.status != AccountStatus::Terminating)
-            .collect()
-    } else {
-        let mut out = Vec::with_capacity(usernames.len());
-        for uname in usernames {
-            let acc = snapshot
-                .accounts
-                .iter()
-                .find(|a| a.account.username == *uname)
-                .ok_or_else(|| {
-                    xpanel_err(ErrorCode::NotFound, format!("Account '{uname}' not found"))
-                })?;
-            out.push(acc);
-        }
-        out
-    };
-
-    let quota_fs = resolve_home_quota_filesystem(executor, "/home")
-        .await
-        .unwrap_or_else(|_| "/home".to_string());
-    let hard_quotas = executor
-        .run_command(&["/usr/sbin/repquota".to_string(), "-u".to_string(), quota_fs])
-        .await
-        .ok()
-        .filter(|r| r.ok)
-        .and_then(|r| parse_repquota_hard_kb(&r.stdout));
-
-    let mut rows = Vec::with_capacity(selected.len());
-    for acc in selected {
-        let plan = snapshot.plans.iter().find(|p| p.id == acc.account.plan_id);
-        let slice = executor
-            .read_slice_metrics(acc.account.uid)
-            .await
-            .ok()
-            .flatten();
-        let disk_kb = hard_quotas
-            .as_ref()
-            .and_then(|m| m.get(&acc.account.username).copied());
-        let (gaps, unavail) = match plan {
-            Some(p) => compare_account_limits(acc, p, slice.as_ref(), disk_kb),
-            None => (Vec::new(), true),
-        };
-        let eff = plan.map(|p| acc.effective_resources(p));
-        let make_row = |id: &str, lim: Option<Limit>, gap_key: &str, measured: bool| {
-            let limit_val = match lim {
-                Some(Limit::Unlimited) => serde_json::json!("unlimited"),
-                Some(Limit::Bounded(n)) => serde_json::json!(n),
-                None => serde_json::Value::Null,
-            };
-            let enforcement = if !measured {
-                "unavailable"
-            } else if gaps.contains(&gap_key) {
-                "drift"
-            } else {
-                "match"
-            };
-            serde_json::json!({
-                "id": id,
-                "limit": limit_val,
-                "enforced": serde_json::Value::Null,
-                "enforcement": enforcement,
-                "usage": serde_json::Value::Null,
-                "percent": serde_json::Value::Null,
-                "usageState": if matches!(lim, Some(Limit::Unlimited)) { "unlimited" } else { "unavailable" },
-            })
-        };
-        let slice_ok = slice.is_some();
-        let disk_ok = disk_kb.is_some();
-        let limit_rows = vec![
-            make_row("cpu", eff.as_ref().map(|r| r.cpu_percent), "cpu", slice_ok),
-            make_row(
-                "memory",
-                eff.as_ref().map(|r| r.memory_mb),
-                "memory",
-                slice_ok,
-            ),
-            make_row(
-                "processes",
-                eff.as_ref().map(|r| r.max_processes),
-                "pids",
-                slice_ok,
-            ),
-            make_row(
-                "io-read-bps",
-                eff.as_ref().map(|r| r.io_read_bps),
-                "io",
-                slice_ok,
-            ),
-            make_row(
-                "io-write-bps",
-                eff.as_ref().map(|r| r.io_write_bps),
-                "io",
-                slice_ok,
-            ),
-            make_row(
-                "io-read-iops",
-                eff.as_ref().map(|r| r.io_read_iops),
-                "io",
-                slice_ok,
-            ),
-            make_row(
-                "io-write-iops",
-                eff.as_ref().map(|r| r.io_write_iops),
-                "io",
-                slice_ok,
-            ),
-            make_row("disk", eff.as_ref().map(|r| r.disk_mb), "disk", disk_ok),
-        ];
-        let drift_count = limit_rows
-            .iter()
-            .filter(|r| r.get("enforcement").and_then(|v| v.as_str()) == Some("drift"))
-            .count();
-        let unavail_count = limit_rows
-            .iter()
-            .filter(|r| r.get("enforcement").and_then(|v| v.as_str()) == Some("unavailable"))
-            .count();
-        let status_str = match acc.account.status {
-            AccountStatus::Active => "active",
-            AccountStatus::Suspended => "suspended",
-            AccountStatus::Terminating => "terminating",
-        };
-        rows.push(serde_json::json!({
-            "accountId": acc.account.id,
-            "username": acc.account.username,
-            "uid": acc.account.uid,
-            "status": status_str,
-            "plan": plan.map(|p| p.name.clone()),
-            "slice": if slice_ok { "read" } else { "unavailable" },
-            "quota": if disk_ok { "read" } else { "unavailable" },
-            "high": 0,
-            "drift": drift_count,
-            "unavailable": unavail_count,
-            "rows": limit_rows,
-            "gaps": gaps,
-            "summaryStatus": if unavail { "unavailable" } else if !gaps.is_empty() { "gaps" } else { "verified" },
-        }));
-    }
-    let observed = now_iso_millis_utc();
-    Ok(serde_json::json!({
-        "observedAt": observed,
-        "host": "read",
-        "highPercent": 85,
-        "sample": { "state": "read", "observedAt": observed, "reason": serde_json::Value::Null },
-        "accounts": rows,
-        "pending": [],
-        "truncated": false,
-    }))
-}
-
 pub async fn read_monitoring_metrics(
     metrics: &HostMetricsService,
     executor: &LinuxHostExecutor,
@@ -2622,38 +2271,56 @@ pub async fn read_monitoring_metrics(
 
 pub async fn read_account_live_resources(
     executor: &LinuxHostExecutor,
+    metrics: &HostMetricsService,
     account: &AccountRecord,
     plan: Option<&PlanRecord>,
     bandwidth: &BandwidthMeterService,
 ) -> serde_json::Value {
+    let uid = account.account.uid;
     let usage = read_account_usage(
         executor,
         &account.account.username,
-        account.account.uid,
+        uid,
         &account.account.home,
         bandwidth,
     )
     .await;
-    let slice = executor
-        .read_slice_metrics(account.account.uid)
-        .await
-        .ok()
-        .flatten();
-    let limits = plan.map(|p| account.effective_resources(p));
+    let sample = metrics.sample_accounts(&[uid]).await;
+    let quotas = crate::disk_limits::read(executor, &[account]).await;
+    let limits = crate::account_limits::sampled_rows(
+        account,
+        plan,
+        sample.get(&uid),
+        quotas.get(&account.account.username),
+    );
     serde_json::json!({
         "observedAt": now_iso_millis_utc(),
-        "accountId": account.account.id,
-        "username": account.account.username,
-        "uid": account.account.uid,
         "usage": usage,
-        "slice": slice,
-        "limits": limits,
+        "limits": limits.iter().map(crate::account_limits::LimitRow::json).collect::<Vec<_>>(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_rates_come_from_two_samples() {
+        let sample = |cpu_usage_usec, io_read_bytes, io_read_ops| AccountSliceMetrics {
+            cpu_usage_usec,
+            io_read_bytes,
+            io_read_ops,
+            ..AccountSliceMetrics::default()
+        };
+        let before = sample(1_000_000, 4096, 10);
+        let rates = account_rates(&before, &sample(2_000_000, 12_288, 30), 2.0).unwrap();
+        assert_eq!(rates.cpu_percent, 50.0);
+        assert_eq!(rates.read_bytes, 4096.0);
+        assert_eq!(rates.read_ops, 10.0);
+        assert_eq!(rates.write_ops, 0.0);
+        // A slice that stopped and started counts from zero again.
+        assert_eq!(account_rates(&before, &sample(5, 0, 0), 2.0), None);
+    }
 
     #[test]
     fn the_default_ipv4_is_the_route_source_address() {

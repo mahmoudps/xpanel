@@ -3546,11 +3546,8 @@ pub async fn account_view(state: &AgentAppState, acc: &AccountRecord) -> Result<
                 "env": a.env.iter().map(|(k, v)| json!({ "name": k, "value": v })).collect::<Vec<_>>(),
                 "enabled": a.enabled,
                 "state": state_name(u),
-                "since": Value::Null,
                 "restarts": u.and_then(|u| u.restarts),
-                "health": Value::Null,
                 "deps": deps_state(states.get(&deps_unit(user, &a.name))),
-                "preflight": Value::Null,
                 "updatedAt": a.updated_at,
                 "webapp": a.webapp.as_ref().map(|w| {
                     let (status, failure) = web_apps::status(
@@ -3603,9 +3600,7 @@ pub async fn account_view(state: &AgentAppState, acc: &AccountRecord) -> Result<
                 })).collect::<Vec<_>>(),
                 "enabled": c.enabled,
                 "state": state,
-                "since": Value::Null,
                 "memoryBytes": if state == "running" { json!(u.and_then(|u| u.memory_bytes)) } else { Value::Null },
-                "cpuNs": Value::Null,
                 "restarts": u.and_then(|u| u.restarts),
                 "updatedAt": c.updated_at,
             })
@@ -4547,7 +4542,7 @@ pub(crate) mod tests {
             ("suspended", snapshot(suspended, &deployed), false),
             ("empty host", StateSnapshot::default(), false),
         ] {
-            let files = crate::compiler::compile_full_generation(&snap, &os, None, None, None)
+            let files = crate::compiler::compile_full_generation(&snap, &os, None, None)
                 .unwrap()
                 .files;
             let templates: Vec<_> = files

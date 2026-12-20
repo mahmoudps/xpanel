@@ -11016,9 +11016,28 @@ async fn account_waf_get(
     state
         .assert_account_features(&caller, &account, &["modsecurity"])
         .await?;
-    let res = state
+    let mut res = state
         .store_read("account.waf.get", json!({ "accountId": account.id }))
         .await?;
+    // What the running web server enforces, read from the host; absent while the host cannot say.
+    let live = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            "/host/security-tools/waf-status",
+            None,
+        )
+        .await
+        .ok();
+    res["live"] = live.map_or(Value::Null, |l| {
+        json!({
+            "crsVersion": l["crs"]["version"],
+            "active": {
+                "lists": l["active"]["lists"],
+                "modsecurity": l["active"]["modsecurity"],
+            },
+        })
+    });
     Ok(json_response(res))
 }
 
