@@ -2,6 +2,7 @@
 //! Compiles desired state (`StateSnapshot`) into atomic host config files, config tests,
 //! pre-actions, and post-actions using `xpanel-os` renderers and canonical system templates.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -13,7 +14,9 @@ use xpanel_core::{
 use xpanel_os::dns::{published_zone_records, render_bind_zone};
 use xpanel_os::mail;
 use xpanel_os::profiles::profile_for_supported_os;
-use xpanel_os::systemd::{CronJobInput, cron_unit_names, render_cron_units};
+use xpanel_os::systemd::{
+    CronJobInput, CronMail, cron_unit_names, render_cron_notify, render_cron_units,
+};
 use xpanel_os::time_util::now_epoch_millis;
 use xpanel_os::types::{
     AccountRenderExt, Certificate, CertificateSource, Domain, HostAction as OsHostAction,
@@ -2161,6 +2164,42 @@ pub(crate) fn dav_tls_lines(policy: &PanelTlsPolicy) -> String {
     )
 }
 
+fn ensure_runtime_script_dir(pre_actions: &mut Vec<HostAction>) {
+    if !pre_actions
+        .iter()
+        .any(|a| matches!(a, HostAction::EnsureDir { path, .. } if path == RUNTIME_SCRIPT_DIR))
+    {
+        pre_actions.push(HostAction::EnsureDir {
+            path: RUNTIME_SCRIPT_DIR.to_string(),
+            mode: 0o711,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        });
+    }
+}
+
+/// Where the account asked for the output of its cron jobs and when; `None` sends nothing.
+fn saved_cron_mail(root: Option<&Path>, account_id: &str) -> Result<Option<(String, CronMail)>> {
+    let rel = xpanel_state::paths::server_file(&format!("cron/mailto/{account_id}.json"));
+    let Some(saved) = root
+        .map(|r| read_json_if_exists::<serde_json::Value>(&r.join(rel)))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    let when = match saved["mode"].as_str() {
+        Some("failures") => CronMail::Failures,
+        Some("always") => CronMail::Always,
+        _ => return Ok(None),
+    };
+    // The address becomes a mail header and a sendmail argument.
+    let address = saved["mailto"]
+        .as_str()
+        .filter(|m| !m.chars().any(|c| c.is_whitespace() || c.is_control()));
+    Ok(address.map(|m| (m.to_owned(), when)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_account_dav(
     acc: &AccountRecord,
@@ -2181,17 +2220,7 @@ fn compile_account_dav(
     let home = &acc.account.home;
     let nginx_group = &os_prof.paths.nginx_user;
 
-    if !pre_actions
-        .iter()
-        .any(|a| matches!(a, HostAction::EnsureDir { path, .. } if path == RUNTIME_SCRIPT_DIR))
-    {
-        pre_actions.push(HostAction::EnsureDir {
-            path: RUNTIME_SCRIPT_DIR.to_string(),
-            mode: 0o711,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        });
-    }
+    ensure_runtime_script_dir(pre_actions);
     ensure_account_dirs(pre_actions, user, Part::Runtime);
     if !files.iter().any(|f| f.path == DAV_LAUNCHER_PATH) {
         files.push(root_file(DAV_LAUNCHER_PATH, DAV_LAUNCHER_SCRIPT, 0o644));
@@ -5235,11 +5264,16 @@ server {{\n\
         .iter()
         .map(|a| (a.account.id.as_str(), *a))
         .collect();
+    let mut cron_mail: BTreeMap<&str, Option<(String, CronMail)>> = BTreeMap::new();
     for cron in &snapshot.cron_jobs {
         let Some(acc_rec) = accounts_by_id.get(cron.account_id.as_str()) else {
             continue;
         };
         let active_cron = cron.enabled && acc_rec.account.status == AccountStatus::Active;
+        let mail = match cron_mail.entry(cron.account_id.as_str()) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(saved_cron_mail(state_root, &cron.account_id)?),
+        };
         let input = CronJobInput {
             id: cron.id.clone(),
             schedule: cron.schedule.clone(),
@@ -5247,6 +5281,7 @@ server {{\n\
             enabled: active_cron,
             description: None,
             max_runtime_sec: cron.max_runtime_sec,
+            mail: mail.as_ref().map_or(CronMail::Never, |(_, when)| *when),
         };
         let user = &acc_rec.account.username;
         let isolation =
@@ -5280,6 +5315,25 @@ server {{\n\
                     unit: names.timer,
                 });
             }
+        }
+    }
+
+    for (account_id, mail) in &cron_mail {
+        let (Some(acc_rec), Some((address, _))) = (accounts_by_id.get(account_id), mail) else {
+            continue;
+        };
+        let user = &acc_rec.account.username;
+        ensure_account_dirs(&mut pre_actions, user, Part::Runtime);
+        files.push(root_file(
+            account_config::runtime_file(user, "cron-mail.conf"),
+            format!("MAILTO={address}\n"),
+            0o600,
+        ));
+    }
+    if cron_mail.values().any(Option::is_some) {
+        ensure_runtime_script_dir(&mut pre_actions);
+        for rf in render_cron_notify() {
+            push_rendered(&mut files, rf, "root", "root");
         }
     }
 

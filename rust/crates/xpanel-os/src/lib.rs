@@ -147,7 +147,7 @@ mod tests {
         DefaultZoneOptions, default_zone_records, pdns_rrsets, quote_txt, render_bind_zone,
     };
     use crate::systemd::{
-        CronJobInput, account_slice_name, render_account_slice, render_cron_units,
+        CronJobInput, CronMail, account_slice_name, render_account_slice, render_cron_units,
     };
     use xpanel_core::{Account, AccountStatus, Limit, ResourceLimits, ShellAccess};
 
@@ -302,6 +302,7 @@ mod tests {
                 enabled: true,
                 description: None,
                 max_runtime_sec: Some(600),
+                mail: CronMail::Always,
             },
             "Slice=xpanel-20001.slice",
             &guard,
@@ -331,9 +332,15 @@ mod tests {
             enabled: true,
             description: None,
             max_runtime_sec: None,
+            mail: CronMail::Never,
         };
         let plain = render_cron_units(&acct, &unbounded, "", &guard).unwrap();
         assert!(!plain[0].content.contains("TimeoutStartSec"));
+        let notify = "xpanel-cron-notify@alice:backup.service\n";
+        assert!(cron[0].content.contains(&format!(
+            "\nOnFailure={notify}OnSuccess={notify}\n[Service]"
+        )));
+        assert!(!plain[0].content.contains("notify"));
         let too_long = CronJobInput {
             max_runtime_sec: Some(604_801),
             ..unbounded

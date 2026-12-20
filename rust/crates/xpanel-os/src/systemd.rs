@@ -713,6 +713,88 @@ pub fn cron_unit_names(username: &str, job_id: &str) -> Result<CronUnitNames> {
     })
 }
 
+/// When a finished run is mailed to the address the account saved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CronMail {
+    #[default]
+    Never,
+    Failures,
+    Always,
+}
+
+pub const CRON_NOTIFY_SCRIPT: &str = "/etc/xpanel/runtime/cron-notify.sh";
+
+/// The unit and the script that mail one finished run. The instance is `<username>:<job id>`; the
+/// address is in the account's runtime folder, which only root reads.
+pub fn render_cron_notify() -> Vec<RenderedFile> {
+    let unit = format!(
+        "# Managed by xPanel: mails the output of a cron run\n\
+[Unit]\n\
+Description=xPanel cron output mail for %i\n\n\
+[Service]\n\
+Type=oneshot\n\
+ExecStart=/bin/sh {CRON_NOTIFY_SCRIPT} %i\n\
+PrivateTmp=yes\n\
+ProtectHome=tmpfs\n\
+TimeoutStartSec=60s\n"
+    );
+    let script = r#"# Managed by xPanel: mails the output of a cron run.
+set -u
+user=${1%%:*}
+job=${1#*:}
+unit="xpanel-cron-$user-$job.service"
+conf="{CONF}"
+[ -f "$conf" ] || exit 0
+mailto=$(sed -n 's/^MAILTO=//p' "$conf")
+[ -n "$mailto" ] || exit 0
+if [ ! -x /usr/sbin/sendmail ]; then
+  echo "this server has no sendmail: the output of $unit was not mailed" >&2
+  exit 1
+fi
+result=$(systemctl show --property=Result --value -- "$unit")
+code=$(systemctl show --property=ExecMainStatus --value -- "$unit")
+run=$(systemctl show --property=InvocationID --value -- "$unit")
+body=
+if [ -n "$run" ]; then
+  journalctl --sync
+  body=$(journalctl "_SYSTEMD_INVOCATION_ID=$run" --no-pager -o cat -n 200 | head -c 65536)
+fi
+[ "$result" != success ] || [ -n "$body" ] || exit 0
+{
+  printf 'To: %s
+Subject: Cron <%s@%s> %s (%s)
+' "$mailto" "$user" "$(uname -n)" "$job" "$result"
+  printf 'MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+'
+  printf 'Auto-Submitted: auto-generated
+
+Result: %s (exit %s)
+
+%s
+' "$result" "$code" "$body"
+} | /usr/sbin/sendmail -i -- "$mailto"
+"#
+    .replace(
+        "{CONF}",
+        &account_config::runtime_file("$user", "cron-mail.conf"),
+    );
+    vec![
+        RenderedFile {
+            path: format!("{UNIT_DIR}/xpanel-cron-notify@.service"),
+            content: unit,
+            mode: 0o644,
+        },
+        RenderedFile {
+            path: CRON_NOTIFY_SCRIPT.to_string(),
+            content: script,
+            mode: 0o644,
+        },
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CronJobInput {
@@ -726,6 +808,8 @@ pub struct CronJobInput {
     /// Longest run of one start in seconds (1 to 7 days); none leaves the job unbounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runtime_sec: Option<u64>,
+    #[serde(default)]
+    pub mail: CronMail,
 }
 
 fn default_cron_enabled() -> bool {
@@ -759,10 +843,17 @@ pub fn render_cron_units(
             ));
         }
     };
+    let notify = format!("xpanel-cron-notify@{}:{}.service", account.username, job.id);
+    let mail = match job.mail {
+        CronMail::Never => String::new(),
+        CronMail::Failures => format!("OnFailure={notify}\n"),
+        CronMail::Always => format!("OnFailure={notify}\nOnSuccess={notify}\n"),
+    };
     let service = format!(
         "# Managed by xPanel — isolated cron service for {user}\n\
 [Unit]\n\
-Description=xPanel cron {id} ({user})\n\n\
+Description=xPanel cron {id} ({user})\n\
+{mail}\n\
 [Service]\n\
 Type=oneshot\n\
 WorkingDirectory={home}\n\

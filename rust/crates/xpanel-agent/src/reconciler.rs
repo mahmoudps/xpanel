@@ -3158,6 +3158,13 @@ mod tests {
         fs::write(bin_dir.join("xpanel-boxtrapper"), b"\x7fELF").unwrap();
         fs::write(bin_dir.join("xpanel-list-gate"), b"\x7fELF").unwrap();
         fs::write(bin_dir.join("xpanel-host-task"), b"\x7fELF").unwrap();
+        let mailto = state_root.join("server/cron/mailto");
+        fs::create_dir_all(&mailto).unwrap();
+        fs::write(
+            mailto.join("11111111-1111-4111-8111-111111111111.json"),
+            r#"{"mailto":"ops@example.test","mode":"always"}"#,
+        )
+        .unwrap();
 
         let snap = StateSnapshot {
             accounts: vec![AccountRecord {
@@ -3225,6 +3232,22 @@ mod tests {
             })
             .unwrap();
         assert_eq!((command.mode, command.group.as_str()), (0o640, "alice"));
+        // The address stays in a file only root reads, beside the unit that mails the run.
+        assert!(service.content.contains(
+            "\nOnSuccess=xpanel-cron-notify@alice:22222222-2222-4222-8222-222222222222.service\n"
+        ));
+        assert!(!service.content.contains("ops@example.test"));
+        assert!(compiled.files.iter().any(|f| {
+            f.path == "/etc/xpanel/accounts/alice/runtime/cron-mail.conf"
+                && f.content == "MAILTO=ops@example.test\n"
+                && f.mode == 0o600
+        }));
+        assert!(
+            compiled
+                .files
+                .iter()
+                .any(|f| f.path == "/etc/systemd/system/xpanel-cron-notify@.service")
+        );
         assert!(compiled.files.iter().any(|f| {
             f.path == "/etc/systemd/system/xpanel-cron-alice-22222222-2222-4222-8222-222222222222.timer"
         }));

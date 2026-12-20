@@ -1735,7 +1735,8 @@ pub(crate) fn build_account_cron(
         "capabilities": {
             "runNow": true,
             "observation": false,
-            "outputEmail": false,
+            // Cron output goes through the local sendmail; a server without mail has none.
+            "outputEmail": std::path::Path::new("/usr/sbin/sendmail").exists(),
             "unitPreview": true,
         },
     }))
