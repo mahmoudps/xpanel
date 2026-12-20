@@ -20,6 +20,7 @@ import type { LocaleCode } from '../../../lib/types.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
 import { LogCleanup, LogRetention, RawLogFiles } from './ServerLogFiles.tsx'
+import { WebStatisticsSection } from './WebStatisticsSection.tsx'
 import type { DatabaseLogView, LogObservation, LogSecurityReport, WorkspacePageProps } from './types.ts'
 
 const JOURNAL_UNITS = [
@@ -453,6 +454,11 @@ export default function LogsPage(props: WorkspacePageProps) {
           { value: 'files', label: pick(locale, 'Log files', 'ملفات السجلات'), content: <RawLogFiles /> },
           { value: 'retention', label: pick(locale, 'Retention', 'مدة الحفظ'), content: <LogRetention /> },
           { value: 'cleanup', label: pick(locale, 'Cleanup', 'التنظيف'), content: <LogCleanup /> },
+          {
+            value: 'statistics',
+            label: pick(locale, 'Web statistics', 'إحصاءات الويب'),
+            content: <WebStatisticsSection />,
+          },
         ]}
       />
 

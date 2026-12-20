@@ -21,6 +21,7 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { useAdoptUiTheme } from '../../../themes/UiThemeShell.tsx'
 import { DEFAULT_UI_THEME } from '../../../themes/registry.ts'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel } from '../../SignInSecurity.tsx'
+import { StatisticsLocksCard } from './StatisticsLocksCard.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -296,6 +297,8 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
           ) : null}
         </div>
       )}
+
+      {me?.principal.kind === 'reseller' && <StatisticsLocksCard />}
       {me && !me.impersonation && (
         <>
           <ExternalIdentitiesPanel hideWhenUnavailable />
