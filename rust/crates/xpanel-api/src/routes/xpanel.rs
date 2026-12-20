@@ -2425,6 +2425,18 @@ async fn domains_create(
     )
     .await?;
     let username = acct.username.clone();
+    if parsed.get("pathQuotaMb").is_some_and(Value::is_number) {
+        // The new site has no folder yet; it will share the filesystem of the account's main site.
+        let sites = state
+            .store
+            .list_domains(Some(&acct.id))
+            .map_err(ApiError::from_xpanel)?;
+        let main = sites
+            .iter()
+            .find(|d| d.kind == xpanel_core::DomainKind::Primary)
+            .map_or("", |d| d.id.as_str());
+        require_site_quota(&state, &caller, &username, main).await?;
+    }
     parsed.insert("accountId".to_owned(), Value::String(acct.id));
     let auto_dns = match parsed.remove("autoDns") {
         None => false,
@@ -2769,6 +2781,22 @@ async fn site_quota(
         .unwrap_or_else(|_| json!({ "state": "unavailable" }))
 }
 
+/// A site's disk limit is saved only where the host says it can enforce one.
+async fn require_site_quota(
+    state: &AppState,
+    caller: &CallerContext,
+    username: &str,
+    domain_id: &str,
+) -> Result<(), ApiError> {
+    if site_quota(state, caller, username, domain_id).await["state"] == "ready" {
+        return Ok(());
+    }
+    Err(ApiError::unchanged(
+        ErrorCode::PreconditionFailed,
+        "this server cannot limit the disk space of one site",
+    ))
+}
+
 async fn domain_site_settings_get(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
@@ -2847,12 +2875,8 @@ async fn domain_site_settings_put(
     if parsed
         .get("pathQuotaMb")
         .is_some_and(|v| v.is_number() && dom.get("pathQuotaMb") != Some(v))
-        && site_quota(&state, &caller, &account.username, &domain_id).await["state"] != "ready"
     {
-        return Err(ApiError::unchanged(
-            ErrorCode::PreconditionFailed,
-            "this server cannot limit the disk space of one site",
-        ));
+        require_site_quota(&state, &caller, &account.username, &domain_id).await?;
     }
     let mut res = state
         .store_mutate(

@@ -18453,6 +18453,49 @@ async fn default_index_order_is_previewed_saved_reset_and_applied_for_root_only(
 }
 
 #[tokio::test]
+async fn maintenance_mode_closes_the_panels_for_everyone_but_root() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let root = surface_session(&xwhm, EntryPoint::Xwhm, "root").await;
+    let alice = surface_session(&xpanel, EntryPoint::Xpanel, "alice").await;
+    let settings = "/api/server/panel/settings";
+    let save = |offline: bool, revision: Value| {
+        Some(json!({
+            "offlineMode": offline, "offlineMessage": "Back at 10:00 UTC.", "developerMode": false,
+            "reverseProxyAllowedHosts": [], "expectedRevision": revision,
+        }))
+    };
+    let (_, view) = root(Method::GET, settings.into(), None).await;
+    let (st, view) = root(
+        Method::PUT,
+        settings.into(),
+        save(true, view["revision"].clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+
+    let (_, context) = alice(Method::GET, "/api/auth/context".into(), None).await;
+    assert_eq!(context["offlineMode"], true);
+    assert_eq!(context["offlineMessage"], "Back at 10:00 UTC.");
+    let (st, me) = alice(Method::GET, "/api/auth/me".into(), None).await;
+    assert_eq!(st, StatusCode::OK, "{me}");
+    let (st, res) = alice(Method::GET, "/api/domains".into(), None).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{res}");
+    assert_eq!(res["details"]["reason"], "panel_offline");
+
+    let (st, view) = root(
+        Method::PUT,
+        settings.into(),
+        save(false, view["revision"].clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "root ends it: {view}");
+    let (st, res) = alice(Method::GET, "/api/domains".into(), None).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+}
+
+#[tokio::test]
 async fn demo_mode_list_is_saved_by_root_and_refuses_every_change_of_a_demo_account() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
@@ -22330,6 +22373,13 @@ async fn site_settings_and_reverse_proxy_answer_the_workspace_and_clear_what_nul
     )
     .await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+    let (st, res) = bob(
+        Method::POST,
+        "/api/domains".into(),
+        Some(json!({ "name": "limited.example.test", "pathQuotaMb": 100 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
     let (st, out) = alice(
         Method::PUT,
         settings.clone(),

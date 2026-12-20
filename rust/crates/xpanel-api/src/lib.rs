@@ -684,7 +684,23 @@ impl AppState {
             .await
     }
 
-    /// Resolves the caller, then refuses a change by a user of a demo-mode account.
+    /// Maintenance mode and its message. Settings that cannot be read keep the panels open.
+    pub(crate) fn maintenance(&self) -> (bool, Option<String>) {
+        match self
+            .store
+            .get_panel_settings()
+            .map(|v| (v.state, v.settings))
+        {
+            Ok((state, Some(saved))) if state == "configured" => (
+                saved.offline_mode,
+                Some(saved.offline_message).filter(|m| !m.is_empty()),
+            ),
+            _ => (self.config.offline_mode, None),
+        }
+    }
+
+    /// Resolves the caller, then refuses everyone but root in maintenance mode and a change by a
+    /// user of a demo-mode account.
     pub async fn authenticate_headers(
         &self,
         headers: &HeaderMap,
@@ -696,6 +712,21 @@ impl AppState {
         let caller = self
             .resolve_caller(headers, method, uri, meta, opts)
             .await?;
+        // Everyone keeps "who am I" and sign-out, so the page can say why it is closed.
+        if !caller.is_root()
+            && !matches!(uri.path(), "/api/auth/me" | "/api/auth/logout")
+            && self.maintenance().0
+        {
+            return Err(ApiError::with_detail(
+                ErrorCode::ServiceUnavailable,
+                "the panel is offline for maintenance",
+                [
+                    ("reason".to_owned(), json!("panel_offline")),
+                    ("stateChanged".to_owned(), json!(false)),
+                ]
+                .into(),
+            ));
+        }
         if let Some(reads) = demo_mode::request_reads(method, uri.path()) {
             self.assert_demo_mode_admits(&caller, uri.path(), reads)?;
         }

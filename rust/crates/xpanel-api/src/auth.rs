@@ -1501,22 +1501,7 @@ async fn handle_auth_context(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let panel_settings = state
-        .read_state_json("server/panel/settings.json")
-        .await
-        .ok()
-        .flatten();
-    let offline_mode = panel_settings
-        .as_ref()
-        .and_then(|v| v.get("offlineMode"))
-        .and_then(Value::as_bool)
-        .unwrap_or(state.config.offline_mode);
-    let offline_message = panel_settings
-        .as_ref()
-        .and_then(|v| v.get("offlineMessage"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let (offline_mode, offline_message) = state.maintenance();
     // The languages policy (Server > Languages) decides what the panels offer and their default.
     let store = state.store.clone();
     let (offered_locales, default_locale) =
