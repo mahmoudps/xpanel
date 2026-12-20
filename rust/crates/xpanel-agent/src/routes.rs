@@ -5134,7 +5134,13 @@ async fn host_security_tools_handler(
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let query = uri.query().map(str::to_owned);
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+    // a saved host control applies the generation before it answers
+    let budget = if method == Method::GET {
+        state.route_timeout_ms
+    } else {
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS)
+    };
+    with_route_timeout(budget, uri.path().to_string(), async move {
         let out = crate::host_security_tools::dispatch_security_tools(
             &state,
             &caller.actor,

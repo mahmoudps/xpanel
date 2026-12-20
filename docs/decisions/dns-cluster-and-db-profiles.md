@@ -26,6 +26,13 @@ closed in both themes.
   rendered zone file, which holds the mail records and the published serial, parsed under the zone import rules and saved
   as an ordinary zone with no account and a `replica` mark. The reconciler publishes it, keeping the source serial, so
   every member answers the same SOA serial. Secondary peers through NOTIFY and AXFR stay for third-party nameservers.
+- **Secondary nameservers of other systems use NOTIFY and AXFR.** The saved peers wait until root applies them. The
+  applied peers, and the nameservers of Remote Service IPs, become one generated drop-in, `xpanel-cluster.conf`
+  (`allow-axfr-ips`, `primary`, `also-notify`), checked by `pdns_server --config=check` and rolled back with its
+  generation. It sits in the server's own `include-dir`. A `pdns.conf` written by the installer gets
+  `include-dir=/etc/powerdns/xpanel.d`; any other `pdns.conf` without one is left alone and the apply is refused with the
+  reason. The page reports what `pdns_control current-config` says the running server does, not what was saved, and an
+  apply the running server does not confirm is put back.
 - **Conflicts are refused, not merged.** An account zone or another member's copy is never overwritten, even when forced.
   A copy edited on the member, a repeated serial with different records, or an older serial can be overwritten from the
   source after a confirmation. Copies are never sent on, so zones cannot loop. A full mesh needs each pair configured.

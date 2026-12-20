@@ -428,6 +428,8 @@ fn route_timeout(path: &str) -> Option<Duration> {
         // A container change or policy save reconciles, which starts units that pull images.
         || clean == "/host/software/containers/op"
         || clean == "/host/software/containers/policy"
+        // A saved host control (PHP functions, process limits, DNS peers) reconciles too.
+        || clean.starts_with("/host/security-tools/")
         // A software-center preview resolves the package manager's plan before any change.
         || clean.starts_with("/host/software-center/")
     {
@@ -536,6 +538,7 @@ mod tests {
             "/host/software/containers/op",
             "/host/software/containers/policy",
             "/host/software-center/preview",
+            "/host/security-tools/dns-cluster/apply",
         ] {
             assert_eq!(route_timeout(path), route_timeout("/reconcile"));
         }

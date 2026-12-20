@@ -13189,7 +13189,7 @@ async fn whm_network_settings_save_apply_and_refuse_resellers() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
 
-    // Remote service IPs: SMTP relays reach Postfix; nameservers are reported host-gated.
+    // Remote service IPs: SMTP relays reach Postfix; nameservers count only once PowerDNS admits them.
     let (st, res) = call(
         Method::PUT,
         "/api/server/remote-service-ips",
@@ -13203,7 +13203,7 @@ async fn whm_network_settings_save_apply_and_refuse_resellers() {
         res["lists"]["smtp"],
         json!(["198.51.100.7", "2001:db8::/32"])
     );
-    assert_eq!(res["dns"]["reason"], "host_gated");
+    assert_eq!(res["dns"]["reason"], "zone_transfers_not_running");
     assert_eq!(
         saved_json(&fix, "server/remote-service-ips.json")["nameservers"],
         json!(["203.0.113.0/24"])

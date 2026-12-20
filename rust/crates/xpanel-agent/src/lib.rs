@@ -43,6 +43,7 @@ pub mod default_site_requests;
 pub mod directory_privacy;
 pub mod dns_cluster;
 pub mod dns_host;
+pub mod dns_transfer;
 pub mod dynamic_dns;
 pub mod error;
 pub mod executor;

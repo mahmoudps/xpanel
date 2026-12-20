@@ -280,16 +280,40 @@ async fn remote_ips_put(
         json!({ "smtp": lists.smtp.len(), "nameservers": lists.nameservers.len() }),
     )
     .await;
-    Ok(json!({
-        "lists": lists,
-        "reconcile": { "status": "applied" },
-        // This server renders no PowerDNS settings file, so zone transfers are not opened here.
-        "dns": {
-            "state": "unavailable",
-            "reason": "host_gated",
-            "message": "remote nameservers are saved; PowerDNS zone transfers are not managed on this server",
-        },
-    }))
+    let dns = transfer_state(state, caller, &lists.nameservers).await;
+    Ok(json!({ "lists": lists, "reconcile": { "status": "applied" }, "dns": dns }))
+}
+
+/// Whether the running PowerDNS lets the saved nameservers transfer zones, as the host read it.
+async fn transfer_state(state: &AppState, caller: &CallerContext, nameservers: &[String]) -> Value {
+    if nameservers.is_empty() {
+        return json!({ "state": "applied" });
+    }
+    let observed = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            "/host/security-tools/dns-cluster",
+            None,
+        )
+        .await
+        .unwrap_or_default();
+    let admitted = |n: &String| {
+        observed["observation"]["nameservers"]
+            .as_array()
+            .is_some_and(|l| {
+                l.iter()
+                    .any(|r| r["network"] == json!(n) && r["transferAllowed"] == json!(true))
+            })
+    };
+    if nameservers.iter().all(admitted) {
+        return json!({ "state": "applied" });
+    }
+    json!({
+        "state": "unavailable",
+        "reason": "zone_transfers_not_running",
+        "message": "the nameservers are saved, but the running PowerDNS does not let them transfer zones",
+    })
 }
 
 // ---- Server Profile, DNS and FTP server selection ------------------------------------------

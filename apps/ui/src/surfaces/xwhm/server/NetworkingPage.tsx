@@ -99,12 +99,24 @@ export default function NetworkingPage(props: WorkspacePageProps) {
   const handleSaveRemoteIps = async () => {
     setSubmitting(true)
     try {
-      await apiPut('/api/server/remote-service-ips', {
+      const res = await apiPut<{ dns: { state: 'applied' | 'unavailable' } }>('/api/server/remote-service-ips', {
         smtp: parseCommaOrLineList(remoteSmtp),
         nameservers: parseCommaOrLineList(remoteNs),
       })
       remoteForm.markSaved()
-      pushToast({ title: bi(locale, 'Remote service IPs saved', 'تم حفظ عناوين الخدمات البعيدة'), tone: 'ok' })
+      pushToast({
+        title: bi(locale, 'Remote service IPs saved', 'تم حفظ عناوين الخدمات البعيدة'),
+        ...(res.dns.state === 'applied'
+          ? { tone: 'ok' as const }
+          : {
+              tone: 'warn' as const,
+              description: bi(
+                locale,
+                'PowerDNS does not let these nameservers transfer zones yet.',
+                'لا يسمح PowerDNS لخوادم الأسماء هذه بنقل المناطق بعد.',
+              ),
+            }),
+      })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)

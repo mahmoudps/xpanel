@@ -477,7 +477,10 @@ fn infer_file_service_and_owner(path: &str, os: &SupportedOs) -> (String, String
             vec!["postfix.service".to_string()],
         );
     }
-    if path.ends_with(".zone") || path == "/etc/powerdns/named.conf.xpanel-zones" {
+    if path.ends_with(".zone")
+        || path == "/etc/powerdns/named.conf.xpanel-zones"
+        || path.ends_with(crate::dns_transfer::DROP_IN)
+    {
         return (
             "powerdns".to_string(),
             format!("dns:{path}"),
@@ -1753,6 +1756,17 @@ impl HostReconciler {
         let snapshot = self.store.snapshot_for_apply(restore)?;
         // signing keys exist before the compile publishes their DNS records
         crate::opendkim::ensure_signing(&self.executor, &mail_domains(&snapshot)).await?;
+        // without the drop-in directory the generation leaves the transfer settings out, and the
+        // DNS pages report them as not running
+        if crate::dns_transfer::needed(self.store.root_dir())?
+            && let Err(e) = crate::dns_transfer::ensure_include_dir(
+                &self.executor,
+                &xpanel_os::profile_for_supported_os(&self.os)?,
+            )
+            .await
+        {
+            tracing::warn!(error = %e.message, "PowerDNS transfer settings are not managed");
+        }
         let current_gen = self.db.latest_active_generation().await?;
         let previous_manifest = match current_gen.as_ref() {
             Some(g) => self.journal.read_manifest(g.id)?,

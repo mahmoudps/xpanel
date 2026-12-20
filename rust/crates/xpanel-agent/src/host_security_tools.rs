@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 
 use crate::crypto_util::sha256_hex;
+use crate::dns_transfer;
 use crate::error::xpanel_err;
 use crate::ports::now_iso_utc;
 use crate::routes::AgentAppState;
@@ -153,21 +154,7 @@ pub async fn dispatch_security_tools(
     let q = parse_query_map(query);
     match subpath {
         "dns-cluster" => handle_dns_cluster(state, method, body).await,
-        "dns-cluster/apply" if method == "POST" => {
-            let cur = handle_dns_cluster(state, "GET", body).await?;
-            check_expected_revision(
-                body,
-                cur.get("revision").and_then(Value::as_str).unwrap_or(""),
-                "DNS cluster configuration changed; reload before applying",
-            )?;
-            let mut updated =
-                read_tool_state(state, "dns-cluster")?.unwrap_or_else(|| json!({ "peers": [] }));
-            if let Some(obj) = updated.as_object_mut() {
-                obj.insert("appliedAt".to_owned(), Value::String(now_iso_utc()));
-            }
-            write_tool_state(state, "dns-cluster", &updated)?;
-            handle_dns_cluster(state, "GET", body).await
-        }
+        "dns-cluster/apply" if method == "POST" => apply_dns_cluster(state, body, actor).await,
         "dns-providers" => handle_dns_providers(state),
         "dns-providers/accounts" if method == "POST" => {
             handle_dns_provider_account_add(state, body)
@@ -244,63 +231,127 @@ pub async fn dispatch_security_tools(
     }
 }
 
+/// The saved secondary nameservers beside what the running PowerDNS admits and notifies. A save
+/// only stages the list; `dns-cluster/apply` makes it live.
 async fn handle_dns_cluster(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
-    let default_val = json!({ "peers": [] });
-    let mut stored = read_tool_state(state, "dns-cluster")?.unwrap_or_else(|| default_val.clone());
+    let root = state.store.root_dir();
+    let mut saved = dns_transfer::read_saved(root)?;
     if matches!(method, "PUT" | "POST") {
-        let cur_rev = compute_rev(
-            "dns-cluster",
-            &json!({ "peers": stored.get("peers").cloned().unwrap_or_else(|| json!([])) }),
-        );
-        check_expected_revision(
+        require_revision(
             body,
-            &cur_rev,
+            &dns_cluster_revision(&saved),
             "DNS cluster policy changed; reload before saving",
         )?;
-        let policy = body.get("policy").unwrap_or(body);
-        let peers = policy
-            .get("peers")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        stored = json!({ "peers": peers, "updatedAt": now_iso_utc() });
-        write_tool_state(state, "dns-cluster", &stored)?;
+        saved.peers = dns_transfer::parse_peers(&body["policy"]["peers"])?;
+        saved.updated_at = Some(now_iso_utc());
+        write_tool_state(state, dns_transfer::STATE_KEY, &json!(saved))?;
     }
-    let peers = stored.get("peers").cloned().unwrap_or_else(|| json!([]));
-    let policy_val = json!({ "peers": peers });
-    let revision = compute_rev("dns-cluster", &policy_val);
-    let pdns_active = run_if_present(
-        state,
-        &["/usr/bin/systemctl", "/bin/systemctl"],
-        &["is-active", "pdns.service"],
-    )
-    .await
-    .map(|s| s.trim() == "active")
-    .unwrap_or(false);
-    let obs_peers: Vec<Value> = policy_val["peers"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .map(|p| {
-                    json!({
-                        "name": p.get("name").and_then(Value::as_str).unwrap_or(""),
-                        "address": p.get("address").and_then(Value::as_str).unwrap_or(""),
-                        "transferAllowed": pdns_active,
-                        "notified": stored.get("appliedAt").is_some(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    dns_cluster_view(state, &saved).await
+}
+
+fn dns_cluster_revision(saved: &dns_transfer::Saved) -> String {
+    compute_rev("dns-cluster", &json!({ "peers": saved.peers }))
+}
+
+async fn dns_cluster_view(state: &AgentAppState, saved: &dns_transfer::Saved) -> Result<Value> {
     Ok(json!({
-        "revision": revision,
-        "policy": policy_val,
-        "observation": {
-            "state": if pdns_active { "read" } else { "unavailable" },
-            "application": if pdns_active { "pdns" } else { "not-running" },
-            "peers": obs_peers,
-        },
+        "revision": dns_cluster_revision(saved),
+        "policy": { "peers": saved.peers },
+        "appliedAt": saved.applied_at,
+        "observation": dns_transfer::observe(
+            state.executor.as_ref(), state.store.root_dir(), saved,
+        ).await?,
     }))
+}
+
+/// Opens zone transfers and NOTIFY to the saved peers. They count as applied only when the
+/// restarted PowerDNS runs with exactly them; otherwise the previous peers come back.
+async fn apply_dns_cluster(state: &AgentAppState, body: &Value, actor: &str) -> Result<Value> {
+    let previous = dns_transfer::read_saved(state.store.root_dir())?;
+    require_revision(
+        body,
+        &dns_cluster_revision(&previous),
+        "DNS cluster configuration changed; reload before applying",
+    )?;
+    let mut next = previous.clone();
+    next.applied = dns_transfer::parse_peers(&json!(previous.peers))?;
+    next.applied_at = Some(now_iso_utc());
+    let os = xpanel_os::profiles::profile_for_supported_os(&state.os)?;
+    if !next.applied.is_empty() {
+        dns_transfer::ensure_include_dir(&state.executor, &os).await?;
+    }
+    let previous = json!(previous);
+    save_and_apply(
+        state,
+        dns_transfer::STATE_KEY,
+        Some(&previous),
+        &json!(next),
+        actor,
+        "PowerDNS refused these peers; the previous peers stay active",
+        "dns_peers_refused",
+    )
+    .await?;
+    let view = dns_cluster_view(state, &next).await?;
+    if matches!(
+        view["observation"]["application"].as_str(),
+        Some("applied" | "single_node")
+    ) {
+        return Ok(view);
+    }
+    write_tool_state(state, dns_transfer::STATE_KEY, &previous)?;
+    let restored = reconcile_refusal(state, actor).await.is_none();
+    let mut e = dns_transfer::unproven();
+    e.detail.insert("stateChanged".into(), json!(!restored));
+    e.detail.insert("rolledBack".into(), json!(restored));
+    e.detail
+        .insert("observation".into(), view["observation"].clone());
+    Err(e)
+}
+
+/// Applies the saved state to the host: `None` when it runs, otherwise why the host refused it.
+async fn reconcile_refusal(state: &AgentAppState, actor: &str) -> Option<String> {
+    match state
+        .reconciler
+        .reconcile_async(false, actor, crate::ports::LiveEventScope::default())
+        .await
+    {
+        Ok(o) if o.status != "failed" => None,
+        Ok(o) => Some(o.error.unwrap_or_default()),
+        Err(e) => Some(e.message),
+    }
+}
+
+/// Saves `next` and applies it. A host that refuses it keeps running the previous generation, so
+/// the file goes back to `previous` too and the saved policy is always the running one.
+async fn save_and_apply(
+    state: &AgentAppState,
+    key: &str,
+    previous: Option<&Value>,
+    next: &Value,
+    actor: &str,
+    refused: &str,
+    reason: &str,
+) -> Result<()> {
+    write_tool_state(state, key, next)?;
+    let Some(why) = reconcile_refusal(state, actor).await else {
+        return Ok(());
+    };
+    match previous {
+        Some(v) => write_tool_state(state, key, v)?,
+        None => xpanel_state::lock::remove_setting(
+            &xpanel_state::WriterLock::new(
+                state.store.root_dir(),
+                xpanel_state::WriterLockOptions::default(),
+            ),
+            &tool_state_rel(key)?,
+        )?,
+    }
+    let mut e = xpanel_err(ErrorCode::ConfigTestFailed, refused);
+    e.detail.insert("rolledBack".to_owned(), json!(true));
+    e.detail.insert("reason".to_owned(), json!(reason));
+    e.detail.insert("stateChanged".to_owned(), json!(false));
+    e.detail.insert("detail".to_owned(), json!(why));
+    Err(e)
 }
 
 fn read_dns_providers_file(state: &AgentAppState) -> Result<Value> {
@@ -1310,34 +1361,21 @@ async fn change_waf_rules(
         next["staged"] = saved["deployed"].clone();
         next["engine"] = saved["deployedEngine"].clone();
     }
-    write_tool_state(state, "waf-rules", &next)?;
     let revision = compute_rev("waf-rules", &next);
     if !deploy {
+        write_tool_state(state, "waf-rules", &next)?;
         return Ok(json!({ "revision": revision, "policy": next }));
     }
-    let outcome = state
-        .reconciler
-        .reconcile_async(false, actor, crate::ports::LiveEventScope::default())
-        .await;
-    let refused = match &outcome {
-        Ok(o) if o.status != "failed" => None,
-        Ok(o) => Some(o.error.clone().unwrap_or_default()),
-        Err(e) => Some(e.message.clone()),
-    };
-    if let Some(why) = refused {
-        // nginx -t refused the rules: the previous generation still runs, so the file says so too.
-        write_tool_state(state, "waf-rules", &saved)?;
-        let mut e = xpanel_err(
-            ErrorCode::ConfigTestFailed,
-            "the web server refused these rules; the previous rules stay active",
-        );
-        e.detail.insert("rolledBack".to_owned(), json!(true));
-        e.detail
-            .insert("reason".to_owned(), json!("waf_rules_refused"));
-        e.detail.insert("stateChanged".to_owned(), json!(false));
-        e.detail.insert("detail".to_owned(), json!(why));
-        return Err(e);
-    }
+    save_and_apply(
+        state,
+        "waf-rules",
+        Some(&saved),
+        &next,
+        actor,
+        "the web server refused these rules; the previous rules stay active",
+        "waf_rules_refused",
+    )
+    .await?;
     Ok(json!({ "revision": revision, "policy": next, "reconcile": "applied" }))
 }
 

@@ -5291,6 +5291,15 @@ server {{\n\
     }
     compile_file_sharing(state_root, &mut files, &mut pre_actions, &mut post_actions)?;
     if role_on("dns") {
+        if let Some(root) = state_root {
+            crate::dns_transfer::compile(
+                root,
+                &os_prof,
+                &mut files,
+                &mut tests,
+                &mut post_actions,
+            )?;
+        }
         compile_dns_zones(
             snapshot,
             server_settings.as_ref(),
