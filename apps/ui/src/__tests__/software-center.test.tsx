@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { ToastProvider } from '../components/Toast.tsx'
 import { I18nProvider } from '../lib/i18n.tsx'
 import { BundlePackages, PackageControls, PackageProgress, type PackageJob } from '../surfaces/xwhm/software/package-jobs.tsx'
 
@@ -24,7 +25,9 @@ describe('software center', () => {
   it('keeps logs accessible and allows cancellation only for a current, cancellable job', () => {
     const controls = (changes: Partial<PackageJob>, disabled = false) => renderToStaticMarkup(
       <I18nProvider>
-        <PackageControls job={{ ...job, ...changes }} name="Archive tools" disabled={disabled} onLog={() => {}} reload={async () => {}} />
+        <ToastProvider>
+          <PackageControls job={{ ...job, ...changes }} disabled={disabled} onLog={() => {}} reload={async () => {}} />
+        </ToastProvider>
       </I18nProvider>,
     )
     expect(controls({})).toContain('Logs')

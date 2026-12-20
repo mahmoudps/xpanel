@@ -102,6 +102,7 @@ interface SoftwarePreviewPayload {
   readonly preview: {
     readonly state: 'ready' | 'refused' | 'unavailable'
     readonly reason: string | null
+    readonly message: string | null
     readonly blockers: readonly string[]
     readonly action: 'install' | 'remove'
     readonly revision: string
@@ -135,7 +136,6 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
   const [busy, setBusy] = useState(false)
   const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [preview, setPreview] = useState<SoftwarePreviewPayload['preview'] | null>(null)
-  const [acceptExtras, setAcceptExtras] = useState(false)
   const [jobReceipt, setJobReceipt] = useState<{ id: string } | null>(null)
 
   // The catalog and OS tabs share one package revision, including live transactions.
@@ -158,7 +158,6 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
       setPendingId(componentId)
       setBusy(true)
       setError(null)
-      setAcceptExtras(false)
       try {
         const res = await apiPost<SoftwarePreviewPayload>('/api/server/software-center/preview', {
           action,
@@ -215,8 +214,6 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
     view,
     preview,
     setPreview,
-    acceptExtras,
-    setAcceptExtras,
     load,
     applyPreview,
     table: {
@@ -317,7 +314,7 @@ function ComponentTable({
       mobileRole: 'actions',
       cell: r => {
         if (r.activeJob) return (
-          <PackageControls key={r.activeJob.id} job={r.activeJob} name={r.name} disabled={!canCancel} onLog={onLog} reload={reload} />
+          <PackageControls key={r.activeJob.id} job={r.activeJob} disabled={!canCancel} onLog={onLog} reload={reload} />
         )
         if (r.state === 'partial') return (
           <BundlePackages key={JSON.stringify(r.installed)} row={r} disabled={busy || !canManage} review={onAction} />
@@ -371,8 +368,6 @@ function ComponentTable({
 function PreviewChangeDialog({
   preview,
   onClose,
-  acceptExtras,
-  onAcceptExtrasChange,
   onConfirm,
   busy,
   stale,
@@ -380,15 +375,12 @@ function PreviewChangeDialog({
 }: {
   readonly preview: SoftwarePreviewPayload['preview'] | null
   readonly onClose: () => void
-  readonly acceptExtras: boolean
-  readonly onAcceptExtrasChange: (val: boolean) => void
   readonly onConfirm: () => void
   readonly busy: boolean
   readonly stale: boolean
   readonly locale: 'en' | 'ar'
 }) {
   const { t } = useI18n()
-  const needsExtraAck = Boolean(preview && preview.extraRemovals.length > 0)
   return (
     <Dialog
       open={preview !== null}
@@ -400,7 +392,7 @@ function PreviewChangeDialog({
         preview?.state === 'ready'
           ? bi(locale, 'Review the package transaction before submitting the host job.', 'راجع معاملة الحزم قبل إرسال مهمة الخادم.')
           : biTpl(locale, 'Transaction refused: {reason}', 'تم رفض المعاملة: {reason}', {
-              reason: preview?.reason ?? 'unavailable',
+              reason: preview?.message ?? preview?.reason ?? 'unavailable',
             })
       }
       footer={
@@ -411,7 +403,7 @@ function PreviewChangeDialog({
           <Button
             variant={preview?.action === 'remove' ? 'danger' : 'primary'}
             loading={busy}
-            disabled={busy || stale || preview?.state !== 'ready' || (needsExtraAck && !acceptExtras)}
+            disabled={busy || stale || preview?.state !== 'ready'}
             onClick={onConfirm}
           >
             {preview?.action === 'remove' ? t('softwareCenter.remove') : t('softwareCenter.install')}
@@ -472,7 +464,7 @@ function PreviewChangeDialog({
             </div>
           )}
 
-          {needsExtraAck && (
+          {preview.extraRemovals.length > 0 && (
             <div className="rounded-control border border-warn-line bg-warn-soft p-3 space-y-2">
               <p className="text-[13px] font-semibold text-text">
                 {bi(locale, 'Additional packages will also be removed:', 'ستُزال حزم إضافية أيضاً:')}
@@ -480,11 +472,6 @@ function PreviewChangeDialog({
               <p className="text-[13px] font-mono text-text-2">
                 <Tech>{preview.extraRemovals.join(', ')}</Tech>
               </p>
-              <Switch
-                checked={acceptExtras}
-                onCheckedChange={onAcceptExtrasChange}
-                label={bi(locale, 'I reviewed these extra removals', 'راجعت عمليات الإزالة الإضافية')}
-              />
             </div>
           )}
         </div>
@@ -591,8 +578,6 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
       <PreviewChangeDialog
         preview={sc.preview}
         onClose={() => sc.setPreview(null)}
-        acceptExtras={sc.acceptExtras}
-        onAcceptExtrasChange={sc.setAcceptExtras}
         onConfirm={() => void sc.applyPreview()}
         busy={sc.busy}
         stale={sc.stale}
@@ -824,8 +809,6 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
       <PreviewChangeDialog
         preview={sc.preview}
         onClose={() => sc.setPreview(null)}
-        acceptExtras={sc.acceptExtras}
-        onAcceptExtrasChange={sc.setAcceptExtras}
         onConfirm={() => void sc.applyPreview()}
         busy={sc.busy}
         stale={sc.stale}
@@ -838,7 +821,7 @@ export function AppRuntimesPage(props: WorkspacePageProps) {
           if (!open) setConfirmRemoveEnv(null)
         }}
         title={bi(locale, 'Remove Python environment?', 'إزالة بيئة Python؟')}
-        description={bi(locale, 'The environment folder will be deleted from the account home.', 'سيتم حذف مجلد البيئة من منزل الحساب.')}
+        description={bi(locale, 'The environment folder and its installed packages are deleted from the account. This cannot be undone.', 'يُحذف مجلد البيئة والحزم المثبتة فيه من الحساب. لا يمكن التراجع.')}
         targetLabel={confirmRemoveEnv ? `${confirmRemoveEnv.account}/${confirmRemoveEnv.name}` : undefined}
         destructive
         onConfirm={async () => {
@@ -927,8 +910,6 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
       <PreviewChangeDialog
         preview={sc.preview}
         onClose={() => sc.setPreview(null)}
-        acceptExtras={sc.acceptExtras}
-        onAcceptExtrasChange={sc.setAcceptExtras}
         onConfirm={() => void sc.applyPreview()}
         busy={sc.busy}
         stale={sc.stale}
@@ -1528,8 +1509,8 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
         }
         description={
           confirmInstance?.action === 'update'
-            ? bi(locale, 'Creates a recovery copy first and verifies files after update.', 'ينشئ نسخة استرداد أولاً ويتحقق من الملفات بعد التحديث.')
-            : bi(locale, 'Removes managed application files and moves its database to trash.', 'يزيل ملفات التطبيق المدارة وينقل قاعدة بياناته إلى السلة.')
+            ? bi(locale, 'The application files are replaced with the new version, and the site may be unavailable meanwhile. A recovery copy is made first. This page has no undo.', 'تُستبدل ملفات التطبيق بالإصدار الجديد، وقد لا يعمل الموقع خلال ذلك. تُنشأ نسخة استرداد أولًا. لا يوجد تراجع من هذه الصفحة.')
+            : bi(locale, 'The application files are deleted and this cannot be undone. Its database moves to the trash, where you can restore it.', 'تُحذف ملفات التطبيق ولا يمكن التراجع. تنتقل قاعدة بياناته إلى السلة ويمكنك استعادتها منها.')
         }
         targetLabel={confirmInstance ? `${confirmInstance.row.domain} (${confirmInstance.row.appId})` : undefined}
         destructive={confirmInstance?.action === 'remove'}

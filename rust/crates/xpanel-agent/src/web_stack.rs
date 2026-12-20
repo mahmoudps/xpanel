@@ -400,7 +400,13 @@ pub fn plan(sel: &Selection, profile: &XpanelOsProfile) -> Result<Plan> {
     }
     for m in &sel.modules {
         match m.as_str() {
-            "mod_security2" if apache => role(PackageRole::Modsecurity, &mut names),
+            "mod_security2" if apache => names.extend(
+                match family {
+                    OsFamily::Debian => ["libapache2-mod-security2", "modsecurity-crs"],
+                    OsFamily::Rhel => ["mod_security", "mod_security_crs"],
+                }
+                .map(str::to_owned),
+            ),
             "mod_evasive" if apache => {
                 names.insert(
                     match family {
@@ -717,10 +723,21 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
             state_path(state),
         );
         let packages = packages.clone();
+        let engine = preview
+            .selection
+            .extra_packages
+            .iter()
+            .any(|extra| extra == "modsecurity");
+        let edge = engine.then(|| (state.clone(), actor.to_owned()));
         move || -> futures::future::BoxFuture<'static, std::result::Result<Value, String>> {
-            Box::pin(verify_and_record(
-                executor, family, packages, runtimes, selection, path,
-            ))
+            Box::pin(async move {
+                let seen = verify_and_record(executor, family, packages, runtimes, selection, path)
+                    .await?;
+                if let Some((state, actor)) = edge {
+                    crate::waf_vendors::start_engine(&state, &actor).await?;
+                }
+                Ok(seen)
+            })
         }
     };
     let steps = if preview.install.is_empty() {

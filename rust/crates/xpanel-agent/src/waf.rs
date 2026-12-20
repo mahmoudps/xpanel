@@ -26,11 +26,13 @@ use crate::waf_vendors::Vendors;
 pub const RULES_STATE: &str = "server/security-tools/waf-rules.json";
 const MAX_RULES: usize = 500;
 
-/// Where each OS family installs the nginx connector, the engine configuration and the CRS.
+/// Where each OS family installs the nginx connector, its engine configuration and a rule set.
 pub struct ModsecPaths {
     pub nginx_module: &'static str,
+    /// The first one that exists. The connector ships one that is written for it.
     pub engine_conf: &'static [&'static str],
-    pub crs_dirs: &'static [&'static str],
+    pub crs_dir: &'static str,
+    pub crs_setup: &'static str,
 }
 
 pub fn modsec_paths(family: OsFamily) -> ModsecPaths {
@@ -38,21 +40,17 @@ pub fn modsec_paths(family: OsFamily) -> ModsecPaths {
         OsFamily::Debian => ModsecPaths {
             nginx_module: "/usr/lib/nginx/modules/ngx_http_modsecurity_module.so",
             engine_conf: &[
+                "/etc/nginx/modsecurity.conf",
                 "/etc/modsecurity/modsecurity.conf",
-                "/etc/nginx/modsec/modsecurity.conf",
             ],
-            crs_dirs: &["/usr/share/modsecurity-crs"],
+            crs_dir: "/usr/share/modsecurity-crs",
+            crs_setup: "/etc/modsecurity/crs/crs-setup.conf",
         },
         OsFamily::Rhel => ModsecPaths {
             nginx_module: "/usr/lib64/nginx/modules/ngx_http_modsecurity_module.so",
-            engine_conf: &[
-                "/etc/httpd/conf.d/mod_security.conf",
-                "/etc/nginx/modsecurity.conf",
-            ],
-            crs_dirs: &[
-                "/usr/share/mod_modsecurity_crs",
-                "/usr/share/modsecurity-crs",
-            ],
+            engine_conf: &["/etc/nginx/modsecurity.conf"],
+            crs_dir: "/usr/share/mod_modsecurity_crs",
+            crs_setup: "/etc/httpd/modsecurity.d/crs-setup.conf",
         },
     }
 }
@@ -61,7 +59,7 @@ pub fn modsec_paths(family: OsFamily) -> ModsecPaths {
 pub trait Probe {
     fn file(&self, path: &str) -> bool;
     fn dir(&self, path: &str) -> bool;
-    /// `*.conf` names in a directory, sorted.
+    /// `*.conf` names in a directory, in load order.
     fn rule_files(&self, dir: &str) -> Vec<String>;
 }
 
@@ -75,25 +73,8 @@ impl Probe for HostProbe {
         std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
     }
     fn rule_files(&self, dir: &str) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir)
-            .map(|it| {
-                it.filter_map(|e| e.ok()?.file_name().into_string().ok())
-                    .filter(|n| is_rule_file(n))
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        names
+        crate::waf_vendors::rule_files(Path::new(dir))
     }
-}
-
-fn is_rule_file(name: &str) -> bool {
-    name.len() <= 133
-        && name.ends_with(".conf")
-        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// The edge settings of one generation.
@@ -132,21 +113,21 @@ pub(crate) fn modsecurity_for(
         return (
             None,
             json!({ "state": "host_gated", "reason": "nginx-modsecurity-module-missing",
-                    "message": format!("the nginx ModSecurity module {} is not installed", paths.nginx_module) }),
+                    "message": "ModSecurity is not installed on this server" }),
         );
     }
     let Some(engine_conf) = paths.engine_conf.iter().find(|p| probe.file(p)) else {
         return (
             None,
             json!({ "state": "host_gated", "reason": "modsecurity-engine-config-missing",
-                    "message": "no ModSecurity engine configuration (modsecurity.conf) is installed" }),
+                    "message": "the ModSecurity settings file is missing; install the package again" }),
         );
     };
-    let crs_dir = paths.crs_dirs.iter().find(|d| probe.dir(d)).copied();
+    let crs = probe.dir(paths.crs_dir) && probe.file(paths.crs_setup);
     let crs_disabled = &vendors.crs_disabled_files;
-    let crs_files = crs_dir.filter(|_| !crs_disabled.is_empty()).map(|d| {
+    let crs_files = (crs && !crs_disabled.is_empty()).then(|| {
         probe
-            .rule_files(&format!("{d}/rules"))
+            .rule_files(&format!("{}/rules", paths.crs_dir))
             .into_iter()
             .filter(|n| !crs_disabled.contains(n))
             .collect()
@@ -162,14 +143,14 @@ pub(crate) fn modsecurity_for(
                 .filter(|name| !v.disabled_files.contains(name))
                 .map(|file| VendorRuleFile {
                     vendor: v.id.clone(),
+                    archive_sha256: v.archive_sha256.clone(),
                     file,
                 })
         })
         .collect();
     let rule_engine = match rules["deployedEngine"].as_str() {
-        Some("On") => Some(ModsecurityRuleEngine::On),
-        Some("DetectionOnly") => Some(ModsecurityRuleEngine::DetectionOnly),
-        _ => None,
+        Some("On") => ModsecurityRuleEngine::On,
+        _ => ModsecurityRuleEngine::DetectionOnly,
     };
     let custom: Vec<String> = rules["deployed"]
         .as_array()
@@ -181,7 +162,8 @@ pub(crate) fn modsecurity_for(
     (
         Some(ModsecuritySettings {
             engine_conf: (*engine_conf).to_owned(),
-            crs_dir: crs_dir.map(str::to_owned),
+            crs_dir: crs.then(|| paths.crs_dir.to_owned()),
+            crs_setup: crs.then(|| paths.crs_setup.to_owned()),
             rule_engine,
             crs_files,
             vendor_files: (!vendor_files.is_empty()).then_some(vendor_files),
@@ -189,6 +171,18 @@ pub(crate) fn modsecurity_for(
         }),
         json!({ "state": "verified", "reason": null }),
     )
+}
+
+/// Whether nginx loads the rules now, and in which mode: read from its files, not from saved state.
+pub fn nginx_uses_rules(main: &str) -> bool {
+    main.lines()
+        .any(|l| l.trim_start().starts_with("modsecurity_rules_file "))
+}
+
+pub fn running_mode(rules_main: &str) -> Option<&str> {
+    rules_main
+        .lines()
+        .find_map(|l| l.strip_prefix("SecRuleEngine "))
 }
 
 /// Keep the stricter rate and burst from the two policies. A previously configured
@@ -332,12 +326,9 @@ fn rule_list(value: &Value, what: &str) -> Result<Vec<Value>> {
 
 fn engine(value: &Value) -> Result<&'static str> {
     match value.as_str() {
-        Some("inherit") => Ok("inherit"),
         Some("On") => Ok("On"),
         Some("DetectionOnly") => Ok("DetectionOnly"),
-        _ => Err(invalid(
-            "the rule engine must be inherit, On or DetectionOnly",
-        )),
+        _ => Err(invalid("the rule engine must be On or DetectionOnly")),
     }
 }
 
@@ -363,7 +354,7 @@ pub fn parse_rules(value: &Value) -> Result<Value> {
 }
 
 pub fn default_rules() -> Value {
-    json!({ "engine": "inherit", "deployedEngine": "inherit", "staged": [], "deployed": [] })
+    json!({ "engine": "DetectionOnly", "deployedEngine": "DetectionOnly", "staged": [], "deployed": [] })
 }
 
 #[cfg(test)]
@@ -462,6 +453,7 @@ mod tests {
             files: vec![
                 "/usr/lib/nginx/modules/ngx_http_modsecurity_module.so",
                 "/etc/modsecurity/modsecurity.conf",
+                "/etc/modsecurity/crs/crs-setup.conf",
             ],
             dirs: vec!["/usr/share/modsecurity-crs"],
         };
@@ -469,7 +461,7 @@ mod tests {
         assert_eq!(state["state"], json!("verified"));
         let s = settings.unwrap();
         assert_eq!(s.engine_conf, "/etc/modsecurity/modsecurity.conf");
-        assert_eq!(s.rule_engine, Some(ModsecurityRuleEngine::DetectionOnly));
+        assert_eq!(s.rule_engine, ModsecurityRuleEngine::DetectionOnly);
         assert_eq!(s.crs_files, Some(vec!["REQUEST-901.conf".to_owned()]));
         assert_eq!(s.custom_rules.as_ref().map(Vec::len), Some(1));
         let loaded = s.vendor_files.unwrap();
@@ -488,22 +480,34 @@ mod tests {
 
     #[test]
     fn custom_rules_are_checked_as_the_typescript_did() {
-        let ok = json!({ "engine": "On", "deployedEngine": "inherit", "staged": [rule(10001)], "deployed": [] });
+        let ok = json!({ "engine": "On", "deployedEngine": "DetectionOnly", "staged": [rule(10001)], "deployed": [] });
         assert_eq!(parse_rules(&ok).unwrap()["staged"][0]["id"], json!(10001));
-        let wrong_id = json!({ "engine": "On", "deployedEngine": "inherit",
+        let wrong_id = json!({ "engine": "On", "deployedEngine": "DetectionOnly",
             "staged": [{ "id": 5, "text": "SecRule ARGS \"x\" \"id:6,deny\"", "note": "", "enabled": true }], "deployed": [] });
         assert_eq!(
             parse_rules(&wrong_id).unwrap_err().code,
             ErrorCode::Validation
         );
-        let include = json!({ "engine": "On", "deployedEngine": "inherit",
+        let include = json!({ "engine": "On", "deployedEngine": "DetectionOnly",
             "staged": [{ "id": 7, "text": "Include /etc/passwd", "note": "", "enabled": true }], "deployed": [] });
         let err = parse_rules(&include).unwrap_err();
         assert_eq!(err.detail["reason"], json!("forbidden_directive"));
-        let dup = json!({ "engine": "On", "deployedEngine": "inherit", "staged": [rule(9), rule(9)], "deployed": [] });
+        // A comment may name any directive; a continued line may not, even when it looks like one.
+        assert_eq!(
+            modsec_rule_problem("# SecGeoLookupDb /x\nSecMarker A\n"),
+            None
+        );
+        for hidden in [
+            "SecAction \"id:7,\\\n# exec:/bin/x\"",
+            "SecAction \"id:7,ex\\\nec:/bin/x\"",
+            "# a comment \\\nInclude /etc/passwd",
+        ] {
+            assert_eq!(modsec_rule_problem(hidden), Some("forbidden_directive"));
+        }
+        let dup = json!({ "engine": "On", "deployedEngine": "DetectionOnly", "staged": [rule(9), rule(9)], "deployed": [] });
         assert!(parse_rules(&dup).is_err());
-        let extra = json!({ "engine": "On", "deployedEngine": "inherit", "staged": [], "deployed": [], "x": 1 });
+        let extra = json!({ "engine": "On", "deployedEngine": "DetectionOnly", "staged": [], "deployed": [], "x": 1 });
         assert!(parse_rules(&extra).is_err());
-        assert!(parse_rules(&json!({ "engine": "Off", "deployedEngine": "inherit", "staged": [], "deployed": [] })).is_err());
+        assert!(parse_rules(&json!({ "engine": "Off", "deployedEngine": "DetectionOnly", "staged": [], "deployed": [] })).is_err());
     }
 }

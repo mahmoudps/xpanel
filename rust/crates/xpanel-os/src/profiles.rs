@@ -149,7 +149,7 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
     packages.insert(
         PackageRole::Modsecurity,
-        str_vec(&["libapache2-mod-security2", "modsecurity-crs"]),
+        str_vec(&["libnginx-mod-http-modsecurity", "modsecurity-crs"]),
     );
     packages.insert(
         PackageRole::WebStats,
@@ -323,7 +323,8 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
     packages.insert(
         PackageRole::Modsecurity,
-        str_vec(&["mod_security", "mod_security_crs"]),
+        // The distribution's rule set needs the Apache module; a rule vendor brings one instead.
+        str_vec(&["nginx-mod-modsecurity"]),
     );
     packages.insert(PackageRole::WebStats, str_vec(&web_stats));
     packages.insert(

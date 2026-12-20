@@ -22,7 +22,11 @@ interface VendorsView {
   readonly revision: string
   readonly policy: { readonly crsDisabledFiles: readonly string[]; readonly vendors: readonly Vendor[] }
   readonly files: Readonly<Record<string, readonly string[]>>
+  readonly crsFiles: readonly string[]
 }
+
+/** The rule set of the distribution's package. It updates with the system and is not removed here. */
+const PACKAGED = 'crs'
 
 interface Preview {
   readonly revision: string
@@ -51,11 +55,27 @@ export function WafVendors() {
   if (error) return <ErrorState message={extractErrorInfo(error, locale).message} onRetry={() => void reload()} />
   if (!data) return <Skeleton heightClass="h-60" />
 
+  const packaged: Vendor = {
+    id: PACKAGED,
+    name: 'OWASP CRS',
+    description: bi(locale, 'Installed with ModSecurity from the system packages.', 'مثبّتة مع ModSecurity من حزم النظام.'),
+    docsUrl: null,
+    metadataUrl: '',
+    version: '—',
+    enabled: data.policy.crsDisabledFiles.length < data.crsFiles.length,
+    autoUpdate: false,
+    disabledFiles: data.policy.crsDisabledFiles,
+  }
+  const sets = data.crsFiles.length > 0 ? [packaged, ...data.policy.vendors] : data.policy.vendors
+  const filesIn = (id: string) => (id === PACKAGED ? data.crsFiles : data.files[id] ?? [])
+
   const change = async (id: string, next: Partial<Vendor>) => {
     setBusy(true)
     try {
-      const vendors = data.policy.vendors.map(vendor => (vendor.id === id ? { ...vendor, ...next } : vendor))
-      await apiPut(BASE, { policy: { ...data.policy, vendors }, expectedRevision: data.revision })
+      const policy = id === PACKAGED
+        ? { ...data.policy, crsDisabledFiles: next.disabledFiles ?? (next.enabled ? [] : data.crsFiles) }
+        : { ...data.policy, vendors: data.policy.vendors.map(vendor => (vendor.id === id ? { ...vendor, ...next } : vendor)) }
+      await apiPut(BASE, { policy, expectedRevision: data.revision })
     } catch (err) {
       pushToast({ tone: 'bad', title: bi(locale, 'The rule set was not changed', 'لم تتغيّر مجموعة القواعد'), description: extractErrorInfo(err, locale).message })
     } finally {
@@ -99,18 +119,18 @@ export function WafVendors() {
     if (address) void ask(address)
   }
 
-  const shown = data.policy.vendors.find(vendor => vendor.id === filesOf)
+  const shown = sets.find(vendor => vendor.id === filesOf)
   const add = <Button variant="primary" leadingIcon={<Plus className="size-4" />} onClick={() => open('')}>{bi(locale, 'Add vendor', 'إضافة مزوّد')}</Button>
   return (
     <>
       <DataTable
-        rows={data.policy.vendors}
+        rows={sets}
         getRowId={(row) => row.id}
         getRowLabel={(row) => row.name}
         searchable
-        toolbarExtra={data.policy.vendors.length > 0 ? add : null}
+        toolbarExtra={sets.length > 0 ? add : null}
         emptyTitle={bi(locale, 'No rule vendors', 'لا يوجد مزوّدو قواعد')}
-        emptyDescription={bi(locale, 'Add a vendor by the address of its metadata file. The OWASP rules are in the policy tab.', 'أضف مزوّدًا بعنوان ملف بياناته. وقواعد OWASP في تبويب السياسة.')}
+        emptyDescription={bi(locale, 'Add a vendor by the address of its metadata file.', 'أضف مزوّدًا بعنوان ملف بياناته.')}
         emptyAction={add}
         columns={[
           {
@@ -126,7 +146,7 @@ export function WafVendors() {
           {
             id: 'files', header: bi(locale, 'Rule files', 'ملفات القواعد'), numeric: true,
             cell: (row) => {
-              const count = data.files[row.id]?.length ?? 0
+              const count = filesIn(row.id).length
               return <Bdi>{count - row.disabledFiles.length} / {count}</Bdi>
             },
           },
@@ -147,7 +167,7 @@ export function WafVendors() {
                 items={[
                   { id: 'files', label: bi(locale, 'Settings and rule files', 'الإعدادات وملفات القواعد'), onSelect: () => setFilesOf(row.id) },
                   { id: 'update', label: bi(locale, 'Check for an update', 'البحث عن تحديث'), icon: <ArrowUpCircle className="size-4" />, disabled: !row.metadataUrl, onSelect: () => open(row.metadataUrl) },
-                  { id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, onSelect: () => setRemoving(row) },
+                  ...(row.id === PACKAGED ? [] : [{ id: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" />, destructive: true, onSelect: () => setRemoving(row) }]),
                 ]}
               />
             ),
@@ -199,8 +219,8 @@ export function WafVendors() {
         {shown && (
           <div className="ds-form">
             <Switch checked={shown.enabled} disabled={busy} onCheckedChange={(enabled) => void change(shown.id, { enabled })} label={bi(locale, 'Use this rule set', 'استخدام مجموعة القواعد هذه')} />
-            <Switch checked={shown.autoUpdate} disabled={busy} onCheckedChange={(autoUpdate) => void change(shown.id, { autoUpdate })} label={bi(locale, 'Update it every night', 'تحديثها كل ليلة')} />
-            {(data.files[shown.id] ?? []).map(file => (
+            {shown.id !== PACKAGED && <Switch checked={shown.autoUpdate} disabled={busy} onCheckedChange={(autoUpdate) => void change(shown.id, { autoUpdate })} label={bi(locale, 'Update it every night', 'تحديثها كل ليلة')} />}
+            {filesIn(shown.id).map(file => (
               <Switch
                 key={file}
                 checked={!shown.disabledFiles.includes(file)}
@@ -219,7 +239,7 @@ export function WafVendors() {
         open={removing !== null}
         onOpenChange={(next) => { if (!next) setRemoving(null) }}
         title={bi(locale, 'Remove this rule set?', 'إزالة مجموعة القواعد هذه؟')}
-        description={bi(locale, 'ModSecurity stops using its rules and its files are deleted.', 'يتوقف ModSecurity عن استخدام قواعدها وتُحذف ملفاتها.')}
+        description={bi(locale, 'Sites lose the protection of its rules and its files are deleted. This cannot be undone, but you can add the set again.', 'تفقد المواقع حماية قواعدها وتُحذف ملفاتها. لا يمكن التراجع، لكن يمكنك إضافة المجموعة من جديد.')}
         targetLabel={removing?.name ?? ''}
         confirmLabel={t('common.delete')}
         destructive

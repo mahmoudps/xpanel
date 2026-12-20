@@ -1022,46 +1022,7 @@ fn append_boxtrapper_generation(
                     .collect()
             })
             .unwrap_or_default();
-        let extra_addresses = doc
-            .get("extraAddresses")
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-        let display_name = doc
-            .get("displayName")
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::String(String::new()));
-        let retention_days = doc
-            .get("retentionDays")
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Number(15.into()));
-        let spam_bypass = doc
-            .get("spamBypass")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        let auto_allow_sent = doc
-            .get("autoAllowSent")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let allow_by_association = doc
-            .get("allowByAssociation")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let templates = doc
-            .get("templates")
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
-        let rules_json = serde_json::json!({
-            "mailbox": mailbox,
-            "store": store_path,
-            "extraAddresses": extra_addresses,
-            "displayName": display_name,
-            "retentionDays": retention_days,
-            "spamBypass": spam_bypass,
-            "autoAllowSent": auto_allow_sent,
-            "allowByAssociation": allow_by_association,
-            "dailyNotices": 100,
-            "templates": templates,
-        });
+        let rules_json = crate::mail_ops::boxtrapper_rules(mailbox, &store_path, &doc);
         let mut req_exts = vec![
             xpanel_os::mail_sieve::sieve_quote("vnd.dovecot.execute"),
             xpanel_os::mail_sieve::sieve_quote("variables"),
@@ -3329,11 +3290,11 @@ mod tests {
                 .any(|t| t.argv.iter().any(|a| a == "-t") && t.argv[0].ends_with("nginx"))
         );
         // ModSecurity is rendered only where the nginx module and an engine config exist.
-        let module = crate::waf::modsec_paths(xpanel_core::OsFamily::Debian).nginx_module;
-        let engine = std::path::Path::new("/etc/modsecurity/modsecurity.conf").is_file()
-            || std::path::Path::new("/etc/nginx/modsec/modsecurity.conf").is_file();
-        let gated = !(std::path::Path::new(module).is_file() && engine);
-        assert_eq!(main.content.contains("modsecurity on;"), !gated);
+        let paths = crate::waf::modsec_paths(xpanel_core::OsFamily::Debian);
+        let present = |p: &str| std::path::Path::new(p).is_file();
+        let engine = paths.engine_conf.iter().any(|p| present(p));
+        let gated = !(present(paths.nginx_module) && engine);
+        assert_eq!(main.content.contains("modsecurity_rules_file"), !gated);
         assert_eq!(
             compiled
                 .files
@@ -3341,7 +3302,8 @@ mod tests {
                 .any(|f| f.path == xpanel_os::web::MODSEC_MAIN_PATH),
             !gated
         );
-        assert_eq!(site("alice").contains("modsecurity off;"), !gated);
+        assert!(!site("alice").contains("modsecurity on;"));
+        assert_eq!(site("bob").contains("modsecurity on;"), !gated);
         // The server pool defaults and php.ini values reach every pool that inherits them.
         let pool = compiled
             .files

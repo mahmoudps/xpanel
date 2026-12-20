@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 use xpanel_core::{ErrorCode, Result, XpanelError};
-use xpanel_os::web::{MODSEC_VENDOR_DIR, modsec_rule_problem};
+use xpanel_os::web::{MODSEC_VENDOR_DIR, modsec_rule_ids, modsec_rule_problem, modsec_rule_text};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::host_call::{self as call, HostCall, argv, invalid, refused, revision, saved};
-use crate::ports::now_iso_millis_utc;
+use crate::ports::{LiveEventScope, now_iso_millis_utc};
 use crate::routes::AgentAppState;
 
 pub(crate) const FILE: &str = "security-tools/waf-vendors.json";
@@ -48,7 +48,7 @@ pub(crate) struct Vendor {
     #[serde(default)]
     metadata_url: String,
     #[serde(default)]
-    archive_sha256: String,
+    pub archive_sha256: String,
     /// The digest a cPanel vendor pins; the nightly update compares it.
     #[serde(default)]
     archive_sha512: String,
@@ -94,11 +94,81 @@ pub(crate) fn rule_files(directory: &Path) -> Vec<String> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| name.ends_with(".conf") && is_file_name(name))
         .collect();
-    names.sort();
+    // The load order: `crs-setup.conf` has to come before the `REQUEST-` files that read it.
+    names.sort_by_key(|name| name.to_ascii_lowercase());
     names
 }
 
-fn shown(all: &Vendors) -> Value {
+/// The rule files of every set that loads, the distribution's first as `crs`.
+fn active_sets(state: &AgentAppState, all: &Vendors) -> Vec<(String, Vec<PathBuf>)> {
+    let set = |directory: PathBuf, off: &[String]| -> Vec<PathBuf> {
+        rule_files(&directory)
+            .into_iter()
+            .filter(|name| !off.contains(name))
+            .map(|name| directory.join(name))
+            .collect()
+    };
+    let crs = set(crs_rules(state), &all.crs_disabled_files);
+    let vendors = all.vendors.iter().filter(|v| v.enabled).map(|v| {
+        let directory = Path::new(MODSEC_VENDOR_DIR).join(&v.id);
+        (v.id.clone(), set(directory, &v.disabled_files))
+    });
+    std::iter::once(("crs".to_owned(), crs))
+        .chain(vendors)
+        .collect()
+}
+
+/// The engine refuses to start when two rules have one number, so two editions of one rule set
+/// cannot be on together. The refusal names them.
+fn refuse_overlap(sets: &[(String, Vec<PathBuf>)]) -> Result<()> {
+    let mut owner: BTreeMap<u32, &str> = BTreeMap::new();
+    for (id, files) in sets {
+        for text in files.iter().filter_map(|f| std::fs::read_to_string(f).ok()) {
+            for number in modsec_rule_ids(&text) {
+                let first = *owner.entry(number).or_insert(id);
+                if first != id {
+                    let mut e = refused(
+                        ErrorCode::Conflict,
+                        "rule_sets_overlap",
+                        "two rule sets use the same rule numbers; turn one of them off first",
+                    );
+                    e.detail.insert("sets".to_owned(), json!([first, id]));
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The engine protects nothing until the sites' configuration turns it on, so its installation ends
+/// here. A rule set the operator added stays on: the packaged one starts off when both use the same
+/// rule numbers.
+pub(crate) async fn start_engine(
+    state: &AgentAppState,
+    actor: &str,
+) -> std::result::Result<(), String> {
+    let mut all = load(state).map_err(|e| e.message)?;
+    if refuse_overlap(&active_sets(state, &all)).is_err() {
+        all.crs_disabled_files = rule_files(&crs_rules(state));
+        call::save(state, FILE, &all).map_err(|e| e.message)?;
+    }
+    let outcome = state
+        .reconciler
+        .reconcile_async(false, actor, LiveEventScope::default())
+        .await
+        .map_err(|e| e.message)?;
+    if outcome.status == "failed" {
+        return Err(crate::routes::apply_failure(&outcome).message);
+    }
+    Ok(())
+}
+
+fn crs_rules(state: &AgentAppState) -> PathBuf {
+    Path::new(crate::waf::modsec_paths(state.os.family).crs_dir).join("rules")
+}
+
+fn shown(state: &AgentAppState, all: &Vendors) -> Value {
     let files: BTreeMap<&str, Vec<String>> = all
         .vendors
         .iter()
@@ -111,12 +181,13 @@ fn shown(all: &Vendors) -> Value {
         "revision": revision(all),
         "policy": all,
         "files": files,
+        "crsFiles": rule_files(&crs_rules(state)),
         "observedAt": now_iso_millis_utc(),
     })
 }
 
 async fn view(op: HostCall) -> Result<Value> {
-    Ok(shown(&load(&op.state)?))
+    Ok(shown(&op.state, &load(&op.state)?))
 }
 
 /// Switches: what is on, what updates by itself, and which files stay out. What a vendor is, and
@@ -141,8 +212,9 @@ async fn update(op: HostCall) -> Result<Value> {
         vendor.auto_update = sent.auto_update;
         vendor.disabled_files = sent.disabled_files.clone();
     }
+    refuse_overlap(&active_sets(&op.state, &next))?;
     op.save_and_apply(FILE, &previous, &next).await?;
-    Ok(shown(&next))
+    Ok(shown(&op.state, &next))
 }
 
 fn not_valid() -> XpanelError {
@@ -266,7 +338,9 @@ fn parse_cpanel(text: &str, url: &url::Url) -> Result<Metadata> {
         } else {
             distribution
         },
-        archive_url: field(release, "url"),
+        // The published files still name their archive over plain HTTP. The same server has it on
+        // HTTPS, and the digest pins the content.
+        archive_url: field(release, "url").replacen("http://", "https://", 1),
         digest: hex_digest(&field(release, "SHA512"), 128)?,
         directory: Some(directory.to_owned()),
     })
@@ -441,9 +515,15 @@ fn unpack(archive: &[u8], directory: Option<&str>) -> Result<BTreeMap<String, Ve
     if !files.keys().any(|name| name.ends_with(".conf")) {
         return Err(bad_archive("archive_rules"));
     }
-    for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".conf")) {
+    for (name, bytes) in files.iter_mut().filter(|(name, _)| name.ends_with(".conf")) {
         let problem = match std::str::from_utf8(bytes) {
-            Ok(text) => modsec_rule_problem(text),
+            Ok(text) => match modsec_rule_problem(text) {
+                None => {
+                    *bytes = modsec_rule_text(text).into_bytes();
+                    continue;
+                }
+                problem => problem,
+            },
             Err(_) => Some("text"),
         };
         if let Some(problem) = problem {
@@ -558,7 +638,10 @@ async fn put(
         ));
     }
     let before = current_files(&id);
-    let applied = match write_files(&op.state, &id, &files).await {
+    let applied = match write_files(&op.state, &id, &files)
+        .await
+        .and_then(|()| refuse_overlap(&active_sets(&op.state, &next)))
+    {
         Ok(()) => op.save_and_apply(FILE, previous, &next).await,
         Err(e) => Err(e),
     };
@@ -603,7 +686,7 @@ async fn install(op: HostCall) -> Result<Value> {
     let (metadata, archive) = download(&url).await?;
     let id = metadata.id.clone();
     let next = put(&op, &previous, &url, metadata, &archive).await?;
-    let mut view = shown(&next);
+    let mut view = shown(&op.state, &next);
     view["id"] = json!(id);
     Ok(view)
 }
@@ -624,7 +707,7 @@ async fn remove(op: HostCall) -> Result<Value> {
     op.save_and_apply(FILE, &previous, &next).await?;
     // The web server no longer includes them.
     let _ = std::fs::remove_dir_all(Path::new(MODSEC_VENDOR_DIR).join(&id));
-    let mut view = shown(&next);
+    let mut view = shown(&op.state, &next);
     view["id"] = json!(id);
     Ok(view)
 }
@@ -686,7 +769,7 @@ mod tests {
         let text = format!(
             "---\nattributes:\n  name: 'Example rules'\n  vendor_url: https://rules.example.com/\n\
              2.9.0:\n  SHA512: {a}\n  url: https://rules.example.com/old.zip\n\
-             2.10.1:\n  SHA512: {b}\n  distribution: example-7\n  url: https://rules.example.com/a.zip\n",
+             2.10.1:\n  SHA512: {b}\n  distribution: example-7\n  url: http://rules.example.com/a.zip\n",
             a = "a".repeat(128),
             b = "B".repeat(128),
         );
@@ -711,6 +794,10 @@ mod tests {
         ]);
         let files = unpack(&archive, Some("ex")).unwrap();
         assert_eq!(files.keys().collect::<Vec<_>>(), ["a.conf", "b.data"]);
+        // A comment is not written: in an open quotation the engine would read it as rule text.
+        let hidden = "SecAction \"id:7,pass,msg:'a\n#',exec:/x.data\"\n";
+        let files = unpack(&zip_of(&[("ex/a.conf", hidden)]), Some("ex")).unwrap();
+        assert_eq!(files["a.conf"], b"SecAction \"id:7,pass,msg:'a\n");
         for bad in [
             vec![("../a.conf", RULE)],
             vec![("other/a.conf", RULE)],
@@ -720,5 +807,40 @@ mod tests {
         ] {
             assert!(unpack(&zip_of(&bad), Some("ex")).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_setup_file_loads_before_the_rules_that_read_it() {
+        let dir = crate::test_dir::TestDir::new("waf-order");
+        for name in [
+            "REQUEST-901.conf",
+            "RESPONSE-980.conf",
+            "crs-setup.conf",
+            "x.data",
+        ] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        // As nginx gets them.
+        use crate::waf::Probe;
+        assert_eq!(
+            crate::waf::HostProbe.rule_files(dir.to_str().unwrap()),
+            ["crs-setup.conf", "REQUEST-901.conf", "RESPONSE-980.conf"]
+        );
+    }
+
+    #[test]
+    fn two_sets_with_one_rule_number_are_refused_by_name() {
+        let dir = crate::test_dir::TestDir::new("waf-overlap");
+        let file = |name: &str, id: u32| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("SecAction \"id:{id},pass\"\n")).unwrap();
+            vec![path]
+        };
+        let (a, b) = (file("a.conf", 901001), file("b.conf", 901001));
+        let other = file("c.conf", 7);
+        let set = |id: &str, files: &Vec<PathBuf>| (id.to_owned(), files.clone());
+        assert!(refuse_overlap(&[set("crs", &a), set("ex", &other)]).is_ok());
+        let e = refuse_overlap(&[set("crs", &a), set("owasp3", &b)]).unwrap_err();
+        assert_eq!(e.detail["sets"], json!(["crs", "owasp3"]));
     }
 }

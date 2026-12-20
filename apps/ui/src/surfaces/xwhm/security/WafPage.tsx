@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import { Plus, RefreshCw, Rocket, Save, Trash2 } from 'lucide-react'
+import { useNavigate } from 'react-router'
 import {
   Bdi,
   Button,
@@ -39,12 +40,12 @@ interface SecWafPolicy {
 
 interface SecWafObservation {
   readonly observedAt: string
-  readonly family: string | null
-  readonly connector: { readonly nginx: boolean | null; readonly apache: boolean | null }
-  readonly engineConf: { readonly path: string | null; readonly ruleEngine: string | null }
+  readonly modsecurity: { readonly state: 'verified' | 'off' | 'host_gated'; readonly message?: string } | null
   readonly crs: { readonly dir: string | null; readonly version: string | null }
-  readonly active: { readonly lists: boolean | null; readonly modsecurity: boolean | null }
+  readonly active: { readonly lists: boolean | null; readonly modsecurity: boolean | null; readonly engine: RuleEngine | null }
 }
+
+type RuleEngine = 'On' | 'DetectionOnly'
 
 interface WafResponse {
   readonly state: 'default' | 'saved' | 'invalid'
@@ -63,8 +64,8 @@ interface WafRuleItem {
 interface WafRulesResponse {
   readonly revision: string
   readonly policy: {
-    readonly engine: 'inherit' | 'On' | 'DetectionOnly'
-    readonly deployedEngine: 'inherit' | 'On' | 'DetectionOnly'
+    readonly engine: RuleEngine
+    readonly deployedEngine: RuleEngine
     readonly staged: readonly WafRuleItem[]
     readonly deployed: readonly WafRuleItem[]
   } | null
@@ -73,6 +74,7 @@ interface WafRulesResponse {
 export function WafPage(props: WorkspacePageProps) {
   const { locale, text, formatNum } = useSecurityText()
   const { pushToast } = useToast()
+  const navigate = useNavigate()
 
   const [tab, setTab] = useState<'policy' | 'rules' | 'vendors'>('policy')
   const [saving, setSaving] = useState(false)
@@ -131,12 +133,12 @@ export function WafPage(props: WorkspacePageProps) {
 
   // Custom rules form
   const savedEngine = useMemo(
-    () => (rulesResp ? { engine: rulesResp.policy?.engine ?? ('inherit' as const) } : null),
+    () => (rulesResp ? { engine: rulesResp.policy?.engine ?? ('DetectionOnly' as const) } : null),
     [rulesResp],
   )
-  const engineForm = useLiveForm(savedEngine, { engine: 'inherit' as 'inherit' | 'On' | 'DetectionOnly' })
+  const engineForm = useLiveForm(savedEngine, { engine: 'DetectionOnly' as RuleEngine })
   const ruleEngine = engineForm.values.engine
-  const setRuleEngine = (value: 'inherit' | 'On' | 'DetectionOnly') => engineForm.set('engine', value)
+  const setRuleEngine = (value: RuleEngine) => engineForm.set('engine', value)
   const markEngineSaved = engineForm.markSaved
   // The revision the add-rule drawer was opened on, so a concurrent change is refused (409)
   const [addRuleOpen, setAddRuleOpenState] = useState(false)
@@ -257,11 +259,17 @@ export function WafPage(props: WorkspacePageProps) {
   )
 
   const handleDeployRules = async () => {
-    if (!rulesResp) return
+    if (!rulesResp?.policy) return
     setSaving(true)
     try {
-      const res = await apiPost<WafRulesResponse & { reconcile?: string }>('/api/server/sec/waf-rules/deploy', {
+      // The mode shown beside this button is part of what it deploys.
+      const draft = await apiPut<WafRulesResponse>('/api/server/sec/waf-rules', {
         expectedRevision: rulesResp.revision,
+        policy: { ...rulesResp.policy, engine: ruleEngine },
+      })
+      markEngineSaved()
+      const res = await apiPost<WafRulesResponse & { reconcile?: string }>('/api/server/sec/waf-rules/deploy', {
+        expectedRevision: draft.revision,
       })
       await loadData()
       pushToast({
@@ -390,26 +398,36 @@ export function WafPage(props: WorkspacePageProps) {
                     columns={4}
                     items={[
                       {
-                        id: 'nginx-modsec',
-                        label: text('NGINX ModSecurity connector', 'موصل ModSecurity لـ NGINX'),
-                        value: obs.connector.nginx ? text('Present', 'متوفر') : text('Not detected', 'غير مرصود'),
+                        id: 'modsecurity',
+                        label: 'ModSecurity',
+                        value: obs.modsecurity?.state === 'host_gated'
+                          ? (
+                              <span className="flex flex-wrap items-center gap-2">
+                                {obs.modsecurity.message}
+                                <Button size="sm" variant="secondary" onClick={() => navigate('/whm/software/catalog')}>
+                                  {text('Install', 'تثبيت')}
+                                </Button>
+                              </span>
+                            )
+                          : obs.active.modsecurity ? text('Running', 'يعمل') : text('Off', 'متوقف'),
+                      },
+                      {
+                        id: 'mode',
+                        label: text('Mode', 'الوضع'),
+                        value: !obs.active.modsecurity || obs.active.engine === null
+                          ? '—'
+                          : obs.active.engine === 'On' ? text('Blocks requests', 'يحظر الطلبات') : text('Detects only', 'يرصد فقط'),
                       },
                       {
                         id: 'crs',
-                        label: text('OWASP CRS version', 'إصدار OWASP CRS'),
+                        label: text('OWASP rules version', 'إصدار قواعد OWASP'),
                         value: obs.crs.version ?? '—',
                         technical: true,
                       },
                       {
-                        id: 'rule-engine',
-                        label: text('Engine mode', 'وضع المحرك'),
-                        value: obs.engineConf.ruleEngine ?? '—',
-                        technical: true,
-                      },
-                      {
-                        id: 'active-waf',
-                        label: text('Active filtering', 'التصفية النشطة'),
-                        value: obs.active.modsecurity ? text('Active', 'نشط') : text('Inactive', 'غير نشط'),
+                        id: 'lists',
+                        label: text('Blocklists', 'قوائم الحظر'),
+                        value: obs.active.lists ? text('Active', 'نشطة') : text('Not applied', 'غير مطبّقة'),
                       },
                     ]}
                   />
@@ -534,12 +552,11 @@ export function WafPage(props: WorkspacePageProps) {
                   <div className="flex flex-wrap items-center gap-2">
                     <Select
                       value={ruleEngine}
-                      onValueChange={(v) => setRuleEngine(v as 'inherit' | 'On' | 'DetectionOnly')}
+                      onValueChange={(v) => setRuleEngine(v as RuleEngine)}
                       ariaLabel={text('Rule engine mode', 'وضع محرك القواعد')}
                       options={[
-                        { value: 'inherit', label: text('Inherit global', 'وراثة العام') },
-                        { value: 'On', label: text('On (Blocking)', 'On (حظر)') },
-                        { value: 'DetectionOnly', label: text('DetectionOnly', 'DetectionOnly (رصد فقط)') },
+                        { value: 'DetectionOnly', label: text('Detect only', 'رصد فقط') },
+                        { value: 'On', label: text('Block requests', 'حظر الطلبات') },
                       ]}
                     />
                     <Button

@@ -316,6 +316,11 @@ macro_rules! component {
     };
 }
 
+/// The catalog entry whose package the running nginx configuration loads.
+const MODSECURITY: &str = "modsecurity";
+const MODSECURITY_IN_USE: &str =
+    "nginx uses ModSecurity now; turn it off on the firewall page, then remove it";
+
 /// The shipped reviewed catalog: distribution repository names only, never caller input. A name
 /// that describes rather than names a product is a `msgid`, served in the reader's language.
 const CATALOG: &[Component] = &[
@@ -390,6 +395,17 @@ const CATALOG: &[Component] = &[
         400,
         &["clamav-freshclam.service"],
         &[]
+    ),
+    component!(
+        MODSECURITY,
+        "catalog",
+        "security",
+        "ModSecurity",
+        "Web application firewall engine for nginx. It starts in detection mode; rule sets load from the firewall page.",
+        &["libnginx-mod-http-modsecurity", "modsecurity-crs"],
+        Some(&["nginx-mod-modsecurity"]),
+        100,
+        10
     ),
     component!(
         "git",
@@ -811,10 +827,13 @@ const SYSTEM_PROTECTED: &[&str] = &[
     "postgresql",
 ];
 
-/// Every package the panel's own stack is built from on this OS, plus the base system.
+/// Every package the panel's own stack is built from on this OS, plus the base system. The web
+/// application firewall engine is an extra the operator may take off again.
 fn protected(profile: &XpanelOsProfile) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = SYSTEM_PROTECTED.iter().map(|s| (*s).to_owned()).collect();
-    names.extend(profile.packages.values().flatten().cloned());
+    let own = profile.packages.iter();
+    let own = own.filter(|(role, _)| **role != xpanel_os::PackageRole::Modsecurity);
+    names.extend(own.flat_map(|(_, packages)| packages.clone()));
     names.extend(profile.bootstrap_packages.iter().cloned());
     for v in SUPPORTED_PHP_VERSIONS {
         names.extend(profile.php_packages(v).unwrap_or_default());
@@ -1077,6 +1096,14 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
                 blockers.push(format!("{n} is part of the panel's own stack"));
             }
         }
+        // nginx would not start again: its configuration still names the module's directives.
+        let nginx =
+            std::fs::read_to_string(format!("{}/nginx.conf", profile(state)?.paths.nginx_root));
+        if change.ids.iter().any(|id| id == MODSECURITY)
+            && nginx.is_ok_and(|text| crate::waf::nginx_uses_rules(&text))
+        {
+            blockers.push(MODSECURITY_IN_USE.to_owned());
+        }
     }
     let (sim, reason) = if blockers.is_empty() {
         match simulate(
@@ -1127,6 +1154,7 @@ async fn center_preview_inner(state: &AgentAppState, body: &Value) -> Result<Cen
     let view = json!({
         "state": state_s,
         "reason": reason.or_else(|| (!blockers.is_empty()).then(|| "protected-package".to_owned())),
+        "message": blockers.iter().any(|b| b == MODSECURITY_IN_USE).then_some(MODSECURITY_IN_USE),
         "blockers": blockers, "action": change.action, "revision": revision,
         "componentIds": change.ids, "packageNames": change.names,
         "packages": { "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed), "remove": removed },
@@ -1184,6 +1212,11 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
     let names = preview.names;
     let argv = center_argv(family, want_installed, &names);
     let executor = state.executor.clone();
+    let edge = (want_installed
+        && preview.view["componentIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == MODSECURITY)))
+    .then(|| (state.clone(), actor.to_owned()));
     let plan = JobPlan {
         kind: format!("packages.{}", preview.action),
         summary: StoredMessage::new(
@@ -1211,9 +1244,13 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
         ],
         on_failure: vec![],
         verify: Some(Box::new(move || {
-            Box::pin(
-                async move { verify_packages(&executor, family, &names, want_installed).await },
-            )
+            Box::pin(async move {
+                let seen = verify_packages(&executor, family, &names, want_installed).await?;
+                if let Some((state, actor)) = edge {
+                    crate::waf_vendors::start_engine(&state, &actor).await?;
+                }
+                Ok(seen)
+            })
         })),
     };
     let job = state.jobs.submit(plan, actor).await?;
@@ -2116,6 +2153,7 @@ mod tests {
         let set = protected(&p);
         assert!(set.contains("php8.3-fpm"));
         assert!(set.contains("systemd"));
+        assert!(!set.contains("modsecurity-crs"));
         for row in catalog_rows(OsFamily::Debian, &["8.3".to_owned()]) {
             for n in row.packages.unwrap() {
                 assert!(valid_package_name(OsFamily::Debian, &n), "{n}");
