@@ -235,7 +235,11 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
         .merge(crate::host_access::routes())
         .merge(crate::lifecycle_hooks::routes())
         .merge(crate::log_cleanup::routes())
+        .merge(crate::nightly::routes())
+        .merge(crate::process_killer::routes())
+        .merge(crate::process_log::routes())
         .merge(crate::server_logs::routes())
+        .merge(crate::source_builds::routes())
         .merge(crate::waf_vendors::routes())
 }
 

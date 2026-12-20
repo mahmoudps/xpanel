@@ -36,6 +36,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
+import { ChangeLog, InstalledFiles } from './ReleaseReview.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 type UpdateTier = 'long-term' | 'stable' | 'current'
@@ -681,6 +682,8 @@ export default function UpgradePage(props: WorkspacePageProps) {
                   />
                 ),
               },
+              { value: 'changes', label: bi(locale, 'Change log', 'سجل التغييرات'), content: <ChangeLog installed={upgradePlan?.currentVersion} /> },
+              { value: 'files', label: bi(locale, 'Installed files', 'الملفات المثبّتة'), content: <InstalledFiles /> },
             ]}
           />
         </div>

@@ -1,0 +1,27 @@
+[
+  {
+    "version": "0.1.31",
+    "notes": [
+      "A native upgrade retires its previous release after a healthy switch.",
+      "The panel TLS unit stays settled when the management hosts are read during an upgrade."
+    ]
+  },
+  {
+    "version": "0.1.30",
+    "notes": ["The upgrade health check waits for the whole held account request."]
+  },
+  {
+    "version": "0.1.29",
+    "notes": [
+      "The upgrade health check keeps its context across native callbacks.",
+      "The rewind holds the panel state trees and carries the generation journal."
+    ]
+  },
+  {
+    "version": "0.1.28",
+    "notes": [
+      "Database reads during an upgrade retry a write-ahead log collision.",
+      "The rewind restores state together with the live generation journal."
+    ]
+  }
+]

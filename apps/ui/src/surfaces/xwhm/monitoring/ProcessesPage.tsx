@@ -18,6 +18,7 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { pick } from './i18n.ts'
+import { ProcessHistory, ProcessKiller } from './ProcessHistory.tsx'
 import type { ProcessObservation, ProcessView, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
@@ -320,6 +321,8 @@ export default function ProcessesPage(props: WorkspacePageProps) {
                   />
                 ),
               },
+              { value: 'history', label: pick(locale, 'Daily process log', 'سجل العمليات اليومي'), content: <ProcessHistory /> },
+              { value: 'killer', label: pick(locale, 'Process killer', 'إيقاف العمليات'), content: <ProcessKiller /> },
             ]}
           />
           <StatStrip items={stats} />

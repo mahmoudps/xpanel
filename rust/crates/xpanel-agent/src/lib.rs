@@ -104,6 +104,7 @@ pub mod mariadb_ops;
 pub mod mariadb_upgrade;
 pub mod mongo_wire;
 pub mod network_tools;
+mod nightly;
 pub mod opendkim;
 mod ops_health;
 mod ops_maintenance;
@@ -115,6 +116,8 @@ pub mod phpmyadmin;
 pub mod phppgadmin;
 pub mod ports;
 pub mod postgres;
+mod process_killer;
+mod process_log;
 pub mod reconciler;
 pub mod release_packages;
 pub mod repair_center;
@@ -133,6 +136,7 @@ mod site_health;
 pub mod site_publisher;
 mod site_quota;
 pub mod site_software;
+mod source_builds;
 pub mod ssh_autoban;
 pub mod ssh_host;
 pub mod ssh_login_alarm;
@@ -653,6 +657,20 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             state.clone(),
             shutdown_rx.clone(),
             |st| async move { mail_marketing::tick(&st).await },
+        ),
+        spawn_scheduler(
+            "process-log",
+            process_log::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { process_log::tick(&st).await },
+        ),
+        spawn_scheduler(
+            "nightly",
+            nightly::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { nightly::tick(&st).await },
         ),
         spawn_scheduler(
             "updater",
