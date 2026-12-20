@@ -7670,21 +7670,14 @@ async fn host_ftp_log_handler(
     peer: Option<Extension<VerifiedRequestPeer>>,
     headers: HeaderMap,
     uri: Uri,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let raw = state
-        .executor
-        .read_file("/var/log/pure-ftpd.log")
+    let view = crate::ftp_log::activity(query.get("kind").map(String::as_str))
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let lines: Vec<&str> = raw.lines().rev().take(200).collect();
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "lines": lines }),
-    ))
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &view))
 }
 
 async fn host_ftp_log_raw_handler(
@@ -7695,17 +7688,13 @@ async fn host_ftp_log_raw_handler(
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let raw = state
-        .executor
-        .read_file("/var/log/pure-ftpd.log")
+    let text = crate::ftp_log::raw()
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(raw_response(
         StatusCode::OK,
         "text/plain; charset=utf-8",
-        raw.into_bytes(),
+        text.into_bytes(),
     ))
 }
 
@@ -8801,6 +8790,7 @@ async fn account_ftp_monthly_report_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(username): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
@@ -8812,34 +8802,12 @@ async fn account_ftp_monthly_report_handler(
         "ftp.report",
     )
     .await?;
-    let report = state
-        .bandwidth
-        .report()
+    let logins = ftp_logins(&state, &acc, &uri)?;
+    let month = query.get("month").map(String::as_str);
+    let report = crate::ftp_log::monthly_report(&logins, &acc.account.created_at, month)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let observed = now_iso_millis_utc();
-    let month = uri
-        .query()
-        .unwrap_or("")
-        .split('&')
-        .filter_map(|p| p.split_once('='))
-        .find(|(k, _)| *k == "month")
-        .map(|(_, v)| v.to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| observed[..7].to_string());
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({
-            "state": "unavailable",
-            "month": month,
-            "observedAt": observed,
-            "totals": { "transfers": 0, "downloads": 0, "uploads": 0, "bytes": 0 },
-            "days": [],
-            "users": [],
-            "username": acc.account.username,
-            "bandwidth": report,
-        }),
-    ))
+    Ok(json_no_store(StatusCode::OK, &report))
 }
 
 async fn account_logs_archives_handler(

@@ -15595,7 +15595,6 @@ async fn server_ftp_log_raw(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
-    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let caller = require_root_admin(
         &state,
@@ -15606,16 +15605,9 @@ async fn server_ftp_log_raw(
         "server.ftp_log.read",
     )
     .await?;
-    let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::GET,
-            &format!("/host/ftp/log/raw{suffix}"),
-            None,
-        )
-        .await?;
-    Ok(json_response(res))
+    state
+        .forward_agent_raw(Some(&caller), Method::GET, "/host/ftp/log/raw", None, None)
+        .await
 }
 
 async fn server_observation_get(
