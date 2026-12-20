@@ -211,8 +211,8 @@ export async function createMariaDbUser(payload: {
   const body = payload.databaseId
     ? { name: payload.name, password: payload.password, databaseId: payload.databaseId, privileges: payload.privileges ?? ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] }
     : { name: payload.name, password: payload.password }
-  const res = await apiPost<{ user: MariaDbUserRecord }>('/api/databases/users', body)
-  return res.user
+  const res = await apiPost<{ databaseUser: MariaDbUserRecord }>('/api/databases/users', body)
+  return res.databaseUser
 }
 
 export async function resetMariaDbUserPassword(userId: string, password: string): Promise<void> {

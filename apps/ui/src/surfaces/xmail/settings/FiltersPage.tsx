@@ -82,7 +82,8 @@ interface DryRunResponse {
   readonly outcome: {
     readonly folders: readonly string[]
     readonly discarded: boolean
-    readonly rejected: boolean
+    /** The reject message, which may be empty; none when the message is not rejected. */
+    readonly rejected: string | null
     readonly markedRead: boolean
     readonly stopped: boolean
     readonly redirects: readonly (string | null)[]
@@ -960,9 +961,9 @@ export function FiltersPage(props: WorkspacePageProps) {
                 title={bi(locale, 'Trace outcome', 'نتيجة الاختبار')}
                 actions={
                   <StatusBadge
-                    tone={testResult.outcome.rejected || testResult.outcome.discarded ? 'warn' : 'info'}
+                    tone={testResult.outcome.rejected !== null || testResult.outcome.discarded ? 'warn' : 'info'}
                     label={
-                      testResult.outcome.rejected
+                      testResult.outcome.rejected !== null
                         ? bi(locale, 'Rejected', 'مرفوضة')
                         : testResult.outcome.discarded
                           ? bi(locale, 'Discarded', 'مهملة')

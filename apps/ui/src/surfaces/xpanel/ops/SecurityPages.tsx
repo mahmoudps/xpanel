@@ -990,7 +990,7 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
             if (!data) return
             setBusyDomain(r.domain)
             try {
-              await apiPut<AccountWafView>('/api/account/sec/waf', {
+              await apiPut<Omit<AccountWafView, 'live'>>('/api/account/sec/waf', {
                 domain: r.domain,
                 modsecurity: checked,
                 expectedRevision: data.revision,

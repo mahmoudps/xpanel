@@ -37,8 +37,6 @@ interface OverviewResp {
       readonly checkedAccounts: number
       readonly gaps: readonly string[]
     }
-    readonly nginxTest?: { readonly ok: boolean }
-    readonly apacheTest?: { readonly ok: boolean }
   } | null
   readonly driftCount: number | null
 }

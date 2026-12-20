@@ -1,4 +1,4 @@
-import { RefreshCw, ShieldAlert, Wrench } from 'lucide-react'
+import { RefreshCw, Wrench } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
@@ -171,8 +171,8 @@ export default function DashboardPage(props: WorkspacePageProps) {
       ]
     }
 
-    const load1 = host?.load1
-    const cores = host?.cores
+    const load1 = host?.load1 ?? undefined
+    const cores = host?.cores ?? undefined
     const memTotal = host?.memory?.totalBytes
     const memAvail = host?.memory?.availableBytes
     const memUsed = memTotal !== undefined && memAvail !== undefined ? Math.max(0, memTotal - memAvail) : undefined
@@ -337,7 +337,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                     {data.hostname && <Bdi className="font-mono">{data.hostname}</Bdi>}
                     {data.hostname && host?.system && <span aria-hidden="true">·</span>}
                     {host?.system && (
-                      <span>{`${host.system}${host.uptimeSeconds !== undefined ? ` · ${formatDuration(host.uptimeSeconds, locale)}` : ''}`}</span>
+                      <span>{`${host.system}${host.uptimeSeconds !== null ? ` · ${formatDuration(host.uptimeSeconds, locale)}` : ''}`}</span>
                     )}
                   </span>
                 ) : undefined
@@ -438,23 +438,6 @@ export default function DashboardPage(props: WorkspacePageProps) {
                 </div>
               </div>
 
-              {(host?.nginxTest || host?.apacheTest) && (
-                <div className="flex flex-wrap items-center gap-3">
-                  {host.nginxTest && (
-                    <StatusBadge
-                      tone={host.nginxTest.ok ? 'ok' : 'bad'}
-                      label={`nginx -t: ${host.nginxTest.ok ? pick(locale, 'OK', 'سليم') : t('common.failed')}`}
-                    />
-                  )}
-                  {host.apacheTest && (
-                    <StatusBadge
-                      tone={host.apacheTest.ok ? 'ok' : 'bad'}
-                      label={`apachectl: ${host.apacheTest.ok ? pick(locale, 'OK', 'سليم') : t('common.failed')}`}
-                    />
-                  )}
-                </div>
-              )}
-
               <div className="flex flex-wrap gap-2">
                 <Button variant="secondary" size="sm" onClick={() => navigate('/whm/monitoring/repair')}>
                   {pick(locale, 'Open repair center', 'فتح مركز الإصلاح')}
@@ -515,35 +498,9 @@ export default function DashboardPage(props: WorkspacePageProps) {
                 />
               </div>
 
-              {data.nearLimits.length > 0 ? (
-                <div className="space-y-2">
-                  <h3 className="text-[14px] leading-[22px] font-semibold text-text flex items-center gap-2">
-                    <ShieldAlert className="size-4 text-warn" aria-hidden="true" />
-                    <span>{pick(locale, 'Near-limit accounts (>= 80%)', 'حسابات قريبة من الحد (>= 80%)')}</span>
-                  </h3>
-                  <ul className="ps-0 list-none space-y-2">
-                    {data.nearLimits.slice(0, 6).map((item, idx) => (
-                      <li
-                        key={`${item.name}-${idx}`}
-                        className="rounded-control border border-warn-line bg-warn-soft px-3 py-2 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 text-[13px] leading-[20px]"
-                      >
-                        <Bdi className="font-semibold text-text wrap-anywhere">{item.name}</Bdi>
-                        <span className="text-text-2 tabular-nums max-w-32 wrap-anywhere">
-                          <Bdi>{item.note}</Bdi>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : (
-                <p className="text-[13px] leading-[20px] text-muted">
-                  {pick(locale, 'No hosted accounts are at or above 80% of mailbox, addon domain, or database caps.', 'لا توجد حسابات مستضافة بلغت 80% أو أكثر من حدود صناديق البريد أو النطاقات أو قواعد البيانات.')}
-                </p>
-              )}
-
-              {data.certificates.length > 0 && (
+              {data.certificates !== null && data.certificates > 0 && (
                 <div className="text-[13px] leading-[20px] text-text-2">
-                  {pick(locale, '{count} TLS certificates tracked', 'يتم تتبع {count} شهادة TLS').replace('{count}', formatNumber(data.certificates.length, locale))}
+                  {pick(locale, '{count} TLS certificates tracked', 'يتم تتبع {count} شهادة TLS').replace('{count}', formatNumber(data.certificates, locale))}
                   {' · '}
                   <Button variant="ghost" size="sm" onClick={() => navigate('/whm/ssl')}>
                     {pick(locale, 'View SSL/TLS', 'عرض SSL/TLS')}

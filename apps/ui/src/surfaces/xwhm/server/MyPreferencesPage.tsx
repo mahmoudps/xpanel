@@ -24,6 +24,7 @@ import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from 
 import { StatisticsLocksCard } from './StatisticsLocksCard.tsx'
 import {
   bi,
+  builtInThemeLabel,
   extractErrorInfo,
   formatTimestamp,
   usePageIdentity,
@@ -49,13 +50,6 @@ interface UiPreferencesResponse {
   readonly state: string
   readonly updatedAt: string | null
   readonly revision: string
-}
-
-/** A built-in theme has no package name; installed packages carry their own. */
-function builtInThemeLabel(id: string, locale: Parameters<typeof bi>[0]): string {
-  if (id === 'standard') return bi(locale, 'Standard interface', 'الواجهة القياسية')
-  if (id === 'tools-grid') return bi(locale, 'Tools interface', 'واجهة الأدوات')
-  return id
 }
 
 export default function MyPreferencesPage(props: WorkspacePageProps) {

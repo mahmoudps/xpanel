@@ -96,7 +96,7 @@ interface MailTraceResponse {
     connected: boolean;
   }>;
   relayHost: string | null;
-  destination: string;
+  destination: string | null;
   steps: Array<{
     step: string;
     state: 'passed' | 'failed';

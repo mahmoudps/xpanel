@@ -1515,16 +1515,10 @@ async fn server_overview(
         .map(|_| json!(crate::session::now_iso_utc()))
         .unwrap_or(Value::Null);
 
-    let server_settings = snap_val
-        .get("serverSettings")
-        .cloned()
-        .unwrap_or(Value::Null);
     let hostname = host_sample
         .as_ref()
         .and_then(|h| h.get("hostname"))
-        .filter(|v| !v.is_null())
         .cloned()
-        .or_else(|| server_settings.get("hostname").cloned())
         .unwrap_or(Value::Null);
     let panel_hostname = host_sample
         .as_ref()
@@ -1543,14 +1537,12 @@ async fn server_overview(
         "driftCount": drift_count,
         "driftCheckedAt": drift_checked_at,
         "autoSsl": auto_ssl.ok().unwrap_or(Value::Null),
-        "certificates": snap_val.get("certificates").cloned().unwrap_or_else(|| json!([])),
-        "nearLimits": snap_val.get("nearLimits").cloned().unwrap_or_else(|| json!([])),
+        "certificates": snap_val.get("certificates").cloned().unwrap_or(Value::Null),
         "generationId": active_val.as_ref().and_then(|g| g.get("id")).cloned().unwrap_or(Value::Null),
         "generationActivatedAt": active_val.as_ref().and_then(|g| g.get("activatedAt")).cloned().unwrap_or(Value::Null),
         "rollbackGenerationId": rollback_val.as_ref().and_then(|g| g.get("id")).cloned().unwrap_or(Value::Null),
         "performanceHistory": perf_res.as_ref().ok().map(crate::workspace_views::performance::overview),
         "recentAudit": audit_res.ok().and_then(|v| v.get("entries").cloned()).unwrap_or_else(|| json!([])),
-        "serverSettings": server_settings,
     })))
 }
 

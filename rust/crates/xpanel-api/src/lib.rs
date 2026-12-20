@@ -4789,9 +4789,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             json!({
                 "context": { "accountId": acc.id },
                 "preferences": { "contactEmail": acc.contact_email },
-                "accountId": acc.id,
-                "username": acc.username,
-                "contactEmail": acc.contact_email,
                 "revision": rev,
             })
         }
@@ -6503,8 +6500,8 @@ fn dispatch_store_mutate(
                 &json!({ "accountId": acc.id, "contactEmail": acc.contact_email }),
             );
             Ok(json!({
-                "accountId": acc.id,
-                "contactEmail": acc.contact_email,
+                "context": { "accountId": acc.id },
+                "preferences": { "contactEmail": acc.contact_email },
                 "revision": next_rev,
             }))
         }

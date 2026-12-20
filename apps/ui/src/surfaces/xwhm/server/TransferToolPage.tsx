@@ -595,16 +595,16 @@ export default function TransferToolPage(props: WorkspacePageProps) {
 
   const handleDiscardImport = async (item: CpanelImportRecord) => {
     try {
-      await apiPatch(`/api/transfers/cpanel-imports/${item.id}`, {
+      const reply = await apiPatch<{ readonly discarded: boolean }>(`/api/transfers/cpanel-imports/${item.id}`, {
         expectedRevision: item.revision,
         action: 'discard',
       })
+      if (reply?.discarded !== true) throw unconfirmedArchive()
       pushToast({ title: bi(locale, 'Import discarded', 'تم تجاهل الاستيراد'), tone: 'ok' })
       setSelectedImportId(current => current === item.id ? '' : current)
       await loadAll()
     } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.errorDefaultTitle'), description: info.message, tone: 'bad' })
+      pushToast(archiveError(err))
     }
   }
 

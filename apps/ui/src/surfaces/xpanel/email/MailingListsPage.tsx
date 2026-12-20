@@ -63,11 +63,6 @@ interface ListModerationView {
   readonly policy: ListPolicy
   readonly revision: string
   readonly gated: boolean
-  readonly host: {
-    readonly state: 'connected' | 'not-connected' | 'unverified'
-    readonly ready: boolean | null
-    readonly active: boolean | null
-  }
 }
 
 interface HeldQueueRow {

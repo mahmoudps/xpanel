@@ -13,27 +13,26 @@ export interface HostLimitObservation {
   readonly gaps: readonly ('memory' | 'pids' | 'io' | 'cpu' | 'disk')[]
 }
 
+/** What the host agent reported; a value it did not report is `null`. */
 export interface OverviewHostSample {
-  readonly hostname?: string
-  readonly load1?: number
-  readonly load5?: number
-  readonly load15?: number
-  readonly cores?: number
-  readonly cpuModel?: string
-  readonly memory?: { readonly totalBytes: number; readonly availableBytes: number }
-  readonly disk?: { readonly mount: string; readonly totalBytes: number; readonly usedBytes: number; readonly availableBytes: number }
-  readonly inodes?: { readonly mount: string; readonly total: number; readonly used: number; readonly homeOnRoot?: boolean }
-  readonly system?: string
-  readonly kernel?: string
-  readonly uptimeSeconds?: number
-  readonly engine?: string
-  readonly panelVersion?: string
-  readonly panelDomain?: string
-  readonly sampledAt?: string
-  readonly nginxTest?: { readonly ok: boolean; readonly at: string }
-  readonly apacheTest?: { readonly ok: boolean; readonly at: string }
-  readonly enforcedLimits?: { readonly cpu: boolean; readonly memory: boolean; readonly io: boolean; readonly pids: boolean }
-  readonly observedLimits?: HostLimitObservation
+  readonly hostname: string | null
+  readonly load1: number | null
+  readonly load5: number | null
+  readonly load15: number | null
+  readonly cores: number | null
+  readonly cpuModel: string | null
+  readonly memory: { readonly totalBytes: number; readonly availableBytes: number } | null
+  readonly disk: { readonly mount: string; readonly totalBytes: number; readonly usedBytes: number; readonly availableBytes: number } | null
+  readonly inodes: { readonly mount: string; readonly total: number; readonly used: number; readonly homeOnRoot?: boolean } | null
+  readonly system: string | null
+  readonly kernel: string | null
+  readonly uptimeSeconds: number | null
+  readonly engine: string | null
+  readonly panelVersion: string | null
+  readonly panelDomain: string | null
+  readonly sampledAt: string | null
+  readonly enforcedLimits: { readonly cpu: boolean; readonly memory: boolean; readonly io: boolean; readonly pids: boolean } | null
+  readonly observedLimits: HostLimitObservation | null
 }
 
 export interface OverviewHostService {
@@ -96,8 +95,8 @@ export interface ServerOverviewPayload {
   readonly driftCount: number | null
   readonly driftCheckedAt: string | null
   readonly autoSsl: AutoSslSchedulerSummary | null
-  readonly certificates: readonly OverviewCertificateRow[]
-  readonly nearLimits: readonly { readonly name: string; readonly note: string }[]
+  /** How many certificates the panel tracks; none when its state could not be read. */
+  readonly certificates: number | null
   readonly generationId: number | null
   readonly generationActivatedAt: string | null
   readonly rollbackGenerationId: number | null
@@ -109,12 +108,6 @@ export interface ServerOverviewPayload {
     readonly samples?: readonly PerformanceHistorySample[]
   } | null
   readonly recentAudit: readonly AuditEntry[]
-  readonly serverSettings: {
-    readonly hostname?: string
-    readonly nameservers?: readonly string[]
-    readonly engine?: string
-    readonly apacheMpm?: string
-  } | null
 }
 
 export type HostJobStepState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'unknown'

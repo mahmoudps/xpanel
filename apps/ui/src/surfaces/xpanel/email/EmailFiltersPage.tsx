@@ -83,7 +83,8 @@ interface FilterTraceResult {
   readonly outcome: {
     readonly folders: readonly string[]
     readonly discarded: boolean
-    readonly rejected: boolean
+    /** The reject message, which may be empty; none when the message is not rejected. */
+    readonly rejected: string | null
     readonly markedRead: boolean
     readonly stopped: boolean
     readonly redirects: readonly (string | null)[]
@@ -819,7 +820,7 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
                 subtitle={
                   testResult.outcome.discarded
                     ? tx('Message discarded', 'تم تجاهل الرسالة')
-                    : testResult.outcome.rejected
+                    : testResult.outcome.rejected !== null
                       ? tx('Message rejected', 'تم رفض الرسالة')
                       : testResult.outcome.folders.length > 0
                         ? `${tx('Delivered to folders:', 'تُسلّم إلى المجلدات:')} ${testResult.outcome.folders.join(', ')}`

@@ -190,19 +190,27 @@ fn revision(rec: &Value) -> String {
 
 fn project(rec: &Value) -> Value {
     let mut out = rec.clone();
-    if let Some(result) = out["result"].as_object_mut() {
+    if let Some(result) = out.get_mut("result").and_then(Value::as_object_mut) {
         result.remove("_mainInbox");
     }
-    // A password hash stays in the record for the build and never reaches a page.
-    for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
-        for user in out["plan"][list].as_array_mut().into_iter().flatten() {
-            if let Some(u) = user.as_object_mut() {
-                u.remove("authString");
+    // A password hash stays in the record for the build and never reaches a page. A record not
+    // inspected yet keeps its plan as it is (`null`).
+    if let Some(plan) = out.get_mut("plan").and_then(Value::as_object_mut) {
+        for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
+            for user in plan
+                .get_mut(list)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(u) = user.as_object_mut() {
+                    u.remove("authString");
+                }
             }
         }
-    }
-    if let Some(a) = out["plan"]["account"].as_object_mut() {
-        a.remove("authString");
+        if let Some(a) = plan.get_mut("account").and_then(Value::as_object_mut) {
+            a.remove("authString");
+        }
     }
     out["revision"] = json!(revision(rec));
     out["running"] = json!(rec["id"].as_str().is_some_and(running));
@@ -1836,6 +1844,22 @@ pub(crate) async fn rollback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_sees_the_plan_without_password_hashes_and_no_plan_before_inspection() {
+        let waiting = project(&json!({ "id": "x", "plan": null, "result": null }));
+        assert_eq!(waiting["plan"], Value::Null);
+        assert_eq!(waiting["result"], Value::Null);
+        assert!(project(&json!({ "id": "x" })).get("plan").is_none());
+        let read = project(&json!({ "id": "x", "plan": {
+            "account": { "user": "bob", "authString": "$6$a" },
+            "mailboxes": [{ "address": "a@b.test", "authString": "$6$b" }],
+            "dbUsers": [], "ftpAccounts": null } }));
+        assert!(read["plan"]["account"].get("authString").is_none());
+        assert!(read["plan"]["mailboxes"][0].get("authString").is_none());
+        assert_eq!(read["plan"]["mailboxes"][0]["address"], "a@b.test");
+        assert_eq!(read["plan"]["ftpAccounts"], Value::Null);
+    }
 
     #[test]
     fn sync_accepts_the_same_source_second_but_never_a_regression_or_unknown_clock() {
