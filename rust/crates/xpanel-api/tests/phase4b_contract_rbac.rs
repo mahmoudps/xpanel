@@ -217,7 +217,7 @@ fn identity_provider_answer(drop_log: &std::path::Path, head: &str) -> Option<(u
     Some((200, json!({ "status": 200, "text": text }).to_string()))
 }
 
-fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
+fn assistant_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     if head.starts_with("GET /host/assistant/review ") {
         let report = json!({
             "checks":{"memory":{"state":"warning","value":12.5,"affected":null,"omitted":0}},
@@ -228,6 +228,16 @@ fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
     if !head.starts_with("POST /host/assistant/complete ") {
         return None;
     }
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(drop_log)
+        .ok()?;
+    let line = format!(
+        "POST /host/assistant/complete {}\n",
+        head.split("\r\n\r\n").nth(1)?
+    );
+    std::io::Write::write_all(&mut log, line.as_bytes()).ok()?;
     if head.contains("\"provider\":\"deepseek\"") {
         // The expensive model stands for a provider that refuses: no balance.
         if head.contains("deepseek-v4-pro") {
@@ -296,7 +306,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                         .or_else(|| applications_agent_answer(&drop_log, &head))
                         .or_else(|| taken_mongodb_database_answer(&head))
                         .or_else(|| drift_answer(&head))
-                        .or_else(|| assistant_agent_answer(&head))
+                        .or_else(|| assistant_agent_answer(&drop_log, &head))
                         .or_else(|| identity_provider_answer(&drop_log, &head))
                         .or_else(|| quota_answer(&head)),
                 };
@@ -32142,15 +32152,16 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
     let fix = setup_fixture(MfaRuntimeMode::Optional).await;
     let (logs, hermes) = ("analyze-logs", "hermes-review");
     let root = OpsClient::root(&fix, &[logs, hermes, "restart:worker@alice.service"]);
-    for id in [logs, hermes] {
-        root.post(
-            "policy",
-            json!({"action":id,"mode":"automatic","revision":0,"confirm":id}),
-            Status::OK,
-        )
-        .await;
-    }
-    let review = json!({"action":hermes,"revision":1});
+    let set = async |id: &str, mode: &str, revision: u64| {
+        let body = json!({"action":id,"mode":mode,"revision":revision,"confirm":id});
+        root.post("policy", body, Status::OK).await;
+    };
+    set(logs, "automatic", 0).await;
+    set(hermes, "automatic", 0).await;
+    let review = async |revision: u64, expected: Status| {
+        let body = json!({"action":hermes,"revision":revision});
+        root.post("run", body, expected).await
+    };
     let asked = || {
         agent_log(&fix)
             .matches("POST /host/assistant/complete ")
@@ -32160,6 +32171,10 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
     let configure = async |model: &str, enabled: bool, hermes: bool, expected: Status| {
         let view = root.request(Method::GET, assistant, None, Status::OK).await;
         let mut settings = view["settings"].clone();
+        // The server writes who saved the settings and when.
+        for field in ["updatedBy", "updatedAt"] {
+            settings.as_object_mut().unwrap().remove(field);
+        }
         settings["provider"] = json!("deepseek");
         settings["model"] = json!(model);
         settings["enabled"] = json!(enabled);
@@ -32181,10 +32196,12 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
     let report = root.report().await;
     assert_eq!(report["hermes"]["state"], "unavailable");
     assert_eq!(report["hermes"]["engine"], Value::Null);
-    root.post("run", review.clone(), Status::PRECONDITION_FAILED)
-        .await;
+    review(1, Status::PRECONDITION_FAILED).await;
     assert_eq!(asked(), 0);
 
+    // A second run within a minute needs a new revision of its policy.
+    set(hermes, "denied", 1).await;
+    set(hermes, "automatic", 2).await;
     configure("deepseek-flash", true, true, Status::OK).await;
     let report = root.report().await;
     assert_eq!(report["hermes"]["state"], "ready");
@@ -32192,7 +32209,7 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
         report["hermes"]["engine"],
         json!({"provider":"deepseek","model":"DeepSeek V4.1 Flash"})
     );
-    let done = root.post("run", review.clone(), Status::OK).await;
+    let done = review(3, Status::OK).await;
     assert_eq!(done["decision"], "executed");
     assert_eq!(asked(), 1);
     let history = root.report().await["history"].clone();
@@ -32228,7 +32245,9 @@ async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
 
     // A provider that refuses never leaves a review: the local model would have to answer.
     configure("deepseek-v4-pro", true, true, Status::OK).await;
-    root.post("run", review, Status::PRECONDITION_FAILED).await;
+    set(hermes, "denied", 3).await;
+    set(hermes, "automatic", 4).await;
+    review(5, Status::PRECONDITION_FAILED).await;
     assert_eq!(asked(), 2);
 }
 
