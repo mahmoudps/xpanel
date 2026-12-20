@@ -4971,23 +4971,6 @@ impl StateStore {
         )?))
     }
 
-    pub fn save_sec_compiler_access(
-        &self,
-        policy: &SecCompilerAccessPolicy,
-    ) -> Result<SecRecord<SecCompilerAccessPolicy>> {
-        let rec = validate_sec_record(
-            &SecRecord {
-                version: 1,
-                policy: policy.clone(),
-                updated_at: now_iso_utc(),
-            },
-            validate_sec_compiler_access_policy,
-        )?;
-        self.server_settings
-            .write_json("compiler-access.json", &rec)?;
-        Ok(rec)
-    }
-
     // Small convenience check ensuring abs paths on certificates are validated when referenced
     pub fn validate_certificate_paths(cert: &StoredCertificate) -> Result<()> {
         assert_abs_path(&cert.cert_path, "certPath")?;

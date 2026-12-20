@@ -11404,8 +11404,6 @@ fn is_store_sec_path(path: &str) -> bool {
         path,
         "waf"
             | "waf/sites"
-            | "compiler"
-            | "compiler-access"
             | "panel-access"
             | "sign-in"
             | "sign-in-policy"

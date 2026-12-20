@@ -4682,6 +4682,10 @@ server {{\n\
         0o644,
     ));
 
+    if let Some(root) = state_root {
+        let accounts: Vec<Account> = active_accounts.iter().map(|a| a.account.clone()).collect();
+        crate::compiler_access::compile(root, os.family, &accounts, &mut files, &mut post_actions)?;
+    }
     let disabled_php_functions = state_root
         .map(crate::php_functions::read)
         .transpose()?

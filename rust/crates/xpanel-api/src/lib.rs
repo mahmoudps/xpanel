@@ -147,10 +147,9 @@ use xpanel_state::{
     NewAccount, NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList,
     NewPlan, NewReseller, NewServiceUser, PanelBrandingFields, PanelGatePolicy,
     PanelSettingsFields, PhpSettings, Plan, PlanPatch, ResellerAclList, ResellerOversell,
-    ResellerPatch, SecCompilerAccessPolicy, SecPanelAccessPolicy, SecWafPolicy, SecWafSites,
-    ServerIpEntry, ServerSettings, ServiceUserPatch, ServiceUserServices, SignInPolicy, StateStore,
-    StateStoreConfig, StoredCertificate, StoredServiceUser, TeamMember, TeamMemberStatus,
-    now_iso_utc,
+    ResellerPatch, SecPanelAccessPolicy, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
+    ServiceUserPatch, ServiceUserServices, SignInPolicy, StateStore, StateStoreConfig,
+    StoredCertificate, StoredServiceUser, TeamMember, TeamMemberStatus, now_iso_utc,
 };
 
 pub use agent_client::AgentClient;
@@ -4204,26 +4203,6 @@ fn build_sec_waf_sites_response(store: &StateStore) -> xpanel_core::Result<Value
     ))
 }
 
-fn build_sec_compiler_response(store: &StateStore) -> xpanel_core::Result<Value> {
-    let rec = store.get_sec_compiler_access()?;
-    let mut base = format_sec_record_view("compiler-access", rec, SecCompilerAccessPolicy::default);
-    let accounts: Vec<Value> = store
-        .list_stored_accounts(None)?
-        .into_iter()
-        .map(|a| {
-            json!({
-                "id": a.id,
-                "username": a.username,
-                "jailedShell": a.shell == ShellAccess::Jailed,
-            })
-        })
-        .collect();
-    if let Some(obj) = base.as_object_mut() {
-        obj.insert("accounts".to_owned(), Value::Array(accounts));
-    }
-    Ok(base)
-}
-
 fn build_sec_panel_access_response(
     store: &StateStore,
     client_addr: Value,
@@ -5873,7 +5852,6 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
             match path {
                 "waf" => build_sec_waf_response(store)?,
                 "waf/sites" => build_sec_waf_sites_response(store)?,
-                "compiler" | "compiler-access" => build_sec_compiler_response(store)?,
                 "panel-access" => build_sec_panel_access_response(store, client_addr)?,
                 "sign-in" | "sign-in-policy" => build_sign_in_response(store, client_addr)?,
                 "security-questions" => build_security_questions_response(store)?,
@@ -10485,23 +10463,6 @@ fn dispatch_store_mutate(
                         Some(saved),
                         SecWafSites::default,
                     ))
-                }
-                "compiler" | "compiler-access" => {
-                    let cur = build_sec_compiler_response(store)?;
-                    check_cas_hex(
-                        params,
-                        cur.get("revision").and_then(Value::as_str).unwrap_or(""),
-                        "compiler access policy changed; reload before saving",
-                    )?;
-                    let pol: SecCompilerAccessPolicy =
-                        serde_json::from_value(inner).map_err(|e| {
-                            XpanelError::new(
-                                ErrorCode::Validation,
-                                format!("invalid compiler access policy: {e}"),
-                            )
-                        })?;
-                    store.save_sec_compiler_access(&pol)?;
-                    build_sec_compiler_response(store)
                 }
                 "panel-access" => {
                     let cur = build_sec_panel_access_response(store, client_addr.clone())?;

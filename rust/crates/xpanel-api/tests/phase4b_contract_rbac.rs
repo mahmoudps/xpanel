@@ -2306,12 +2306,11 @@ async fn whmcs_sec_dispatch_and_multi_role_entitlements_hold() {
     let hook_resp = xwhm_router.clone().oneshot(hook_req).await.unwrap();
     assert_eq!(hook_resp.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. server.sec.* dispatch parity (waf, flood, flood/reset, compiler-access, panel-access, sign-in, lockouts, external-auth, security-questions)
+    // 2. server.sec.* dispatch parity (waf, flood, flood/reset, panel-access, sign-in, lockouts, external-auth, security-questions)
     for sec_path in [
         "waf",
         "waf/sites",
         "flood",
-        "compiler-access",
         "panel-access",
         "sign-in",
         "sign-in/lockouts",
@@ -10506,12 +10505,18 @@ async fn anonymous_ftp_is_saved_within_the_server_settings_after_public_ftp_is_r
 }
 
 #[tokio::test]
-async fn waf_rules_and_antivirus_reach_the_agent_for_root_only() {
+async fn host_security_changes_reach_the_agent_for_root_only() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, rc, rx, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     let (rc, rx) = (rc.unwrap(), rx.unwrap());
-    let calls: [(Method, &str, Value, &str); 4] = [
+    let calls: [(Method, &str, Value, &str); 5] = [
+        (
+            Method::PUT,
+            "/api/server/sec/compiler-access",
+            json!({ "expectedRevision": "r", "policy": { "restricted": true, "accountIds": [] } }),
+            "PUT /host/security-tools/compiler-access ",
+        ),
         (
             Method::PUT,
             "/api/server/sec/waf-rules",

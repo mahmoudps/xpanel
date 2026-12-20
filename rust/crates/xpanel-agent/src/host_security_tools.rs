@@ -8,7 +8,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_os::validate::PHP_EXCEPTION_FUNCTIONS;
+use xpanel_state::validate::{panel_config_revision, validate_sec_compiler_access_policy};
 
+use crate::compiler_access;
 use crate::crypto_util::sha256_hex;
 use crate::dns_transfer;
 use crate::error::xpanel_err;
@@ -16,7 +18,7 @@ use crate::fork_bomb;
 use crate::php_functions;
 use crate::ports::now_iso_utc;
 use crate::routes::AgentAppState;
-use crate::state_store::read_json_if_exists;
+use crate::state_store::{read_json_if_exists, write_state_setting};
 
 /// `security-tools/<key>.json` in the server scope.
 fn tool_state_rel(key: &str) -> Result<String> {
@@ -40,12 +42,7 @@ pub(crate) fn read_tool_state(state: &AgentAppState, key: &str) -> Result<Option
 }
 
 pub(crate) fn write_tool_state(state: &AgentAppState, key: &str, value: &Value) -> Result<()> {
-    crate::state_store::write_state_setting(
-        state.store.root_dir(),
-        &tool_state_rel(key)?,
-        value,
-        0o600,
-    )
+    write_state_setting(state.store.root_dir(), &tool_state_rel(key)?, value, 0o600)
 }
 
 fn compute_rev(tag: &str, value: &Value) -> String {
@@ -169,6 +166,7 @@ pub async fn dispatch_security_tools(
         ),
         "outbound-spam" => handle_outbound_spam(state, method, body),
         "autossl" => handle_autossl(state, method, body).await,
+        "compiler-access" => handle_compiler_access(state, method, body, actor).await,
         "fork-bomb" => handle_fork_bomb(state, method, body, actor).await,
         "php-functions" => handle_php_functions(state, method, body, actor).await,
         "antivirus" => crate::antivirus::read(state).await,
@@ -271,7 +269,7 @@ async fn apply_dns_cluster(state: &AgentAppState, body: &Value, actor: &str) -> 
     let previous = json!(previous);
     save_and_apply(
         state,
-        dns_transfer::STATE_KEY,
+        &tool_state_rel(dns_transfer::STATE_KEY)?,
         Some(&previous),
         &json!(next),
         actor,
@@ -313,25 +311,23 @@ async fn reconcile_refusal(state: &AgentAppState, actor: &str) -> Option<String>
 /// the file goes back to `previous` too and the saved policy is always the running one.
 async fn save_and_apply(
     state: &AgentAppState,
-    key: &str,
+    rel: &str,
     previous: Option<&Value>,
     next: &Value,
     actor: &str,
     refused: &str,
     reason: &str,
 ) -> Result<()> {
-    write_tool_state(state, key, next)?;
+    let root = state.store.root_dir();
+    write_state_setting(root, rel, next, 0o600)?;
     let Some(why) = reconcile_refusal(state, actor).await else {
         return Ok(());
     };
     match previous {
-        Some(v) => write_tool_state(state, key, v)?,
+        Some(v) => write_state_setting(root, rel, v, 0o600)?,
         None => xpanel_state::lock::remove_setting(
-            &xpanel_state::WriterLock::new(
-                state.store.root_dir(),
-                xpanel_state::WriterLockOptions::default(),
-            ),
-            &tool_state_rel(key)?,
+            &xpanel_state::WriterLock::new(root, xpanel_state::WriterLockOptions::default()),
+            rel,
         )?,
     }
     let mut e = xpanel_err(ErrorCode::ConfigTestFailed, refused);
@@ -794,7 +790,7 @@ async fn handle_php_functions(
         let previous = read_tool_state(state, key)?;
         save_and_apply(
             state,
-            key,
+            &tool_state_rel(key)?,
             previous.as_ref(),
             &json!({ "disabled": next, "updatedAt": now_iso_utc() }),
             actor,
@@ -830,6 +826,79 @@ async fn handle_php_functions(
     }))
 }
 
+/// Who may run the C and C++ toolchain. A save applies it and answers with what the host has: the
+/// group, the mode of each compiler and the package hook.
+async fn handle_compiler_access(
+    state: &AgentAppState,
+    method: &str,
+    body: &Value,
+    actor: &str,
+) -> Result<Value> {
+    let store = crate::autossl::open_store(state);
+    let accounts = saved_accounts(state)?;
+    let mut saved = store.get_sec_compiler_access()?;
+    let revision = |policy: &xpanel_state::SecCompilerAccessPolicy| {
+        panel_config_revision("compiler-access", &json!(policy))
+    };
+    if matches!(method, "PUT" | "POST") {
+        let current = saved.as_ref().map(|r| r.policy.clone()).unwrap_or_default();
+        require_revision(
+            body,
+            &revision(&current),
+            "compiler access policy changed; reload before saving",
+        )?;
+        let policy: xpanel_state::SecCompilerAccessPolicy =
+            serde_json::from_value(body["policy"].clone()).map_err(|_| {
+                xpanel_err(
+                    ErrorCode::Validation,
+                    "policy must be { restricted, accountIds }",
+                )
+            })?;
+        if let Some(unknown) = policy
+            .account_ids
+            .iter()
+            .find(|id| !accounts.iter().any(|a| a.id == **id))
+        {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                format!("account {unknown} does not exist"),
+            ));
+        }
+        let next = xpanel_state::types::SecRecord {
+            version: 1,
+            policy: validate_sec_compiler_access_policy(&policy)?,
+            updated_at: now_iso_utc(),
+        };
+        save_and_apply(
+            state,
+            &xpanel_state::paths::server_file("compiler-access.json"),
+            saved.as_ref().map(|r| json!(r)).as_ref(),
+            &json!(next),
+            actor,
+            "The host refused this compiler policy; the previous policy stays active",
+            "compiler_access_refused",
+        )
+        .await?;
+        saved = Some(next);
+    }
+    let policy = saved.as_ref().map(|r| &r.policy);
+    let shown = policy.cloned().unwrap_or_default();
+    Ok(json!({
+        "state": if saved.is_some() { "saved" } else { "default" },
+        "revision": revision(&shown),
+        "policy": shown,
+        "updatedAt": saved.as_ref().map(|r| &r.updated_at),
+        "accounts": accounts.iter().map(|a| json!({
+            "id": a.id,
+            "username": a.username,
+            "jailedShell": a.shell == xpanel_core::ShellAccess::Jailed,
+        })).collect::<Vec<_>>(),
+        "observation": compiler_access::observe(
+            state.executor.as_ref(), state.os.family, policy, &accounts,
+        ).await,
+    }))
+}
+
 /// Process limits for the accounts with a shell, off until root turns them on. The answer reads
 /// the limits file, the PAM session and the account slices.
 async fn handle_fork_bomb(
@@ -856,7 +925,7 @@ async fn handle_fork_bomb(
         let previous = read_tool_state(state, key)?;
         save_and_apply(
             state,
-            key,
+            &tool_state_rel(key)?,
             previous.as_ref(),
             &json!({ "enabled": next, "updatedAt": now_iso_utc() }),
             actor,
@@ -1435,7 +1504,7 @@ async fn change_waf_rules(
     }
     save_and_apply(
         state,
-        "waf-rules",
+        &tool_state_rel("waf-rules")?,
         Some(&saved),
         &next,
         actor,

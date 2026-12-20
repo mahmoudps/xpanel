@@ -23,6 +23,7 @@ pub mod backups;
 pub mod bandwidth;
 pub mod cloudflare;
 pub mod compiler;
+pub mod compiler_access;
 pub mod cpanel_fetch;
 pub mod cpanel_import;
 pub mod crypto_util;

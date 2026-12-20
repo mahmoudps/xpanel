@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { RefreshCw, Save, ShieldCheck } from 'lucide-react'
+import { RefreshCw, Save, ShieldCheck, X } from 'lucide-react'
 import {
   Bdi,
   Button,
@@ -7,7 +7,9 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Combobox,
   DataTable,
+  Field,
   LiveFormNotice,
   Select,
   StatusBadge,
@@ -59,8 +61,13 @@ interface ShellJailResponse {
 
 interface CompilerAccessResponse {
   readonly revision: string
-  readonly policy: { readonly restricted: boolean; readonly accountIds: readonly string[] } | null
-  readonly accounts?: readonly { readonly id: string; readonly username: string; readonly jailedShell: boolean }[]
+  readonly policy: { readonly restricted: boolean; readonly accountIds: readonly string[] }
+  readonly accounts: readonly { readonly id: string; readonly username: string; readonly jailedShell: boolean }[]
+  readonly observation: {
+    readonly application: 'applied' | 'drift' | 'unmanaged'
+    readonly commands: readonly { readonly name: string; readonly present: boolean; readonly restricted: boolean | null }[]
+    readonly hook: { readonly available: boolean; readonly installed: boolean }
+  }
 }
 
 interface ForkBombResponse {
@@ -169,7 +176,8 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
             privateTmp: jailResp?.policy.privateTmp ?? true,
             hiddenHomes: jailResp?.policy.hiddenHomes ?? true,
             systemView: jailResp?.policy.systemView ?? true,
-            compilerRestricted: compilerResp?.policy?.restricted ?? true,
+            compilerRestricted: compilerResp?.policy.restricted ?? false,
+            compilerAccounts: [...(compilerResp?.policy.accountIds ?? [])],
             forkBombEnabled: forkBombResp?.policy.enabled ?? false,
             jailRevision: jailResp?.revision ?? '',
             compilerRevision: compilerResp?.revision ?? '',
@@ -182,17 +190,19 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     privateTmp: true,
     hiddenHomes: true,
     systemView: true,
-    compilerRestricted: true,
+    compilerRestricted: false,
+    compilerAccounts: [] as string[],
     forkBombEnabled: false,
     jailRevision: '',
     compilerRevision: '',
     forkBombRevision: '',
   })
-  const { privateTmp, hiddenHomes, systemView, compilerRestricted, forkBombEnabled } = boundariesForm.values
+  const { privateTmp, hiddenHomes, systemView, compilerRestricted, compilerAccounts, forkBombEnabled } = boundariesForm.values
   const setPrivateTmp = (value: boolean) => boundariesForm.set('privateTmp', value)
   const setHiddenHomes = (value: boolean) => boundariesForm.set('hiddenHomes', value)
   const setSystemView = (value: boolean) => boundariesForm.set('systemView', value)
   const setCompilerRestricted = (value: boolean) => boundariesForm.set('compilerRestricted', value)
+  const setCompilerAccounts = (value: string[]) => boundariesForm.set('compilerAccounts', value)
   const setForkBombEnabled = (value: boolean) => boundariesForm.set('forkBombEnabled', value)
 
   const savedPhpFuncs = useMemo(
@@ -219,12 +229,16 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
           expectedRevision: boundariesForm.values.jailRevision,
         })
       }
-      if (compilerResp?.policy) {
+      if (
+        compilerResp &&
+        (compilerRestricted !== compilerResp.policy.restricted ||
+          [...compilerAccounts].sort().join() !== [...compilerResp.policy.accountIds].sort().join())
+      ) {
         await apiPut('/api/server/sec/compiler-access', {
           expectedRevision: boundariesForm.values.compilerRevision,
           policy: {
             restricted: compilerRestricted,
-            accountIds: compilerResp.policy.accountIds,
+            accountIds: compilerAccounts,
           },
         })
       }
@@ -249,6 +263,19 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     } finally {
       setSaving(false)
     }
+  }
+
+  const compilerStatus = (seen: CompilerAccessResponse['observation']): { readonly tone: StatusTone; readonly label: string } => {
+    if (!seen.commands.some((command) => command.present)) {
+      return { tone: 'neutral', label: text('No compiler is installed', 'لا يوجد مترجم مثبّت') }
+    }
+    if (seen.application === 'drift') {
+      return { tone: 'warn', label: text('The host differs from this policy', 'حالة الخادم تختلف عن هذه السياسة') }
+    }
+    if (seen.commands.some((command) => command.restricted)) {
+      return { tone: 'ok', label: text('Restricted on the host', 'مقيّدة على الخادم') }
+    }
+    return { tone: 'neutral', label: text('Open to every user', 'متاحة لكل المستخدمين') }
   }
 
   const forkBombStatus = (seen: ForkBombResponse['observation']): { readonly tone: StatusTone; readonly label: string } => {
@@ -499,11 +526,59 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                       onCheckedChange={setSystemView}
                       label={text('Restrict /proc visibility to own processes (hidepid)', 'تقييد رؤية /proc لعمليات الحساب فقط')}
                     />
-                    <Switch
+                    <BoundarySwitch
                       checked={compilerRestricted}
                       onCheckedChange={setCompilerRestricted}
                       label={text('Restrict C/C++ compilers (gcc, cc, as, ld) to root', 'تقييد المترجمات (gcc, cc, as, ld) لـ root')}
+                      description={
+                        compilerResp && !compilerResp.observation.hook.available
+                          ? text(
+                              'This server has no package hook, so a compiler update opens the compilers until the next apply.',
+                              'لا يوجد خطاف حزم على هذا الخادم، لذلك يعيد تحديث المترجم فتحه حتى التطبيق التالي.',
+                            )
+                          : text('Package updates keep the restriction.', 'تحافظ تحديثات الحزم على هذا التقييد.')
+                      }
+                      status={compilerResp && compilerStatus(compilerResp.observation)}
                     />
+                    {compilerRestricted && compilerResp && (
+                      <Field
+                        label={text('Accounts that may compile', 'الحسابات المسموح لها بالترجمة')}
+                        hint={text('An account with a jailed shell stays restricted.', 'يبقى الحساب ذو الصدفة المحصورة مقيّدًا.')}
+                      >
+                        {({ id }) => (
+                          <div className="flex flex-col gap-2">
+                            <Combobox
+                              id={id}
+                              value=""
+                              onChange={(account) => setCompilerAccounts([...compilerAccounts, account])}
+                              placeholder={text('Add an account', 'إضافة حساب')}
+                              options={compilerResp.accounts
+                                .filter((account) => !account.jailedShell && !compilerAccounts.includes(account.id))
+                                .map((account) => ({ value: account.id, label: account.username }))}
+                            />
+                            {compilerAccounts.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {compilerAccounts.map((granted) => {
+                                  const username = compilerResp.accounts.find((account) => account.id === granted)?.username ?? granted
+                                  return (
+                                    <Button
+                                      key={granted}
+                                      variant="secondary"
+                                      size="sm"
+                                      trailingIcon={<X className="size-3.5" aria-hidden="true" />}
+                                      aria-label={text('Remove {account}', 'إزالة {account}', { account: username })}
+                                      onClick={() => setCompilerAccounts(compilerAccounts.filter((account) => account !== granted))}
+                                    >
+                                      <Bdi>{username}</Bdi>
+                                    </Button>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </Field>
+                    )}
                     <BoundarySwitch
                       checked={forkBombEnabled}
                       onCheckedChange={setForkBombEnabled}
