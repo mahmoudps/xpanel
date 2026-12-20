@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState, type FormEvent } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -899,12 +900,7 @@ export function FiltersPage(props: WorkspacePageProps) {
           </Button>
         }
       >
-        <pre
-          dir="ltr"
-          className="max-h-96 overflow-auto rounded-control bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono"
-        >
-          {data?.compiledSieve ?? ''}
-        </pre>
+        <CodeBlock title={bi(locale, 'Mail filters', 'قواعد تصفية البريد')} language="Sieve" code={data?.compiledSieve ?? ''} />
       </Dialog>
 
       <Dialog

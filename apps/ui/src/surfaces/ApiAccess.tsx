@@ -264,7 +264,8 @@ export function ApiAccessPanel({
       title: t('apiAccess.snippet.stdio'),
       code: surface === 'server' ? 'xpanel-mcp server' : 'xpanel-mcp account',
     },
-  ].filter((item) => item.id !== 'stdio' || (surface !== 'mailbox' && (role === 'root' || role === 'reseller' || role === 'user')))
+  ].filter((item) => item.id !== 'stdio' || (surface === 'server' && role === 'root')
+    || (surface === 'account' && role === 'user'))
 
   return (
     <div className="min-w-0 space-y-6">

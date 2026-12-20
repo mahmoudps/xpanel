@@ -60,6 +60,16 @@ describe('API integrations for delegated roles', () => {
     expect(html).not.toContain('role="status"')
   })
 
+  it('keeps local server identity out of delegated examples', () => {
+    const reseller = view('reseller', 'server')
+    expect(reseller).toContain('/api/server/panel/developer/openapi')
+    expect(reseller).toContain('/api/mcp')
+    expect(reseller).toContain('Bearer ${XPANEL_TOKEN}')
+    for (const html of [reseller, view('user', 'server'), view('root', 'account')]) {
+      expect(html).not.toContain('xpanel-mcp ')
+    }
+  })
+
   it('keeps shell guidance for the account and server surfaces', () => {
     expect(view('user', 'account')).toContain('xpanel-mcp account')
     expect(view('root', 'server')).toContain('xpanel-mcp server')

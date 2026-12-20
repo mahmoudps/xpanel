@@ -60,6 +60,10 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 - **English (`lang="en"`, `dir="ltr"`):** `'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif`
 - **Arabic (`lang="ar"`, `dir="rtl"`):** `'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, sans-serif`
 - **Code, Paths, IDs & Wordmarks:** `'IBM Plex Mono', 'IBM Plex Sans Arabic', ui-monospace, Consolas, 'Liberation Mono', sans-serif` (always ends in `sans-serif` so embedded Arabic characters remain connected).
+- Use `CodeBlock` for runnable examples and generated configuration previews, including Sieve and
+  managed Apache directives. Keep source text unchanged in a focusable left-to-right pane. Translate
+  surrounding controls and empty states. Copy only the exact source after an explicit click or keypress.
+  Exclude line numbers, labels and empty-state messages from the clipboard.
 
 ### 3.2 7-Step Type Scale & Locale Line-Heights
 

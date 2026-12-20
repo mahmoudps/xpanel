@@ -11,6 +11,7 @@ import {
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -28,10 +29,8 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
   ApplicationBadge,
-  CopyButton,
   EmailPageShell,
   getErrorDetail,
-  LtrCode,
   useEmailTx,
 } from './shared.tsx'
 import type { ServiceUserItem, WorkspacePageProps } from './types.ts'
@@ -849,17 +848,10 @@ export function EmailFiltersPage(props: WorkspacePageProps) {
         onOpenChange={setSieveOpen}
         title={tx('Compiled Sieve script', 'نص Sieve المترجم')}
         description={`${tx('Compilation status:', 'حالة الترجمة:')} ${compilationStatus}`}
-        footer={
-          compiledSieve ? <CopyButton value={compiledSieve} label={tx('Copy script', 'نسخ النص')} size="md" /> : undefined
-        }
       >
-        <pre
-          tabIndex={0}
-          dir="ltr"
-          className="rounded-control bg-code text-code-text p-4 text-[12px] leading-[18px] font-mono overflow-x-auto"
-        >
-          <LtrCode>{compiledSieve || tx('# No active rules in this scope', '# لا توجد قواعد نشطة في هذا النطاق')}</LtrCode>
-        </pre>
+        {compiledSieve
+          ? <CodeBlock title={tx('Mail filters', 'قواعد تصفية البريد')} language="Sieve" code={compiledSieve} />
+          : <p>{tx('No active rules in this scope', 'لا توجد قواعد نشطة في هذا النطاق')}</p>}
       </Drawer>
 
       {/* Delete Rule Confirm */}

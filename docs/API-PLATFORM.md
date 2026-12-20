@@ -201,7 +201,9 @@ xWHM → Panel & integrations → **API & integrations** (root and resellers) an
 integrations** (owners and team members), plus xMail → Security for direct mailbox sessions, show the same panel (`apps/ui/src/surfaces/ApiAccess.tsx`): the role a new token
 carries, the token list (scopes, reach, last use, expiry), creation (name, expiry, addresses, accounts for root and
 resellers, domains for account and server roles, scopes per resource or the whole role), revocation, the OpenAPI link and snippets for curl, the SDK, MCP
-over HTTP and, for principals with shell access, MCP over stdio. The secret is shown once.
+over HTTP. Only the server root and the hosting account's own user see their corresponding local
+stdio example. Resellers use their scoped HTTP token. Running the plain server command as root
+selects the root identity, regardless of which user is signed in to the browser. The token is shown once.
 
 ### Copying an example
 

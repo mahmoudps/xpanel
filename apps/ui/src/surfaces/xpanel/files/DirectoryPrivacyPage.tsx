@@ -2,6 +2,7 @@ import { Lock, Plus, RefreshCw, Shield, Trash2, Unlock, UserPlus } from 'lucide-
 import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -718,12 +719,7 @@ export function DirectoryPrivacyPage(props: WorkspacePageProps) {
           </Button>
         }
       >
-        <pre
-          dir="ltr"
-          className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto"
-        >
-          {previewDir?.directives.join('\n') ?? ''}
-        </pre>
+        <CodeBlock title={bi(locale, 'Directory protection', 'حماية المجلد')} language="Apache" code={previewDir?.directives.join('\n') ?? ''} />
       </Dialog>
 
       <ConfirmDialog
