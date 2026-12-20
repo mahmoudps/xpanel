@@ -8,7 +8,7 @@ import { PolicyCard, type PolicyView } from '../server/PolicyCard.tsx'
 import { bi, extractErrorInfo } from '../server/shared.tsx'
 
 interface AppliedView extends PolicyView {
-  readonly application: 'applied' | 'drift' | 'unavailable'
+  readonly application: 'applied' | 'drift' | 'unavailable' | 'unmanaged'
 }
 
 function Application({ state }: { readonly state: AppliedView['application'] }) {
@@ -17,8 +17,9 @@ function Application({ state }: { readonly state: AppliedView['application'] }) 
     applied: bi(locale, 'The server matches the saved choice', 'الخادم مطابق للاختيار المحفوظ'),
     drift: bi(locale, 'The server differs from the saved choice', 'الخادم مختلف عن الاختيار المحفوظ'),
     unavailable: bi(locale, 'The server state could not be read', 'تعذّرت قراءة حالة الخادم'),
+    unmanaged: bi(locale, 'As the distribution installed it', 'كما ثبّتته التوزيعة'),
   }[state]
-  return <StatusBadge tone={state === 'applied' ? 'ok' : 'warn'} label={label} />
+  return <StatusBadge tone={state === 'applied' ? 'ok' : state === 'unmanaged' ? 'neutral' : 'warn'} label={label} />
 }
 
 /** Keeps accounts from sending mail past this server's own mail service. */

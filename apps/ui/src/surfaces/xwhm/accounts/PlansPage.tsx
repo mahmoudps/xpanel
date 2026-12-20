@@ -20,7 +20,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
-import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
@@ -83,9 +83,9 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     async (signal) => {
       const [planRes, flRes, accRes, resRes] = await Promise.all([
         apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }),
-        apiGet<{ featureLists: readonly FeatureListRecord[] }>('/api/feature-lists', { signal }).catch(() => ({ featureLists: [] as FeatureListRecord[] })),
-        canListAccounts ? apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts', { signal }).catch(() => ({ accounts: [] as AccountRecord[] })) : Promise.resolve({ accounts: [] as AccountRecord[] }),
-        isRoot ? apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }).catch(() => ({ resellers: [] as ResellerRecord[] })) : Promise.resolve({ resellers: [] as ResellerRecord[] }),
+        readIfAllowed(apiGet<{ featureLists: readonly FeatureListRecord[] }>('/api/feature-lists', { signal }), { featureLists: [] }),
+        canListAccounts ? readIfAllowed(apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts', { signal }), { accounts: [] }) : Promise.resolve({ accounts: [] as AccountRecord[] }),
+        isRoot ? readIfAllowed(apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }), { resellers: [] }) : Promise.resolve({ resellers: [] as ResellerRecord[] }),
       ])
       return {
         plans: planRes.plans ?? [],

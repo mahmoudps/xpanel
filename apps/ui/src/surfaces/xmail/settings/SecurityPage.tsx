@@ -109,7 +109,7 @@ export function SecurityPage(props: WorkspacePageProps) {
       await apiPost('/api/webmail/security/password', {
         currentPassword,
         newPassword,
-      })
+      }, { silentAuth: true })
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
@@ -139,7 +139,7 @@ export function SecurityPage(props: WorkspacePageProps) {
     }
     setMfaBusy(true)
     try {
-      const res = await apiPost<TotpSetupResponse>('/api/webmail/security/2fa/setup', { password: setupPassword })
+      const res = await apiPost<TotpSetupResponse>('/api/webmail/security/2fa/setup', { password: setupPassword }, { silentAuth: true })
       setSetupData(res)
       setSetupPassword('')
     } catch (err) {
@@ -192,7 +192,7 @@ export function SecurityPage(props: WorkspacePageProps) {
       await apiPost('/api/webmail/security/2fa/disable', {
         password: disablePassword,
         ...(disableCode.trim() ? { code: disableCode.trim() } : { recoveryCode: disableRecovery.trim() }),
-      })
+      }, { silentAuth: true })
       setDisableOpen(false)
       setDisablePassword('')
       setDisableCode('')

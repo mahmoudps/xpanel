@@ -19,6 +19,7 @@ interface ActivityRow {
   readonly caller: string
   readonly kind: 'owner' | 'team'
   readonly action: string
+  readonly label: string
   readonly target: string
   readonly outcome: string
 }
@@ -39,7 +40,8 @@ export function TeamActivity() {
       mobileRole: 'primary',
       cell: row => (
         <div className="min-w-0">
-          <Bdi className="block wrap-anywhere font-mono text-[13px] text-text">{row.action}</Bdi>
+          <span className="block wrap-anywhere text-text">{row.label}</span>
+          <Bdi className="block wrap-anywhere font-mono text-[12px] text-muted">{row.action}</Bdi>
           <Bdi className="block wrap-anywhere text-[13px] text-muted">{row.target}</Bdi>
         </div>
       ),

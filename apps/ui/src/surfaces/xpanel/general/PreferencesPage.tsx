@@ -196,7 +196,7 @@ export function PreferencesPage({ surface, section, page }: WorkspacePageProps) 
         contactEmail: nextEmail,
         expectedRevision: contactForm.values.revision,
         ...(emailChanged ? { currentPassword } : {}),
-      })
+      }, { silentAuth: true })
       contactForm.markSaved()
       setCurrentPassword('')
       await loadPreferences()

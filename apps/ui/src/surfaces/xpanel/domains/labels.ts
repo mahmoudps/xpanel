@@ -190,6 +190,9 @@ export interface DomainCopy {
     readonly copyStarted: string
     readonly promotedSuccess: string
     readonly discardedSuccess: string
+    readonly copyUnfinished: string
+    readonly promoteUnfinished: (applied: string, total: string) => string
+    readonly discardUnfinished: string
   }
   readonly redirects: {
     readonly tabPathRules: string
@@ -576,6 +579,9 @@ const EN_COPY: DomainCopy = {
     copyStarted: 'Staging copy created',
     promotedSuccess: 'Staging changes promoted to live',
     discardedSuccess: 'Staging copy moved to trash',
+    copyUnfinished: 'The copy did not finish; check it before you use it',
+    promoteUnfinished: (applied, total) => `The promotion did not finish: ${applied} of ${total} files reached the live site. Check the live site, then compare again.`,
+    discardUnfinished: 'The staging copy may not be fully removed; check its folder',
   },
   redirects: {
     tabPathRules: 'Path Redirects',
@@ -962,6 +968,9 @@ const AR_COPY: DomainCopy = {
     copyStarted: 'تم إنشاء النسخة التجريبية',
     promotedSuccess: 'تمت ترقية النسخة التجريبية إلى الموقع المباشر',
     discardedSuccess: 'تم نقل النسخة التجريبية إلى سلة المهملات',
+    copyUnfinished: 'لم يكتمل النسخ، افحص النسخة قبل استخدامها',
+    promoteUnfinished: (applied, total) => `لم تكتمل الترقية: وصل إلى الموقع المباشر ${applied} من ${total} من الملفات. افحص الموقع المباشر ثم قارن من جديد.`,
+    discardUnfinished: 'ربما لم تُحذف النسخة التجريبية بالكامل، افحص مجلدها',
   },
   redirects: {
     tabPathRules: 'إعادة توجيه المسارات',

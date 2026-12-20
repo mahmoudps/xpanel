@@ -213,3 +213,13 @@ export const apiPatch = <T>(path: string, body?: unknown, opts?: Omit<ApiRequest
 
 export const apiDelete = <T>(path: string, body?: unknown, opts?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T> =>
   apiRequest<T>(path, { ...opts, method: 'DELETE', body })
+
+/** Answers `empty` when the signed-in person may not make this read; any other failure stays one. */
+export async function readIfAllowed<T>(read: Promise<T>, empty: T): Promise<T> {
+  try {
+    return await read
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 403) return empty
+    throw err
+  }
+}

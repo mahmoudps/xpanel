@@ -19,7 +19,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
-import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -51,8 +51,8 @@ export default function ResellersPage({ surface, section, page }: WorkspacePageP
     async (signal) => {
       const [resList, usageRes, accRes] = await Promise.all([
         apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }),
-        apiGet<ResellersUsageResponse>('/api/resellers/usage', { signal }).catch(() => ({ resellers: {} as Record<string, ResellerUsageEntry> })),
-        apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts', { signal }).catch(() => ({ accounts: [] as AccountRecord[] })),
+        readIfAllowed(apiGet<ResellersUsageResponse>('/api/resellers/usage', { signal }), { resellers: {} }),
+        readIfAllowed(apiGet<{ accounts: readonly AccountRecord[] }>('/api/accounts', { signal }), { accounts: [] }),
       ])
       return { resellers: resList.resellers ?? [], usageById: usageRes.resellers ?? {}, accounts: accRes.accounts ?? [] }
     },

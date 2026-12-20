@@ -101,6 +101,7 @@ export function InstalledFiles() {
             <StatusBadge {...states[check.state]} />
             {check.checked !== undefined && check.state !== 'unavailable' && <span>{bi(locale, 'Files checked:', 'الملفات المفحوصة:')} {formatCount(check.checked, locale)}</span>}
             {check.at && <Bdi>{formatTimestamp(check.at, locale)}</Bdi>}
+            {check.release && <span>{bi(locale, 'Release:', 'الإصدار:')} <Bdi className="font-mono">{check.release}</Bdi></span>}
           </div>
           {changed.length > 0 && (
             <DataTable

@@ -62,6 +62,8 @@ export interface AutoSslSchedulerSummary {
 }
 
 export interface AuditEntry {
+  /** What was done, in the reader's language; `action` is its stable id. */
+  readonly label?: string
   readonly id: string | number
   readonly at: string
   readonly actor: string

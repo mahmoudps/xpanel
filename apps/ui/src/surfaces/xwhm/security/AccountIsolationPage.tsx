@@ -292,7 +292,12 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     setSaving(true)
     try {
       const jail: ShellJailPolicy = { privateTmp, hiddenHomes, systemView, exceptions }
-      if (jailResp && JSON.stringify(jail) !== JSON.stringify(jailResp.policy)) {
+      const saved = jailResp?.policy
+      if (
+        saved &&
+        (privateTmp !== saved.privateTmp || hiddenHomes !== saved.hiddenHomes || systemView !== saved.systemView ||
+          JSON.stringify(exceptions) !== JSON.stringify(saved.exceptions))
+      ) {
         await apiPut<ShellJailResponse>('/api/server/security-tools/isolation/policy', {
           expectedRevision: boundariesForm.values.jailRevision,
           policy: jail,
@@ -322,7 +327,6 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
         tone: 'ok',
         title: text('Account isolation policies applied', 'تم تطبيق سياسات عزل الحسابات'),
       })
-      await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -330,6 +334,8 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
         description: describeApiError(err, locale).message,
       })
     } finally {
+      // A failure can leave an earlier policy saved, so the page reads them again either way.
+      await loadData()
       setSaving(false)
     }
   }

@@ -297,13 +297,13 @@ export function TriggerList() {
 
 export function WebhookList() {
   const { locale, t } = useI18n()
-  const [issued, setIssued] = useState<{ id: string; key: string } | null>(null)
+  const [issued, setIssued] = useState<{ id: string; key: string; panelPort: number } | null>(null)
   const reveal = (answer: unknown) => {
-    const { id, key } = (answer ?? {}) as { id?: string; key?: string }
-    if (id && key) setIssued({ id, key })
+    const { id, key, panelPort } = (answer ?? {}) as { id?: string; key?: string; panelPort?: number }
+    if (id && key && panelPort) setIssued({ id, key, panelPort })
   }
   // The public address is on the account panel's own port, not on this one.
-  const address = issued ? `https://${window.location.hostname}:2083/hook/${issued.id}` : ''
+  const address = issued ? `https://${window.location.hostname}:${issued.panelPort}/hook/${issued.id}` : ''
   return (
     <>
       <RecordList<Webhook, SchedulerView<Webhook>>

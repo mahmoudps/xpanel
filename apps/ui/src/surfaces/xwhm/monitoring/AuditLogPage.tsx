@@ -109,11 +109,9 @@ export default function AuditLogPage(props: WorkspacePageProps) {
       header: pick(locale, 'Action', 'الإجراء'),
       cell: (row) => (
         <div className="min-w-0">
-          <div className="font-mono text-[13px] leading-[20px] font-semibold text-text">
-            <Bdi>{row.action}</Bdi>
-          </div>
+          <div className="text-[14px] leading-[20px] font-semibold text-text">{row.label}</div>
           <div className="text-[12px] leading-[18px] text-muted font-mono truncate">
-            <Bdi>{row.target}</Bdi>
+            <Bdi>{row.action} · {row.target}</Bdi>
           </div>
         </div>
       ),

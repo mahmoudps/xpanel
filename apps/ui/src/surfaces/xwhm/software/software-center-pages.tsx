@@ -17,7 +17,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
-import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -1006,7 +1006,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
     async (signal) => {
       const [sv, inst, oc] = await Promise.all([
         apiGet<SiteSoftwareView>('/api/server/site-software', { signal }),
-        apiGet<{ instances: readonly SiteInstanceRow[] }>('/api/server/site-software/instances', { signal }).catch(() => ({ instances: [] })),
+        readIfAllowed(apiGet<{ instances: readonly SiteInstanceRow[] }>('/api/server/site-software/instances', { signal }), { instances: [] }),
         apiGet<OneClickData>('/api/server/software/one-click', { signal }).catch(() => null),
       ])
       return { siteView: sv, instances: inst.instances, oneClick: oc }

@@ -4,6 +4,7 @@ import { Bdi } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../components/Card.tsx'
 import { Dialog } from '../../components/Dialog.tsx'
+import { ErrorState } from '../../components/ErrorState.tsx'
 import { Input } from '../../components/Input.tsx'
 import { Switch } from '../../components/Switch.tsx'
 import { useToast } from '../../components/Toast.tsx'
@@ -61,15 +62,31 @@ function CardPanel({ title, actions, inline = false, children }: PanelProps) {
 const LINKS = 'flex flex-wrap gap-x-4 gap-y-2'
 const LINK = 'inline-flex min-h-10 items-center font-medium text-accent'
 
+/** A panel of the home whose read failed. */
+function Unread({ Panel, id, title, error, onRetry }: {
+  readonly Panel: (props: PanelProps) => ReactNode
+  readonly id: string
+  readonly title: string
+  readonly error: unknown
+  readonly onRetry: () => Promise<unknown>
+}) {
+  const { t } = useI18n()
+  return (
+    <Panel id={id} title={title}>
+      <ErrorState message={error instanceof ApiError ? error.message : t('states.errorDefaultBody')} onRetry={() => void onRetry()} />
+    </Panel>
+  )
+}
+
 function Favorites({ Panel }: { readonly Panel: (props: PanelProps) => ReactNode }) {
   const { locale, t, tPage } = useI18n()
   const { canAccessPage } = useAuth()
   const { pushToast } = useToast()
-  const { data, reload } = useLiveResource(signal => apiGet<{ routes: readonly string[] }>(FAVORITES, { signal }))
+  const { data, error, reload } = useLiveResource(signal => apiGet<{ routes: readonly string[] }>(FAVORITES, { signal }))
   const [draft, setDraft] = useState<readonly string[] | null>(null)
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
-  if (!data) return null
+  if (!data) return error ? <Unread Panel={Panel} id="home-favorites" title={bi(locale, 'Favourites', 'المفضلة')} error={error} onRetry={reload} /> : null
 
   const pages = getSurfaceManifest('xwhm').sections.flatMap(section => section.pages).filter(canAccessPage)
   const byRoute = new Map(pages.map(page => [page.route, page]))
@@ -142,10 +159,11 @@ function Favorites({ Panel }: { readonly Panel: (props: PanelProps) => ReactNode
 function FailedOperations({ Panel }: { readonly Panel: (props: PanelProps) => ReactNode }) {
   const { locale, t } = useI18n()
   const { pushToast } = useToast()
-  const { data, reload } = useLiveResource(signal => apiGet<{ items: readonly InboxItem[]; unread: number }>(NOTIFICATIONS, { signal }))
+  const { data, error, reload } = useLiveResource(signal => apiGet<{ items: readonly InboxItem[]; unread: number }>(NOTIFICATIONS, { signal }))
   const [all, setAll] = useState(false)
   const [busy, setBusy] = useState(false)
-  if (!data || data.unread === 0) return null
+  if (!data) return error ? <Unread Panel={Panel} id="home-failed-operations" title={bi(locale, 'Failed operations', 'العمليات الفاشلة')} error={error} onRetry={reload} /> : null
+  if (data.unread === 0) return null
 
   const unread = data.items.filter(item => !item.read)
   const markRead = async () => {

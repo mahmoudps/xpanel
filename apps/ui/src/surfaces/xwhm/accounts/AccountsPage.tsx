@@ -21,7 +21,7 @@ import {
   type DataTableBulkAction,
   type DataTableColumn,
 } from '../../../components/index.ts'
-import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
@@ -112,7 +112,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
       const [accRes, planRes, resellerRes] = await Promise.all([
         apiGet<AccountsResponse>(accountsPath, { signal }),
         apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }),
-        apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }).catch(() => ({ resellers: [] as ResellerRecord[] })),
+        readIfAllowed(apiGet<{ resellers: readonly ResellerRecord[] }>('/api/resellers', { signal }), { resellers: [] }),
       ])
       return {
         revision: accRes.revision,

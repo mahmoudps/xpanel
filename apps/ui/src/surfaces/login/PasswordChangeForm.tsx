@@ -38,7 +38,7 @@ export function PasswordChangeForm() {
       await apiPost('/api/auth/change-password', {
         currentPassword,
         newPassword,
-      })
+      }, { silentAuth: true })
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')

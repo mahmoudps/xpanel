@@ -17,6 +17,7 @@ export interface BulkResult {
     readonly outcome: 'applied' | 'refused' | 'review-required' | 'not-attempted'
     readonly code: string | null
     readonly reason: string | null
+    readonly message: string | null
   }[]
   readonly summary: {
     readonly applied: number
@@ -158,6 +159,7 @@ export function BulkChangeDialog({ change, accounts, plans, resellers, onClose, 
                     label={outcomeLabel(row.outcome)}
                   />
                 )}
+                {row?.message && <p className="basis-full wrap-anywhere text-[13px] text-muted">{row.message}</p>}
               </li>
             )
           })}

@@ -121,3 +121,21 @@ export function readFileAsBase64Chunk(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob)
   })
 }
+
+/** The name of one portable section of the server settings. */
+export function sectionLabel(locale: LocaleCode, id: string): string {
+  switch (id) {
+    case 'tweak-settings': return bi(locale, 'Panel settings', 'إعدادات اللوحة')
+    case 'update-preferences': return bi(locale, 'Update preferences', 'تفضيلات التحديث')
+    case 'maintenance-schedule': return bi(locale, 'Maintenance schedule', 'جدول الصيانة')
+    case 'sign-in-policy': return bi(locale, 'Sign-in policy', 'سياسة تسجيل الدخول')
+    case 'feature-lists': return bi(locale, 'Feature lists', 'قوائم الميزات')
+    case 'plans': return bi(locale, 'Hosting plans', 'خطط الاستضافة')
+    case 'php-defaults': return bi(locale, 'PHP defaults', 'إعدادات PHP الافتراضية')
+    case 'web-defaults': return bi(locale, 'Web server defaults', 'إعدادات خادم الويب الافتراضية')
+    case 'mail-policy': return bi(locale, 'Mail and spam settings', 'إعدادات البريد والبريد المزعج')
+    case 'backup-schedule': return bi(locale, 'Backup schedule and retention', 'جدول النسخ الاحتياطي ومدة الاحتفاظ')
+    case 'branding': return bi(locale, 'Branding and default theme', 'الهوية البصرية والسمة الافتراضية')
+    default: return id
+  }
+}

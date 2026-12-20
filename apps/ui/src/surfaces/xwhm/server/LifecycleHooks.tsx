@@ -89,6 +89,7 @@ export function LifecycleHooks() {
   const [saving, setSaving] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
   const [removing, setRemoving] = useState<Hook | null>(null)
+  const [clearing, setClearing] = useState(false)
 
   if (!data) {
     return error
@@ -174,7 +175,10 @@ export function LifecycleHooks() {
   return (
     <div className="space-y-4">
       {data.state === 'invalid' && (
-        <ErrorState message={bi(locale, 'The saved hooks cannot be read, so none of them runs. Repair the file on the server.', 'تعذّرت قراءة الخطافات المحفوظة، فلا يعمل أي منها. أصلح الملف على الخادم.')} />
+        <ErrorState
+          message={bi(locale, 'The saved hooks cannot be read. Account changes and service restarts stop until you repair the file on the server or delete the list.', 'تعذّرت قراءة الخطافات المحفوظة. تتوقف تغييرات الحسابات وإعادة تشغيل الخدمات حتى تصلح الملف على الخادم أو تحذف القائمة.')}
+          action={<Button variant="danger" onClick={() => setClearing(true)}>{bi(locale, 'Delete the list', 'حذف القائمة')}</Button>}
+        />
       )}
       <DataTable
         rows={data.hooks}
@@ -294,6 +298,19 @@ export function LifecycleHooks() {
         onConfirm={async () => {
           if (!removing) return
           await apiDelete(path(removing), { expectedRevision: data.revision })
+          await reload()
+        }}
+      />
+      <ConfirmDialog
+        open={clearing}
+        onOpenChange={setClearing}
+        title={bi(locale, 'Delete the saved hooks?', 'حذف الخطافات المحفوظة؟')}
+        description={bi(locale, 'The unreadable list is replaced by an empty one. The program files stay on the server.', 'تحل قائمة فارغة محل القائمة غير المقروءة. تبقى ملفات البرامج على الخادم.')}
+        targetLabel="hooks.json"
+        confirmLabel={t('common.delete')}
+        destructive
+        onConfirm={async () => {
+          await apiDelete(`${ENDPOINT}/unreadable`, {})
           await reload()
         }}
       />

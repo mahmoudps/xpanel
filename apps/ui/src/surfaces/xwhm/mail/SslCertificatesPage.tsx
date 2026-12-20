@@ -35,6 +35,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { useSslStore } from '../../SslStore.tsx'
 
 interface CertWorkspaceCert {
   readonly id: string
@@ -101,15 +102,6 @@ interface AutoSslResponse {
     readonly code: string | null
     readonly message: string
   }[]
-}
-
-interface ServerSslStoreResponse {
-  readonly directory: string
-  readonly keyTypes: readonly string[]
-  readonly defaultKeyType: string | null
-  readonly keys: readonly { readonly id: string; readonly label: string | null; readonly keyType: string | null; readonly bits: number | null; readonly modifiedAt: string }[]
-  readonly csrs: readonly { readonly id: string; readonly label: string | null; readonly commonName: string | null; readonly modifiedAt: string }[]
-  readonly certificates: readonly { readonly id: string; readonly label: string | null; readonly commonName: string | null; readonly issuer: string | null; readonly notAfter: string | null; readonly selfSigned: boolean | null; readonly modifiedAt: string }[]
 }
 
 const SOON_MS = 30 * 86_400_000
@@ -220,30 +212,6 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
   const [savingAutoSsl, setSavingAutoSsl] = useState(false)
   const [runningAutoSsl, setRunningAutoSsl] = useState(false)
 
-  // Server SSL store (root): loaded on first visit to its tab, then kept live.
-  const [sslStoreRequested, setSslStoreRequested] = useState(false)
-  const sslStoreResource = useLiveResource(
-    async (signal) => {
-      if (!isRoot || !sslStoreRequested) return null
-      try {
-        return await apiGet<ServerSslStoreResponse>('/api/server/ssl', { signal })
-      } catch (err) {
-        if (!signal.aborted) {
-          pushToast({ title: bi(locale, 'SSL storage unavailable', 'تعذر تحميل مخزن شهادات الخادم'), description: extractErrorMessage(err, locale).message, tone: 'warn' })
-        }
-        throw err
-      }
-    },
-    { deps: [isRoot, sslStoreRequested] },
-  )
-  const sslStore = sslStoreResource.data ?? null
-  const storeLoading = sslStoreRequested && sslStoreResource.loading
-  const loadServerSslStore = async () => {
-    if (!isRoot) return
-    if (sslStoreRequested) await sslStoreResource.reload()
-    else setSslStoreRequested(true)
-  }
-
   const issueDomains = useMemo(() => {
     if (!workspace || !issueAccount) return []
     const acc = workspace.accounts.find(a => a.username === issueAccount)
@@ -348,16 +316,6 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
       pushToast({ title: bi(locale, 'Failed to save AutoSSL', 'فشل حفظ إعدادات AutoSSL'), description: info.message, tone: 'bad' })
     } finally {
       setSavingAutoSsl(false)
-    }
-  }
-
-  const handleInstallMailServiceCert = async (certId: string) => {
-    try {
-      await apiPost(`/api/server/ssl/certificates/${encodeURIComponent(certId)}/install`, { service: 'mail' })
-      pushToast({ title: bi(locale, 'Mail service certificate installed', 'تم تثبيت شهادة خدمة البريد'), tone: 'ok' })
-      await Promise.all([loadWorkspace(), loadServerSslStore()])
-    } catch (err) {
-      pushToast({ title: bi(locale, 'Install failed', 'فشل التثبيت'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
     }
   }
 
@@ -663,55 +621,11 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     </div>
   )
 
-  const storageTab = (
-    <Card>
-      <CardHeader
-        title={bi(locale, 'Server SSL storage', 'مخزن شهادات الخادم')}
-        subtitle={bi(locale, 'Manage root SSL keys, CSRs, and service certificates (Postfix / Dovecot).', 'إدارة مفاتيح SSL وطلبات التوقيع والشهادات الخاصة بالخدمات.')}
-        actions={
-          <Button variant="secondary" size="sm" onClick={() => void loadServerSslStore()} loading={storeLoading}>
-            {t('common.refresh')}
-          </Button>
-        }
-      />
-      <CardBody>
-        {!sslStore ? (
-          <Button variant="secondary" onClick={() => void loadServerSslStore()} loading={storeLoading}>
-            {bi(locale, 'Load server SSL store', 'تحميل مخزن شهادات الخادم')}
-          </Button>
-        ) : (
-          <DataTable
-            rows={sslStore.certificates}
-            getRowId={r => r.id}
-            getRowLabel={r => r.commonName ?? r.id}
-            searchable
-            columns={[
-              { id: 'cn', header: bi(locale, 'Common name', 'الاسم الشائع'), cell: r => <Bdi className="font-mono">{r.commonName ?? r.label ?? r.id}</Bdi>, mobileRole: 'primary' },
-              { id: 'issuer', header: bi(locale, 'Issuer', 'الجهة المصدرة'), cell: r => <span className="text-[13px] text-text-2">{r.issuer ?? '—'}</span>, mobileRole: 'secondary' },
-              { id: 'notAfter', header: bi(locale, 'Expires', 'تنتهي في'), cell: r => <Bdi data-ds-ts="true">{formatTimestamp(r.notAfter, locale)}</Bdi>, mobileRole: 'metric' },
-              {
-                id: 'actions',
-                header: t('common.actions'),
-                align: 'end',
-                mobileRole: 'actions',
-                cell: r => (
-                  <Button variant="secondary" size="sm" onClick={() => void handleInstallMailServiceCert(r.id)}>
-                    {bi(locale, 'Use for mail', 'تعيين للبريد')}
-                  </Button>
-                ),
-              },
-            ]}
-          />
-        )}
-      </CardBody>
-    </Card>
-  )
-
   const tabItems: TabItem[] = isRoot
     ? [
         { value: 'certs', label: bi(locale, 'Certificates', 'الشهادات'), content: certsTab },
         { value: 'autossl', label: 'AutoSSL', content: autoSslTab },
-        { value: 'storage', label: bi(locale, 'SSL storage', 'مخزن SSL'), content: storageTab },
+        { value: 'storage', label: bi(locale, 'SSL storage', 'مخزن SSL'), content: <ServerSslStore onInstalled={loadWorkspace} /> },
       ]
     : []
 
@@ -750,7 +664,6 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           items={tabItems}
           onValueChange={(val) => {
             if (val === 'autossl' && !autoSsl) void loadAutoSsl()
-            if (val === 'storage' && !sslStore) void loadServerSslStore()
           }}
         />
       ) : (
@@ -863,5 +776,49 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
         onConfirm={handleDeleteCert}
       />
     </div>
+  )
+}
+
+/** The server's own keys, signing requests and certificates; a certificate can serve mail. */
+function ServerSslStore({ onInstalled }: { readonly onInstalled: () => Promise<unknown> }) {
+  const { locale } = useI18n()
+  const { pushToast } = useToast()
+  const [installing, setInstalling] = useState<string | null>(null)
+
+  const useForMail = async (id: string) => {
+    setInstalling(id)
+    try {
+      await apiPost(`/api/server/ssl/certificates/${encodeURIComponent(id)}/install`, { service: 'mail' })
+      pushToast({ title: bi(locale, 'Mail service certificate installed', 'تم تثبيت شهادة خدمة البريد'), tone: 'ok' })
+      await onInstalled()
+    } catch (err) {
+      pushToast({ title: bi(locale, 'Install failed', 'فشل التثبيت'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+    } finally {
+      setInstalling(null)
+    }
+  }
+
+  const store = useSslStore('/api/server/ssl', certificate => (
+    <Button variant="secondary" size="sm" loading={installing === certificate.id} disabled={installing !== null} onClick={() => void useForMail(certificate.id)}>
+      {bi(locale, 'Use for mail', 'تعيين للبريد')}
+    </Button>
+  ))
+  return (
+    <Card>
+      <CardHeader
+        title={bi(locale, 'Server SSL storage', 'مخزن شهادات الخادم')}
+        subtitle={bi(locale, 'Keys, signing requests and certificates of the server itself.', 'مفاتيح الخادم نفسه وطلبات التوقيع والشهادات.')}
+        actions={
+          <Button variant="primary" size="sm" leadingIcon={store.createAction.icon} disabled={!store.ready} onClick={store.createAction.onClick}>
+            {store.createAction.label}
+          </Button>
+        }
+      />
+      <CardBody>
+        {store.error
+          ? <ErrorState message={store.error.message} onRetry={() => void store.reload()} />
+          : store.ready ? store.view : <TableSkeleton />}
+      </CardBody>
+    </Card>
   )
 }

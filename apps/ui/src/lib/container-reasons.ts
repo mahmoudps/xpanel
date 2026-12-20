@@ -13,6 +13,10 @@ const REASONS: Readonly<Record<string, readonly [en: string, ar: string]>> = {
     'The account reached its process limit. Stop a container or raise the plan\'s process limit.',
     'وصل الحساب إلى حد العمليات. أوقف حاوية أو ارفع حد العمليات في الخطة.',
   ],
+  'stale-pause': [
+    'The account\'s container session did not recover. Stop its containers, then refresh.',
+    'لم تتعافَ جلسة حاويات الحساب. أوقف حاوياته ثم حدّث الصفحة.',
+  ],
   'newuidmap-missing': ['The uidmap package is missing', 'حزمة uidmap غير مثبّتة'],
   'network-helper-missing': ['The container network helper (slirp4netns) is missing', 'أداة شبكة الحاويات (slirp4netns) غير مثبّتة'],
   'no-subordinate-ids': ['The account has no subordinate user IDs for containers', 'لا توجد للحساب معرّفات فرعية لتشغيل الحاويات'],

@@ -35,6 +35,7 @@ interface WatchedService {
   readonly enabled: boolean
   readonly autoRestart: boolean
   readonly intervalSec: number
+  readonly installed: boolean
   readonly failing: boolean | null
   readonly restartsLastHour: number | null
 }
@@ -134,7 +135,8 @@ export function ServiceWatchdog() {
                   <li key={row.id} className="grid grid-cols-2 items-end gap-x-6 gap-y-4 py-4 first:pt-0 lg:grid-cols-[minmax(0,1.2fr)_1fr_1fr_160px]">
                     <div className="col-span-2 flex flex-wrap items-center gap-2 self-center lg:col-span-1">
                       <Bdi className="font-mono font-medium text-text">{row.id}:{row.port}</Bdi>
-                      {row.enabled && row.failing !== null && (
+                      {!row.installed && <StatusBadge tone="neutral" label={bi(locale, 'Not installed', 'غير مثبّتة')} />}
+                      {row.installed && row.enabled && row.failing !== null && (
                         <StatusBadge tone={row.failing ? 'bad' : 'ok'} label={row.failing ? bi(locale, 'Not answering', 'لا تستجيب') : bi(locale, 'Answering', 'تستجيب')} />
                       )}
                     </div>

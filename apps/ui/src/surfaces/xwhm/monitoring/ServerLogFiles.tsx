@@ -174,7 +174,7 @@ const CATEGORIES: Readonly<Record<string, readonly [string, string]>> = {
   web: ['Rotated web server logs', 'سجلات خادم الويب المدوَّرة'],
   mail: ['Rotated mail logs', 'سجلات البريد المدوَّرة'],
   system: ['Rotated system logs', 'سجلات النظام المدوَّرة'],
-  site: ['Current site logs', 'سجلات المواقع الحالية'],
+  site: ['Current site error logs', 'سجلات أخطاء المواقع الحالية'],
   journal: ['System journal above 64 MB', 'سجل النظام فوق 64 م.ب'],
 }
 
@@ -195,13 +195,13 @@ export function LogCleanup() {
     return names ? pick(locale, names[0], names[1]) : id
   }
   const clean = async () => {
-    const answer = await apiPost<{ freedBytes: number; failed: readonly unknown[] }>('/api/server/host-tools/log-cleanup', { categories: chosen })
+    const answer = await apiPost<{ freedBytes: number; failed: number }>('/api/server/host-tools/log-cleanup', { categories: chosen })
     setChosen([])
     pushToast({
-      tone: answer.failed.length > 0 ? 'warn' : 'ok',
+      tone: answer.failed > 0 ? 'warn' : 'ok',
       title: pick(locale, `Freed ${formatBytes(answer.freedBytes, locale)}`, `حُرّرت ${formatBytes(answer.freedBytes, locale)}`),
-      description: answer.failed.length > 0
-        ? pick(locale, `${answer.failed.length} files could not be cleaned.`, `تعذّر تنظيف ${answer.failed.length} ملفات.`)
+      description: answer.failed > 0
+        ? pick(locale, `Not cleaned: ${formatNumber(answer.failed, locale)}`, `لم يُنظَّف: ${formatNumber(answer.failed, locale)}`)
         : undefined,
     })
     await reload()
@@ -210,7 +210,7 @@ export function LogCleanup() {
     <Card>
       <CardHeader
         title={pick(locale, 'Free the space of old server logs', 'تحرير مساحة سجلات الخادم القديمة')}
-        subtitle={pick(locale, 'Rotated files are removed. Site logs are emptied, and the web server keeps writing to them.', 'تُزال الملفات المدوَّرة. وتُفرَّغ سجلات المواقع ويستمر خادم الويب في الكتابة إليها.')}
+        subtitle={pick(locale, 'Rotated files are removed. Site error logs are emptied, and the web server keeps writing to them.', 'تُزال الملفات المدوَّرة. وتُفرَّغ سجلات أخطاء المواقع ويستمر خادم الويب في الكتابة إليها.')}
       />
       <CardBody>
         <fieldset className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

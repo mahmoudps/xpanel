@@ -69,7 +69,7 @@ export function FrpTab() {
         <PolicyCard<FrpView>
           endpoint={`${BASE}/frp-server`}
           title={bi(locale, 'Public side (frp server)', 'الطرف العام (خادم frp)')}
-          subtitle={bi(locale, 'Accepts tunnels from servers without a public address.', 'يقبل الأنفاق من خوادم ليس لها عنوان عام.')}
+          subtitle={bi(locale, 'Accepts tunnels from servers without a public address. Open its ports in the firewall.', 'يقبل الأنفاق من خوادم ليس لها عنوان عام. افتح منافذه في الجدار الناري.')}
           observed={observed}
           actions={actions('server')}
           fields={(view) => [

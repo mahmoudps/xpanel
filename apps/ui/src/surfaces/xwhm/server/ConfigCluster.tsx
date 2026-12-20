@@ -20,7 +20,7 @@ import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import { bi, extractErrorInfo } from './shared.tsx'
+import { bi, extractErrorInfo, sectionLabel } from './shared.tsx'
 
 const CLUSTER = '/api/server/cluster'
 const PUSH_REFRESH_MS = 3000
@@ -49,16 +49,6 @@ interface Cluster {
 }
 
 const TONES: Readonly<Record<Push['state'], StatusTone>> = { pushing: 'info', applied: 'ok', failed: 'bad', rolled_back: 'neutral', interrupted: 'warn' }
-
-function sectionName(locale: LocaleCode, id: string): string {
-  switch (id) {
-    case 'tweak-settings': return bi(locale, 'Tweak settings', 'إعدادات الضبط')
-    case 'update-preferences': return bi(locale, 'Update preferences', 'تفضيلات التحديث')
-    case 'maintenance-schedule': return bi(locale, 'Maintenance schedule', 'جدول الصيانة')
-    case 'sign-in-policy': return bi(locale, 'Sign-in policy', 'سياسة الدخول')
-    default: return id
-  }
-}
 
 /** Saves settings of this server as a version and applies it on the chosen linked servers. */
 export function ConfigCluster() {
@@ -121,7 +111,7 @@ export function ConfigCluster() {
       ),
       mobileRole: 'primary',
     },
-    { id: 'sections', header: bi(locale, 'Settings', 'الإعدادات'), cell: row => row.sections.map(id => sectionName(locale, id)).join(locale === 'ar' ? '، ' : ', ') },
+    { id: 'sections', header: bi(locale, 'Settings', 'الإعدادات'), cell: row => row.sections.map(id => sectionLabel(locale, id)).join(locale === 'ar' ? '، ' : ', ') },
     {
       id: 'pushes',
       header: bi(locale, 'Servers', 'الخوادم'),
@@ -197,7 +187,7 @@ export function ConfigCluster() {
           <CardHeader title={bi(locale, 'New version', 'إصدار جديد')} subtitle={bi(locale, 'A copy of the chosen settings as they are now.', 'نسخة من الإعدادات المختارة كما هي الآن.')} />
           <CardBody className="ds-form">
             {data.sections.map(id => (
-              <Switch key={id} label={sectionName(locale, id)} checked={sections.includes(id)} onCheckedChange={on => setSections(toggle(sections, id, on))} />
+              <Switch key={id} label={sectionLabel(locale, id)} checked={sections.includes(id)} onCheckedChange={on => setSections(toggle(sections, id, on))} />
             ))}
             <Field label={bi(locale, 'Note', 'ملاحظة')}>
               {({ id }) => <Input id={id} dir="auto" maxLength={200} value={note} onChange={event => setNote(event.target.value)} />}

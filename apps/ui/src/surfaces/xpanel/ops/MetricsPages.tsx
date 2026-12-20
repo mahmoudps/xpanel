@@ -121,9 +121,9 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
         id: 'errors',
         label: tr(locale, '5xx errors', 'أخطاء 5xx'),
         value: summary ? formatNumber(summary.error5xx, locale) : '0',
-        badge: {
-          tone: summary && summary.error5xx > 0 ? 'bad' : 'ok',
-          label: summary && summary.error5xx > 0 ? tr(locale, 'Attention', 'تتبع') : tr(locale, 'Healthy', 'سليم'),
+        badge: !summary?.fileExists ? undefined : {
+          tone: summary.error5xx > 0 ? 'bad' : 'ok',
+          label: summary.error5xx > 0 ? tr(locale, 'Attention', 'تتبع') : tr(locale, 'Healthy', 'سليم'),
         },
       },
     ]
@@ -328,6 +328,13 @@ export function TrafficPage({ surface, section, page }: WorkspacePageProps) {
       ) : data && (
         <div className="space-y-6">
           <StatStrip items={stats} />
+          {data.summary && (!data.summary.fileExists || data.summary.truncated) && (
+            <p className="text-[14px] text-text-2">
+              {data.summary.fileExists
+                ? tr(locale, 'This site is busy: only the newest part of its log is counted here.', 'هذا الموقع نشط: يُحسب هنا أحدث جزء من سجله فقط.')
+                : tr(locale, 'This site has no access log yet.', 'لا يوجد سجل زيارات لهذا الموقع بعد.')}
+            </p>
+          )}
 
           <Tabs
             defaultValue="recent"

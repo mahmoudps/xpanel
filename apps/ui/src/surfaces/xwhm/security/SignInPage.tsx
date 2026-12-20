@@ -9,6 +9,7 @@ import {
   CardHeader,
   DataTable,
   Dialog,
+  ErrorState,
   Drawer,
   Field,
   Input,
@@ -127,7 +128,9 @@ export function SignInPage(props: WorkspacePageProps) {
     return {
       signInView: siR.value,
       lockouts: lockR.status === 'fulfilled' ? lockR.value : null,
+      lockoutsError: lockR.status === 'rejected' ? (lockR.reason as unknown) : null,
       oidcResp: oidcR.status === 'fulfilled' ? oidcR.value : null,
+      oidcError: oidcR.status === 'rejected' ? (oidcR.reason as unknown) : null,
       questionsResp: sqR.status === 'fulfilled' ? sqR.value : null,
     }
   })
@@ -790,6 +793,8 @@ export function SignInPage(props: WorkspacePageProps) {
                         </div>
                         <Switch
                           checked={verifiedIpSignIn}
+                          disabled={!questionsResp}
+                          description={questionsResp ? undefined : text('This setting could not be read.', 'تعذّرت قراءة هذا الإعداد.')}
                           onCheckedChange={setVerifiedIpSignIn}
                           label={text('Require security questions on unverified IP addresses', 'طلب أسئلة الأمان عند الدخول من عنوان IP غير موثق')}
                         />
@@ -815,7 +820,9 @@ export function SignInPage(props: WorkspacePageProps) {
             label: text('Active lockouts ({count})', 'الأقفال النشطة ({count})', {
               count: formatNum(lockouts?.lockouts.length ?? 0),
             }),
-            content: (
+            content: data?.lockoutsError ? (
+              <ErrorState message={describeApiError(data.lockoutsError, locale).message} onRetry={() => void loadData()} />
+            ) : (
               <DataTable
                 rows={lockouts?.lockouts ?? []}
                 columns={lockoutColumns}
@@ -839,7 +846,9 @@ export function SignInPage(props: WorkspacePageProps) {
             label: text('OIDC external auth ({count})', 'المصادقة الخارجية OIDC ({count})', {
               count: formatNum(oidcResp?.providers.length ?? 0),
             }),
-            content: (
+            content: data?.oidcError ? (
+              <ErrorState message={describeApiError(data.oidcError, locale).message} onRetry={() => void loadData()} />
+            ) : (
               <div className="space-y-6">
                 <DataTable
                   rows={oidcResp?.providers ?? []}
