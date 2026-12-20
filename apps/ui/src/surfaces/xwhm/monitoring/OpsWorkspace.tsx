@@ -40,7 +40,7 @@ function identifier(id: string) {
 
 export function OpsWorkspace({ report, reload, children }: Props) {
   const { locale } = useI18n()
-  const { text, modules, modes, profiles, profileNotes, triggers, decisions, effect, metrics, statuses, networkChange, firewallStep } = operationLabels(locale)
+  const { text, modules, modes, profiles, profileNotes, triggers, decisions, engines, fallbacks, effect, metrics, statuses, networkChange, firewallStep } = operationLabels(locale)
   const workspace = useRef<HTMLDivElement>(null)
   const [tab, selectTab] = useState('summary')
   const [module, selectModule] = useState('')
@@ -126,6 +126,8 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       <p className="font-medium">{text('Model recommendation', 'توصية النموذج')}</p>
       {advice?.text ? <p dir="auto">{advice.text}</p> : <p>{text('Recommendation unavailable.', 'التوصية غير متاحة.')}</p>}
       {advice && <p className="text-text-2">{advice.action && <>{identifier(advice.action)} · </>}{decisions[advice.decision]}</p>}
+      {advice && <p className="text-text-2">{text('Written by', 'كتبها')} <Bdi>{engines[advice.engine]}</Bdi>
+        {advice.fallback && <> · {fallbacks[advice.fallback]}</>}</p>}
     </div>
   }
   function navigate(tab: 'policies' | 'approvals', module = '') {
@@ -171,11 +173,12 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       {policy && active && <div className="space-y-2 text-sm text-text-2">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge tone={ready ? 'ok' : 'warn'} label={
-            ready ? text('Local model ready', 'النموذج المحلي جاهز')
+            ready ? runtime.engine ? text('AI provider configured', 'مزوّد الذكاء مُهيّأ') : text('Local model ready', 'النموذج المحلي جاهز')
               : runtime?.state === 'blocked' ? text('Check the current review', 'تحقّق من المراجعة الحالية')
               : runtime?.state === 'revoked' ? text('Authorization unavailable', 'التفويض غير متاح')
               : text('Model readiness unconfirmed', 'لم تتأكد جاهزية النموذج')
           } />
+          {ready && runtime.engine && <span>{text('Asks first', 'يسأل أولًا')} <Bdi>{runtime.engine.model}</Bdi></span>}
           {typeof sources === 'number' && Number.isSafeInteger(sources) && sources >= 0 &&
             <span>{text('Recent data sources', 'عدد مصادر البيانات الحديثة')} <Bdi>{sources}</Bdi></span>}
         </div>

@@ -1051,6 +1051,8 @@
     "connection": "Provider and access key",
     "enable": "Enable the server assistant",
     "stopHint": "Turning this off and saving stops new tasks and interrupts active tasks at the next step.",
+    "hermes": "Hermes asks this provider first",
+    "hermesHint": "Each review sends load, memory, disk, service and mail figures with the names of the permitted actions. Log text, files and account names stay on this server. If the provider does not answer, the local model reviews instead.",
     "provider": "Provider",
     "model": "Model",
     "price": "USD per million tokens, input {input} and output {output}.",

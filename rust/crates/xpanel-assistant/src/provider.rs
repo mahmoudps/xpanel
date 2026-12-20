@@ -4,7 +4,7 @@
 //! A run keeps the provider's own message items and sends them back unchanged, so what each
 //! provider requires to be echoed (Claude thinking blocks, OpenAI reasoning items, DeepSeek
 //! `reasoning_content`, Gemini `thoughtSignature`) is kept without being understood here.
-//! Catalog facts were read from each provider's documentation on 2026-12-19.
+//! Catalog facts were read from each provider's documentation on 2026-12-19, DeepSeek's on 2026-12-20.
 
 use std::fmt;
 
@@ -101,18 +101,18 @@ const OPENAI: &[Model] = &[
 // Peak-hour prices, so a budget never spends more than it says.
 const DEEPSEEK: &[Model] = &[
     m(
-        "deepseek-v4-pro",
-        "DeepSeek V4 Pro",
-        132,
-        396,
+        "deepseek-flash",
+        "DeepSeek V4.1 Flash",
+        30,
+        120,
         1_000_000,
         384_000,
     ),
     m(
-        "deepseek-flash",
-        "DeepSeek Flash",
-        30,
-        120,
+        "deepseek-v4-pro",
+        "DeepSeek V4 Pro",
+        132,
+        396,
         1_000_000,
         384_000,
     ),

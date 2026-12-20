@@ -12,6 +12,16 @@ pub(super) struct Advice {
     pub text: String,
     pub action: Option<String>,
     pub decision: String,
+    /// `local` or the provider that wrote the text. Only the local model wrote older entries.
+    #[serde(default = "local_engine")]
+    pub engine: String,
+    /// Why the connected provider did not write it.
+    #[serde(default)]
+    pub fallback: Option<String>,
+}
+
+fn local_engine() -> String {
+    hermes::LOCAL.to_owned()
 }
 
 type Grants = Vec<(String, Mode, u64)>;
@@ -37,6 +47,7 @@ pub(super) async fn status(state: &AppState, book: &Ledger, at: i64) -> Value {
     let automatic = rule.mode == Mode::Automatic;
     let worker = automatic.then_some(rule.operator.as_str());
     let evidence = Evidence::collect(book, &grants(state, book), worker, at);
+    let provider = crate::assistant::hermes_provider(state).await;
     let status = if book.blocked("hermes-review") {
         "blocked"
     } else if automatic
@@ -45,7 +56,7 @@ pub(super) async fn status(state: &AppState, book: &Ledger, at: i64) -> Value {
             .unwrap_or(false)
     {
         "revoked"
-    } else if hermes::ready().await {
+    } else if provider.is_some() || hermes::ready().await {
         "ready"
     } else {
         "unavailable"
@@ -55,11 +66,13 @@ pub(super) async fn status(state: &AppState, book: &Ledger, at: i64) -> Value {
         .get("hermes-review")
         .filter(|_| automatic && !book.pending.iter().any(|r| r.action == "hermes-review"))
         .map(|last| last.saturating_add(schedule::interval("hermes-review")));
-    json!({"state":status,"sources":evidence.count(),"eligibleAt":next})
+    let engine = provider.map(|(id, model)| json!({"provider":id,"model":model}));
+    json!({"state":status,"sources":evidence.count(),"eligibleAt":next,"engine":engine})
 }
 
-fn select(choices: &[String], text: String, index: Option<usize>) -> Result<Advice, ApiError> {
-    let action = index
+fn select(choices: &[String], reply: hermes::Reply) -> Result<Advice, ApiError> {
+    let action = reply
+        .index
         .map(|i| {
             choices
                 .get(i)
@@ -69,7 +82,9 @@ fn select(choices: &[String], text: String, index: Option<usize>) -> Result<Advi
         })
         .transpose()?;
     Ok(Advice {
-        text,
+        text: reply.text,
+        engine: reply.engine.to_owned(),
+        fallback: reply.fallback.map(str::to_owned),
         decision: if action.is_some() { "deferred" } else { "none" }.into(),
         action,
     })
@@ -106,9 +121,17 @@ pub(super) async fn analyze(
         effects.push(effect(mode, trigger(&id), worker.is_none()));
         actions.push(id);
     }
-    let (text, index) =
-        hermes::advise(&summary, &evidence, &actions, &effects, actor.locale).await?;
-    select(&actions, text, index)
+    let reply = hermes::advise(
+        state,
+        actor.principal,
+        &summary,
+        &evidence,
+        &actions,
+        &effects,
+        actor.locale,
+    )
+    .await?;
+    select(&actions, reply)
 }
 
 fn disposition(mode: Mode, trigger: &str, interactive: bool) -> &'static str {
@@ -281,18 +304,28 @@ mod tests {
     #[test]
     fn only_a_reviewed_position_can_select_a_non_recursive_action() {
         let ids = vec!["mail-check".into(), "hermes-review".into()];
-        let text = "restart:nginx.service".to_owned();
-        assert_eq!(select(&ids, text.clone(), None).unwrap().action, None);
+        let reply = |index| hermes::Reply {
+            text: "restart:nginx.service".into(),
+            index,
+            engine: hermes::LOCAL,
+            fallback: None,
+        };
+        assert_eq!(select(&ids, reply(None)).unwrap().action, None);
         assert_eq!(
-            select(&ids, text.clone(), Some(0))
-                .unwrap()
-                .action
-                .as_deref(),
+            select(&ids, reply(Some(0))).unwrap().action.as_deref(),
             Some("mail-check")
         );
-        assert!(select(&ids, text.clone(), Some(1)).is_err());
-        assert!(select(&ids, text, Some(2)).is_err());
+        assert!(select(&ids, reply(Some(1))).is_err());
+        assert!(select(&ids, reply(Some(2))).is_err());
     }
+
+    #[test]
+    fn older_entries_name_the_local_model() {
+        let old = json!({"text":"ok","action":null,"decision":"none"});
+        let advice: Advice = serde_json::from_value(old).unwrap();
+        assert_eq!((advice.engine.as_str(), advice.fallback), ("local", None));
+    }
+
     #[test]
     fn delegated_choices_still_need_their_own_permission_and_transport() {
         for interactive in [true, false] {

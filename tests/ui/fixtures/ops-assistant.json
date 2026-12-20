@@ -46,7 +46,7 @@
   ],
   "history": [
     { "id": "example-advice", "action": "hermes-review", "status": "completed", "at": 1797681580, "metrics": {}, "mode": "approval", "revision": 0, "rollback": null,
-      "advice": { "text": "Review recent sign-in attempts to check for repeated failures.", "action": "review-security", "decision": "queued" } },
+      "advice": { "text": "Review recent sign-in attempts to check for repeated failures.", "action": "review-security", "decision": "queued", "engine": "local", "fallback": null } },
     { "id": "example-linux", "action": "linux-health", "status": "completed", "at": 1797681560, "mode": "approval", "revision": 0, "rollback": null,
       "metrics": { "logicalCpus": 8, "load1": 1.25, "load5": 1.7, "load15": 2, "memoryTotalMiB": 16384, "memoryAvailableMiB": 8520, "memoryUsedPercent": 48,
         "swapTotalMiB": 2048, "swapUsedMiB": 0, "swapUsedPercent": 0, "diskTotalMiB": 102400, "diskAvailableMiB": 9216, "diskUsedPercent": 91,

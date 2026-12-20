@@ -27,6 +27,9 @@ export interface Advice {
   text: string
   action: string | null
   decision: 'none' | 'suggested' | 'review' | 'queued' | 'executed' | 'deferred'
+  engine: 'local' | 'anthropic' | 'openai' | 'deepseek' | 'gemini'
+  /** Why the connected provider did not write the text. */
+  fallback: 'budget' | 'declined' | 'unreachable' | 'invalid' | null
 }
 
 export interface Entry {
@@ -50,6 +53,7 @@ export interface Operations {
     state: 'ready' | 'disabled' | 'unavailable' | 'blocked' | 'revoked'
     sources?: number
     eligibleAt?: number | null
+    engine?: { provider: string; model: string } | null
   }
   actions: string[]
   policies: Policy[]
@@ -98,7 +102,7 @@ export function recommendation(entry: Entry, policies: Policy[]) {
   if (entry.action !== 'hermes-review' || entry.status !== 'completed' || !advice ||
     !['none', 'suggested', 'review', 'queued', 'executed', 'deferred'].includes(advice.decision)) return null
   const action = policies.find(p => p.action === advice.action)?.action ?? null
-  return { text: modelText(advice.text), action, decision: advice.decision }
+  return { text: modelText(advice.text), action, decision: advice.decision, engine: advice.engine, fallback: advice.fallback }
 }
 
 export type Request =

@@ -54,11 +54,24 @@ export function operationLabels(locale: LocaleCode) {
     executed: text('Dispatched. Check the outcome in History.', 'أُرسل للتنفيذ. راجع النتيجة في السجل.'),
     deferred: text('Deferred', 'مؤجّل'),
   }
+  const engines: Record<Advice['engine'], string> = {
+    local: text('Local model', 'النموذج المحلي'),
+    anthropic: 'Anthropic Claude',
+    openai: 'OpenAI',
+    deepseek: 'DeepSeek',
+    gemini: 'Google Gemini',
+  }
+  const fallbacks: Record<NonNullable<Advice['fallback']>, string> = {
+    budget: text('The provider’s daily budget is spent.', 'استُنفدت ميزانية المزوّد اليومية.'),
+    declined: text('The provider refused the request. Check the key and the balance.', 'رفض المزوّد الطلب. تحقّق من المفتاح والرصيد.'),
+    unreachable: text('The provider did not answer in time.', 'لم يُجب المزوّد في الوقت المحدّد.'),
+    invalid: text('The provider’s answer could not be used.', 'تعذّر استخدام جواب المزوّد.'),
+  }
   const effects: Record<string, string> = {
     'linux-health': text('Reads Linux load, memory, storage, resource pressure, uptime and failed service counts.',
       'يفحص حمل نظام Linux والذاكرة والتخزين والضغط على الموارد ووقت التشغيل وعدد الخدمات المتعثّرة.'),
-    'hermes-review': text('Hermes Agent analyzes measurements on this server. It can suggest, queue or run one eligible, granted action according to its policy. Only interactive reviews can delegate actions that require your browser session.',
-      'يحلّل Hermes Agent القياسات على هذا الخادم. يمكنه اقتراح إجراء واحد مسموح به ومستوفٍ للشروط أو طلب الموافقة عليه أو تنفيذه وفق سياسته. لا يمكن تفويض إجراء يتطلب جلسة المتصفح إلا عند بدء المراجعة من جلستك.'),
+    'hermes-review': text('Hermes Agent reviews measurements with the model on this server, or first with the AI provider you choose in Server assistant. It can suggest, queue or run one eligible, granted action according to its policy. Only interactive reviews can delegate actions that require your browser session.',
+      'يراجع Hermes Agent القياسات بالنموذج الموجود على هذا الخادم، أو يسأل أولًا مزوّد الذكاء الذي تختاره في مساعد الخادم. يمكنه اقتراح إجراء واحد مسموح به ومستوفٍ للشروط أو طلب الموافقة عليه أو تنفيذه وفق سياسته. لا يمكن تفويض إجراء يتطلب جلسة المتصفح إلا عند بدء المراجعة من جلستك.'),
     'rebuild-index': text('Rebuilds the search index from saved state.', 'يعيد بناء فهرس البحث من البيانات المحفوظة.'),
     backup: text('Runs the backup schedule now. Data may leave the server and retention rules may delete older archives.', 'يشغّل جدول النسخ الآن. قد يرسل البيانات خارج الخادم ويحذف أرشيفات قديمة حسب سياسة الاحتفاظ.'),
     restart: text('Restarts the service. Active connections may drop.', 'يعيد تشغيل الخدمة وقد يقطع الاتصالات الحالية.'),
@@ -205,5 +218,5 @@ export function operationLabels(locale: LocaleCode) {
     const description = effects[action] ?? effects[action.split(':')[0] ?? '']
     return networkChange(action) ? description + ' ' + firewallStep : description
   }
-  return { text, modules, modes, profiles, profileNotes, triggers, decisions, effect, metrics, statuses, networkChange, firewallStep }
+  return { text, modules, modes, profiles, profileNotes, triggers, decisions, engines, fallbacks, effect, metrics, statuses, networkChange, firewallStep }
 }

@@ -124,7 +124,7 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
           <CardHeader title={t('serverAssistant.connection')} subtitle={t('serverAssistant.disclosure')} />
           <CardBody className="space-y-6">
             <Switch label={t('serverAssistant.enable')} description={t('serverAssistant.stopHint')}
-              checked={values.enabled} onCheckedChange={value => form.setValues({ ...values, enabled: value, shareReview: value && values.shareReview })} />
+              checked={values.enabled} onCheckedChange={value => form.setValues({ ...values, enabled: value, shareReview: value && values.shareReview, hermes: value && values.hermes })} />
             <div className="grid gap-4 md:grid-cols-2">
               <Field label={t('serverAssistant.provider')} required>
                 {({ id }) => <Select id={id} value={values.provider} options={snapshot.providers.map(item => ({
@@ -154,6 +154,8 @@ export function AssistantSettings({ snapshot, form, saving, onSave }: SettingsPr
                 }))} onValueChange={value => set('language', value)} />}
               </Field>
             </div>
+            <Switch label={t('serverAssistant.hermes')} description={t('serverAssistant.hermesHint')}
+              checked={values.hermes} disabled={!values.enabled} onCheckedChange={value => set('hermes', value)} />
             <Areas title={t('serverAssistant.areas')} chosen={values.specialties} onChange={areas => set('specialties', areas)} />
           </CardBody>
         </Card>

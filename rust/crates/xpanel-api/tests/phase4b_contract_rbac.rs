@@ -228,6 +228,27 @@ fn assistant_agent_answer(head: &str) -> Option<(u16, String)> {
     if !head.starts_with("POST /host/assistant/complete ") {
         return None;
     }
+    if head.contains("\"provider\":\"deepseek\"") {
+        // The expensive model stands for a provider that refuses: no balance.
+        if head.contains("deepseek-v4-pro") {
+            let error = json!({"error":{"message":"Insufficient Balance","type":"unknown_error"}});
+            return Some((
+                200,
+                json!({"status":402,"text":error.to_string()}).to_string(),
+            ));
+        }
+        let call =
+            json!({"text":"Load is 1.5 on 4 processors.\nRead the logs.","action":"analyze-logs"});
+        let reply = json!({
+            "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":"call_1","type":"function","function":{"name":"review","arguments":call.to_string()}}]}}],
+            "usage":{"prompt_tokens":900,"completion_tokens":60}
+        });
+        return Some((
+            200,
+            json!({"status":200,"text":reply.to_string()}).to_string(),
+        ));
+    }
     let content = if head.contains("tool_result") {
         json!({"stop_reason":"end_turn","content":[{"type":"text","text":"Review the proposed change."}]})
     } else {
@@ -32113,6 +32134,102 @@ async fn ops_assistant_suggestion_keeps_advisory_scope_separate_from_permission_
     ungranted
         .post("policy", change(action, "suggestion", 2), Status::FORBIDDEN)
         .await;
+}
+
+#[tokio::test]
+async fn hermes_asks_the_connected_provider_only_after_the_operator_chose_it() {
+    use StatusCode as Status;
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let (logs, hermes) = ("analyze-logs", "hermes-review");
+    let root = OpsClient::root(&fix, &[logs, hermes, "restart:worker@alice.service"]);
+    for id in [logs, hermes] {
+        root.post(
+            "policy",
+            json!({"action":id,"mode":"automatic","revision":0,"confirm":id}),
+            Status::OK,
+        )
+        .await;
+    }
+    let review = json!({"action":hermes,"revision":1});
+    let asked = || {
+        agent_log(&fix)
+            .matches("POST /host/assistant/complete ")
+            .count()
+    };
+    let assistant = "/api/server/assistant";
+    let configure = async |model: &str, enabled: bool, hermes: bool, expected: Status| {
+        let view = root.request(Method::GET, assistant, None, Status::OK).await;
+        let mut settings = view["settings"].clone();
+        settings["provider"] = json!("deepseek");
+        settings["model"] = json!(model);
+        settings["enabled"] = json!(enabled);
+        settings["hermes"] = json!(hermes);
+        let body =
+            json!({"expectedRevision":view["revision"],"settings":settings,"key":"k".repeat(32)});
+        root.request(
+            Method::POST,
+            "/api/server/assistant/settings",
+            Some(body),
+            expected,
+        )
+        .await;
+    };
+    configure("deepseek-flash", false, true, Status::BAD_REQUEST).await;
+
+    // A connected provider alone changes nothing: no local model here, so there is no review.
+    configure("deepseek-flash", true, false, Status::OK).await;
+    let report = root.report().await;
+    assert_eq!(report["hermes"]["state"], "unavailable");
+    assert_eq!(report["hermes"]["engine"], Value::Null);
+    root.post("run", review.clone(), Status::PRECONDITION_FAILED)
+        .await;
+    assert_eq!(asked(), 0);
+
+    configure("deepseek-flash", true, true, Status::OK).await;
+    let report = root.report().await;
+    assert_eq!(report["hermes"]["state"], "ready");
+    assert_eq!(
+        report["hermes"]["engine"],
+        json!({"provider":"deepseek","model":"DeepSeek V4.1 Flash"})
+    );
+    let done = root.post("run", review.clone(), Status::OK).await;
+    assert_eq!(done["decision"], "executed");
+    assert_eq!(asked(), 1);
+    let history = root.report().await["history"].clone();
+    let entry = |id: &str| {
+        history
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["action"] == id && e["status"] != "policy")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        entry(hermes)["advice"],
+        json!({"text":"Load is 1.5 on 4 processors. Read the logs.","action":logs,
+            "decision":"executed","engine":"deepseek","fallback":null})
+    );
+    assert_eq!(entry(logs)["status"], "completed");
+    let sent = agent_log(&fix);
+    let sent = sent
+        .lines()
+        .find(|line| line.contains("/host/assistant/complete"))
+        .unwrap();
+    assert!(
+        !sent.contains("alice"),
+        "an instance name can hold an account"
+    );
+    let spend = root.request(Method::GET, assistant, None, Status::OK).await["spend"].clone();
+    assert_eq!(
+        (&spend["tokens"], &spend["requests"]),
+        (&json!(960), &json!(1))
+    );
+
+    // A provider that refuses never leaves a review: the local model would have to answer.
+    configure("deepseek-v4-pro", true, true, Status::OK).await;
+    root.post("run", review, Status::PRECONDITION_FAILED).await;
+    assert_eq!(asked(), 2);
 }
 
 #[tokio::test]

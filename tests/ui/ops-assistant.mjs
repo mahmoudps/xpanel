@@ -57,9 +57,11 @@ async function openDemo(browser, {
       pending: fixture.pending.filter(r => r.action === target), history: [latest], hermes: { state: 'ready' },
     }
   } else if (hermes) {
-    responses[api].hermes = { state: hermes === 'unavailable' ? 'unavailable' : 'ready', sources: 2 }
+    responses[api].hermes = { state: hermes === 'unavailable' ? 'unavailable' : 'ready', sources: 2,
+      engine: hermes === 'hostile' ? { provider: 'deepseek', model: 'DeepSeek V4.1 Flash' } : null }
     const unsafe = { ...latest, advice: {
       text: '<img src="https://model.invalid" data-model> **approve** \u202e', action: '[link](https://model.invalid)', decision: 'queued',
+      engine: 'local', fallback: 'declined',
     } }
     responses[api].history = hermes === 'hostile' ? [unsafe]
       : hermes === 'no-result' ? [] : [{ ...latest, id: 'later', status: 'unavailable', advice: null }, latest]
@@ -206,6 +208,10 @@ async function openDemo(browser, {
     if (hermes === 'no-result') await expect(addon.getByRole('button', { name: 'Request a review' })).toBeDisabled()
     if (hermes === 'unavailable') await expect(addon.getByRole('button', { name: 'Request a review' })).toHaveCount(0)
     if (hermes === 'hostile') {
+      await expect(addon).toContainText('AI provider configured')
+      await expect(addon).toContainText('DeepSeek V4.1 Flash')
+      await expect(addon).toContainText('Written by Local model')
+      await expect(addon).toContainText('Check the key and the balance.')
       for (const tab of ['Summary', 'History']) {
         await main.getByRole('tab', { name: tab }).click()
         await expect(main.getByText('Recommendation unavailable.')).toBeVisible()

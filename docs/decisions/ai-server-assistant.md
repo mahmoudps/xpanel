@@ -66,6 +66,26 @@ the latest available summary and its age. A failed latest attempt or a report at
 hour old prevents sharing. The provider budget and approval rules apply to these tasks.
 Sharing grants no tool access. Turning off the provider leaves local scheduling independent.
 
+## Hermes
+
+`settings.hermes` lets the [Hermes review](../OPERATIONS.md#optional-local-hermes-agent) ask the
+connected provider before its local model. It is off by default, needs an enabled provider and is
+cleared when the provider changes. Any of the four providers can be used. A DeepSeek connection
+selects DeepSeek V4.1 Flash first.
+
+- One review is one request. It carries the same numbers the local model receives, the language and
+  the permitted action names with their effects. Service units with an instance name, such as
+  `name@account.service`, are left out because the instance can hold an account name. The request
+  contains no log text, file, address or credential.
+- The model receives a single tool that records a text and one offered action or `none`. It gets no
+  tool that reads or changes the server. The API applies the limits of the local reply to the
+  answer, resolves the name and then checks that action's own policy.
+- The daily token and cost budget of this page applies. The provider has 45 seconds. When it does
+  not answer, refuses the request, returns an unusable answer or the budget is spent, the local
+  model reviews instead. Without the local add-on that review is unavailable.
+- History records who wrote each text in `advice.engine` (`local` or the provider) and the reason
+  for a local answer in `advice.fallback` (`budget`, `declined`, `unreachable` or `invalid`).
+
 ## Execution
 
 Chat and Investigate only read. Investigate records findings with a reference to a successful
@@ -107,7 +127,7 @@ the run. Each adapter translates its own tool format and usage counts.
 |---|---|---|
 | Anthropic | [Messages and tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview) with the [version header](https://platform.claude.com/docs/en/api/versioning) | [Pricing](https://platform.claude.com/docs/en/about-claude/pricing) |
 | OpenAI | [Responses and function calls](https://developers.openai.com/api/docs/guides/function-calling) | [Pricing](https://developers.openai.com/api/docs/pricing) |
-| DeepSeek | [Chat completions with tools](https://api-docs.deepseek.com/guides/tool_calls) | [Models and rates](https://api-docs.deepseek.com/quick_start/pricing) |
+| DeepSeek | [Chat completions with tools](https://api-docs.deepseek.com/guides/tool_calls) | [Models and rates](https://api-docs.deepseek.com/quick_start/pricing), [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode) |
 | Google | [Gemini function calling](https://ai.google.dev/gemini-api/docs/function-calling) | [Pricing](https://ai.google.dev/gemini-api/docs/pricing) |
 
 The static catalog is a list-price estimate in micro-USD per million tokens. Recheck it when

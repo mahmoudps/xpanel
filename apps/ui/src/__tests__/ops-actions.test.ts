@@ -196,7 +196,7 @@ describe('Ops Assistant requests', () => {
   })
 
   it('accepts plain recommendations only from completed Hermes reviews', () => {
-    const advice: Advice = { text: 'راجع استهلاك القرص عند بلوغ ٩٠٪.', action, decision: 'review' }
+    const advice: Advice = { text: 'راجع استهلاك القرص عند بلوغ ٩٠٪.', action, decision: 'review', engine: 'local', fallback: null }
     const review = { ...entry, action: 'hermes-review', advice }
     expect(recommendation(review, [policy])).toEqual({ ...advice, text: 'راجع استهلاك القرص عند بلوغ 90٪.' })
     const suggested: Advice = { ...advice, decision: 'suggested' }
@@ -213,9 +213,9 @@ describe('Ops Assistant requests', () => {
       '', ' ', 'x'.repeat(2049), 'https://model.invalid', 'www.example.invalid', 'example。invalid', 'mailto:test@example.invalid',
       'text\u202ehidden', 'text\u2066hidden', 'text\u0000hidden', '<img src=x>', '[go](target)', '**approve**', '# Enable', '1. Run',
     ]) {
-      const advice: Advice = { text, action, decision: 'executed' }
+      const advice: Advice = { text, action, decision: 'executed', engine: 'deepseek', fallback: null }
       expect(recommendation({ ...entry, action: 'hermes-review', advice }, [policy]))
-        .toEqual({ text: null, action, decision: 'executed' })
+        .toEqual({ ...advice, text: null })
     }
   })
 

@@ -1,7 +1,9 @@
-//! One advisory exchange on /run/xpanel-hermes/agent.sock. The peer receives a closed summary, numbers
-//! and the operator's action choices. It never receives a command channel.
+//! One advisory exchange with the provider the operator connected, or on
+//! /run/xpanel-hermes/agent.sock. Either peer receives a closed summary, numbers and the operator's
+//! action choices. It never receives a command channel.
 use super::{MAX_ACTIONS, Summary, evidence::Evidence, unavailable};
 use crate::{
+    AppState, assistant,
     routes::ApiError,
     session::{now_ms, parse_iso_ms},
 };
@@ -45,6 +47,7 @@ const METRICS: [&str; 19] = [
     "uptimeSeconds",
 ];
 const MAX_LINE: u64 = 8192;
+pub(super) const LOCAL: &str = "local";
 
 fn numbers(view: &Value) -> Option<Value> {
     let mut fields = Map::new();
@@ -135,7 +138,7 @@ async fn connect(dir: &Path, api_uid: u32, group: u32) -> Option<UnixStream> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reply {
+struct Line {
     text: String,
     // Required even when the answer deliberately declines to select an action.
     choice: Value,
@@ -149,7 +152,7 @@ fn parse_reply(line: &[u8], count: usize) -> Option<(String, Option<usize>)> {
     {
         return None;
     }
-    let Reply { text, choice } = serde_json::from_slice(data).ok()?;
+    let Line { text, choice } = serde_json::from_slice(data).ok()?;
     if text.len() > 2048
         || text.trim().is_empty()
         || has_control_chars(&text)
@@ -171,14 +174,13 @@ fn parse_reply(line: &[u8], count: usize) -> Option<(String, Option<usize>)> {
     Some((text, index))
 }
 
-async fn exchange(
-    mut stream: UnixStream,
+fn question(
     summary: &Summary,
     evidence: &Evidence,
     actions: &[String],
     effects: &[&str],
     locale: Locale,
-) -> Option<(String, Option<usize>)> {
+) -> Option<Value> {
     let host = &evidence.host;
     if (!host.is_null() && numbers(host).as_ref() != Some(host))
         || actions.len() > MAX_ACTIONS
@@ -187,11 +189,18 @@ async fn exchange(
     {
         return None;
     }
-    let mut request = serde_json::to_vec(&json!({
+    Some(json!({
         "summary": summary, "host": host, "signals": evidence.signals,
         "actions": actions, "effects": effects, "language": locale.as_str()
     }))
-    .ok()?;
+}
+
+async fn exchange(
+    mut stream: UnixStream,
+    question: &Value,
+    count: usize,
+) -> Option<(String, Option<usize>)> {
+    let mut request = serde_json::to_vec(question).ok()?;
     request.push(b'\n');
     if request.len() > 16384 {
         return None;
@@ -204,7 +213,7 @@ async fn exchange(
         .read_to_end(&mut line)
         .await
         .ok()?;
-    parse_reply(&line, actions.len())
+    parse_reply(&line, count)
 }
 
 async fn local() -> Option<UnixStream> {
@@ -236,20 +245,87 @@ pub(super) async fn ready() -> bool {
     .is_ok_and(|result| result.is_some())
 }
 
+/// A review, who wrote it, and why the connected provider did not.
+pub(super) struct Reply {
+    pub text: String,
+    pub index: Option<usize>,
+    pub engine: &'static str,
+    pub fallback: Option<&'static str>,
+}
+
+// Measurements leave the server only here, and only after the operator chose the provider for
+// Hermes. An instance name can hold an account, so those units are not offered to it.
+async fn provider(
+    state: &AppState,
+    principal: &str,
+    question: &Value,
+    actions: &[String],
+    effects: &[&str],
+) -> Option<(&'static str, Result<(String, Option<usize>), &'static str>)> {
+    let offered: Vec<_> = actions
+        .iter()
+        .map(String::as_str)
+        .zip(effects.iter().copied())
+        .filter(|(id, _)| !id.contains('@'))
+        .collect();
+    let mut facts = question.clone();
+    let fields = facts.as_object_mut()?;
+    fields.remove("effects");
+    fields.insert(
+        "actions".into(),
+        offered
+            .iter()
+            .map(|(id, effect)| ((*id).to_owned(), json!(effect)))
+            .collect::<Map<_, _>>()
+            .into(),
+    );
+    let names: Vec<_> = offered.iter().map(|(id, _)| *id).collect();
+    let reply = assistant::consult(state, principal, &facts, &names).await?;
+    let answer = reply.answer.and_then(|(text, action)| {
+        let choice = action.map(|name| actions.iter().position(|id| *id == name));
+        // The same limits hold for both peers.
+        let line = format!("{}\n", json!({ "text": text, "choice": choice }));
+        parse_reply(line.as_bytes(), actions.len()).ok_or("invalid")
+    });
+    Some((reply.provider.as_str(), answer))
+}
+
 pub(super) async fn advise(
+    state: &AppState,
+    principal: &str,
     summary: &Summary,
     evidence: &Evidence,
     actions: &[String],
     effects: &[&str],
     locale: Locale,
-) -> Result<(String, Option<usize>), ApiError> {
-    tokio::time::timeout(Duration::from_secs(125), async {
-        exchange(local().await?, summary, evidence, actions, effects, locale).await
+) -> Result<Reply, ApiError> {
+    let question = question(summary, evidence, actions, effects, locale).ok_or_else(unavailable)?;
+    let mut fallback = None;
+    match provider(state, principal, &question, actions, effects).await {
+        Some((engine, Ok((text, index)))) => {
+            return Ok(Reply {
+                text,
+                index,
+                engine,
+                fallback,
+            });
+        }
+        Some((_, Err(reason))) => fallback = Some(reason),
+        None => {}
+    }
+    let (text, index) = tokio::time::timeout(Duration::from_secs(125), async {
+        exchange(local().await?, &question, actions.len()).await
     })
     .await
     .ok()
     .flatten()
-    .ok_or_else(unavailable)
+    .ok_or_else(unavailable)?;
+    Ok(Reply {
+        text,
+        index,
+        engine: LOCAL,
+        fallback,
+    })
 }
 
 #[cfg(test)]
@@ -400,28 +476,17 @@ mod tests {
                 .unwrap();
             peer.shutdown().await.unwrap();
         };
-        let (answer, ()) = tokio::join!(
-            exchange(client, &summary, &evidence, &actions, &effects, Locale::Ar),
-            service
-        );
+        let asked = question(&summary, &evidence, &actions, &effects, Locale::Ar).unwrap();
+        let (answer, ()) = tokio::join!(exchange(client, &asked, actions.len()), service);
         assert_eq!(answer, Some(("ok".into(), Some(1))));
-        let (client, mut peer) = UnixStream::pair().unwrap();
         evidence.host = json!({"logicalCpus":4,"missingMetrics":18,"extra":"private"});
-        assert!(
-            exchange(client, &summary, &evidence, &actions, &effects, Locale::En)
-                .await
-                .is_none()
-        );
-        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+        assert!(question(&summary, &evidence, &actions, &effects, Locale::En).is_none());
         let (client, mut peer) = UnixStream::pair().unwrap();
         peer.write_all(&vec![b'x'; MAX_LINE as usize + 1])
             .await
             .unwrap();
-        assert!(
-            exchange(client, &summary, &Evidence::default(), &[], &[], Locale::En)
-                .await
-                .is_none()
-        );
+        let asked = question(&summary, &Evidence::default(), &[], &[], Locale::En).unwrap();
+        assert!(exchange(client, &asked, 0).await.is_none());
     }
 
     #[tokio::test]

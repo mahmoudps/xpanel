@@ -1,6 +1,6 @@
 [
   {
-    "version": "0.1.218",
+    "version": "0.1.219",
     "notes": [
       "Saved host controls take effect: process limits, compiler access, disabled PHP functions, account isolation over SSH, WebDisk certificates, cron mail, automatic panel updates, DNS secondaries and allowed proxy targets.",
       "Accounts can move to another home directory, take IPv4 and IPv6 addresses from saved ranges, use a demo mode and change in bulk with a result for each one.",
@@ -19,7 +19,9 @@
       "A staging copy, promotion or removal that did not finish says so, and a bulk change shows the reason for each account it skipped.",
       "The backup check reads Zstandard archives and takes the newest archive it can read within its limits.",
       "Folder fields suggest the folders of the account while you type, open a folder picker and check the path before anything changes: copy, move, extract, go to path, FTP, Web Disk, directory privacy, Git and service users.",
-      "Copy and move name the items that are already in the chosen folder, and a missing folder can be created from the same field."
+      "Copy and move name the items that are already in the chosen folder, and a missing folder can be created from the same field.",
+      "Hermes can ask the AI provider connected in Server assistant before its local model. The choice is off by default, uses the daily budget and returns to the local model when the provider does not answer.",
+      "DeepSeek V4.1 Flash is the first model offered for a DeepSeek connection."
     ]
   },
   {

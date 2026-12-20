@@ -21,6 +21,7 @@ const snapshot: AssistantSnapshot = {
     scopes: ['search:write', 'server:read'], allowList: ['search.rebuild'],
     budget: { dailyCost: 1234567, dailyTokens: 20000, maxSteps: 5, maxOutputTokens: 4096 },
     review: { enabled: false, everyHours: 1, share: false },
+    hermes: false,
     autorun: { enabled: false, task: '', specialties: ['server'], everyHours: 24, lastRunAt: null },
   },
   reviews: [], history: [], spend: { day: '2026-12-19', tokens: 25, cost: 200, requests: 1 },
@@ -124,6 +125,11 @@ describe('Server assistant', () => {
     expect(settingsRequest({ ...sharing, enabled: false }).settings.review.share).toBe(false)
     expect(changeScope(sharing, 'server:read', []).shareReview).toBe(false)
     expect(changeProvider(sharing, { ...provider, id: 'alternative' }).shareReview).toBe(false)
+    const hermes = { ...draft, hermes: true }
+    expect(settingsRequest({ ...hermes, enabled: true }).settings.hermes).toBe(true)
+    expect(settingsRequest({ ...hermes, enabled: false }).settings.hermes).toBe(false)
+    // A new provider receives measurements only after a new choice.
+    expect(changeProvider(hermes, { ...provider, id: 'alternative' }).hermes).toBe(false)
   })
 
   it('displays external text as text, links findings to evidence and keeps actions in the review tab', () => {

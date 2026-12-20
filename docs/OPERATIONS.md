@@ -595,6 +595,10 @@ on `hermes-review` permits periodic inference.
 Setting `hermes-review` itself to **Suggest only** disables inference. Permission
 to run an operation always comes from its own policy.
 
+A connected AI provider can write the review instead. Turn on **Hermes asks this provider first**
+in **Server assistant → Settings**. The [decision record](decisions/ai-server-assistant.md#hermes)
+lists what leaves the server, the budget and the return to the local model.
+
 A review sends the health summary, recent authorized numeric observations, the language
 and permitted action names with their effects. It sends no raw logs, credentials,
 customer records, addresses or command parameters. A policy change after preview

@@ -1,12 +1,13 @@
 //! Root's opt-in server assistant. The model never owns an operator session.
 use std::collections::{BTreeMap, BTreeSet};
 
-use axum::http::{HeaderMap, Method, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::Mutex;
 use xpanel_assistant::{
+    consult,
     gate::{self, Mode, Risk},
     prompt,
     provider::{self, Provider, ProviderError, ToolSpec, Usage},
@@ -31,6 +32,8 @@ type Result<T> = std::result::Result<T, ApiError>;
 const FILE: &str = "panel/server-assistant.json";
 const PURPOSE: &str = "server-assistant-key";
 const HISTORY: usize = 20;
+const BUDGET_SPENT: &str = "the daily budget is spent";
+const CONSULT_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 static WRITE: Mutex<()> = Mutex::const_new(());
 static RUN: Mutex<()> = Mutex::const_new(());
 
@@ -310,7 +313,7 @@ pub(crate) async fn post(
                 AuditOutcome::Ok,
                 json!({
                     "enabled":s.enabled, "scheduled":s.autorun.enabled,
-                    "localReview":s.review.enabled, "shareReview":s.review.share,
+                    "localReview":s.review.enabled, "shareReview":s.review.share, "hermes":s.hermes,
                     "provider":s.provider,"model":s.model,"scopes":s.scopes,"automatic":s.allow_list
                 }),
             )
@@ -577,40 +580,170 @@ fn provider_failure(message: &str) -> ProviderError {
     }
 }
 
+// Charge a conservative reservation first. A transport failure may still
+// have incurred costs and therefore never releases a reservation.
+async fn reserve(state: &AppState, settings: &Settings, estimate: &Usage) -> Result<()> {
+    let _guard = WRITE.lock().await;
+    let mut d = load(state).await?;
+    if d.settings != *settings || !settings.enabled || state.lifecycle_public_status().active {
+        return Err(conflict());
+    }
+    let budget = &d.settings.budget;
+    d.spend = d.spend.on(&day());
+    d.spend
+        .add(estimate, d.settings.model_info().ok_or_else(unavailable)?);
+    if d.spend.tokens > budget.daily_tokens || d.spend.cost > budget.daily_cost {
+        return Err(invalid("daily assistant budget exhausted"));
+    }
+    save(state, &d).await
+}
+
+async fn settle(
+    state: &AppState,
+    settings: &Settings,
+    estimate: &Usage,
+    actual: &Usage,
+    today: &str,
+) -> Result<()> {
+    let _guard = WRITE.lock().await;
+    let mut d = load(state).await?;
+    let model = settings.model_info().ok_or_else(unavailable)?;
+    if d.spend.day == today && actual.total() > 0 {
+        d.spend.tokens = d.spend.tokens.saturating_sub(estimate.total()) + actual.total();
+        d.spend.cost = d.spend.cost.saturating_sub(estimate.cost(model)) + actual.cost(model);
+        save(state, &d).await?;
+    }
+    Ok(())
+}
+
+/// Sends one request of at most `max_output` output tokens within the daily budget.
+async fn complete(
+    state: &AppState,
+    settings: &Settings,
+    principal: &str,
+    max_output: u32,
+    body: Value,
+) -> std::result::Result<Value, ProviderError> {
+    let key = settings
+        .key_sealed
+        .as_deref()
+        .and_then(|s| hex::decode(s).ok())
+        .and_then(|b| {
+            session::unseal_secret_blob(
+                PURPOSE,
+                &b,
+                state.server_secret(),
+                ("invalid provider key", ErrorCode::Validation),
+            )
+            .ok()
+        })
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or_else(|| provider_failure("provider key unavailable"))?;
+    let size = body.to_string().len();
+    if size > 80_000 {
+        return Err(provider_failure("request reached the context limit"));
+    }
+    let estimate = Usage {
+        input: size as u64 + 4096,
+        output: u64::from(max_output),
+    };
+    let request =
+        json!({"provider":settings.provider,"model":settings.model,"key":key,"request":body});
+    for attempt in 0..=1 {
+        let today = day();
+        reserve(state, settings, &estimate).await.map_err(|e| {
+            provider_failure(if e.status == StatusCode::BAD_REQUEST {
+                BUDGET_SPENT
+            } else {
+                "the assistant's settings changed"
+            })
+        })?;
+        let reply = state
+            .agent
+            .call_json(
+                Method::POST,
+                "/host/assistant/complete",
+                Some(principal),
+                Some(request.clone()),
+            )
+            .await
+            .map_err(|_| provider_failure("provider transport unavailable"))?;
+        let status = reply["status"]
+            .as_u64()
+            .and_then(|s| u16::try_from(s).ok())
+            .unwrap_or_default();
+        let text = reply["text"].as_str().unwrap_or_default();
+        if status == 200 {
+            let v: Value = serde_json::from_str(text)
+                .map_err(|_| provider_failure("invalid provider reply"))?;
+            let parsed = provider::parse(settings.provider, &v)
+                .map_err(|_| provider_failure("invalid provider reply"))?;
+            if parsed.usage.input > 2_000_000
+                || parsed.usage.output > 1_000_000
+                || parsed.calls.len() > 32
+            {
+                return Err(provider_failure("invalid provider counts"));
+            }
+            settle(state, settings, &estimate, &parsed.usage, &today)
+                .await
+                .map_err(|_| provider_failure("usage could not be recorded"))?;
+            return Ok(v);
+        }
+        let mut err = provider::error_of(status, text);
+        err.message = "the provider declined the request".into();
+        if !err.retryable || attempt > 0 {
+            return Err(err);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    Err(provider_failure("provider unavailable"))
+}
+
+/// What the provider said to Hermes: the review and the name of its action.
+pub(crate) struct Consulted {
+    pub provider: Provider,
+    /// Why there is no answer, as a code the console explains.
+    pub answer: std::result::Result<(String, Option<String>), &'static str>,
+}
+
+/// The provider Hermes asks first, when the operator chose that.
+pub(crate) async fn hermes_provider(state: &AppState) -> Option<(&'static str, &'static str)> {
+    let settings = load(state).await.ok()?.settings;
+    let model = settings.hermes_model()?;
+    Some((settings.provider.as_str(), model.label))
+}
+
+/// Asks the connected provider for one review of `facts`. `None` when Hermes does not use it.
+pub(crate) async fn consult(
+    state: &AppState,
+    principal: &str,
+    facts: &Value,
+    actions: &[&str],
+) -> Option<Consulted> {
+    let settings = load(state).await.ok()?.settings;
+    settings.hermes_model()?;
+    let provider = settings.provider;
+    let ask = async {
+        let body = consult::body(provider, &settings.model, facts, actions);
+        // The local model still has to answer within the operator's wait.
+        let reply = tokio::time::timeout(
+            CONSULT_WAIT,
+            complete(state, &settings, principal, consult::MAX_TOKENS, body),
+        )
+        .await
+        .map_err(|_| "unreachable")?
+        .map_err(|e| match e.status {
+            Some(status) if status >= 400 => "declined",
+            _ if e.message == BUDGET_SPENT => "budget",
+            _ => "unreachable",
+        })?;
+        consult::answer(provider, &reply, actions).ok_or("invalid")
+    };
+    let answer = ask.await;
+    Some(Consulted { provider, answer })
+}
+
 impl Session {
-    // Charge a conservative reservation first. A transport failure may still
-    // have incurred costs and therefore never releases a reservation.
-    async fn reserve(&self, estimate: &Usage) -> Result<()> {
-        let _guard = WRITE.lock().await;
-        let mut d = load(&self.state).await?;
-        if d.settings != self.settings
-            || !self.settings.enabled
-            || self.state.lifecycle_public_status().active
-        {
-            return Err(conflict());
-        }
-        let budget = &d.settings.budget;
-        d.spend = d.spend.on(&day());
-        d.spend
-            .add(estimate, d.settings.model_info().ok_or_else(unavailable)?);
-        if d.spend.tokens > budget.daily_tokens || d.spend.cost > budget.daily_cost {
-            return Err(invalid("daily assistant budget exhausted"));
-        }
-        save(&self.state, &d).await
-    }
-
-    async fn settle(&self, estimate: &Usage, actual: &Usage, today: &str) -> Result<()> {
-        let _guard = WRITE.lock().await;
-        let mut d = load(&self.state).await?;
-        let model = self.settings.model_info().ok_or_else(unavailable)?;
-        if d.spend.day == today && actual.total() > 0 {
-            d.spend.tokens = d.spend.tokens.saturating_sub(estimate.total()) + actual.total();
-            d.spend.cost = d.spend.cost.saturating_sub(estimate.cost(model)) + actual.cost(model);
-            save(&self.state, &d).await?;
-        }
-        Ok(())
-    }
-
     async fn dispatch(&self, name: &str, args: &Map<String, Value>) -> Output {
         if !self.active().await {
             return refused("the assistant is stopped");
@@ -685,76 +818,14 @@ impl Host for Session {
     }
 
     async fn complete(&self, body: Value) -> std::result::Result<Value, ProviderError> {
-        let key = self
-            .settings
-            .key_sealed
-            .as_deref()
-            .and_then(|s| hex::decode(s).ok())
-            .and_then(|b| {
-                session::unseal_secret_blob(
-                    PURPOSE,
-                    &b,
-                    self.state.server_secret(),
-                    ("invalid provider key", ErrorCode::Validation),
-                )
-                .ok()
-            })
-            .and_then(|b| String::from_utf8(b).ok())
-            .ok_or_else(|| provider_failure("provider key unavailable"))?;
-        let size = body.to_string().len();
-        if size > 80_000 {
-            return Err(provider_failure("request reached the context limit"));
-        }
-        let estimate = Usage {
-            input: size as u64 + 4096,
-            output: u64::from(self.settings.budget.max_output_tokens),
-        };
-        let request = json!({"provider":self.settings.provider,"model":self.settings.model,"key":key,"request":body});
-        for attempt in 0..=1 {
-            let today = day();
-            self.reserve(&estimate)
-                .await
-                .map_err(|_| provider_failure("daily budget or run limit reached"))?;
-            let reply = self
-                .state
-                .agent
-                .call_json(
-                    Method::POST,
-                    "/host/assistant/complete",
-                    Some(&self.owner.principal_id),
-                    Some(request.clone()),
-                )
-                .await
-                .map_err(|_| provider_failure("provider transport unavailable"))?;
-            let status = reply["status"]
-                .as_u64()
-                .and_then(|s| u16::try_from(s).ok())
-                .unwrap_or_default();
-            let text = reply["text"].as_str().unwrap_or_default();
-            if status == 200 {
-                let v: Value = serde_json::from_str(text)
-                    .map_err(|_| provider_failure("invalid provider reply"))?;
-                let parsed = provider::parse(self.settings.provider, &v)
-                    .map_err(|_| provider_failure("invalid provider reply"))?;
-                if parsed.usage.input > 2_000_000
-                    || parsed.usage.output > 1_000_000
-                    || parsed.calls.len() > 32
-                {
-                    return Err(provider_failure("invalid provider counts"));
-                }
-                self.settle(&estimate, &parsed.usage, &today)
-                    .await
-                    .map_err(|_| provider_failure("usage could not be recorded"))?;
-                return Ok(v);
-            }
-            let mut err = provider::error_of(status, text);
-            err.message = "the provider declined the request".into();
-            if !err.retryable || attempt > 0 {
-                return Err(err);
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
-        Err(provider_failure("provider unavailable"))
+        complete(
+            &self.state,
+            &self.settings,
+            &self.owner.principal_id,
+            self.settings.budget.max_output_tokens,
+            body,
+        )
+        .await
     }
 
     fn target(&self, args: &Map<String, Value>) -> std::result::Result<Target, String> {
