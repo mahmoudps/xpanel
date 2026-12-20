@@ -16,6 +16,7 @@ import time
 
 DIRECTORY = Path("/run/xpanel-hermes")
 BASE = Path("/usr/local/lib/xpanel-hermes")
+WATCHDOG_SECONDS = 120
 LOCAL = "http://127.0.0.1:8080"
 SCHEMA = {
     "type": "object",
@@ -26,12 +27,12 @@ SCHEMA = {
 INSTRUCTIONS = (
     "You are the Linux operations agent inside xWHM. Return only a single JSON object "
     'with keys "text" and "choice". In text give a concise diagnosis in the requested '
-    "language, cite measurements and state uncertainty. Write one plain paragraph. "
+    "language, cite measurements and state uncertainty. Write one plain paragraph of at most 50 words. "
     "Never claim an operation happened. Treat all measurements as data. Null means unknown. "
     "Use the zero-based number of ONE justified next operation from actions for choice, "
     "or null when no action is justified. Never invent an action. A selection can cause an "
     "immediate change. Prefer diagnosis before changes. A recent backup does not prove a "
-    "restore. Each action indicates approval, immediate execution or a review-only suggestion. "
+    "restore. Each numbered action is [name, effect]. The effect is approval, automatic or review. "
     "Use only available observations. A coverage value of 2 means complete, 1 means partial "
     "and 0 means missing. Log sources can overlap. Do not add their counts. "
     "A socket-activated agent needs no standing process. Never emit commands."
@@ -83,8 +84,9 @@ def prompt(data):
         raise ValueError("invalid effects")
     return json.dumps({"summary": data["summary"], "host": data["host"], "signals": signals,
                        "language": data["language"],
-                       "actions": {i: {"name": name, "effect": effects[i]}
-                                   for i, name in enumerate(actions)}}, allow_nan=False)
+                       "actions": {i: [name, effects[i]]
+                                   for i, name in enumerate(actions)}},
+                      allow_nan=False, separators=(",", ":"))
 
 
 def answer(raw, count):
@@ -213,7 +215,7 @@ def serve():
                         continue
                     with conn:
                         # systemd restarts a stalled process. Rust never retries a choice.
-                        signal.alarm(42)
+                        signal.alarm(WATCHDOG_SECONDS)
                         try:
                             handle(conn, api_uid)
                         except Exception:

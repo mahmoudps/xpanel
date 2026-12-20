@@ -243,7 +243,7 @@ pub(super) async fn advise(
     effects: &[&str],
     locale: Locale,
 ) -> Result<(String, Option<usize>), ApiError> {
-    tokio::time::timeout(Duration::from_secs(45), async {
+    tokio::time::timeout(Duration::from_secs(125), async {
         exchange(local().await?, summary, evidence, actions, effects, locale).await
     })
     .await

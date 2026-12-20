@@ -26,8 +26,8 @@ class WorkerTests(unittest.TestCase):
     def test_only_bounded_numeric_input_and_fixed_names(self):
         message = json.loads(worker.prompt(REPORT))
         self.assertEqual(message["actions"], {
-            "0": {"name": "linux-health", "effect": "approval"},
-            "1": {"name": "analyze-logs", "effect": "automatic"},
+            "0": ["linux-health", "approval"],
+            "1": ["analyze-logs", "automatic"],
         })
         self.assertEqual(message["signals"], REPORT["signals"])
         for delta in [{"log": "unexpected"}, {"summary": {"raw": "data"}},
@@ -41,9 +41,13 @@ class WorkerTests(unittest.TestCase):
 
     def test_supports_96_choices_and_rejects_an_oversized_catalogue(self):
         actions = [f"restart:test-{i}.service" for i in range(96)]
-        effects = ["review"] * len(actions)
-        facts = json.loads(worker.prompt({**REPORT, "actions": actions, "effects": effects}))
-        self.assertEqual(facts["actions"]["95"], {"name": actions[-1], "effect": "review"})
+        effects = ["review", "approval", "automatic"] * 32
+        message = worker.prompt({**REPORT, "actions": actions, "effects": effects})
+        self.assertLess(len(message.encode()), 5000)
+        facts = json.loads(message)
+        self.assertEqual(facts["actions"], {
+            str(i): [action, effects[i]] for i, action in enumerate(actions)
+        })
         with self.assertRaises(ValueError):
             worker.prompt({**REPORT, "actions": actions + ["linux-health"], "effects": effects + ["approval"]})
 
@@ -114,7 +118,9 @@ class WorkerTests(unittest.TestCase):
                 start = time.monotonic()
                 client, server = socket.socketpair()
                 with client, server:
-                    client.sendall(json.dumps(REPORT).encode() + b"\n")
+                    choices = REPORT["actions"] + [f"restart:test-{i}.service" for i in range(94)]
+                    report = {**REPORT, "actions": choices, "effects": REPORT["effects"] + ["review"] * 94}
+                    client.sendall(json.dumps(report).encode() + b"\n")
                     client.shutdown(socket.SHUT_WR)
                     worker.handle(server, os.getuid())
                     server.shutdown(socket.SHUT_WR)
@@ -123,7 +129,8 @@ class WorkerTests(unittest.TestCase):
                     print("inference_ms", round((time.monotonic() - start) * 1000))
                     print("selected", reply["choice"])
                     self.assertTrue(any("\u0600" <= c <= "\u06ff" for c in reply["text"]))
-                    self.assertIn(reply["choice"], [None, 0, 1])
+                    self.assertIn(reply["choice"], [None, *range(len(choices))])
+                    self.assertLess(time.monotonic() - start, worker.WATCHDOG_SECONDS)
             finally:
                 child.terminate()
 

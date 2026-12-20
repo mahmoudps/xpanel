@@ -55,7 +55,8 @@ health endpoint without running inference. Reviews include the summary, optional
 sample, recent authorized numeric signals and the effect for each available action.
 Rust half-closes the request, checks both
 socket ownership and peer identity, and accepts only `text` and `choice` in the reply.
-The text limit is 2048 bytes. The entire exchange expires after 45 seconds. Never
+The text limit is 2048 bytes. The worker allows 120 seconds for a cold review
+of the full catalogue. The API stops waiting after 125 seconds. Never
 retry an unconfirmed host change based only on the recommendation.
 
 ## Package layout for an authorized installation

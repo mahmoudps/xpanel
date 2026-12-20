@@ -199,7 +199,14 @@ after 90 seconds. Missing or partial log coverage cannot contribute complete
 source totals. Raw journal entries, account names, addresses and service
 credentials stay outside the model request.
 
-The model receives eligible action names with their effects. It can select
+The worker sends each numbered choice to the model as a compact pair of
+action name and effect. A cold review has a 120-second worker deadline and
+a 125-second API deadline. A stalled worker restarts under systemd. The API
+records an unavailable result if no valid answer arrives. It does not replay
+a selection. Check the service restart count and the next scheduled review
+before concluding that an activation works under the full load.
+
+The model can select
 one index or none. The API rechecks consent, cooldowns and trigger evidence.
 An unattended review can refer a browser-only action for manual review.
 Suggestion-only actions remain advisory in both manual and scheduled reviews.
