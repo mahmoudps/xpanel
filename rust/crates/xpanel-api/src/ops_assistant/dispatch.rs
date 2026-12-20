@@ -275,7 +275,7 @@ pub(super) async fn execute(
             "completed",
             super::hermes::host_metrics(&host(state, actor, "/host/ops/health", None).await?)?,
         ),
-        Plan::Insight => ("completed", insights::run(state, action).await?),
+        Plan::Insight => ("completed", insights::run(state, actor, action).await?),
         Plan::Read if action == "panel-certificate" => (
             "completed",
             panel_certificate(&host(state, actor, "/host/services/certificates", None).await?)?,

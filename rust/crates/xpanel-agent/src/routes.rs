@@ -623,6 +623,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(local_backup_handler).post(local_backup_handler),
         )
         .route("/host/ops/health", get(ops_health_handler))
+        .route("/host/ops/logs", get(ops_logs_handler))
         .route("/host/ops/{kind}", post(maintenance_handler))
         .route("/host/upgrade", get(upgrade_observe_handler))
         .route("/host/upgrade/status", get(upgrade_status_handler))
@@ -1674,6 +1675,21 @@ async fn assistant_complete(
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
         Ok(json_no_store(StatusCode::OK, &reply))
+    })
+    .await
+}
+
+async fn ops_logs_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let report = crate::assistant_review::journal_snapshot().await;
+        Ok(json_no_store(StatusCode::OK, &report))
     })
     .await
 }
@@ -11927,6 +11943,15 @@ mod tests {
             (headers, ErrorCode::Unauthenticated),
             (dump_headers.clone(), ErrorCode::Forbidden),
         ] {
+            let denied = super::ops_logs_handler(
+                State(state.clone()),
+                Some(Extension(peer.clone())),
+                credentials.clone(),
+                "/host/ops/logs".parse().unwrap(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied.err.code, expected);
             let denied = super::ops_health_handler(
                 State(state.clone()),
                 Some(Extension(peer.clone())),

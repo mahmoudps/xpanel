@@ -16,6 +16,7 @@ import {
   type Entry, type Impact, type Mode, type Operations, type Policy, type Request, type Review,
 } from './ops-actions.ts'
 import { operationLabels } from './ops-labels.ts'
+import { OpsLogReview } from './OpsLogReview.tsx'
 
 interface Prompt {
   request: Request
@@ -215,6 +216,8 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         case 'execute': {
           const action = request.kind === 'run' ? request.policy.action : request.review.action
           setMessage(result.status === 'completed' ? action === 'rebuild-index' ? text('Index rebuilt.', 'أُعيد بناء الفهرس.')
+            : action === 'analyze-logs' ? text('Review log coverage and alerts in History.',
+              'راجع مدى تغطية السجلات والتنبيهات في سجل الإجراءات.')
             : action === 'hermes-review' ? text('Hermes review complete. Check approvals and history for the outcome of any delegated action.',
               'اكتملت مراجعة Hermes. راجع الموافقات والسجل لمعرفة نتيجة أي إجراء مفوّض.')
             : text('Operation completed.', 'اكتمل الإجراء.')
@@ -349,11 +352,22 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         {e.rollbackOf && rollbackNote(e.rollbackOf)}
       </> },
       { id: 'metrics', header: text('Details', 'التفاصيل'), mobileRole: 'secondary', cell: e => <>
-        <span>{modes[e.mode as Mode]}</span>{evidence(e.metrics)}
+        <span>{modes[e.mode as Mode]}</span>
+        {e.action === 'analyze-logs' && (e.status === 'unavailable' || (e.status === 'completed' && e.metrics.windowMinutes === 60))
+          ? <OpsLogReview locale={locale} entry={e} />
+          : evidence(e.metrics)}
         {e.action === 'hermes-review' && e.status === 'completed' && adviceText(recommendation(e, report.policies))}
         {networkChange(e.action) && unresolved(e) && <p className="text-sm">{firewallStep}</p>}
       </> },
       { id: 'status', header: text('Outcome', 'النتيجة'), mobileRole: 'metric', cell: e => {
+        if (e.action === 'analyze-logs' && e.status === 'completed' && e.metrics.windowMinutes === 60) {
+          if (typeof e.metrics.alerts === 'number' && e.metrics.alerts > 0) {
+            return <StatusBadge label={text('Needs review', 'يحتاج إلى مراجعة')} tone="warn" />
+          }
+          if (e.metrics.sourcesComplete !== 3) {
+            return <StatusBadge label={text('Partial results', 'نتائج جزئية')} tone="warn" />
+          }
+        }
         const [tone, label] = statuses[e.status] ?? ['warn', text('Unknown', 'غير معروف')]
         return <StatusBadge label={label} tone={tone} />
       } },

@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use time::OffsetDateTime;
-use xpanel_assistant::review::{Check, Journal, Measurement, Report, Source, State};
+use xpanel_assistant::review::{
+    Check, JOURNAL_LIMIT as LIMIT, Journal, JournalSnapshot, Measurement, Report, Source, State,
+};
 
 use crate::executor::LinuxHostExecutor;
 use crate::routes::AgentAppState;
 use crate::server_health::{self, HealthCheck, HealthState};
 
 const HOUR: i64 = 3600;
-const LIMIT: usize = 2048;
 const BYTES: usize = 2 * 1024 * 1024;
 const UNITS: &[(&str, Source)] = &[
     ("xpanel-api.service", Source::Panel),
@@ -215,6 +216,14 @@ fn measurements(checks: &[HealthCheck]) -> BTreeMap<Check, Measurement> {
             ))
         })
         .collect()
+}
+
+pub(crate) async fn journal_snapshot() -> Option<JournalSnapshot> {
+    let observed_at = OffsetDateTime::now_utc().unix_timestamp();
+    Some(JournalSnapshot {
+        observed_at,
+        journal: journal(observed_at).await?,
+    })
 }
 
 pub async fn collect(state: &AgentAppState) -> Report {

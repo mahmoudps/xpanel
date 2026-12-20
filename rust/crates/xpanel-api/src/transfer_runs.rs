@@ -23,7 +23,7 @@ use axum::http::Method;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
-use xpanel_core::{Account, AccountStatus, ErrorCode, XpanelError};
+use xpanel_core::{Account, ErrorCode, XpanelError};
 use xpanel_state::{
     DatabaseGrant, DomainPatch, MutationOptions, NewAccount, NewDatabaseUser, NewDomain, NewPlan,
     NewServiceUser, PhpSettings, StateStore,
@@ -92,7 +92,7 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
     let acc = snap
         .accounts
         .iter()
-        .find(|a| a.username == username && a.status != AccountStatus::Terminating)
+        .find(|a| a.username == username && sessions::source_available(a))
         .ok_or_else(|| fail(ErrorCode::NotFound, "account not found"))?;
     let plan = snap
         .plans
