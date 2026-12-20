@@ -138,7 +138,10 @@ struct MetricsLine {
 
 /// The site a log belongs to: the main name in `<name>.access.log`.
 fn site_name(path: &Path) -> String {
-    let file = path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default();
+    let file = path
+        .file_name()
+        .map(|f| f.to_string_lossy())
+        .unwrap_or_default();
     file.strip_suffix(".access.log").unwrap_or(&file).to_owned()
 }
 
@@ -502,21 +505,25 @@ pub fn traffic_report(
             "errors": entry.sites.values().map(|s| s.errors).sum::<u64>(),
         }));
         for (domain, site) in &entry.sites {
-            rows.push((site.count, serde_json::json!({
-                "domain": domain,
-                "account": username,
-                "requests": site.count,
-                "receivedBytes": site.received_bytes,
-                "sentBytes": site.sent_bytes,
-                "errors": site.errors,
-            })));
+            rows.push((
+                site.count,
+                serde_json::json!({
+                    "domain": domain,
+                    "account": username,
+                    "requests": site.count,
+                    "receivedBytes": site.received_bytes,
+                    "sentBytes": site.sent_bytes,
+                    "errors": site.errors,
+                }),
+            ));
         }
     }
-    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.0));
     let omitted = rows.len().saturating_sub(TRAFFIC_MAX_ROWS);
     rows.truncate(TRAFFIC_MAX_ROWS);
     accounts.sort_by_key(|a| std::cmp::Reverse(a["requests"].as_u64()));
-    let complete = ledger.pending_bytes == 0 && ledger.unavailable_sites == 0 && ledger.skipped_lines == 0;
+    let complete =
+        ledger.pending_bytes == 0 && ledger.unavailable_sites == 0 && ledger.skipped_lines == 0;
     serde_json::json!({
         "state": if complete { "read" } else { "partial" },
         "month": month,
@@ -1140,29 +1147,61 @@ mod tests {
         buf.push_str(&line_with("2026-12-16T05:01:00Z", 300, 100, 404));
         buf.push_str(&line_with("2026-12-16T05:02:00Z", 100, 50, 502));
         add_log_lines(&mut ledger, "acc", "a.test", buf.as_bytes(), false, &keep());
-        add_log_lines(&mut ledger, "acc", "b.test", line("2026-12-16T06:00:00Z", 5, 5).as_bytes(), false, &keep());
+        add_log_lines(
+            &mut ledger,
+            "acc",
+            "b.test",
+            line("2026-12-16T06:00:00Z", 5, 5).as_bytes(),
+            false,
+            &keep(),
+        );
         let entry = &ledger.months["2026-12"]["acc"];
         assert_eq!(
             entry.sites["a.test"],
-            SiteTotals { count: 3, received_bytes: 350, sent_bytes: 1400, errors: 2 }
+            SiteTotals {
+                count: 3,
+                received_bytes: 350,
+                sent_bytes: 1400,
+                errors: 2
+            }
         );
         assert_eq!(entry.sites["b.test"].count, 1);
         assert_eq!(entry.web.count, 4);
-        assert_eq!(site_name(Path::new("/home/u/logs/nginx/a.test.access.log")), "a.test");
+        assert_eq!(
+            site_name(Path::new("/home/u/logs/nginx/a.test.access.log")),
+            "a.test"
+        );
     }
 
     #[test]
     fn the_traffic_report_lists_sites_busiest_first() {
         let acc = crate::account_runtime::tests::account();
-        let snapshot = StateSnapshot { accounts: vec![acc.clone()], ..StateSnapshot::default() };
+        let snapshot = StateSnapshot {
+            accounts: vec![acc.clone()],
+            ..StateSnapshot::default()
+        };
         let now = OffsetDateTime::parse("2026-12-16T07:00:00Z", &Rfc3339).unwrap();
         assert_eq!(traffic_report(&snapshot, None, now)["state"], "unavailable");
         let mut ledger = BandwidthLedger::empty("2026-12-01T00:00:00Z");
         ledger.updated_at = Some("2026-12-16T06:30:00Z".to_owned());
         let id = acc.account.id.as_str();
-        add_log_lines(&mut ledger, id, "quiet.test", line("2026-12-16T05:00:00Z", 1, 1).as_bytes(), false, &keep());
+        add_log_lines(
+            &mut ledger,
+            id,
+            "quiet.test",
+            line("2026-12-16T05:00:00Z", 1, 1).as_bytes(),
+            false,
+            &keep(),
+        );
         let busy = line_with("2026-12-16T05:00:00Z", 10, 2, 500).repeat(3);
-        add_log_lines(&mut ledger, id, "busy.test", busy.as_bytes(), false, &keep());
+        add_log_lines(
+            &mut ledger,
+            id,
+            "busy.test",
+            busy.as_bytes(),
+            false,
+            &keep(),
+        );
         let report = traffic_report(&snapshot, Some(&ledger), now);
         assert_eq!(report["state"], "read");
         assert_eq!(report["rows"][0]["domain"], "busy.test");
@@ -1177,7 +1216,10 @@ mod tests {
     fn an_oversized_line_is_skipped_only_on_a_full_read() {
         let mut ledger = BandwidthLedger::empty("x");
         let blob = vec![b'a'; LINE_MAX_BYTES];
-        assert_eq!(add_log_lines(&mut ledger, "a", "a.test", &blob, false, &keep()), 0);
+        assert_eq!(
+            add_log_lines(&mut ledger, "a", "a.test", &blob, false, &keep()),
+            0
+        );
         assert_eq!(
             add_log_lines(&mut ledger, "a", "a.test", &blob, true, &keep()),
             blob.len()

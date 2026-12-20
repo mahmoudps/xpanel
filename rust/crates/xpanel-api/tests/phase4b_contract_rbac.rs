@@ -1837,8 +1837,16 @@ async fn account_preflight_measures_the_reseller_room() {
     );
     let store = &fix.base_state.store;
     let owned = store.reseller_usage(&fix.reseller_b_id).unwrap().accounts;
-    let (code, body) =
-        authed_request(&router, EntryPoint::Xwhm, Method::GET, &path, &cookie, Some(&csrf), None).await;
+    let (code, body) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        &path,
+        &cookie,
+        Some(&csrf),
+        None,
+    )
+    .await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(body["capacity"]["status"], "fits", "{body}");
     assert_eq!(body["capacity"]["accountsAfter"], json!(owned + 1));
@@ -1855,11 +1863,22 @@ async fn account_preflight_measures_the_reseller_room() {
             &MutationOptions::default(),
         )
         .unwrap();
-    let (_, full) =
-        authed_request(&router, EntryPoint::Xwhm, Method::GET, &path, &cookie, Some(&csrf), None).await;
+    let (_, full) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::GET,
+        &path,
+        &cookie,
+        Some(&csrf),
+        None,
+    )
+    .await;
     assert_eq!(full["capacity"]["status"], "exceeds", "{full}");
     assert!(
-        full["capacity"]["reason"].as_str().unwrap().contains("reseller accounts limit exceeded"),
+        full["capacity"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("reseller accounts limit exceeded"),
         "{full}"
     );
 
@@ -32855,7 +32874,9 @@ async fn account_shell_follows_its_plan() {
         updated_at: None,
         updated_by: None,
     };
-    let without = store.create_plan(&plan, &MutationOptions::default()).unwrap();
+    let without = store
+        .create_plan(&plan, &MutationOptions::default())
+        .unwrap();
     let shell = || saved_json(&fix, "accounts/alice/account.json")["shell"].clone();
     let patch = |body: Value| root(Method::PATCH, "/api/accounts/alice".into(), Some(body));
 
@@ -32869,7 +32890,10 @@ async fn account_shell_follows_its_plan() {
     // On that plan a jailed shell is refused, not saved without effect.
     let (st, body) = patch(json!({ "shell": "jailed" })).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.to_string().contains("NoShellPlan has no shell access"), "{body}");
+    assert!(
+        body.to_string().contains("NoShellPlan has no shell access"),
+        "{body}"
+    );
     assert_eq!(shell(), "none");
     // Back on a plan with shell access, the account gets it again.
     let (st, body) = patch(json!({ "planId": with_shell.id })).await;
@@ -32893,7 +32917,11 @@ async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
                     account_id: account.id,
                     login: login.into(),
                     password_hash: hash.clone(),
-                    services: ServiceUserServices { email, ftp: false, webdisk },
+                    services: ServiceUserServices {
+                        email,
+                        ftp: false,
+                        webdisk,
+                    },
                     mailbox_quota_mb: Limit::Bounded(256),
                     ftp_dir: dir.into(),
                     webdisk_read_only: webdisk.then_some(true),
@@ -32902,7 +32930,13 @@ async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
             )
             .unwrap()
     };
-    let disk = add("alice", "disk@alice.example.test", false, true, "public_html/up");
+    let disk = add(
+        "alice",
+        "disk@alice.example.test",
+        false,
+        true,
+        "public_html/up",
+    );
     add("alice", "inbox@alice.example.test", true, false, "");
     add("bob", "mail@foreign.example.test", true, true, "");
     let host = ORIGIN_XPANEL.strip_prefix("https://").unwrap();
@@ -32929,9 +32963,15 @@ async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
         async move {
             let resp = router.oneshot(req).await.unwrap();
             let named = |h: &str| {
-                resp.headers().get(h).map(|v| v.to_str().unwrap().to_owned())
+                resp.headers()
+                    .get(h)
+                    .map(|v| v.to_str().unwrap().to_owned())
             };
-            (resp.status(), named("x-xpanel-dav-user"), named("x-xpanel-dav-instance"))
+            (
+                resp.status(),
+                named("x-xpanel-dav-user"),
+                named("x-xpanel-dav-instance"),
+            )
         }
     };
 
@@ -32945,7 +32985,10 @@ async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
     let main = xpanel_state::webdisk_instance_id("main", "", false);
     assert_eq!(instance.as_deref(), Some(main.as_str()));
     let (st, user, instance) = ask("caldav", "inbox@alice.example.test", TEST_PASSWORD).await;
-    assert_eq!((st, user.as_deref(), instance), (StatusCode::OK, Some("inbox@alice.example.test"), None));
+    assert_eq!(
+        (st, user.as_deref(), instance),
+        (StatusCode::OK, Some("inbox@alice.example.test"), None)
+    );
 
     // Another account's login, a login without the service, a malformed or wrong one: all 401,
     // never a 500 that nginx would make of any other refusal.
@@ -32959,7 +33002,11 @@ async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
         ("webdisk", "alice", "wrong-password"),
     ] {
         let (st, user, _) = ask(service, login, password).await;
-        assert_eq!((st, user), (StatusCode::UNAUTHORIZED, None), "{service} {login}");
+        assert_eq!(
+            (st, user),
+            (StatusCode::UNAUTHORIZED, None),
+            "{service} {login}"
+        );
     }
     let (st, ..) = ask("", "alice", TEST_PASSWORD).await;
     assert_eq!(st, StatusCode::FORBIDDEN);

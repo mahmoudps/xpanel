@@ -379,7 +379,8 @@ async fn handle_context(
         .read_value_if_exists(&xpanel_os::mail_policy::section_path("server"))
         .ok()
         .map(|saved| {
-            saved.as_ref()
+            saved
+                .as_ref()
                 .and_then(|s| s["policy"]["postfix"]["message_size_limit"].as_str())
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(POSTFIX_MESSAGE_SIZE_LIMIT)
@@ -423,14 +424,18 @@ fn spf_and_dmarc_published(snapshot: &crate::ports::StateSnapshot, domain: &str)
         if n.is_empty() || n == "@" || n == apex {
             return "@".to_owned();
         }
-        n.strip_suffix(&format!(".{apex}")).map_or(n.clone(), str::to_owned)
+        n.strip_suffix(&format!(".{apex}"))
+            .map_or(n.clone(), str::to_owned)
     };
     let has = |name: &str, prefix: &str| {
         let at = owner(name);
         zone.records.iter().any(|r| {
             r.record_type.eq_ignore_ascii_case("TXT")
                 && owner(&r.name) == at
-                && r.content.trim_matches('"').to_ascii_lowercase().starts_with(prefix)
+                && r.content
+                    .trim_matches('"')
+                    .to_ascii_lowercase()
+                    .starts_with(prefix)
         })
     };
     Some(has(domain, "v=spf1") && has(&format!("_dmarc.{domain}"), "v=dmarc1"))
@@ -3708,10 +3713,19 @@ mod tests {
             ]}],
         }))
         .unwrap();
-        assert_eq!(super::spf_and_dmarc_published(&snapshot, "example.com"), Some(true));
+        assert_eq!(
+            super::spf_and_dmarc_published(&snapshot, "example.com"),
+            Some(true)
+        );
         // The subdomain has SPF but no DMARC record of its own.
-        assert_eq!(super::spf_and_dmarc_published(&snapshot, "shop.example.com"), Some(false));
-        assert_eq!(super::spf_and_dmarc_published(&snapshot, "other.test"), None);
+        assert_eq!(
+            super::spf_and_dmarc_published(&snapshot, "shop.example.com"),
+            Some(false)
+        );
+        assert_eq!(
+            super::spf_and_dmarc_published(&snapshot, "other.test"),
+            None
+        );
     }
 
     #[test]

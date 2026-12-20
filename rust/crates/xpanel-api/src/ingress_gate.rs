@@ -18,13 +18,13 @@ use xpanel_core::{EntryPoint, ErrorCode};
 use xpanel_state::{PanelGateBasicAuth, PanelGatePolicy, SecAccessEntry, SecPanelAccessPolicy};
 
 use crate::auth::{verify_password_argon2id, verify_service_password};
-use xpanel_db::repos::lockouts::LoginSurface;
-use xpanel_db::repos::principals::find_principal_by_username;
 use crate::csrf::{constant_time_eq, has_valid_ingress_secret};
 use crate::handoff::{consume_panel_handoff_login, handle_temporary_login};
 use crate::routes::{ApiError, json_response};
 use crate::session::{parse_cookies, sha256_hex};
 use crate::{AppState, IngressGateOutcome};
+use xpanel_db::repos::lockouts::LoginSurface;
+use xpanel_db::repos::principals::find_principal_by_username;
 
 const GATE_COOKIE_TTL_SEC: i64 = 12 * 3600;
 const BASIC_FAILURE_LIMIT: usize = 10;
@@ -752,7 +752,12 @@ pub async fn handle_hook_op(
 async fn dav_authorize(state: &AppState, headers: &HeaderMap) -> Result<Response, ApiError> {
     let ask = dav_ask;
     let forbidden = || plain_status(StatusCode::FORBIDDEN, &[]);
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    };
     let service = header("x-xpanel-dav-service");
     let account_name = header("x-xpanel-dav-account").to_owned();
     if !matches!(service, "webdisk" | "caldav") || account_name.is_empty() {
@@ -771,7 +776,10 @@ async fn dav_authorize(state: &AppState, headers: &HeaderMap) -> Result<Response
     };
     let login = login.trim().to_ascii_lowercase();
     let ip = crate::auth::client_ip_or_loopback(state, headers);
-    if crate::auth::check_login_lockout(state, &login, &ip).await.is_err() {
+    if crate::auth::check_login_lockout(state, &login, &ip)
+        .await
+        .is_err()
+    {
         return Ok(forbidden());
     }
     let store = state.store.clone();
@@ -786,19 +794,36 @@ async fn dav_authorize(state: &AppState, headers: &HeaderMap) -> Result<Response
     let (user, instance) = if service == "webdisk" && login == account.username {
         let db = state.require_db()?;
         let username = login.clone();
-        let principal = tokio::task::spawn_blocking(move || find_principal_by_username(&db, &username))
-            .await
-            .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
-            .map_err(ApiError::from_xpanel)?
-            .filter(|p| p.account_id.as_deref() == Some(account.id.as_str()) && !p.disabled && !p.totp_enabled);
+        let principal =
+            tokio::task::spawn_blocking(move || find_principal_by_username(&db, &username))
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed")
+                })?
+                .map_err(ApiError::from_xpanel)?
+                .filter(|p| {
+                    p.account_id.as_deref() == Some(account.id.as_str())
+                        && !p.disabled
+                        && !p.totp_enabled
+                });
         let Some(principal) = principal else {
             let _ = verify_password_argon2id(pass, crate::auth::DUMMY_PASSWORD_HASH).await;
-            return Ok(dav_refused(state, LoginSurface::Panel, &login, &ip, "webdisk_unavailable").await);
+            return Ok(dav_refused(
+                state,
+                LoginSurface::Panel,
+                &login,
+                &ip,
+                "webdisk_unavailable",
+            )
+            .await);
         };
         if !verify_password_argon2id(pass, &principal.password_hash).await? {
             return Ok(dav_refused(state, LoginSurface::Panel, &login, &ip, "bad_password").await);
         }
-        (account.username.clone(), xpanel_state::webdisk_instance_id("main", "", false))
+        (
+            account.username.clone(),
+            xpanel_state::webdisk_instance_id("main", "", false),
+        )
     } else {
         let found = if login.contains('@') {
             state.find_service_user_by_login(&login).await?
@@ -807,13 +832,21 @@ async fn dav_authorize(state: &AppState, headers: &HeaderMap) -> Result<Response
         };
         let Some(su) = found.filter(|su| {
             su.account_id == account.id
-                && if service == "webdisk" { su.services.webdisk } else { su.services.email }
+                && if service == "webdisk" {
+                    su.services.webdisk
+                } else {
+                    su.services.email
+                }
         }) else {
             let _ = verify_password_argon2id(pass, crate::auth::DUMMY_PASSWORD_HASH).await;
-            return Ok(dav_refused(state, LoginSurface::Webmail, &login, &ip, "unknown_login").await);
+            return Ok(
+                dav_refused(state, LoginSurface::Webmail, &login, &ip, "unknown_login").await,
+            );
         };
         if !verify_service_password(pass, &su.password_hash).await? {
-            return Ok(dav_refused(state, LoginSurface::Webmail, &login, &ip, "bad_password").await);
+            return Ok(
+                dav_refused(state, LoginSurface::Webmail, &login, &ip, "bad_password").await,
+            );
         }
         let instance = xpanel_state::webdisk_instance_id(
             &su.id,

@@ -1061,9 +1061,11 @@ pub async fn host_monitoring_traffic(state: &AgentAppState) -> Result<Value> {
         }
     }
 
-    let http = state.bandwidth.traffic().await.unwrap_or_else(|_| {
-        json!({ "state": "unavailable", "rows": [], "accounts": [] })
-    });
+    let http = state
+        .bandwidth
+        .traffic()
+        .await
+        .unwrap_or_else(|_| json!({ "state": "unavailable", "rows": [], "accounts": [] }));
     let if_state = if if_items.is_empty() {
         "unavailable"
     } else {

@@ -1795,9 +1795,18 @@ mod tests {
         let host = |iface: &str, address: &str| {
             vec![json!({ "address": address, "prefixLength": 24, "interfaceName": iface })]
         };
-        assert_eq!(ip_binding(&ip, Some(&host("eth0", "192.0.2.10"))), "configured");
-        assert_eq!(ip_binding(&ip, Some(&host("eth1", "192.0.2.10"))), "other-interface");
-        assert_eq!(ip_binding(&ip, Some(&host("eth0", "192.0.2.11"))), "missing");
+        assert_eq!(
+            ip_binding(&ip, Some(&host("eth0", "192.0.2.10"))),
+            "configured"
+        );
+        assert_eq!(
+            ip_binding(&ip, Some(&host("eth1", "192.0.2.10"))),
+            "other-interface"
+        );
+        assert_eq!(
+            ip_binding(&ip, Some(&host("eth0", "192.0.2.11"))),
+            "missing"
+        );
         assert_eq!(ip_binding(&ip, None), "unverified");
     }
 

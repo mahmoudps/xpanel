@@ -174,7 +174,12 @@ fn package_paths(family: OsFamily) -> &'static [&'static str] {
             "/etc/apt/sources.list.d",
             "/etc/apt/preferences.d",
         ],
-        OsFamily::Rhel => &["/var/lib/rpm", "/var/cache/dnf", "/etc/yum.repos.d", "/etc/dnf"],
+        OsFamily::Rhel => &[
+            "/var/lib/rpm",
+            "/var/cache/dnf",
+            "/etc/yum.repos.d",
+            "/etc/dnf",
+        ],
     }
 }
 
@@ -546,15 +551,27 @@ mod tests {
         std::fs::write(&file, "a").unwrap();
         let at = |secs| UNIX_EPOCH + std::time::Duration::from_secs(secs);
         let touch = |secs| {
-            std::fs::File::options().write(true).open(&file).unwrap().set_modified(at(secs)).unwrap();
-            std::fs::File::open(&lists).unwrap().set_modified(at(1)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(at(secs))
+                .unwrap();
+            std::fs::File::open(&lists)
+                .unwrap()
+                .set_modified(at(1))
+                .unwrap();
         };
         let watched = [lists.to_str().unwrap()];
         touch(100);
         let before = package_state(&watched);
         assert_eq!(package_state(&watched), before);
         touch(200);
-        assert_ne!(package_state(&watched), before, "a refreshed list is read again");
+        assert_ne!(
+            package_state(&watched),
+            before,
+            "a refreshed list is read again"
+        );
         std::fs::remove_dir_all(&lists).unwrap();
     }
 

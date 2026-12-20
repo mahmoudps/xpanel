@@ -158,7 +158,11 @@ pub fn retry_steps(
         }
         for unit in &f.daemons_off {
             // A stock unit that crashed on install (its port is taken) stays failed until cleared.
-            for (verb, word) in [("stop", "stop"), ("disable", "disable"), ("reset-failed", "clear")] {
+            for (verb, word) in [
+                ("stop", "stop"),
+                ("disable", "disable"),
+                ("reset-failed", "clear"),
+            ] {
                 steps.push(
                     JobStep::new(
                         &format!("{verb}-{unit}"),StoredMessage::new("{verb, select, stop {Stop the distribution service {unit}} clear {Clear the failed state of {unit}} other {Disable the distribution service {unit}}}", json!({ "verb": word, "unit": unit })),
