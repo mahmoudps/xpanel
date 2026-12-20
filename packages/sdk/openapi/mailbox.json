@@ -397,50 +397,8 @@
       }
     },
     "/api/webmail/boxtrapper/queue": {
-      "get": {
-        "operationId": "webmail_boxtrapper_queue_get",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "webmail:read"
-            ]
-          }
-        ],
-        "summary": "Webmail: boxtrapper queue get",
-        "tags": [
-          "webmail"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-features": [
-          "webmail-boxtrapper"
-        ],
-        "x-xpanel-function": {
-          "fn": "boxtrapper_queue_get",
-          "module": "webmail"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "mailbox"
-        ],
-        "x-xpanel-scope": "webmail:read"
-      },
       "post": {
-        "operationId": "webmail_boxtrapper_queue_post",
+        "operationId": "webmail_boxtrapper_queue",
         "parameters": [],
         "requestBody": {
           "content": {
@@ -472,7 +430,7 @@
             ]
           }
         ],
-        "summary": "Webmail: boxtrapper queue post",
+        "summary": "Webmail: boxtrapper queue",
         "tags": [
           "webmail"
         ],
@@ -481,7 +439,7 @@
           "webmail-boxtrapper"
         ],
         "x-xpanel-function": {
-          "fn": "boxtrapper_queue_post",
+          "fn": "boxtrapper_queue",
           "module": "webmail"
         },
         "x-xpanel-idempotent": false,

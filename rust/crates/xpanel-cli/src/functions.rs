@@ -4770,8 +4770,26 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         PUT,
         "/api/server/sec/security-questions",
     ),
+    f(
+        "server",
+        "sec_php_functions_get",
+        GET,
+        "/api/server/sec/php-functions",
+    ),
+    f(
+        "server",
+        "sec_php_functions_update",
+        PUT,
+        "/api/server/sec/php-functions",
+    ),
     f("server", "sec_waf_get", GET, "/api/server/sec/waf"),
     f("server", "sec_waf_update", PUT, "/api/server/sec/waf"),
+    f(
+        "server",
+        "isolation_get",
+        GET,
+        "/api/server/security-tools/isolation",
+    ),
     f(
         "server",
         "isolation_policy_get",
