@@ -282,7 +282,7 @@ pub(super) async fn execute(
         ),
         Plan::Read => {
             let reply = host(state, actor, "/host/backups/verify", Some(json!({}))).await?;
-            if !["archives", "files", "directories", "bytesRead"]
+            if !["archives", "files", "directories", "links", "bytesRead"]
                 .iter()
                 .all(|k| reply[*k].is_u64())
                 || reply["archives"] != 1

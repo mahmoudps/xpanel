@@ -27,6 +27,8 @@ const MAX_NAMES: usize = 4096;
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
 const MAX_STREAM: u64 = 128 * 1024 * 1024;
 const MAX_MEMBERS: usize = 10_000;
+// The kernel's PATH_MAX, plus the terminator GNU tar stores with a long name.
+const MAX_LONG_NAME: u64 = 4097;
 const TIME_LIMIT: Duration = Duration::from_secs(10);
 static READER: Semaphore = Semaphore::const_new(1);
 
@@ -209,36 +211,97 @@ fn member_path(raw: &[u8], directory: bool) -> io::Result<&[u8]> {
     Ok(path)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Member {
+    Directory,
+    File,
+    Link,
+}
+
+/// The name a GNU `L` or `K` header carries for the next member: bounded and ended by one zero byte.
+fn long_name<R: Read>(entry: &mut tar::Entry<'_, R>) -> io::Result<Vec<u8>> {
+    let size = entry.size();
+    if !(2..=MAX_LONG_NAME).contains(&size) || *entry.path_bytes() != *b"././@LongLink" {
+        return Err(invalid());
+    }
+    let mut name = vec![0; size as usize];
+    entry.read_exact(&mut name)?;
+    if name.pop() != Some(0) || name.contains(&0) {
+        return Err(invalid());
+    }
+    Ok(name)
+}
+
 fn stream<R: Read>(reader: R, deadline: Instant, cap: u64) -> io::Result<Value> {
     let mut input = reader.take(cap + 1);
     let mut archive = tar::Archive::new(&mut input);
     let mut paths = BTreeMap::new();
     let mut buffer = [0_u8; 32 * 1024];
-    let (mut files, mut directories, mut bytes, mut end) = (0, 0, 0_u64, 0_u64);
-    // Raw iteration rejects extensions before tar can accumulate untrusted extended headers.
+    let (mut files, mut directories, mut links) = (0, 0, 0);
+    let (mut bytes, mut end) = (0_u64, 0_u64);
+    let (mut next_path, mut next_target) = (None, None);
+    // Raw iteration keeps every extension header here, so none can accumulate inside tar.
     for entry in archive.entries()?.raw(true) {
         if Instant::now() >= deadline || paths.len() >= MAX_MEMBERS {
             return Err(invalid());
         }
         let mut entry = entry?;
         let kind = entry.header().entry_type();
-        let directory = kind.is_dir();
         let size = entry.size();
-        if (!directory && !kind.is_file()) || (directory && size != 0) || size > cap {
-            return Err(invalid());
-        }
-        let raw = entry.path_bytes();
-        let path = member_path(&raw, directory)?;
-        if paths.insert(path.to_vec(), directory).is_some() {
+        if size > cap {
             return Err(invalid());
         }
         end = entry.raw_file_position() + size.next_multiple_of(512);
         if end > cap {
             return Err(invalid());
         }
+        if kind.is_gnu_longname() || kind.is_gnu_longlink() {
+            let name = if kind.is_gnu_longname() {
+                &mut next_path
+            } else {
+                &mut next_target
+            };
+            if name.replace(long_name(&mut entry)?).is_some() {
+                return Err(invalid());
+            }
+            continue;
+        }
+        let member = if kind.is_dir() {
+            Member::Directory
+        } else if kind.is_file() {
+            Member::File
+        } else if kind.is_symlink() || kind.is_hard_link() {
+            Member::Link
+        } else {
+            return Err(invalid());
+        };
+        let directory = member == Member::Directory;
+        let long_target = next_target.take();
+        if member != Member::File && size != 0 || member != Member::Link && long_target.is_some() {
+            return Err(invalid());
+        }
+        let raw = next_path
+            .take()
+            .unwrap_or_else(|| entry.path_bytes().into_owned());
+        let path = member_path(&raw, directory)?;
+        if member == Member::Link {
+            let target = long_target
+                .or_else(|| entry.link_name_bytes().map(|t| t.into_owned()))
+                .filter(|t| !t.is_empty() && !t.iter().any(u8::is_ascii_control))
+                .ok_or_else(invalid)?;
+            // A symbolic link is only text here. A hard link must name a file already read.
+            if kind.is_hard_link() && paths.get(member_path(&target, false)?) != Some(&Member::File)
+            {
+                return Err(invalid());
+            }
+            links += 1;
+        }
+        if paths.insert(path.to_vec(), member).is_some() {
+            return Err(invalid());
+        }
         if directory {
             directories += 1;
-        } else {
+        } else if member == Member::File {
             files += 1;
             let mut remaining = size;
             while remaining != 0 {
@@ -254,10 +317,18 @@ fn stream<R: Read>(reader: R, deadline: Instant, cap: u64) -> io::Result<Value> 
             }
         }
     }
-    // A regular file cannot also be a parent, in either member order.
+    // A long name without its member is a truncated archive.
+    if next_path.is_some() || next_target.is_some() {
+        return Err(invalid());
+    }
+    // Neither a file nor a link can also be a parent, in either member order.
     for path in paths.keys() {
         for (i, &byte) in path.iter().enumerate() {
-            if byte == b'/' && paths.get(&path[..i]) == Some(&false) {
+            if byte == b'/'
+                && paths
+                    .get(&path[..i])
+                    .is_some_and(|m| *m != Member::Directory)
+            {
                 return Err(invalid());
             }
         }
@@ -285,7 +356,9 @@ fn stream<R: Read>(reader: R, deadline: Instant, cap: u64) -> io::Result<Value> 
     if input.limit() == 0 || padding < 512 || !padding.is_multiple_of(512) {
         return Err(invalid());
     }
-    Ok(json!({"archives":1, "files":files, "directories":directories, "bytesRead":bytes}))
+    Ok(
+        json!({"archives":1, "files":files, "directories":directories, "links":links, "bytesRead":bytes}),
+    )
 }
 
 #[cfg(test)]
@@ -351,7 +424,7 @@ mod tests {
             ("./private/sample.txt", b'0', b"payload"),
             ("./empty", b'0', b""),
         ]);
-        let expected = json!({"archives":1,"files":2,"directories":2,"bytesRead":7});
+        let expected = json!({"archives":1,"files":2,"directories":2,"links":0,"bytesRead":7});
         assert_eq!(inspect(&tar, false).unwrap(), expected);
         assert_eq!(inspect(&gzip(&tar), true).unwrap(), expected);
         assert!(check(&tar[..], false, Instant::now(), MAX_STREAM).is_err());
@@ -371,7 +444,7 @@ mod tests {
         ] {
             assert!(inspect(&sample(&[(name, b'0', b"x")]), false).is_err());
         }
-        for &kind in b"12346DLKPxS" {
+        for &kind in b"12346DLKPxgS" {
             let tar = sample(&[("plain", b'0', b"x"), ("special", kind, b"")]);
             assert!(inspect(&tar, false).is_err());
         }
@@ -380,6 +453,72 @@ mod tests {
             assert!(inspect(&tar, false).is_err());
         }
         assert!(inspect(&sample(&[("./", b'5', b"")]), false).is_err());
+    }
+
+    fn linked(entries: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
+        let mut archive = tar::Builder::new(Vec::new());
+        for &(name, kind, target, contents) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::new(kind));
+            header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+            header.as_mut_bytes()[157..157 + target.len()].copy_from_slice(target.as_bytes());
+            header.set_size(contents.len() as u64);
+            header.set_cksum();
+            archive.append(&header, contents).unwrap();
+        }
+        archive.into_inner().unwrap()
+    }
+
+    #[test]
+    fn reads_the_links_and_long_names_gnu_tar_writes() {
+        // The same writer as a real backup: a long path, a long link target, both link kinds.
+        let home = std::env::temp_dir().join(format!("archive-read-{}", uuid::Uuid::new_v4()));
+        let deep = home.join("d".repeat(90)).join("e".repeat(90));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("file"), b"payload").unwrap();
+        std::fs::hard_link(deep.join("file"), home.join("z-copy")).unwrap();
+        std::os::unix::fs::symlink("/srv/".to_owned() + &"t".repeat(150), home.join("link"))
+            .unwrap();
+        let out = std::process::Command::new("/usr/bin/tar")
+            .args(["--create", "--format=gnu", "--sort=name", "-C"])
+            .arg(&home)
+            .arg(".")
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(out.status.success());
+        let expected = json!({"archives":1,"files":1,"directories":3,"links":2,"bytesRead":7});
+        assert_eq!(inspect(&out.stdout, false).unwrap(), expected);
+        assert_eq!(inspect(&gzip(&out.stdout), true).unwrap(), expected);
+    }
+
+    #[test]
+    fn refuses_links_and_long_names_that_do_not_describe_one_member() {
+        const LONG: &str = "././@LongLink";
+        let file = ("file", b'0', "", &b"x"[..]);
+        for entries in [
+            // A hard link to nothing, to a later member, to a link or out of the archive.
+            vec![file, ("copy", b'1', "missing", b"")],
+            vec![("copy", b'1', "file", b""), file],
+            vec![file, ("a", b'2', "file", b""), ("b", b'1', "a", b"")],
+            vec![file, ("copy", b'1', "../file", b"")],
+            // A link with no target or with data, and a member below a link.
+            vec![file, ("a", b'2', "", b"")],
+            vec![file, ("a", b'2', "file", b"x")],
+            vec![file, ("a", b'2', "dir", b""), ("a/b", b'0', "", b"x")],
+            // A long name that is repeated, unterminated, unsafe, misplaced or without a member.
+            vec![(LONG, b'L', "", b"one\0"), (LONG, b'L', "", b"two\0"), file],
+            vec![(LONG, b'L', "", b"one"), file],
+            vec![(LONG, b'L', "", b"../one\0"), file],
+            vec![(LONG, b'K', "", b"target\0"), file],
+            vec![("other", b'L', "", b"one\0"), file],
+            vec![file, (LONG, b'L', "", b"one\0")],
+        ] {
+            assert!(inspect(&linked(&entries), false).is_err(), "{entries:?}");
+        }
+        let long = vec![b'a'; MAX_LONG_NAME as usize + 1];
+        assert!(inspect(&linked(&[(LONG, b'L', "", &long), file]), false).is_err());
+        assert!(inspect(&linked(&[file, ("a", b'2', "file", b"")]), false).is_ok());
     }
 
     #[test]

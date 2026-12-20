@@ -38,7 +38,7 @@ fn fields(action: &str) -> &'static [&'static str] {
         "assess-performance" => &["samples", "avgCpuPercent", "peakCpuPercent"],
         "performance-check" => &["samples", "peakCpuPercent", "peakMemoryMb"],
         "backup-check" => &["archives", "brokenChains", "runs", "failedRuns"],
-        "verify-archive" => &["archives", "files", "directories", "bytesRead"],
+        "verify-archive" => &["archives", "files", "directories", "links", "bytesRead"],
         "dns-check" => &["nameservers", "zones", "emptyZones"],
         "tls-check" => &["domains", "certificates", "expiring", "unassigned"],
         "analyze-logs" => &[

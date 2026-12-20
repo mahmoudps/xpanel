@@ -182,7 +182,7 @@ export function operationLabels(locale: LocaleCode) {
     newConnectionsPerSecond: text('New connections per second', 'الاتصالات الجديدة في الثانية'),
     newConnectionsBurst: text('Burst limit', 'حد الدفعة'),
     confirmWindowSeconds: text('Confirmation window in seconds', 'مهلة التأكيد بالثواني'),
-    directories: text('Directories', 'المجلدات'), bytesRead: text('Bytes read', 'البايتات المقروءة'),
+    directories: text('Directories', 'المجلدات'), links: text('Links', 'الروابط'), bytesRead: text('Bytes read', 'البايتات المقروءة'),
   }
   const statuses: Record<string, [StatusTone, string]> = {
     completed: ['ok', text('Completed', 'اكتمل')],
