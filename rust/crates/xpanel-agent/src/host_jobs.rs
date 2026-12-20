@@ -1112,7 +1112,14 @@ mod tests {
                 .unwrap()
                 .contains("Cancellation requested")
         );
-        assert!(runner.active_packages().is_empty());
+        // The result is saved before the live entry goes.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !runner.active_packages().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
