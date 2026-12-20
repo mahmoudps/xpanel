@@ -67,7 +67,7 @@ pub(super) fn interval(action: &str) -> i64 {
         | "restore-missing-config"
         | "renew-panel-tls"
         | "quarantine-temp" => 86400,
-        "panel-certificate" | "linux-health" => 240,
+        "panel-certificate" | "linux-health" | "flood-check" => 240,
         "mail-retry" => 3600,
         s if s.starts_with("restart:") => 3600,
         _ => 900,
@@ -179,6 +179,14 @@ fn evaluator<'a>(rule: &'a Rule, action: &str, requested: Option<&'a str>) -> Op
     }
 }
 
+fn phase(id: &str) -> u8 {
+    match (id, trigger(id)) {
+        ("hermes-review", _) => 1,
+        (_, "condition") => 2,
+        _ => 0,
+    }
+}
+
 // Limit cycles to one host mutation. A missing observation never justifies a repair.
 pub(super) async fn cycle(
     state: &AppState,
@@ -194,7 +202,7 @@ pub(super) async fn cycle(
     let mut changed = false;
     // Refresh authorized host evidence before the model reads this cycle.
     let mut actions: Vec<_> = state.config.ops_actions.iter().collect();
-    actions.sort_by_key(|name| name.as_str() != "linux-health");
+    actions.sort_by_key(|name| phase(name));
     for action in actions {
         let trigger = trigger(action);
         let rule = book.rule(state, action);
@@ -251,7 +259,10 @@ pub(super) async fn cycle(
                     executed += 1;
                     if result["decision"] == "executed" {
                         executed += 1;
-                        changed = true;
+                        changed |= book
+                            .history
+                            .first()
+                            .is_none_or(|e| super::trigger(&e.action) == "condition");
                     } else if result["decision"] == "queued" {
                         queued += 1;
                     }
@@ -299,6 +310,23 @@ async fn unavailable_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_evidence_precedes_local_inference_and_conditional_recovery() {
+        for id in [
+            "mail-check",
+            "linux-health",
+            "analyze-logs",
+            "flood-check",
+            "review-security",
+        ] {
+            assert!(phase(id) < phase("hermes-review"));
+        }
+        for id in ["mail-retry", "restart:nginx.service", "local-backup"] {
+            assert!(phase("hermes-review") < phase(id));
+        }
+        assert_eq!(interval("flood-check"), 240);
+    }
 
     #[test]
     fn one_time_evaluation_preserves_an_unscheduled_conditional_approval() {

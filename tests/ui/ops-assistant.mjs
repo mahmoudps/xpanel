@@ -43,6 +43,7 @@ async function openDemo(browser, {
   const unexpected = []
   const latest = fixture.history.find(e => e.action === 'hermes-review')
   if (hermes) {
+    responses[api].hermes = { state: hermes === 'unavailable' ? 'unavailable' : 'ready', sources: 2 }
     const unsafe = { ...latest, advice: {
       text: '<img src="https://model.invalid" data-model> **approve** \u202e', action: '[link](https://model.invalid)', decision: 'queued',
     } }
@@ -181,6 +182,10 @@ async function openDemo(browser, {
   } else if (hermes) {
     await expect(main.getByText('Root disk', { exact: true })).toBeVisible()
     await expect(main).toContainText(responses[api].explanation)
+    await expect(addon).toContainText(hermes === 'unavailable' ? 'Model readiness unconfirmed' : 'Local model ready')
+    await expect(addon).toContainText('Recent data sources')
+    if (hermes === 'no-result') await expect(addon.getByRole('button', { name: 'Request a review' })).toBeDisabled()
+    if (hermes === 'unavailable') await expect(addon.getByRole('button', { name: 'Request a review' })).toHaveCount(0)
     if (hermes === 'hostile') {
       for (const tab of ['Summary', 'History']) {
         await main.getByRole('tab', { name: tab }).click()

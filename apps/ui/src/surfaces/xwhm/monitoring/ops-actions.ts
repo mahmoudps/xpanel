@@ -45,6 +45,11 @@ export interface Entry {
 
 export interface Operations {
   simulation?: boolean
+  hermes?: {
+    state: 'ready' | 'disabled' | 'unavailable' | 'blocked' | 'revoked'
+    sources?: number
+    eligibleAt?: number | null
+  }
   actions: string[]
   policies: Policy[]
   pending: Review[]
@@ -89,6 +94,7 @@ export function blocked(ops: Operations, action: string) {
 
 export function permitted(ops: Operations, action: string) {
   return ops.actions.includes(action) &&
+    (action !== 'hermes-review' || ops.hermes?.state === 'ready') &&
     !blocked(ops, action) &&
     ops.policies.some(p => p.action === action && p.granted && (p.mode === 'approval' || p.mode === 'automatic'))
 }

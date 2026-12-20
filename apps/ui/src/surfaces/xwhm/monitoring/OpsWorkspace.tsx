@@ -117,6 +117,15 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     setMessage('')
     requestAnimationFrame(() => workspace.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus())
   }
+  function runButton(p: Policy, title?: string) {
+    const review = p.mode === 'approval'
+    const request: Request = { kind: review ? 'preview' : 'run', policy: p }
+    const label = title ?? (review ? text('Request approval', 'طلب الموافقة')
+      : p.trigger === 'condition' ? text('Run if eligible', 'تشغيل عند تحقق الشرط') : text('Run now', 'تشغيل الآن'))
+    return <Button disabled={inactive(request)} onClick={() => review ? void submit(request) : setPrompt({
+      request, title: label, description: effect(p.action) + ' ' + typed, target: p.action,
+    })}>{label}</Button>
+  }
   function hermesPanel() {
     const policy = report.policies.find(p => p.action === 'hermes-review')
     const active = policy?.granted && policy.mode !== 'denied' && report.actions.includes(policy.action)
@@ -125,6 +134,10 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     const suggested = report.policies.find(p => p.action === advice?.action)
     const pending = active && report.pending.some(r => r.expiresAt > now && (r.action === policy.action || r.action === suggested?.action))
     const outcome = last && last.status !== 'completed' && statuses[last.status]
+    const runtime = active ? report.hermes : undefined
+    const ready = runtime?.state === 'ready'
+    const sources = runtime?.sources
+    const next = runtime?.eligibleAt
     const label = !policy ? text('Unknown', 'غير معروف') : !active ? text('Disabled', 'معطّل')
       : outcome ? outcome[1] : modes[policy.mode]
     return <Card role="region" aria-label="Hermes Agent" className="space-y-4">
@@ -133,12 +146,35 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         <StatusBadge label={label} tone={outcome ? outcome[0] : active ? 'info' : 'neutral'} />
         {last && <span className="text-sm text-text-2">{text('Last review', 'آخر مراجعة')} <Bdi>{time(last.at)}</Bdi></span>}
       </div>
+      {policy && active && <div className="space-y-2 text-sm text-text-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge tone={ready ? 'ok' : 'warn'} label={
+            ready ? text('Local model ready', 'النموذج المحلي جاهز')
+              : runtime?.state === 'blocked' ? text('Check the current review', 'تحقّق من المراجعة الحالية')
+              : runtime?.state === 'revoked' ? text('Authorization unavailable', 'التفويض غير متاح')
+              : text('Model readiness unconfirmed', 'لم تتأكد جاهزية النموذج')
+          } />
+          {typeof sources === 'number' && Number.isSafeInteger(sources) && sources >= 0 &&
+            <span>{text('Recent data sources', 'عدد مصادر البيانات الحديثة')} <Bdi>{sources}</Bdi></span>}
+        </div>
+        {ready ? <p>{policy.mode === 'automatic'
+          ? text('Reviews run on schedule. Each action keeps its own policy.', 'تعمل المراجعات حسب الجدول. يخضع كل إجراء لسياسته.')
+          : text('Approve each review. A permitted automatic action can run immediately.',
+            'تحتاج كل مراجعة إلى موافقتك. قد يُنفَّذ إجراء تلقائي مسموح به فورًا.')}</p>
+          : <p>{runtime?.state === 'revoked'
+            ? text('Check the granting administrator and the policy.', 'تحقّق من حساب المسؤول الذي منح التفويض ومن السياسة.')
+            : text('Local rules remain available. Check the service and refresh.', 'تبقى القواعد المحلية متاحة. تحقّق من الخدمة ثم حدّث الصفحة.')}</p>}
+        {ready && policy.mode === 'automatic' && typeof next === 'number' && Number.isSafeInteger(next) &&
+          next > now && next <= now + 86400 && <p>{text('Eligible after', 'تُتاح المراجعة بعد')} <Bdi>{time(next)}</Bdi></p>}
+      </div>}
       {last && last.status === 'completed' ? adviceText(advice)
         : <p className="text-sm text-text-2">
           {active && !last && text('No review recorded yet.', 'لم تُسجّل أي مراجعة حتى الآن.')}
           {' '}{text('Local monitoring works independently of this add-on.', 'تعمل المراقبة المحلية بشكل مستقل عن هذه الإضافة.')}
         </p>}
       {policy && <div className="flex flex-wrap gap-2">
+        {ready && !pending && permitted(report, policy.action) && runButton(policy, policy.mode === 'approval'
+          ? text('Request a review', 'طلب مراجعة') : text('Review now', 'مراجعة الآن'))}
         <Button onClick={() => navigate('policies', policy.module)}>{text('Hermes policy', 'سياسة Hermes')}</Button>
         {suggested && <Button onClick={() => navigate('policies', suggested.module)}>{text('Review action policy', 'مراجعة سياسة الإجراء')}</Button>}
         {pending && <Button onClick={() => navigate('approvals')}>{text('View approvals', 'عرض الموافقات')}</Button>}
@@ -273,13 +309,8 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           if (blocked(report, p.action)) return <Button onClick={() => selectTab('history')}>{text('Review history', 'مراجعة السجل')}</Button>
           if (!permitted(report, p.action) || !effect(p.action)) return null
           const review = p.mode === 'approval'
-          const request: Request = { kind: review ? 'preview' : 'run', policy: p }
-          const label = review ? text('Request approval', 'طلب الموافقة')
-            : p.trigger === 'condition' ? text('Run if eligible', 'تشغيل عند تحقق الشرط') : text('Run now', 'تشغيل الآن')
           return <div className="flex flex-wrap gap-2">
-            <Button className="lg:whitespace-nowrap" disabled={inactive(request)} onClick={() => review ? void submit(request) : setPrompt({
-              request, title: label, description: effect(p.action) + ' ' + typed, target: p.action,
-            })}>{label}</Button>
+            {runButton(p)}
             {review && p.trigger === 'condition' && typeof p.proposalsScheduled === 'boolean' &&
               <Button variant="ghost" disabled={locked} onClick={() => openPolicy(p, 'approval', !p.proposalsScheduled)}>
                 {proposalLabel(!p.proposalsScheduled)}

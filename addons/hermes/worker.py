@@ -1,6 +1,7 @@
 """Private, local inference for xPanel. All execution authority stays in Rust."""
 
 import json
+from http.client import HTTPConnection, HTTPException
 import math
 import os
 from pathlib import Path
@@ -11,7 +12,6 @@ import stat
 import struct
 import subprocess
 import time
-from urllib.request import urlopen
 
 
 DIRECTORY = Path("/run/xpanel-hermes")
@@ -31,7 +31,10 @@ INSTRUCTIONS = (
     "Use the zero-based number of ONE justified next operation from actions for choice, "
     "or null when no action is justified. Never invent an action. A selection can cause an "
     "immediate change. Prefer diagnosis before changes. A recent backup does not prove a "
-    "restore. A socket-activated agent needs no standing process. Never emit commands."
+    "restore. Each action indicates approval, immediate execution or manual referral only. "
+    "Use only available observations. A coverage value of 2 means complete, 1 means partial "
+    "and 0 means missing. Log sources can overlap. Do not add their counts. "
+    "A socket-activated agent needs no standing process. Never emit commands."
 )
 
 
@@ -51,12 +54,22 @@ def numeric_tree(value):
 
 
 def prompt(data):
-    if set(data) != {"summary", "host", "actions", "language"}:
+    if set(data) != {"summary", "host", "signals", "actions", "effects", "language"}:
         raise ValueError("unexpected input")
     if data["language"] not in ("ar", "en") or not isinstance(data["summary"], dict):
         raise ValueError("invalid input")
     if not numeric_tree(data["summary"]) or not numeric_tree(data["host"]):
         raise ValueError("unexpected text")
+    signals = data["signals"]
+    if not isinstance(signals, dict) or len(signals) > 24 or any(
+        not name.isascii() or not name.replace("-", "").isalpha() or len(name) > 32
+        or not isinstance(row, dict) or not 1 <= len(row) <= 32
+        or any(not key.isascii() or len(key) > 48 or not key.isalnum()
+               or type(value) not in (int, float) or not math.isfinite(value) or value < 0
+               for key, value in row.items())
+        for name, row in signals.items()
+    ):
+        raise ValueError("invalid signals")
     actions = data["actions"]
     if not isinstance(actions, list) or len(actions) > 64 or any(
         not isinstance(a, str) or not 1 <= len(a) <= 144
@@ -64,7 +77,14 @@ def prompt(data):
         for a in actions
     ):
         raise ValueError("invalid choices")
-    return json.dumps({**data, "actions": dict(enumerate(actions))}, allow_nan=False)
+    effects = data["effects"]
+    if (not isinstance(effects, list) or len(effects) != len(actions)
+            or any(e not in ("approval", "automatic", "review") for e in effects)):
+        raise ValueError("invalid effects")
+    return json.dumps({"summary": data["summary"], "host": data["host"], "signals": signals,
+                       "language": data["language"],
+                       "actions": {i: {"name": name, "effect": effects[i]}
+                                   for i, name in enumerate(actions)}}, allow_nan=False)
 
 
 def answer(raw, count):
@@ -123,7 +143,12 @@ def handle(conn, api_uid):
         line = reader.readline(16385)
         if len(line) > 16384 or not line.endswith(b"\n") or reader.read(1):
             raise ValueError("invalid frame")
-    conn.sendall(evaluate(json.loads(line, object_pairs_hook=unique)))
+    request = json.loads(line, object_pairs_hook=unique)
+    if isinstance(request, dict) and set(request) == {"health"} and request["health"] is True:
+        if healthy():
+            conn.sendall(b'{"ready":true}\n')
+        return
+    conn.sendall(evaluate(request))
 
 
 def model_command(executable, model):
@@ -136,15 +161,25 @@ def model_command(executable, model):
     ]
 
 
+def healthy():
+    # Never follow redirects or consult ambient proxy settings.
+    client = HTTPConnection("127.0.0.1", 8080, timeout=0.5)
+    try:
+        client.request("GET", "/health")
+        response = client.getresponse()
+        return response.status == 200 and json.loads(response.read(1024)).get("status") == "ok"
+    except (OSError, HTTPException, ValueError, AttributeError):
+        return False
+    finally:
+        client.close()
+
+
 def wait_ready(model):
     until = time.monotonic() + 90
     while model.poll() is None and time.monotonic() < until:
-        try:
-            with urlopen(LOCAL + "/health", timeout=1) as response:
-                if response.status == 200:
-                    return
-        except OSError:
-            time.sleep(0.25)
+        if healthy():
+            return
+        time.sleep(0.25)
     raise RuntimeError("local model unavailable")
 
 

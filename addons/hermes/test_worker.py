@@ -7,6 +7,7 @@ import socket
 import subprocess
 import time
 import unittest
+from unittest.mock import patch
 
 import worker
 
@@ -15,6 +16,8 @@ REPORT = {
                 "apiResponding": True, "agentListening": True, "backupAt": None},
     "host": {"logicalCpus": 4, "failedServices": 1, "missingMetrics": 17},
     "actions": ["linux-health", "analyze-logs"],
+    "effects": ["approval", "automatic"],
+    "signals": {"mail-check": {"deferred": 1, "ageSeconds": 20}},
     "language": "ar",
 }
 
@@ -22,9 +25,16 @@ REPORT = {
 class WorkerTests(unittest.TestCase):
     def test_only_bounded_numeric_input_and_fixed_names(self):
         message = json.loads(worker.prompt(REPORT))
-        self.assertEqual(message["actions"], {"0": "linux-health", "1": "analyze-logs"})
+        self.assertEqual(message["actions"], {
+            "0": {"name": "linux-health", "effect": "approval"},
+            "1": {"name": "analyze-logs", "effect": "automatic"},
+        })
+        self.assertEqual(message["signals"], REPORT["signals"])
         for delta in [{"log": "unexpected"}, {"summary": {"raw": "data"}},
                       {"host": {"address": "private"}}, {"actions": ["one;two"]},
+                      {"signals": {"analyze-logs": {"raw": "data"}}},
+                      {"signals": {"flood-check": {"tcpRate": -1}}},
+                      {"effects": ["automatic"]}, {"effects": ["approval", "execute"]},
                       {"actions": ["linux-health"] * 65}, {"language": "system"}]:
             with self.assertRaises(ValueError):
                 worker.prompt({**REPORT, **delta})
@@ -49,6 +59,38 @@ class WorkerTests(unittest.TestCase):
             worker.handle(server, os.getuid() + 1)
             server.shutdown(socket.SHUT_WR)
             self.assertEqual(client.recv(1), b"")
+
+    def test_health_never_runs_inference_or_accepts_a_choice(self):
+        for ready in (True, False):
+            client, server = socket.socketpair()
+            with client, server, patch.object(worker, "healthy", return_value=ready), \
+                    patch.object(worker, "evaluate") as evaluate:
+                client.sendall(b'{"health":true}\n')
+                client.shutdown(socket.SHUT_WR)
+                worker.handle(server, os.getuid())
+                server.shutdown(socket.SHUT_WR)
+                self.assertEqual(client.recv(64), b'{"ready":true}\n' if ready else b"")
+                evaluate.assert_not_called()
+
+    def test_health_and_inference_are_confined_to_private_loopback(self):
+        command = worker.model_command("llama-server", "model.gguf")
+        self.assertEqual(command[command.index("--host") + 1], "127.0.0.1")
+        self.assertEqual(command[command.index("--port") + 1], "8080")
+        self.assertIn("--offline", command)
+        self.assertEqual(worker.LOCAL, "http://127.0.0.1:8080")
+        unit = (Path(__file__).parent / "xpanel-hermes.service").read_text().splitlines()
+        for setting in ("PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX AF_INET",
+                        "MemoryMax=3G", "CPUQuota=150%"):
+            self.assertIn(setting, unit)
+        with patch.object(worker, "HTTPConnection") as connector:
+            response = connector.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"status":"ok"}'
+            self.assertTrue(worker.healthy())
+            connector.assert_called_once_with("127.0.0.1", 8080, timeout=0.5)
+            connector.return_value.request.assert_called_once_with("GET", "/health")
+            response.status = 302
+            self.assertFalse(worker.healthy())
 
     @unittest.skipUnless(os.environ.get("XPANEL_TEST_GGUF"), "local model not supplied")
     def test_local_hermes_turn(self):

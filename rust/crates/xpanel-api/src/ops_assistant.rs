@@ -4,6 +4,7 @@ mod assessment;
 mod collect;
 mod delegation;
 mod dispatch;
+mod evidence;
 mod hermes;
 mod insights;
 mod ledger;
@@ -216,9 +217,11 @@ pub(crate) async fn report(
         .iter()
         .filter(|a| book.rule(&state, a).mode != Mode::Denied)
         .collect();
+    let hermes = delegation::status(&state, &book, summary.measured_at).await;
     Ok(json_response(
         json!({"summary":summary,"overall":assessment.overall,"checks":assessment.checks,
-        "explanation":assessment.explanation,"actions":actions,"policies":policies,"pending":pending,"history":history}),
+        "explanation":assessment.explanation,"actions":actions,"policies":policies,"pending":pending,"history":history,
+        "hermes":hermes}),
     ))
 }
 
