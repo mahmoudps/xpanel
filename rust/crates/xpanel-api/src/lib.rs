@@ -7,6 +7,7 @@ mod account_mailx;
 mod account_moves;
 mod account_skeleton;
 mod account_templates;
+pub(crate) mod admin_home;
 pub mod agent_client;
 mod announcements;
 mod api_platform;
@@ -4718,9 +4719,9 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 )?)?,
                 None => None,
             };
-            saved.unwrap_or_else(|| json!({ "items": [], "favorites": [] }))
+            admin_home::favorites_view(saved)
         }
-        "admin_notifications.list" => {
+        "admin_notifications.marks" => {
             let saved = match caller {
                 Some(ref c) => store.read_json_value(&preference_state_path(
                     store,
@@ -4729,7 +4730,7 @@ fn dispatch_store_read(store: &StateStore, op: &str, params: &Value) -> xpanel_c
                 )?)?,
                 None => None,
             };
-            saved.unwrap_or_else(|| json!({ "notifications": [], "readIds": [] }))
+            saved.unwrap_or(Value::Null)
         }
         "account.workspace" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
@@ -6424,22 +6425,15 @@ fn dispatch_store_mutate(
         }
         "admin_favorites.put" => {
             let rel = preference_state_path(store, caller, Preference::Favorites)?;
-            store.write_setting_json(&rel, body, 0o600)?;
-            Ok(body.clone())
+            let saved = admin_home::favorites(body)?;
+            store.write_setting_json(&rel, &saved, 0o600)?;
+            Ok(saved)
         }
         "admin_notifications.read" => {
             let rel = preference_state_path(store, caller, Preference::Notifications)?;
-            let mut cur = store
-                .read_json_value(&rel)?
-                .unwrap_or_else(|| json!({ "notifications": [], "readIds": [] }));
-            if let Some(id) = body.get("id").and_then(Value::as_str)
-                && let Some(arr) = cur.get_mut("readIds").and_then(Value::as_array_mut)
-                && !arr.iter().any(|v| v.as_str() == Some(id))
-            {
-                arr.push(Value::String(id.to_owned()));
-            }
-            store.write_setting_json(&rel, &cur, 0o600)?;
-            Ok(cur)
+            let marks = admin_home::mark_read(store.read_json_value(&rel)?.as_ref(), body)?;
+            store.write_setting_json(&rel, &marks, 0o600)?;
+            Ok(json!({ "read": body["ids"] }))
         }
         "account.preferences.update" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
@@ -10817,6 +10811,9 @@ fn dispatch_db_op(
                 .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "job not found"))?;
             let view = job_view(&job, reader_locale_param(params));
             Ok(json!({ "job": view, "operation": view }))
+        }
+        "admin_notifications.list" => {
+            admin_home::inbox(db, params.get("marks"), reader_locale_param(params))
         }
         "generations.latest_active" => Ok(json!({ "generation": latest_active_generation(db)? })),
         "generations.previous" => Ok(json!({ "generation": previous_generation(db)? })),

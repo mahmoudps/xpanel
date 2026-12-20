@@ -1772,8 +1772,15 @@ async fn admin_notifications_list(
         "admin.notifications.read",
     )
     .await?;
+    let marks = state
+        .store_read("admin_notifications.marks", json!({ "caller": caller }))
+        .await?;
     let res = state
-        .store_read("admin_notifications.list", json!({ "caller": caller }))
+        .db_op(
+            Some(&caller),
+            "admin_notifications.list",
+            json!({ "marks": marks, "locale": reader_locale(&headers) }),
+        )
         .await?;
     Ok(json_response(res))
 }

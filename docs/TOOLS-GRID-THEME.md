@@ -105,6 +105,13 @@ language is offered. See [sign-in and passwords](operations/sign-in-interface.md
 
 ## Server directory
 
+**What the xWHM home keeps at hand.** Above the tools, root sees the failed jobs and failed changes nobody
+marked read (`GET /api/admin/notifications`, at most 100, read marks per administrator) and the pinned pages
+(`/api/admin/favorites`, at most 24); every administrator sees the registered applications its privileges allow
+(`applications` in `GET /api/auth/me`, registered under Developer tools). The standard layout shows the same three on the
+dashboard (`surfaces/xwhm/AdminHome.tsx`). The links of installed plugins appear on the xPanel home, grouped with the
+account information, when the plan allows their feature.
+
 **Section packing on the xWHM home.** Sections differ a lot in length, so a plain grid leaves holes under short
 cards. The home packs them instead (`packColumns` in `tools.ts`): as many columns of at least 280 px as fit, then each
 section, in menu order, goes into the column that is currently shortest (a tie goes to the inline-start column). The

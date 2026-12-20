@@ -84,12 +84,14 @@ export interface ToolsHomeProps {
   readonly title: string
   // The right-hand information column; it stacks under the tools on narrow screens.
   readonly aside?: ReactNode
+  // What the administrator keeps at hand, above the tools.
+  readonly lead?: ReactNode
   // `tiles` shows an icon per tool; `list` is the server panel's dense link list.
   readonly layout?: 'tiles' | 'list'
 }
 
 // Search-first tools home: one search field over collapsible tool groups.
-export function ToolsHome({ title, aside, layout = 'tiles' }: ToolsHomeProps) {
+export function ToolsHome({ title, aside, lead, layout = 'tiles' }: ToolsHomeProps) {
   const { t } = useI18n()
   const { surface } = useAuth()
   const { hash, key } = useLocation()
@@ -229,6 +231,8 @@ export function ToolsHome({ title, aside, layout = 'tiles' }: ToolsHomeProps) {
               </button>
             )}
           </div>
+
+          {lead && !searching ? <div className="tg-home__lead">{lead}</div> : null}
 
           {visible.length === 0 ? (
             <p className="tg-empty">{t('toolsGrid.noMatches', { query: query.trim() })}</p>

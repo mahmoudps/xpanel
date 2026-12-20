@@ -929,6 +929,30 @@
   padding: var(--ds-space-16);
 }
 
+.tg-home__lead {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+  gap: var(--ds-space-16);
+  margin-block-end: var(--ds-space-16);
+}
+
+.tg-home__lead:empty {
+  display: none;
+}
+
+.tg-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-space-8) var(--ds-space-16);
+}
+
+.tg-panel__head .tg-panel__title {
+  margin: 0;
+}
+
 .tg-panel__title {
   margin: 0 0 var(--ds-space-12);
   text-wrap: balance;

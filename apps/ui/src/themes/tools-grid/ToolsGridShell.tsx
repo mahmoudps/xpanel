@@ -1,5 +1,5 @@
 import { ChevronDown, LayoutGrid, LogOut, Menu, Moon, Search, Sun, UserRound, X } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { ActionMenu } from '../../components/ActionMenu.tsx'
 import { Bdi } from '../../components/Bdi.tsx'
@@ -19,6 +19,8 @@ import { ToolsHome } from './ToolsHome.tsx'
 import { toolRoute, useToolGroups } from './tools.ts'
 import { WhmTree } from './WhmTree.tsx'
 import './tools-grid.css'
+
+const AdminHome = lazy(() => import('../../surfaces/xwhm/AdminHome.tsx'))
 
 export interface ToolsGridShellProps {
   readonly children: ReactNode
@@ -70,7 +72,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
 
   let home: ReactNode = null
   if (onToolsHome) {
-    if (surface === 'xwhm') home = <ToolsHome title={t('toolsGrid.whm.homeTitle')} layout="list" />
+    if (surface === 'xwhm') home = <ToolsHome title={t('toolsGrid.whm.homeTitle')} layout="list" lead={principal?.kind === 'root' || me?.applications?.length ? <Suspense fallback={null}><AdminHome layout="tools" /></Suspense> : undefined} />
     else if (surface === 'xmail') home = <ToolsHome title={t('toolsGrid.mail.homeTitle')} aside={<MailboxInfo />} />
     else home = <ToolsHome title={t('toolsGrid.homeTitle')} aside={<AccountInfo />} />
   }

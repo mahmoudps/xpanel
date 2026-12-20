@@ -19,6 +19,7 @@ import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercen
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
+import AdminHome from '../AdminHome.tsx'
 import { pick } from './i18n.ts'
 import type { ServerOverviewPayload, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
@@ -267,6 +268,8 @@ export default function DashboardPage(props: WorkspacePageProps) {
         primaryAction={primaryAction}
         secondaryActions={secondaryActions}
       />
+
+      <AdminHome layout="cards" />
 
       {current.stale && <ErrorState tone="warn" title={t('states.partialDataTitle')} message={t('states.stale')} onRetry={current.reload} />}
       {current.error && (
