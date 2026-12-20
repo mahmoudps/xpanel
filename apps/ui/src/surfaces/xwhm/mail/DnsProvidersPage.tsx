@@ -28,6 +28,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { ProviderRecords } from './ProviderRecords.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface ProviderAccount {
@@ -526,6 +527,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
     { value: 'links', label: bi(locale, 'Linked domains', 'النطاقات المرتبطة'), content: linksTab },
     { value: 'accounts', label: bi(locale, 'Provider accounts', 'حسابات المزود'), content: accountsTab },
     { value: 'inspect', label: bi(locale, 'Zone inspector', 'فاحص المنطقة'), content: inspectTab },
+    { value: 'records', label: bi(locale, 'Provider records', 'سجلات المزود'), content: <ProviderRecords domains={(data?.links ?? []).map(link => link.domain)} /> },
     { value: 'autodns', label: bi(locale, 'Auto-DNS', 'DNS التلقائي (Auto-DNS)'), content: autoDnsTab },
   ]
 
@@ -565,7 +567,7 @@ export default function DnsProvidersPage({ surface, section, page }: WorkspacePa
         open={connectOpen}
         onOpenChange={setConnectOpen}
         title={bi(locale, 'Connect Cloudflare account', 'ربط حساب Cloudflare')}
-        description={bi(locale, 'The 40-character API token is verified with Cloudflare before saving.', 'يتم التحقق من رمز API المكوّن من 40 حرفاً مع Cloudflare قبل الحفظ.')}
+        description={bi(locale, 'Use a user API token from your Cloudflare profile. Cloudflare confirms it before it is saved.', 'استخدم رمز API لمستخدم من ملفك الشخصي في Cloudflare، ويؤكده Cloudflare قبل الحفظ.')}
         footer={
           <>
             <Button variant="secondary" onClick={() => setConnectOpen(false)} disabled={connecting}>{t('common.cancel')}</Button>

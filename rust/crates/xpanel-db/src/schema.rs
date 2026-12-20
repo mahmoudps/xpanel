@@ -105,6 +105,10 @@ pub const EMBEDDED_MIGRATION_SQLS: &[(&str, &str)] = &[
         "0011_api_token_subject.sql",
         include_str!("migrations/0011_api_token_subject.sql"),
     ),
+    (
+        "0012_idempotency_keys.sql",
+        include_str!("migrations/0012_idempotency_keys.sql"),
+    ),
 ];
 
 /// Immutable reference identity schema 3 predates all subsequent additive migrations.

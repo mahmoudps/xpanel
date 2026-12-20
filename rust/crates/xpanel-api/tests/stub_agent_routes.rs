@@ -2,9 +2,13 @@
 //! lets a wrong API call pass every test while the live agent answers 404, so each stubbed path
 //! must match a route of the agent's router.
 
-const AGENT_SOURCES: [&str; 2] = [
+const AGENT_SOURCES: [&str; 6] = [
     include_str!("../../xpanel-agent/src/routes.rs"),
     include_str!("../../xpanel-agent/src/listener.rs"),
+    include_str!("../../xpanel-agent/src/host_access.rs"),
+    include_str!("../../xpanel-agent/src/host_daemons.rs"),
+    include_str!("../../xpanel-agent/src/host_scheduler.rs"),
+    include_str!("../../xpanel-agent/src/process_killer.rs"),
 ];
 const STUB_SOURCE: &str = include_str!("phase4b_contract_rbac.rs");
 const METHODS: [&str; 5] = ["GET ", "POST ", "PUT ", "DELETE ", "PATCH "];

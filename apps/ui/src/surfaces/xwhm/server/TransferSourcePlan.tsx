@@ -7,7 +7,9 @@ import { extractErrorInfo } from './shared.tsx'
 
 interface SourceAccount {
   readonly user: string
-  readonly domain?: string
+  /** The name on another panel, when it is not the one used here. */
+  readonly sourceAccount?: string | null
+  readonly domain?: string | null
   readonly plan?: string
   readonly diskBytes: number | null
   readonly suspended?: boolean
@@ -35,7 +37,7 @@ export interface SourceInventory {
 
 interface PlannedAccount extends Omit<SourceAccount, 'databases'> {
   readonly databases: readonly string[] | null
-  readonly method: 'pkgacct' | 'rsync' | 'tar' | 'site'
+  readonly method: 'pkgacct' | 'rsync' | 'tar' | 'site' | 'panel'
 }
 
 interface TransferReview {
@@ -99,7 +101,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
   const title = useRef<HTMLHeadingElement>(null)
   const source = review?.source ?? inventory.source
   const plain = source.panel === 'linux'
-  const supported = plain || source.panel === 'cpanel'
+  const supported = source.panel !== 'xpanel'
   const panel = { cpanel: 'cPanel', linux: t('sourcePlan.noPanel'), xpanel: 'xPanel', directadmin: 'DirectAdmin', plesk: 'Plesk', hestia: 'HestiaCP', cyberpanel: 'CyberPanel' }[source.panel]
   const size = (n: number | null) => n === null || !Number.isFinite(n) ? t('sourcePlan.unknown') : <Bdi>{formatBytes(n, locale)}</Bdi>
   const heading = review ? t('sourcePlan.review') : picked.length ? t('sourcePlan.siteSettings') : t('sourcePlan.inventory')
@@ -148,6 +150,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
       id: 'user', header: t('sourcePlan.account'), mobileRole: 'primary', sortValue: sortable ? a => a.user : undefined,
       cell: a => <div className="grid gap-1">
         <Bdi className="font-mono font-medium">{a.user}</Bdi>
+        {a.sourceAccount && ![a.user, a.domain].includes(a.sourceAccount) && <Bdi className="font-mono text-muted">{a.sourceAccount}</Bdi>}
         {a.domain && <Bdi className="font-mono text-muted">{a.domain}</Bdi>}
         {a.suspended && <StatusBadge tone="warn" label={t('sourcePlan.suspended')} />}
       </div>,
@@ -188,7 +191,7 @@ export function TransferSourcePlan({ endpoint, inventory, target, busy, enabled,
         </div>)}
       </dl>
       {error && <p role="alert" className="text-bad">{error}</p>}
-      {!supported ? <p role="status">{t(source.panel === 'xpanel' ? 'sourcePlan.linked' : 'sourcePlan.archive')}</p>
+      {!supported ? <p role="status">{t('sourcePlan.linked')}</p>
         : review ? <>
           {review.blocking.map(code => <p role="alert" key={code} className="text-bad">{t(`sourcePlan.checks.${code}`)}</p>)}
           {review.warnings.map(code => <p key={code} className="text-warn">{t(`sourcePlan.checks.${code}`)}</p>)}

@@ -5,32 +5,32 @@ import BrandingPage from './BrandingPage.tsx'
 import ConvertAddonPage from './ConvertAddonPage.tsx'
 import DeveloperToolsPage from './DeveloperToolsPage.tsx'
 import FileSharingPage from './FileSharingPage.tsx'
-import IntegrationsPage from './IntegrationsPage.tsx'
 import IpAddressesPage from './IpAddressesPage.tsx'
 import LanguagesPage from './LanguagesPage.tsx'
 import MyPreferencesPage from './MyPreferencesPage.tsx'
 import NetworkingPage from './NetworkingPage.tsx'
-import NotificationsPage from './NotificationsPage.tsx'
 import PanelDataPage from './PanelDataPage.tsx'
 import PanelSettingsPage from './PanelSettingsPage.tsx'
-import ScheduledTasksPage from './ScheduledTasksPage.tsx'
-import ServerNodesPage from './ServerNodesPage.tsx'
 import ServerRolePage from './ServerRolePage.tsx'
 import ServerTuningPage from './ServerTuningPage.tsx'
 import SetupServerPage from './SetupServerPage.tsx'
 import TerminalPage from './TerminalPage.tsx'
 import TrustedProxiesPage from './TrustedProxiesPage.tsx'
-import UpgradePage from './UpgradePage.tsx'
 import WhmcsPage from './WhmcsPage.tsx'
 import type { WorkspacePageProps } from './shared.tsx'
 
-// Load transfer, backup and recovery workflows only when requested.
+// Load the large workflows only when requested.
+const NotificationsPage = lazy(() => import('./NotificationsPage.tsx'))
 const AssistantPage = lazy(() => import('./AssistantPage.tsx'))
 const RestoreAccountsPage = lazy(() => import('./RestoreAccountsPage.tsx'))
 const RestoreFilesPage = lazy(() => import('./RestoreFilesPage.tsx'))
 const TransferToolPage = lazy(() => import('./TransferToolPage.tsx'))
 const ServerMigrationPage = lazy(() => import('./ServerMigrationPage.tsx'))
 const BackupDestinationsPage = lazy(() => import('./BackupDestinationsPage.tsx'))
+const ScheduledTasksPage = lazy(() => import('./ScheduledTasksPage.tsx'))
+const ServerNodesPage = lazy(() => import('./ServerNodesPage.tsx'))
+const UpgradePage = lazy(() => import('./UpgradePage.tsx'))
+const IntegrationsPage = lazy(() => import('./IntegrationsPage.tsx'))
 
 export type { WorkspacePageProps } from './shared.tsx'
 

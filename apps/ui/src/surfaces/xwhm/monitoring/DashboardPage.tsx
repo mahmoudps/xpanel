@@ -19,6 +19,7 @@ import { formatBytes, formatDateTime, formatDuration, formatNumber, formatPercen
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
+import AdminHome from '../AdminHome.tsx'
 import { pick } from './i18n.ts'
 import type { ServerOverviewPayload, WorkspacePageProps } from './types.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
@@ -289,6 +290,8 @@ export default function DashboardPage(props: WorkspacePageProps) {
           <StatStrip items={stats} />
         ) : null}
       </div>
+
+      <AdminHome layout="cards" />
 
       {!isRoot ? (
         <Card>

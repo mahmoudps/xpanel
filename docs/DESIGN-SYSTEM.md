@@ -60,6 +60,10 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 - **English (`lang="en"`, `dir="ltr"`):** `'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif`
 - **Arabic (`lang="ar"`, `dir="rtl"`):** `'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, sans-serif`
 - **Code, Paths, IDs & Wordmarks:** `'IBM Plex Mono', 'IBM Plex Sans Arabic', ui-monospace, Consolas, 'Liberation Mono', sans-serif` (always ends in `sans-serif` so embedded Arabic characters remain connected).
+- Use `CodeBlock` for runnable examples and generated configuration previews, including Sieve and
+  managed Apache directives. Keep source text unchanged in a focusable left-to-right pane. Translate
+  surrounding controls and empty states. Copy only the exact source after an explicit click or keypress.
+  Exclude line numbers, labels and empty-state messages from the clipboard.
 
 ### 3.2 7-Step Type Scale & Locale Line-Heights
 
@@ -116,7 +120,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 ### 5.1 Core Primitives
 - **Actions:** `Button` (`primary`, `secondary`, `ghost`, `danger`), `ActionMenu`, `Toast` (with `Undo` action).
 - **Data:** `DataTable` (sticky header, sortable columns, attached single-row filter/search toolbar, `<= 25` rows pagination, responsive 2-column phone rows), `StatusBadge` (`ok`, `warn`, `bad`, `info`), `StatStrip`, `Sparkline`, `EmptyState` (actionable), `ErrorState` (with `Retry`), `Skeleton` (dimension-locked to prevent layout shift).
-- **Forms:** `Field` (label + control + inline error + help), `Input`, `Select`, `Combobox`, `Switch`, `CronBuilder` (human-readable EN/AR schedule summary + raw cron toggle).
+- **Forms:** `Field` (label + control + inline error + help), `Input`, `Select`, `Combobox`, `Switch`, `CronBuilder` (human-readable EN/AR schedule summary + raw cron toggle). An account folder uses `FolderPathField`: live suggestions, a folder picker and a check of the real path.
 - **Overlays & Flows:** `Dialog` / `ConfirmDialog` (explicit target confirmation, Escape + focus return), `Drawer` (for `<= 5`-field edits), `Wizard` (single active step visible + summary rail, `300ms` debounced preflight, dry-run change plan, live WebSocket job progress), `CommandPalette` (`Ctrl+K` / `Cmd+K` executing authorized actions and navigation).
 - **Scrollbars:** one thin bar everywhere (`scrollbar-width: thin`, `::-webkit-scrollbar` for Safari), clear track, thumb from `--scrollbar-thumb` (`--line-strong` at 65 %, full on hover). A dark navigation sets its own thumb from `--nav-muted`; a theme does this in its own stylesheet.
 

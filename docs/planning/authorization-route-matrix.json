@@ -3444,6 +3444,42 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleRegisteredAppsRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
+      "method": "POST",
+      "path": "/api/server/registered-apps",
+      "sample": "/api/server/registered-apps",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "helpers.assertRoot (root principal only)",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleRegisteredAppsRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/server/registered-apps/:name",
+      "sample": "/api/server/registered-apps/billing",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "helpers.assertRoot (root principal only)",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleRegisteredAppsRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+    },
+    {
       "method": "GET",
       "path": "/api/server/plugins",
       "sample": "/api/server/plugins",
@@ -5598,10 +5634,9 @@
       "requiredScope": "accounts:write",
       "resellerAcl": "edit-account (rootOnly when ownerId changes)",
       "featureEntitlement": [],
-      "ownershipSource": "store.accounts.ownerId per listed account, re-checked with a fresh caller before each account (allowUserSelf=false)",
+      "ownershipSource": "rootOnly",
       "allowedPrincipals": [
-        "root",
-        "reseller"
+        "root"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs (single-account use cases)"
     },
@@ -6926,7 +6961,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/security_questions.rs"
     },
     {
       "method": "PUT",
@@ -6944,7 +6979,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/security_questions.rs"
     },
     {
       "method": "POST",
@@ -6962,7 +6997,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/security_questions.rs"
     },
     {
       "method": "GET",
@@ -6976,7 +7011,7 @@
       "allowedPrincipals": [
         "anonymous"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/auth.rs:handle (browser-bound single-use state; no session)"
+      "enforcementPoint": "rust/crates/xpanel-api/src/external_sign_in.rs (browser-bound single-use state; no session)"
     },
     {
       "method": "GET",
@@ -6986,11 +7021,11 @@
       "requiredScope": null,
       "resellerAcl": null,
       "featureEntitlement": [],
-      "ownershipSource": "state + binding cookie of the browser that started the flow",
+      "ownershipSource": "state + binding cookie of the browser that started the flow; a link also needs the session that started it",
       "allowedPrincipals": [
         "anonymous"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/auth.rs:handle (browser-bound single-use state; no session)"
+      "enforcementPoint": "rust/crates/xpanel-api/src/external_sign_in.rs (browser-bound single-use state; no session)"
     },
     {
       "method": "GET",
@@ -7004,7 +7039,7 @@
       "allowedPrincipals": [
         "anonymous"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/auth.rs:handle (browser-bound single-use state; no session)"
+      "enforcementPoint": "rust/crates/xpanel-api/src/external_sign_in.rs (browser-bound single-use state; no session)"
     },
     {
       "method": "GET",
@@ -7020,23 +7055,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
-    },
-    {
-      "method": "POST",
-      "path": "/api/auth/external-identities",
-      "surface": "api",
-      "resource": "auth",
-      "requiredScope": "auth:write",
-      "resellerAcl": null,
-      "featureEntitlement": [],
-      "ownershipSource": "caller.sessionId + caller.principal.id (own interactive session; no API token, team member, handoff or mailbox) + binding cookie of the link this session started",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/external_sign_in.rs"
     },
     {
       "method": "POST",
@@ -7052,7 +7071,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/external_sign_in.rs"
     },
     {
       "method": "DELETE",
@@ -7068,7 +7087,7 @@
         "reseller",
         "user"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertOwnSession"
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/external_sign_in.rs"
     },
     {
       "method": "GET",
@@ -7197,7 +7216,7 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
     },
     {
-      "method": "POST",
+      "method": "PUT",
       "path": "/api/server/root-password",
       "surface": "api",
       "resource": "server",
@@ -10221,96 +10240,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/apps/:account",
-      "surface": "api",
-      "resource": "apps",
-      "requiredScope": "apps:read",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "web-apps"
-      ],
-      "ownershipSource": "store.accounts(:account)",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + assertAccountAuthorized"
-    },
-    {
-      "method": "POST",
-      "path": "/api/apps/:account",
-      "surface": "api",
-      "resource": "apps",
-      "requiredScope": "apps:write",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "web-apps"
-      ],
-      "ownershipSource": "store.accounts(:account) + requireDomainAccount(domain, account.id)",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + assertAccountAuthorized + requireDomainAccount"
-    },
-    {
-      "method": "POST",
-      "path": "/api/apps/:account/:appId/staging-clone",
-      "surface": "api",
-      "resource": "apps",
-      "requiredScope": "apps:write",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "web-apps"
-      ],
-      "ownershipSource": "store.accounts(:account)",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + assertAccountAuthorized"
-    },
-    {
-      "method": "POST",
-      "path": "/api/apps/:account/:appId/staging-push",
-      "surface": "api",
-      "resource": "apps",
-      "requiredScope": "apps:write",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "web-apps"
-      ],
-      "ownershipSource": "store.accounts(:account)",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + assertAccountAuthorized"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/apps/:account/:appId",
-      "surface": "api",
-      "resource": "apps",
-      "requiredScope": "apps:write",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "web-apps"
-      ],
-      "ownershipSource": "store.accounts(:account)",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + assertAccountAuthorized"
-    },
-    {
-      "method": "GET",
       "path": "/api/firewall",
       "surface": "api",
       "resource": "firewall",
@@ -12295,22 +12224,40 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:handleAccountAdminRoute"
     },
     {
-      "method": "POST",
+      "method": "GET",
       "path": "/api/accounts/:id/rearrange",
       "sample": "/api/accounts/11111111-1111-4111-8111-111111111111/rearrange",
       "surface": "api",
       "resource": "accounts",
-      "requiredScope": "accounts:write",
-      "resellerAcl": "edit-account",
+      "requiredScope": "accounts:read",
+      "resellerAcl": null,
       "featureEntitlement": [],
-      "ownershipSource": "root principal only in the handler",
+      "ownershipSource": "rootOnly",
       "allowedPrincipals": [
         "root"
       ],
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:handleAccountAdminRoute"
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs (rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rearrange"
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/:id/rearrange",
+      "sample": "/api/accounts/11111111-1111-4111-8111-111111111111/rearrange",
+      "surface": "api",
+      "resource": "accounts",
+      "requiredScope": "accounts:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs (rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rearrange"
     },
     {
       "method": "POST",
@@ -12699,16 +12646,16 @@
       "surface": "api",
       "resource": "accounts",
       "requiredScope": "accounts:write",
-      "resellerAcl": "edit-account",
+      "resellerAcl": null,
       "featureEntitlement": [],
-      "ownershipSource": "root principal only in the handler",
+      "ownershipSource": "rootOnly",
       "allowedPrincipals": [
         "root"
       ],
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:handleAccountAdminRoute"
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs (rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rearrange"
     },
     {
       "method": "GET",

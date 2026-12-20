@@ -1,90 +1,284 @@
-//! The panel update check. It lists the signed releases staged in the trusted release directory
-//! that are newer than the running version and records when each was first seen.
+//! The panel updater. It lists the releases staged under `/opt/xpanel/releases` that are newer
+//! than the running version and, when the administrator chose automatic updates, starts the newest
+//! one the saved policy admits at the saved updater time.
 //!
-//! It never installs: an upgrade is started by root from the Update page, which runs every
-//! preflight, lock and signature check of `xpanel-lifecycle`. This host has no release fetcher and
-//! no saved principal to start an unattended upgrade as, so automatic installation stays off.
+//! It starts the same upgrade as the Upgrade page: `LifecycleClient::start_upgrade` runs every
+//! preflight, and `xpanel-lifecycle` verifies the signed release, takes the database backup and
+//! restores it when a check fails. Nothing here downloads a release.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use xpanel_core::Result;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use xpanel_core::{Result, msgid};
+use xpanel_state::backup_cron::BackupCron;
+use xpanel_state::update_policy::{
+    DEFAULT_SCHEDULE, Mode, PREFERENCES_FILE, SCHEDULE_FILE, START_WINDOW, UpdatePreferences, due,
+    select,
+};
 
+use crate::ports::DurableJobRecord;
 use crate::routes::AgentAppState;
+use crate::schedulers::iso;
 use crate::state_store::{atomic_write_json, read_json_if_exists};
 
 pub const UPDATER_LEDGER: &str = "/var/lib/xpanel/updater.json";
-pub const UPDATER_INTERVAL_SECS: u64 = 3600;
+pub const UPDATER_INTERVAL_SECS: u64 = 300;
+const ACTOR: &str = "system:updater";
+const UPGRADE_JOB: &str = "panel.upgrade";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    NothingDue,
+    Refused,
+    Started,
+    Updated,
+    Failed,
+}
+
+/// What the last scheduled run did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunResult {
+    pub at: String,
+    pub outcome: Outcome,
+    pub version: Option<String>,
+    pub reason: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct UpdaterLedger {
     pub checked_at: Option<String>,
     pub current: Option<String>,
-    #[serde(default)]
     pub available: Vec<String>,
     /// Version to the first check that saw it staged.
-    #[serde(default)]
     pub first_seen: BTreeMap<String, String>,
+    /// The running version and the staged ones that already ran or were started here. A rollback
+    /// or a failed upgrade leaves its release staged; only the operator starts it again.
+    pub tried: BTreeSet<String>,
+    /// The last time the saved schedule was served, with or without an update.
+    pub last_run_at: Option<String>,
+    pub last_result: Option<RunResult>,
+    /// Why the administrator was not told about the last result.
+    pub mail_error: Option<String>,
+    /// The last refusal the administrator was told about.
+    pub refused_at: Option<String>,
+    /// The last automatic upgrade whose result was reported.
+    pub reported_job: Option<String>,
 }
 
-fn core_version(v: &str) -> Option<(u64, u64, u64)> {
-    let core = v.split(['-', '+']).next()?;
-    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
-    let out = (parts.next()??, parts.next()??, parts.next()??);
-    parts.next().is_none().then_some(out)
-}
-
-/// Signed staged versions newer than `current`, newest first.
-pub fn newer_releases(current: &str, staged: &[serde_json::Value]) -> Vec<String> {
-    let Some(cur) = core_version(current) else {
-        return Vec::new();
-    };
-    let mut out: Vec<(u64, u64, u64, String)> = staged
-        .iter()
-        .filter(|s| {
-            s.get("hasManifest").and_then(serde_json::Value::as_bool) == Some(true)
-                && s.get("hasSignature").and_then(serde_json::Value::as_bool) == Some(true)
-        })
-        .filter_map(|s| {
-            let v = s.get("version")?.as_str()?;
-            let (a, b, c) = core_version(v).filter(|t| *t > cur)?;
-            Some((a, b, c, v.to_owned()))
-        })
-        .collect();
-    out.sort_by(|x, y| y.cmp(x));
-    out.into_iter().map(|t| t.3).collect()
-}
-
-pub fn tick(st: &AgentAppState, ledger_path: &Path, checked_at: &str) -> Result<String> {
-    let current = st.lifecycle.current_version.clone();
-    let available = newer_releases(&current, &st.lifecycle.list_staged_releases());
-    let saved: UpdaterLedger = read_json_if_exists(ledger_path)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+fn observe(
+    saved: UpdaterLedger,
+    current: &str,
+    available: Vec<String>,
+    upgrades: &[DurableJobRecord],
+    at: &str,
+) -> UpdaterLedger {
     let first_seen = available
         .iter()
         .map(|v| {
-            let at = saved.first_seen.get(v).cloned();
-            (v.clone(), at.unwrap_or_else(|| checked_at.to_owned()))
+            let seen = saved.first_seen.get(v).cloned();
+            (v.clone(), seen.unwrap_or_else(|| at.to_owned()))
         })
         .collect();
-    let outcome = match available.first() {
-        Some(v) => format!("{v} is staged and signed; start it from the Update page"),
-        None => "up to date".to_owned(),
+    let mut tried = saved.tried;
+    tried.extend(upgrades.iter().map(|j| target_version(j).to_owned()));
+    tried.retain(|v| available.contains(v));
+    tried.insert(current.to_owned());
+    UpdaterLedger {
+        checked_at: Some(at.to_owned()),
+        current: Some(current.to_owned()),
+        available,
+        first_seen,
+        tried,
+        ..saved
+    }
+}
+
+fn target_version(job: &DurableJobRecord) -> &str {
+    job.detail["targetVersion"].as_str().unwrap_or_default()
+}
+
+/// The result of a finished automatic upgrade; `None` while it is not recorded.
+fn finished(job: &DurableJobRecord, at: &str) -> Option<RunResult> {
+    let (outcome, reason) = match job.status.as_str() {
+        "queued" | "running" => return None,
+        "succeeded" => (Outcome::Updated, None),
+        _ => (Outcome::Failed, job.error.clone()),
     };
-    atomic_write_json(
-        ledger_path,
-        &UpdaterLedger {
-            checked_at: Some(checked_at.to_owned()),
-            current: Some(current),
-            available,
-            first_seen,
-        },
-        0o600,
-    )?;
+    Some(RunResult {
+        at: at.to_owned(),
+        outcome,
+        version: Some(target_version(job).to_owned()),
+        reason,
+    })
+}
+
+/// The administrator's mail about a result: its subject and text.
+fn message(result: &RunResult, current: &str) -> (String, String) {
+    let version = result.version.as_deref().unwrap_or_default();
+    let reason = result
+        .reason
+        .as_deref()
+        .unwrap_or("No reason was recorded.");
+    let running = format!("The running version is {current}.");
+    match result.outcome {
+        Outcome::Updated => (format!("xPanel was updated to {version}"), running),
+        Outcome::Refused => (
+            format!("The automatic update to {version} could not start"),
+            format!(
+                "{reason}\n{running} It is tried again until one hour after the scheduled time, then at the next one."
+            ),
+        ),
+        _ => (
+            format!("The automatic update to {version} did not finish"),
+            format!(
+                "{reason}\n{running} It is not tried again automatically. Review it on the Upgrade page and start it there."
+            ),
+        ),
+    }
+}
+
+async fn tell(st: &AgentAppState, ledger: &mut UpdaterLedger, result: &RunResult) {
+    let (subject, text) = message(result, &st.lifecycle.current_version);
+    ledger.mail_error = crate::alerts::admin_mail(st, &subject, &text)
+        .await
+        .err()
+        .map(|e| e.message);
+}
+
+/// A job that is running now. One left behind by a crash stops counting after a day.
+async fn busy(st: &AgentAppState, now: OffsetDateTime) -> Result<bool> {
+    let since = iso(now - time::Duration::days(1));
+    Ok(st
+        .db
+        .list_durable_jobs(None, Some("running"), 100)
+        .await?
+        .iter()
+        .any(|j| j.updated_at > since))
+}
+
+/// Serves one firing of the schedule. A refusal leaves it open, so the next ticks try again until
+/// the start window closes.
+async fn scheduled_run(
+    st: &AgentAppState,
+    ledger: &mut UpdaterLedger,
+    prefs: &UpdatePreferences,
+    now: OffsetDateTime,
+) -> Result<RunResult> {
+    let at = iso(now);
+    let target = select(
+        &st.lifecycle.current_version,
+        &ledger.available,
+        prefs,
+        &ledger.first_seen,
+        &ledger.tried,
+        now,
+    )
+    .map(str::to_owned);
+    let result = |outcome, reason| RunResult {
+        at: at.clone(),
+        outcome,
+        version: target.clone(),
+        reason,
+    };
+    let Some(version) = &target else {
+        ledger.last_run_at = Some(at.clone());
+        return Ok(result(Outcome::NothingDue, None));
+    };
+    let refusal = if busy(st, now).await? {
+        msgid("Another job is running on this server.").to_owned()
+    } else {
+        let started = st
+            .lifecycle
+            .start_upgrade(version, None, &format!("upgrade {version}"), ACTOR)
+            .await;
+        match started {
+            Err(e) if e.detail.contains_key("preflight") => e.message,
+            // Past the preflight the upgrade job holds the outcome; a later tick reports it.
+            other => {
+                ledger.last_run_at = Some(at.clone());
+                return Ok(match other {
+                    Ok(_) => result(Outcome::Started, None),
+                    Err(e) => result(Outcome::Failed, Some(e.message)),
+                });
+            }
+        }
+    };
+    let refused = result(Outcome::Refused, Some(refusal));
+    let told = ledger
+        .refused_at
+        .as_deref()
+        .and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok())
+        .is_some_and(|t| now - t <= START_WINDOW);
+    if !told {
+        ledger.refused_at = Some(at.clone());
+        tell(st, ledger, &refused).await;
+    }
+    Ok(refused)
+}
+
+pub async fn tick(st: &AgentAppState, now: OffsetDateTime) -> Result<String> {
+    let path = Path::new(UPDATER_LEDGER);
+    let saved: UpdaterLedger = read_json_if_exists(path)?.unwrap_or_default();
+    let current = st.lifecycle.current_version.clone();
+    let upgrades = st
+        .db
+        .list_durable_jobs(Some(UPGRADE_JOB), None, 100)
+        .await?;
+    let mut ledger = observe(
+        saved,
+        &current,
+        st.lifecycle.staged_releases(),
+        &upgrades,
+        &iso(now),
+    );
+
+    let mut open = false;
+    if let Some(job) = upgrades.iter().find(|j| j.actor == ACTOR)
+        && ledger.reported_job.as_ref() != Some(&job.id)
+    {
+        match finished(job, &iso(now)) {
+            Some(result) => {
+                tell(st, &mut ledger, &result).await;
+                ledger.last_result = Some(result);
+                ledger.reported_job = Some(job.id.clone());
+            }
+            None => open = true,
+        }
+    }
+
+    let server = st.store.root_dir().join(xpanel_state::paths::SERVER_DIR);
+    let prefs = UpdatePreferences::from_saved(
+        read_json_if_exists::<serde_json::Value>(&server.join(PREFERENCES_FILE))?.as_ref(),
+    );
+    let saved_schedule =
+        read_json_if_exists::<serde_json::Value>(&server.join(SCHEDULE_FILE))?.unwrap_or_default();
+    let schedule = BackupCron::parse(
+        saved_schedule["updater"]
+            .as_str()
+            .unwrap_or(DEFAULT_SCHEDULE),
+    );
+    if !open
+        && prefs.updates == Mode::Automatic
+        && schedule.is_some_and(|s| due(&s, ledger.last_run_at.as_deref(), now))
+    {
+        ledger.last_result = Some(scheduled_run(st, &mut ledger, &prefs, now).await?);
+    }
+
+    let outcome = match (&ledger.mail_error, ledger.available.first()) {
+        (Some(e), _) => format!("the administrator was not told about the last update: {e}"),
+        (None, Some(v)) if prefs.updates == Mode::Manual => {
+            format!("{v} is staged; start it from the Upgrade page")
+        }
+        (None, Some(v)) => format!("{v} is staged for the automatic update"),
+        (None, None) => "up to date".to_owned(),
+    };
+    atomic_write_json(path, &ledger, 0o600)?;
     Ok(outcome)
 }
 
@@ -93,16 +287,51 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn job(status: &str, target: &str, error: Option<&str>) -> DurableJobRecord {
+        serde_json::from_value(json!({
+            "id": "j1", "kind": UPGRADE_JOB, "status": status, "actor": ACTOR, "error": error,
+            "detail": { "targetVersion": target }, "createdAt": "", "updatedAt": "",
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn only_signed_newer_releases_are_offered_newest_first() {
-        let staged = [
-            json!({ "version": "0.2.0", "hasManifest": true, "hasSignature": true }),
-            json!({ "version": "0.1.10", "hasManifest": true, "hasSignature": true }),
-            json!({ "version": "0.3.0", "hasManifest": true, "hasSignature": false }),
-            json!({ "version": "0.1.9", "hasManifest": true, "hasSignature": true }),
-        ];
-        assert_eq!(newer_releases("0.1.9", &staged), ["0.2.0", "0.1.10"]);
-        assert!(newer_releases("0.2.0", &staged).is_empty());
-        assert!(newer_releases("garbage", &staged).is_empty());
+    fn a_release_that_ran_or_was_started_stays_with_the_operator() {
+        let at = "2026-12-20T03:30:00Z";
+        let available = || vec!["0.3.0".to_owned(), "0.2.0".to_owned()];
+        // 0.2.0 was running; the operator went back to 0.1.0, and 0.3.0 was started and failed.
+        let on_two = observe(
+            UpdaterLedger::default(),
+            "0.2.0",
+            vec!["0.3.0".into()],
+            &[],
+            at,
+        );
+        let back = observe(
+            on_two,
+            "0.1.0",
+            available(),
+            &[job("failed", "0.3.0", None)],
+            "2026-12-21T03:30:00Z",
+        );
+        // The job list forgets old jobs; the ledger does not.
+        let later = observe(back, "0.1.0", available(), &[], "2026-12-22T03:30:00Z");
+        assert_eq!(
+            later.tried,
+            ["0.1.0", "0.2.0", "0.3.0"].map(String::from).into()
+        );
+        assert_eq!(later.first_seen["0.3.0"], at);
+    }
+
+    #[test]
+    fn the_result_mail_names_the_outcome_and_waits_for_it() {
+        let at = "2026-12-20T03:35:00Z";
+        assert_eq!(finished(&job("running", "0.2.0", None), at), None);
+        let done = finished(&job("succeeded", "0.2.0", None), at).unwrap();
+        assert_eq!(message(&done, "0.2.0").0, "xPanel was updated to 0.2.0");
+        let failed = finished(&job("failed", "0.2.0", Some("health check failed")), at).unwrap();
+        let (subject, text) = message(&failed, "0.1.0");
+        assert!(subject.contains("did not finish"));
+        assert!(text.starts_with("health check failed\nThe running version is 0.1.0."));
     }
 }

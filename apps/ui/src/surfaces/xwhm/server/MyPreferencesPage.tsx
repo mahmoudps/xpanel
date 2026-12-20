@@ -20,6 +20,8 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useAdoptUiTheme } from '../../../themes/UiThemeShell.tsx'
 import { DEFAULT_UI_THEME } from '../../../themes/registry.ts'
+import { ExternalIdentitiesPanel, SecurityQuestionsPanel } from '../../SignInSecurity.tsx'
+import { StatisticsLocksCard } from './StatisticsLocksCard.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -59,7 +61,7 @@ function builtInThemeLabel(id: string, locale: Parameters<typeof bi>[0]): string
 export default function MyPreferencesPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
-  const { setLanguage, setTheme, setDensity } = useAuth()
+  const { me, setLanguage, setTheme, setDensity } = useAuth()
   const adoptUiTheme = useAdoptUiTheme()
 
   const { data, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
@@ -188,7 +190,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
           onRetry={() => void loadAll()}
         />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div data-ds-dashboard="true" className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <Card className="lg:col-span-7">
             <CardHeader
               title={bi(locale, 'Administrator workspace preferences', 'تفضيلات مساحة عمل المسؤول')}
@@ -294,6 +296,14 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
             </Card>
           ) : null}
         </div>
+      )}
+
+      {me?.principal.kind === 'reseller' && <StatisticsLocksCard />}
+      {me && !me.impersonation && (
+        <>
+          <ExternalIdentitiesPanel hideWhenUnavailable />
+          <SecurityQuestionsPanel totpEnabled={me.totpEnabled} />
+        </>
       )}
     </div>
   )

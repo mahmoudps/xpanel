@@ -140,14 +140,23 @@ pub fn firewall_ports(access: &AccessFile) -> BTreeSet<u16> {
         .collect()
 }
 
-/// The firewall ports of the saved binding on this host, read by the compiler.
-pub fn saved_firewall_ports() -> Result<BTreeSet<u16>> {
+fn saved() -> Result<AccessFile> {
     let text = match std::fs::read_to_string(PATH_ACCESS) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err(review()),
     };
-    Ok(firewall_ports(&parse_access(text.as_deref())?))
+    parse_access(text.as_deref())
+}
+
+/// The firewall ports of the saved binding on this host, read by the compiler.
+pub fn saved_firewall_ports() -> Result<BTreeSet<u16>> {
+    Ok(firewall_ports(&saved()?))
+}
+
+/// The port the account panel answers on.
+pub fn account_panel_port() -> Result<u16> {
+    Ok(saved()?.ports.xpanel)
 }
 
 /// Local TCP ports in LISTEN state from `ss -H -l -t -n`.

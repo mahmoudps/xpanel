@@ -2,6 +2,7 @@
 //! with `SO_PEERCRED` peer verification, host reconciler, metrics, backups, PTY sessions,
 //! confined account file runner, and socket-activated `xpanel-lifecycle` upgrade coordinator.
 
+mod account_database_insights;
 pub mod account_files;
 pub mod account_git;
 pub mod account_health;
@@ -9,6 +10,7 @@ pub mod account_pgp;
 pub mod account_repair;
 pub mod account_runtime;
 pub mod account_software;
+mod account_traffic;
 pub mod account_views;
 pub mod addon_files;
 pub mod alerts;
@@ -23,12 +25,14 @@ pub mod backups;
 pub mod bandwidth;
 pub mod cloudflare;
 pub mod compiler;
+pub mod compiler_access;
 pub mod cpanel_fetch;
 pub mod cpanel_import;
 pub mod crypto_util;
 pub mod ctr_compose;
 pub mod ctr_policy;
 pub mod ctr_workspace;
+mod database_logs;
 pub mod db_adapter;
 pub mod db_admin;
 pub mod db_mongodb;
@@ -43,12 +47,22 @@ pub mod default_site_requests;
 pub mod directory_privacy;
 pub mod dns_cluster;
 pub mod dns_host;
+mod dns_providers;
+pub mod dns_transfer;
 pub mod dynamic_dns;
+mod edge_compression;
 pub mod error;
 pub mod executor;
 pub mod firewall_services;
+pub mod fork_bomb;
+mod frp;
+mod ftp_log;
 pub mod ftp_sessions;
+pub mod home_move;
+mod host_access;
+mod host_call;
 pub mod host_composer;
+mod host_daemons;
 pub mod host_databases;
 pub mod host_info;
 pub mod host_jobs;
@@ -57,16 +71,21 @@ pub mod host_observer;
 pub mod host_ops;
 pub mod host_packages;
 pub mod host_php_software;
+mod host_scheduler;
 pub mod host_security_tools;
 pub mod host_tuning;
 pub mod host_watch;
 pub mod htaccess_blocks;
 pub mod htaccess_editor;
 pub mod htaccess_policy;
+pub mod identity_provider;
 pub mod integrations;
 pub mod leech_protection;
 pub mod lifecycle_client;
+mod lifecycle_hooks;
+mod linux_tools;
 pub mod listener;
+mod log_cleanup;
 pub mod log_rotation;
 pub mod log_security;
 pub mod mail_calendar;
@@ -90,16 +109,21 @@ pub mod mariadb_ops;
 pub mod mariadb_upgrade;
 pub mod mongo_wire;
 pub mod network_tools;
+mod nightly;
 pub mod opendkim;
 mod ops_health;
 mod ops_maintenance;
 pub mod outbound_usage;
 pub mod panel_binding;
+mod pear;
 pub mod peer_auth;
+pub mod php_functions;
 pub mod phpmyadmin;
 pub mod phppgadmin;
 pub mod ports;
 pub mod postgres;
+mod process_killer;
+mod process_log;
 pub mod reconciler;
 pub mod release_packages;
 pub mod repair_center;
@@ -107,19 +131,26 @@ pub mod root_identity;
 pub mod root_ssh_keys;
 pub mod routes;
 pub mod schedulers;
+mod secondary_dns;
 pub mod server_health;
+mod server_logs;
 pub mod server_network;
 pub mod service_detail;
+pub mod shell_jail;
 pub mod site_applications;
 pub mod site_expiry;
+mod site_health;
 pub mod site_publisher;
+mod site_quota;
 pub mod site_software;
+mod source_builds;
 pub mod ssh_autoban;
 pub mod ssh_host;
 pub mod ssh_login_alarm;
 pub mod ssl_store;
 pub mod staging;
 pub mod state_store;
+mod support_summary;
 pub mod system_updates;
 pub mod terminal;
 #[cfg(test)]
@@ -130,6 +161,7 @@ pub mod transfer_tasks;
 pub mod trusted_proxies;
 pub mod updater;
 pub mod waf;
+mod waf_vendors;
 pub mod web_apps;
 pub mod web_directives;
 pub mod web_engine;
@@ -161,9 +193,7 @@ use crate::db_adapter::SqliteAgentDb;
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::host_info::HostMetricsService;
-use crate::lifecycle_client::{
-    DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_TRUSTED_RELEASES_DIR, LifecycleClient,
-};
+use crate::lifecycle_client::{DEFAULT_LIFECYCLE_PUB_PATH, DEFAULT_RELEASES_DIR, LifecycleClient};
 use crate::listener::{resolve_socket_gid, serve_unix_listener};
 use crate::peer_auth::{
     assert_agent_credential, load_agent_credential_file, resolve_provisioned_peer_uids,
@@ -327,12 +357,12 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         DEFAULT_LIFECYCLE_OPERATOR_SOCK,
     );
     let launcher_pub = env_path("XPANEL_LIFECYCLE_PUB_PATH", DEFAULT_LIFECYCLE_PUB_PATH);
-    let trusted_releases = env_path("XPANEL_TRUSTED_RELEASES_DIR", DEFAULT_TRUSTED_RELEASES_DIR);
+    let releases_dir = env_path("XPANEL_RELEASES_DIR", DEFAULT_RELEASES_DIR);
     let lifecycle = Arc::new(LifecycleClient::new(
         upgrade_sock,
         operator_sock,
         launcher_pub,
-        trusted_releases,
+        releases_dir,
         store.clone(),
         db.clone(),
         executor.clone(),
@@ -456,7 +486,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                             continue;
                         }
                     };
-                    if let Err(err) = bg_metrics.collect_once().await {
+                    if let Err(err) = bg_metrics.collect_scheduled().await {
                         tracing::debug!(error = %err, "host metrics sample skipped");
                     }
                     if let Err(err) = bg_reconciler.collect_account_metrics().await {
@@ -636,14 +666,25 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             |st| async move { mail_marketing::tick(&st).await },
         ),
         spawn_scheduler(
+            "process-log",
+            process_log::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { process_log::tick(&st).await },
+        ),
+        spawn_scheduler(
+            "nightly",
+            nightly::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { nightly::tick(&st).await },
+        ),
+        spawn_scheduler(
             "updater",
             updater::UPDATER_INTERVAL_SECS,
             state.clone(),
             shutdown_rx.clone(),
-            |st| async move {
-                let at = schedulers::iso(time::OffsetDateTime::now_utc());
-                updater::tick(&st, Path::new(updater::UPDATER_LEDGER), &at)
-            },
+            |st| async move { updater::tick(&st, time::OffsetDateTime::now_utc()).await },
         ),
     ];
 

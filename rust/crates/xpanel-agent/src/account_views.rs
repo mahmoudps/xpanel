@@ -3,7 +3,8 @@
 use serde_json::{Value, json};
 use xpanel_core::Limit;
 
-use crate::crypto_util::sha256_hex;
+use crate::executor::LinuxHostExecutor;
+use crate::host_info::read_host_services;
 use crate::ports::{AccountRecord, PlanRecord, now_iso_millis_utc};
 use crate::state_store::FileDesiredStateStore;
 
@@ -37,7 +38,9 @@ pub fn build_account_live_resources(
     let dbs = store
         .list_databases(&acc.account.id)
         .unwrap_or_default()
-        .len();
+        .iter()
+        .filter(|d| d.engine != "postgresql" && d.trashed_at.is_none())
+        .count();
     let plan_obj = plan.map(|p| {
         let eff = acc.effective_resources(p);
         json!({
@@ -71,7 +74,7 @@ pub fn build_account_live_resources(
         "account": {
             "username": acc.account.username,
             "primaryDomain": acc.account.primary_domain,
-            "configuredSlice": format!("xpanel-acct-{}.slice", acc.account.uid),
+            "configuredSlice": format!("xpanel-{}.slice", acc.account.uid),
         },
         "plan": plan_obj,
         "usage": usage,
@@ -86,11 +89,11 @@ pub fn build_account_live_resources(
 }
 
 /// Canonical payload for `/accounts/{username}/server-information` (`ServerInformationPayload`).
-pub fn build_account_server_info(
+pub async fn build_account_server_info(
+    executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
     acc: &AccountRecord,
     os_id: &str,
-    info: &Value,
 ) -> Value {
     let plan_name = store
         .get_plan(&acc.account.plan_id)
@@ -99,17 +102,31 @@ pub fn build_account_server_info(
         .map(|p| p.name)
         .unwrap_or_else(|| acc.account.plan_id.clone());
     let os_rel = read_os_release();
-    let hostname = std::fs::read_to_string("/etc/hostname")
-        .map(|s| s.trim().to_owned())
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "localhost".to_owned());
-    let versions = info.get("version");
+        .map(|s| s.trim().to_owned());
+    let (services, nginx, apache2, httpd, mariadb, postgresql, perl, python) = tokio::join!(
+        read_host_services(executor),
+        program_version(executor, "/usr/sbin/nginx", "-v"),
+        program_version(executor, "/usr/sbin/apache2", "-v"),
+        program_version(executor, "/usr/sbin/httpd", "-v"),
+        program_version(executor, "/usr/bin/mariadb", "--version"),
+        program_version(executor, "/usr/bin/psql", "--version"),
+        program_version(executor, "/usr/bin/perl", "--version"),
+        program_version(executor, "/usr/bin/python3", "--version"),
+    );
+    // An account reads which services run here, not which ones the server could have.
+    let services = services.ok().map(|rows| {
+        rows.into_iter()
+            .filter(|s| s.state != "not-installed")
+            .map(|s| json!({ "id": s.id, "label": s.label, "state": s.state }))
+            .collect::<Vec<_>>()
+    });
     json!({
         "context": { "accountId": acc.account.id },
         "plan": plan_name,
         "hostname": hostname,
-        "panelVersion": env!("CARGO_PKG_VERSION"),
+        "panelVersion": xpanel_os::panel_release::installed(),
         "os": {
             "id": os_rel.0.unwrap_or_else(|| os_id.to_owned()),
             "version": os_rel.1.unwrap_or_default(),
@@ -118,21 +135,46 @@ pub fn build_account_server_info(
         },
         "primaryDomain": acc.account.primary_domain,
         "versions": {
-            "nginx": versions.and_then(|v| v.get("nginx")).cloned().unwrap_or(Value::Null),
-            "apache": versions.and_then(|v| v.get("apache")).cloned().unwrap_or(Value::Null),
-            "mariadb": versions.and_then(|v| v.get("mariadb")).cloned().unwrap_or(Value::Null),
-            "postgresql": versions.and_then(|v| v.get("postgresql")).cloned().unwrap_or(Value::Null),
-            "perl": Value::Null,
-            "python": Value::Null,
+            "nginx": nginx,
+            "apache": apache2.or(httpd),
+            "mariadb": mariadb,
+            "postgresql": postgresql,
+            "perl": perl,
+            "python": python,
         },
         "paths": {
             "sendmail": "/usr/sbin/sendmail",
             "perl": "/usr/bin/perl",
         },
-        "services": [],
+        "services": services,
         "username": acc.account.username,
         "observedAt": now_iso_millis_utc(),
     })
+}
+
+async fn program_version(
+    executor: &LinuxHostExecutor,
+    program: &str,
+    flag: &str,
+) -> Option<String> {
+    if !std::path::Path::new(program).exists() {
+        return None;
+    }
+    let argv = [program.to_owned(), flag.to_owned()];
+    let res = executor.run_command(&argv).await.ok()?;
+    // nginx answers on standard error
+    version_in(&format!("{} {}", res.stdout, res.stderr))
+}
+
+/// The first dotted number of a program's version answer; MariaDB clients before 11 name the
+/// server release after `Distrib`.
+fn version_in(text: &str) -> Option<String> {
+    text.rsplit("Distrib ")
+        .next()?
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .map(|word| word.trim_matches('.'))
+        .find(|word| word.contains('.'))
+        .map(str::to_owned)
 }
 
 fn read_os_release() -> (Option<String>, Option<String>) {
@@ -158,80 +200,6 @@ fn read_kernel_release() -> String {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|_| "linux".to_owned())
-}
-
-/// Canonical payload for `/accounts/{username}/database-insights` (`DatabaseInsightsResponse`).
-pub fn build_account_db_insights(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
-    let dbs = store.list_databases(&acc.account.id).unwrap_or_default();
-    let users: Vec<_> = store
-        .read_snapshot()
-        .map(|s| s.database_users)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|u| u.account_id == acc.account.id)
-        .collect();
-    let db_rows: Vec<Value> = dbs
-        .iter()
-        .map(|d| {
-            json!({
-                "name": d.name,
-                "server": Value::Null,
-                "tables": Value::Null,
-            })
-        })
-        .collect();
-    let user_rows: Vec<Value> = users
-        .iter()
-        .map(|u| {
-            json!({
-                "name": u.name,
-                "server": Value::Null,
-                "hosts": Value::Null,
-            })
-        })
-        .collect();
-    json!({
-        "context": {
-            "accountId": acc.account.id,
-            "username": acc.account.username,
-        },
-        "state": "unavailable",
-        "observedAt": now_iso_millis_utc(),
-        "limits": {
-            "maxDatabases": 100,
-            "maxUsers": 100,
-            "tablesPerDatabase": 200,
-        },
-        "omitted": { "databases": 0, "users": 0 },
-        "databases": db_rows,
-        "users": user_rows,
-    })
-}
-
-/// Canonical payload for `/accounts/{username}/traffic-monitor` (`TrafficMonitorView`).
-pub fn build_account_traffic_view(store: &FileDesiredStateStore, acc: &AccountRecord) -> Value {
-    let domains: Vec<String> = store
-        .list_domains(Some(&acc.account.id))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| d.name)
-        .collect();
-    let rev = sha256_hex(format!("traffic:{}", acc.account.id).as_bytes());
-    json!({
-        "context": {
-            "username": acc.account.username,
-            "domain": domains.first().cloned(),
-            "domains": domains,
-        },
-        "state": "unavailable",
-        "observedAt": Value::Null,
-        "summary": Value::Null,
-        "dailyVisitors": [],
-        "recentRequests": [],
-        "topUserAgents": [],
-        "topClientIps": [],
-        "ipBlocker": { "available": false, "revision": rev, "blockedCount": 0 },
-    })
 }
 
 /// One `xpanel_metrics` line of a site access log, as the log view shows it.
@@ -346,5 +314,34 @@ mod log_view_tests {
         let error = parse_error_log_line("2026/12/17 10:00:00 [warn] 12#12: *3 upstream timed out");
         assert_eq!(error["level"], "warn");
         assert_eq!(error["time"], "2026/12/17 10:00:00");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_in;
+
+    #[test]
+    fn versions_are_read_from_what_each_program_prints() {
+        for (text, version) in [
+            (" nginx version: nginx/1.26.3 (Ubuntu)", "1.26.3"),
+            ("Server version: Apache/2.4.62 (AlmaLinux)", "2.4.62"),
+            (
+                "mariadb  Ver 15.1 Distrib 10.11.8-MariaDB, for debian-linux-gnu (x86_64)",
+                "10.11.8",
+            ),
+            (
+                "mariadb from 11.4.5-MariaDB, client 15.2 for Linux (x86_64)",
+                "11.4.5",
+            ),
+            (
+                "This is perl 5, version 40, subversion 1 (v5.40.1) built for x86_64",
+                "5.40.1",
+            ),
+            ("Python 3.12.3", "3.12.3"),
+        ] {
+            assert_eq!(version_in(text).as_deref(), Some(version), "{text}");
+        }
+        assert_eq!(version_in("command not found"), None);
     }
 }

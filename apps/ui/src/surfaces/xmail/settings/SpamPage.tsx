@@ -11,10 +11,12 @@ import { PageHeader } from '../../../components/PageHeader.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
+import { BoxTrapperPanel } from '../../BoxTrapper.tsx'
 import {
   bi,
   formatApiError,
@@ -61,6 +63,7 @@ const EXACT_EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-
 export function SpamPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useXmailPageMeta(props)
   const { pushToast } = useToast()
+  const [activeTab, setActiveTab] = useState('policy')
 
   const { data: view, loading, error, reload: loadSpam } = useLiveResource((signal) =>
     apiGet<MailboxSpamView>('/api/webmail/spam-preferences', { signal }),
@@ -250,7 +253,7 @@ export function SpamPage(props: WorkspacePageProps) {
             />
           ) : undefined
         }
-        primaryAction={{
+        primaryAction={activeTab !== 'policy' ? undefined : {
           label: saving ? t('common.saving') : t('common.save'),
           icon: <Save className="size-4" />,
           disabled: loading || Boolean(loadError) || saving || !canSave,
@@ -260,239 +263,254 @@ export function SpamPage(props: WorkspacePageProps) {
         }}
       />
 
-      {loading ? (
-        <SettingsLoadingCard rows={5} />
-      ) : loadError ? (
-        <SettingsLoadError error={loadError} onRetry={() => { void loadSpam() }} />
-      ) : view ? (
-        <div className="space-y-6">
-          <StatStrip items={stats} />
+      <Tabs
+        value={activeTab}
+        onValueChange={setActiveTab}
+        items={[
+          {
+            value: 'policy',
+            label: bi(locale, 'Spam filter', 'مرشح البريد المزعج'),
+            content: loading ? (
+              <SettingsLoadingCard rows={5} />
+            ) : loadError ? (
+              <SettingsLoadError error={loadError} onRetry={() => { void loadSpam() }} />
+            ) : view ? (
+              <div className="space-y-6">
+                <StatStrip items={stats} />
 
-          {view.review && (
-            <ErrorState
-              title={bi(locale, 'Mailbox binding review required', 'يلزم مراجعة ربط صندوق البريد')}
-              message={bi(
-                locale,
-                'Saved spam overrides belong to a prior mailbox lifecycle and are locked until reviewed by the account owner.',
-                'تخصيصات البريد المزعج المحفوظة تعود لدورة سابقة لصندوق البريد وهي مقفلة لحين مراجعة مالك الحساب.',
-              )}
-            />
-          )}
-
-          <LiveFormNotice form={spamForm} />
-          {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
-
-          <Card>
-            <CardHeader
-              title={bi(locale, 'Threshold & routing policy', 'عتبة التصفية والتوجيه')}
-              subtitle={
-                view.inherited.autoDeleteFloor !== null
-                  ? bi(
+                {view.review && (
+                  <ErrorState
+                    title={bi(locale, 'Mailbox binding review required', 'يلزم مراجعة ربط صندوق البريد')}
+                    message={bi(
                       locale,
-                      `Account auto-delete floor: ${view.inherited.autoDeleteFloor}`,
-                      `الحد الأدنى للحذف التلقائي على الحساب: ${view.inherited.autoDeleteFloor}`,
-                    )
-                  : undefined
-              }
-            />
-            <CardBody>
-              <form className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
-                <Switch
-                  label={bi(locale, 'Inherit account spam policy', 'وراثة سياسة الحساب للبريد المزعج')}
-                  description={bi(
-                    locale,
-                    'When enabled, score and Spam folder settings follow the hosting account defaults.',
-                    'عند التفعيل، تتبع إعدادات النقاط ومجلد البريد المزعج إعدادات الحساب الافتراضية.',
-                  )}
-                  checked={inherit}
-                  onCheckedChange={setInherit}
-                  disabled={!canSave || saving}
-                />
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Switch
-                    label={bi(locale, 'Enable mailbox spam filtering', 'تفعيل تصفية البريد المزعج للصندوق')}
-                    checked={enabled}
-                    onCheckedChange={setEnabled}
-                    disabled={!canSave || saving || inherit}
-                  />
-                  <Switch
-                    label={bi(locale, 'Deliver tagged spam to Spam folder', 'توجيه الرسائل المزعجة إلى مجلد Spam')}
-                    checked={spamBoxEnabled}
-                    onCheckedChange={setSpamBoxEnabled}
-                    disabled={!canSave || saving || inherit}
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field
-                    label={bi(locale, 'Spam score threshold (0-100)', 'عتبة نقاط البريد المزعج (0-100)')}
-                    hint={bi(locale, 'Standard threshold is 5. Lower values are stricter.', 'العتبة القياسية هي 5. القيم الأقل أكثر صرامة.')}
-                  >
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="0.5"
-                        value={addHeaderScore}
-                        onChange={e => setAddHeaderScore(e.target.value)}
-                        disabled={!canSave || saving || inherit}
-                        technicalLtr
-                      />
+                      'Saved spam overrides belong to a prior mailbox lifecycle and are locked until reviewed by the account owner.',
+                      'تخصيصات البريد المزعج المحفوظة تعود لدورة سابقة لصندوق البريد وهي مقفلة لحين مراجعة مالك الحساب.',
                     )}
-                  </Field>
+                  />
+                )}
 
-                  <Field
-                    label={bi(locale, 'Auto-delete score (1-50, optional)', 'عتبة الحذف التلقائي (1-50، اختياري)')}
-                    hint={bi(locale, 'Leave blank to disable automatic deletion.', 'اتركه فارغًا لتعطيل الحذف التلقائي.')}
-                  >
-                    {({ id }) => (
-                      <Input
-                        id={id}
-                        type="number"
-                        min={view.inherited.autoDeleteFloor ?? 1}
-                        max={50}
-                        step={1}
-                        value={autoDeleteScore}
-                        onChange={e => setAutoDeleteScore(e.target.value)}
+                <LiveFormNotice form={spamForm} />
+                {saveError && <ErrorState message={saveError.message} unknownOutcome={saveError.unknownOutcome} />}
+
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'Threshold & routing policy', 'عتبة التصفية والتوجيه')}
+                    subtitle={
+                      view.inherited.autoDeleteFloor !== null
+                        ? bi(
+                            locale,
+                            `Account auto-delete floor: ${view.inherited.autoDeleteFloor}`,
+                            `الحد الأدنى للحذف التلقائي على الحساب: ${view.inherited.autoDeleteFloor}`,
+                          )
+                        : undefined
+                    }
+                  />
+                  <CardBody>
+                    <form className="ds-form" onSubmit={(e) => { void handleSave(e) }} noValidate>
+                      <Switch
+                        label={bi(locale, 'Inherit account spam policy', 'وراثة سياسة الحساب للبريد المزعج')}
+                        description={bi(
+                          locale,
+                          'When enabled, score and Spam folder settings follow the hosting account defaults.',
+                          'عند التفعيل، تتبع إعدادات النقاط ومجلد البريد المزعج إعدادات الحساب الافتراضية.',
+                        )}
+                        checked={inherit}
+                        onCheckedChange={setInherit}
                         disabled={!canSave || saving}
-                        technicalLtr
-                        placeholder={bi(locale, 'Off', 'معطّل')}
                       />
-                    )}
-                  </Field>
-                </div>
-              </form>
-            </CardBody>
-          </Card>
 
-          {listError && <ErrorState message={listError} />}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <Switch
+                          label={bi(locale, 'Enable mailbox spam filtering', 'تفعيل تصفية البريد المزعج للصندوق')}
+                          checked={enabled}
+                          onCheckedChange={setEnabled}
+                          disabled={!canSave || saving || inherit}
+                        />
+                        <Switch
+                          label={bi(locale, 'Deliver tagged spam to Spam folder', 'توجيه الرسائل المزعجة إلى مجلد Spam')}
+                          checked={spamBoxEnabled}
+                          onCheckedChange={setSpamBoxEnabled}
+                          disabled={!canSave || saving || inherit}
+                        />
+                      </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card>
-              <CardHeader
-                title={bi(locale, 'Allowlist senders', 'قائمة المرسلين المسموح بهم')}
-                subtitle={bi(locale, 'Exact email addresses exempted from spam scoring.', 'عناوين بريد دقيقة مستثناة من تقييم البريد المزعج.')}
-              />
-              <CardBody>
-                <div className="space-y-4">
-                  <div className="flex items-end gap-2">
-                    <div className="flex-1">
-                      <Field label={bi(locale, 'Add allowed email', 'إضافة بريد مسموح')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            type="email"
-                            value={allowInput}
-                            onChange={e => setAllowInput(e.target.value)}
-                            placeholder="trusted@example.com"
-                            disabled={!canSave || saving}
-                            technicalLtr
-                          />
-                        )}
-                      </Field>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      leadingIcon={<Plus className="size-4" />}
-                      disabled={!canSave || saving}
-                      onClick={() => addAddress('allow')}
-                    >
-                      {t('common.add')}
-                    </Button>
-                  </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <Field
+                          label={bi(locale, 'Spam score threshold (0-100)', 'عتبة نقاط البريد المزعج (0-100)')}
+                          hint={bi(locale, 'Standard threshold is 5. Lower values are stricter.', 'العتبة القياسية هي 5. القيم الأقل أكثر صرامة.')}
+                        >
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.5"
+                              value={addHeaderScore}
+                              onChange={e => setAddHeaderScore(e.target.value)}
+                              disabled={!canSave || saving || inherit}
+                              technicalLtr
+                            />
+                          )}
+                        </Field>
 
-                  {allowlist.length === 0 ? (
-                    <p className="text-[13px] leading-[20px] text-muted">
-                      {bi(locale, 'No allowlisted senders configured.', 'لا توجد عناوين في قائمة السماح.')}
-                    </p>
-                  ) : (
-                    <ul className="p-0 list-none divide-y divide-line">
-                      {allowlist.map(addr => (
-                        <li key={addr} className="flex items-center justify-between gap-2 py-2">
-                          <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>
+                        <Field
+                          label={bi(locale, 'Auto-delete score (1-50, optional)', 'عتبة الحذف التلقائي (1-50، اختياري)')}
+                          hint={bi(locale, 'Leave blank to disable automatic deletion.', 'اتركه فارغًا لتعطيل الحذف التلقائي.')}
+                        >
+                          {({ id }) => (
+                            <Input
+                              id={id}
+                              type="number"
+                              min={view.inherited.autoDeleteFloor ?? 1}
+                              max={50}
+                              step={1}
+                              value={autoDeleteScore}
+                              onChange={e => setAutoDeleteScore(e.target.value)}
+                              disabled={!canSave || saving}
+                              technicalLtr
+                              placeholder={bi(locale, 'Off', 'معطّل')}
+                            />
+                          )}
+                        </Field>
+                      </div>
+                    </form>
+                  </CardBody>
+                </Card>
+
+                {listError && <ErrorState message={listError} />}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <Card>
+                    <CardHeader
+                      title={bi(locale, 'Allowlist senders', 'قائمة المرسلين المسموح بهم')}
+                      subtitle={bi(locale, 'Exact email addresses exempted from spam scoring.', 'عناوين بريد دقيقة مستثناة من تقييم البريد المزعج.')}
+                    />
+                    <CardBody>
+                      <div className="space-y-4">
+                        <div className="flex items-end gap-2">
+                          <div className="flex-1">
+                            <Field label={bi(locale, 'Add allowed email', 'إضافة بريد مسموح')}>
+                              {({ id }) => (
+                                <Input
+                                  id={id}
+                                  type="email"
+                                  value={allowInput}
+                                  onChange={e => setAllowInput(e.target.value)}
+                                  placeholder="trusted@example.com"
+                                  disabled={!canSave || saving}
+                                  technicalLtr
+                                />
+                              )}
+                            </Field>
+                          </div>
                           <Button
-                            variant="ghost"
-                            size="sm"
-                            iconOnly
-                            aria-label={`${t('common.delete')} ${addr}`}
+                            variant="secondary"
+                            leadingIcon={<Plus className="size-4" />}
                             disabled={!canSave || saving}
-                            onClick={() => setAllowlist(prev => prev.filter(item => item !== addr))}
+                            onClick={() => addAddress('allow')}
                           >
-                            <Trash2 className="size-4 text-bad" aria-hidden="true" />
+                            {t('common.add')}
                           </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </CardBody>
-            </Card>
+                        </div>
 
-            <Card>
-              <CardHeader
-                title={bi(locale, 'Blocklist senders', 'قائمة المرسلين المحظورين')}
-                subtitle={bi(locale, 'Exact email addresses always flagged as spam.', 'عناوين بريد دقيقة تُصنّف دائمًا كبريد مزعج.')}
-              />
-              <CardBody>
-                <div className="space-y-4">
-                  <div className="flex items-end gap-2">
-                    <div className="flex-1">
-                      <Field label={bi(locale, 'Add blocked email', 'إضافة بريد محظور')}>
-                        {({ id }) => (
-                          <Input
-                            id={id}
-                            type="email"
-                            value={blockInput}
-                            onChange={e => setBlockInput(e.target.value)}
-                            placeholder="spammer@example.com"
-                            disabled={!canSave || saving}
-                            technicalLtr
-                          />
+                        {allowlist.length === 0 ? (
+                          <p className="text-[13px] leading-[20px] text-muted">
+                            {bi(locale, 'No allowlisted senders configured.', 'لا توجد عناوين في قائمة السماح.')}
+                          </p>
+                        ) : (
+                          <ul className="p-0 list-none divide-y divide-line">
+                            {allowlist.map(addr => (
+                              <li key={addr} className="flex items-center justify-between gap-2 py-2">
+                                <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  iconOnly
+                                  aria-label={`${t('common.delete')} ${addr}`}
+                                  disabled={!canSave || saving}
+                                  onClick={() => setAllowlist(prev => prev.filter(item => item !== addr))}
+                                >
+                                  <Trash2 className="size-4 text-bad" aria-hidden="true" />
+                                </Button>
+                              </li>
+                            ))}
+                          </ul>
                         )}
-                      </Field>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      leadingIcon={<Plus className="size-4" />}
-                      disabled={!canSave || saving}
-                      onClick={() => addAddress('block')}
-                    >
-                      {t('common.add')}
-                    </Button>
-                  </div>
+                      </div>
+                    </CardBody>
+                  </Card>
 
-                  {blocklist.length === 0 ? (
-                    <p className="text-[13px] leading-[20px] text-muted">
-                      {bi(locale, 'No blocklisted senders configured.', 'لا توجد عناوين في قائمة الحظر.')}
-                    </p>
-                  ) : (
-                    <ul className="p-0 list-none divide-y divide-line">
-                      {blocklist.map(addr => (
-                        <li key={addr} className="flex items-center justify-between gap-2 py-2">
-                          <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>
+                  <Card>
+                    <CardHeader
+                      title={bi(locale, 'Blocklist senders', 'قائمة المرسلين المحظورين')}
+                      subtitle={bi(locale, 'Exact email addresses always flagged as spam.', 'عناوين بريد دقيقة تُصنّف دائمًا كبريد مزعج.')}
+                    />
+                    <CardBody>
+                      <div className="space-y-4">
+                        <div className="flex items-end gap-2">
+                          <div className="flex-1">
+                            <Field label={bi(locale, 'Add blocked email', 'إضافة بريد محظور')}>
+                              {({ id }) => (
+                                <Input
+                                  id={id}
+                                  type="email"
+                                  value={blockInput}
+                                  onChange={e => setBlockInput(e.target.value)}
+                                  placeholder="spammer@example.com"
+                                  disabled={!canSave || saving}
+                                  technicalLtr
+                                />
+                              )}
+                            </Field>
+                          </div>
                           <Button
-                            variant="ghost"
-                            size="sm"
-                            iconOnly
-                            aria-label={`${t('common.delete')} ${addr}`}
+                            variant="secondary"
+                            leadingIcon={<Plus className="size-4" />}
                             disabled={!canSave || saving}
-                            onClick={() => setBlocklist(prev => prev.filter(item => item !== addr))}
+                            onClick={() => addAddress('block')}
                           >
-                            <Trash2 className="size-4 text-bad" aria-hidden="true" />
+                            {t('common.add')}
                           </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                        </div>
+
+                        {blocklist.length === 0 ? (
+                          <p className="text-[13px] leading-[20px] text-muted">
+                            {bi(locale, 'No blocklisted senders configured.', 'لا توجد عناوين في قائمة الحظر.')}
+                          </p>
+                        ) : (
+                          <ul className="p-0 list-none divide-y divide-line">
+                            {blocklist.map(addr => (
+                              <li key={addr} className="flex items-center justify-between gap-2 py-2">
+                                <Bdi className="font-mono text-[13px] leading-[20px] text-text">{addr}</Bdi>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  iconOnly
+                                  aria-label={`${t('common.delete')} ${addr}`}
+                                  disabled={!canSave || saving}
+                                  onClick={() => setBlocklist(prev => prev.filter(item => item !== addr))}
+                                >
+                                  <Trash2 className="size-4 text-bad" aria-hidden="true" />
+                                </Button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </CardBody>
+                  </Card>
                 </div>
-              </CardBody>
-            </Card>
-          </div>
-        </div>
-      ) : null}
+              </div>
+            ) : null,
+          },
+          {
+            value: 'verification',
+            label: bi(locale, 'Sender verification', 'التحقق من المرسلين'),
+            content: <BoxTrapperPanel route="/api/webmail/boxtrapper" />,
+          },
+        ]}
+      />
     </div>
   )
 }

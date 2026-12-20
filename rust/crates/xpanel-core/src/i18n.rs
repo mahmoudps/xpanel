@@ -1075,7 +1075,7 @@ pub fn untranslated_error_messages(source: &str) -> Vec<String> {
     static ERRORS: OnceLock<Regex> = OnceLock::new();
     let re = ERRORS.get_or_init(|| {
         Regex::new(&format!(
-            r#"(?s)(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?"((?:[^"\\]|\\.)*)""#,
+            r#"(?s)(?:(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?|\b(?:e|err)\.message\s*=\s*)"((?:[^"\\]|\\.)*)""#,
             ERROR_CONSTRUCTORS
         ))
         .expect("valid error message regex")
@@ -1105,7 +1105,7 @@ pub fn untranslated_error_patterns(source: &str) -> Vec<String> {
     static WORD: OnceLock<Regex> = OnceLock::new();
     let re = FORMATS.get_or_init(|| {
         Regex::new(&format!(
-            r#"(?s)(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?&?format!\(\s*"((?:[^"\\]|\\.)*)""#,
+            r#"(?s)(?:(?:\b(?:{})|XpanelError::new|ApiError::[a-z_]+)\(\s*(?:[A-Za-z_][A-Za-z0-9_:]*\s*,\s*)?&?|\b(?:e|err)\.message\s*=\s*)format!\(\s*"((?:[^"\\]|\\.)*)""#,
             ERROR_CONSTRUCTORS
         ))
         .expect("valid format message regex")

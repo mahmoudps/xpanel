@@ -19,7 +19,7 @@ import { liveWsClient, type WsConnectionStatus } from './ws-client.ts'
 const THEME_STORAGE_KEY = 'xpanel_ui_theme'
 const DENSITY_STORAGE_KEY = 'xpanel_ui_density'
 
-const DEFAULT_AUTH_CONTEXT: AuthContextResponse = {
+export const DEFAULT_AUTH_CONTEXT: AuthContextResponse = {
   surface: 'xpanel',
   entryPoint: 'xpanel',
   mfaMode: 'disabled',
@@ -87,18 +87,12 @@ async function loadInitialAuthState(): Promise<{
   if (!initialBootstrapPromise) {
     initialBootstrapPromise = (async () => {
       let context = DEFAULT_AUTH_CONTEXT
-      let offline = false
       try {
         context = await apiGet<AuthContextResponse>('/api/auth/context', { silentAuth: true })
-        if (context.offlineMode) offline = true
       } catch (err) {
         if (err instanceof ApiError && err.status === 503) {
-          offline = true
+          return { context, me: null, offline: true }
         }
-      }
-
-      if (offline) {
-        return { context, me: null, offline: true }
       }
 
       try {
@@ -113,6 +107,11 @@ async function loadInitialAuthState(): Promise<{
     })()
   }
   return initialBootstrapPromise
+}
+
+/** Maintenance mode closes the panels for everyone but root, who signs in on xWHM to end it. */
+export function closedForMaintenance(context: AuthContextResponse, me: AuthMeResponse | null): boolean {
+  return context.offlineMode && (me ? me.principal.kind !== 'root' : context.surface !== 'xwhm')
 }
 
 export interface AuthStateValue {
@@ -146,7 +145,7 @@ const AuthContext = createContext<AuthStateValue | null>(null)
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const { locale, setLocale, setOfferedLocales } = useI18n()
   const [loading, setLoading] = useState(true)
-  const [offline, setOffline] = useState(false)
+  const [unreachable, setUnreachable] = useState(false)
   const [context, setContext] = useState<AuthContextResponse>(DEFAULT_AUTH_CONTEXT)
   const [me, setMe] = useState<AuthMeResponse | null>(null)
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false)
@@ -256,7 +255,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     void loadInitialAuthState().then(({ context: ctx, me: userMe, offline: isOffline }) => {
       if (!active) return
       setContext(ctx)
-      setOffline(isOffline)
+      setUnreachable(isOffline)
       setMe(userMe)
       if (userMe?.csrfToken) {
         setCsrfToken(userMe.csrfToken)
@@ -378,10 +377,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     try {
       const ctx = await apiGet<AuthContextResponse>('/api/auth/context', { silentAuth: true })
       setContext(ctx)
-      setOffline(ctx.offlineMode)
+      setUnreachable(false)
     } catch (err) {
       if (err instanceof ApiError && err.status === 503) {
-        setOffline(true)
+        setUnreachable(true)
       }
     }
   }, [])
@@ -450,6 +449,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const canAccessPage = useCallback((page: RoutePageDef): boolean =>
     canAccessRoles(page.roles) && !me?.disabledPages?.includes(page.id), [canAccessRoles, me])
 
+  const offline = unreachable || closedForMaintenance(context, me)
   const value = useMemo<AuthStateValue>(() => ({
     loading,
     offline,

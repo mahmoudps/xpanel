@@ -819,7 +819,7 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "roles": [
             "root"
           ],
-          "disposition": "host-gated",
+          "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.ftp-log-analysis"
         },
         {
@@ -831,7 +831,7 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "roles": [
             "root"
           ],
-          "disposition": "host-gated",
+          "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.default-index"
         },
         {

@@ -14,7 +14,7 @@ import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
-import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
@@ -28,6 +28,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { CompareZones } from './CompareZones.tsx'
 
 interface ClusterMember {
   readonly name: string
@@ -80,8 +81,37 @@ interface SecDnsClusterResponse {
   readonly observation?: {
     readonly state: string
     readonly application: string
-    readonly peers: readonly { readonly name: string; readonly address: string; readonly transferAllowed: boolean | null; readonly notified: boolean | null }[]
+    readonly peers: readonly AxfrPeer[]
   } | null
+}
+
+interface AxfrPeer {
+  readonly name: string
+  readonly address: string
+  readonly transferAllowed?: boolean | null
+  readonly notified?: boolean | null
+}
+
+/** What the running PowerDNS reports for the saved peers. */
+function axfrStatus(locale: 'en' | 'ar', application: string): { readonly tone: StatusTone; readonly label: string } {
+  switch (application) {
+    case 'applied':
+      return { tone: 'ok', label: bi(locale, 'Applied', 'مطبّق') }
+    case 'single_node':
+      return { tone: 'neutral', label: bi(locale, 'No peers', 'لا يوجد أقران') }
+    case 'pending':
+      return { tone: 'info', label: bi(locale, 'Saved, not applied yet', 'محفوظ ولم يُطبَّق بعد') }
+    case 'drift':
+      return { tone: 'warn', label: bi(locale, 'PowerDNS runs other settings', 'يعمل PowerDNS بإعدادات أخرى') }
+    default:
+      return { tone: 'neutral', label: bi(locale, 'PowerDNS could not be read', 'تعذّرت قراءة PowerDNS') }
+  }
+}
+
+function axfrAnswer(locale: 'en' | 'ar', value: boolean | null | undefined) {
+  if (value === true) return <StatusBadge tone="ok" label={bi(locale, 'On', 'مفعّل')} />
+  if (value === false) return <StatusBadge tone="warn" label={bi(locale, 'Off', 'متوقف')} />
+  return <StatusBadge tone="neutral" label={bi(locale, 'Unknown', 'غير معروف')} />
 }
 
 export default function DnsClusterPage({ surface, section, page }: WorkspacePageProps) {
@@ -263,23 +293,35 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
     }
   }
 
-  const handleAddAxfrPeer = async () => {
-    if (!secCluster || savingPeers || !peerName.trim() || !peerAddress.trim()) return
+  const saveAxfrPeers = async (peers: readonly { readonly name: string; readonly address: string }[]) => {
+    if (!secCluster || savingPeers) return false
     setSavingPeers(true)
     try {
-      const nextPeers = [...secCluster.policy.peers, { name: peerName.trim().toLowerCase(), address: peerAddress.trim() }]
       await apiPut<SecDnsClusterResponse>('/api/server/sec/dns-cluster', {
         expectedRevision: secCluster.revision,
-        policy: { peers: nextPeers },
+        policy: { peers },
       })
-      setPeerName('')
-      setPeerAddress('')
-      pushToast({ title: bi(locale, 'PowerDNS peer saved', 'تم حفظ نظير PowerDNS'), tone: 'ok' })
+      pushToast({
+        title: bi(locale, 'PowerDNS peers saved', 'تم حفظ أقران PowerDNS'),
+        description: bi(locale, 'Apply them to change the running server.', 'طبّقها ليتغيّر الخادم العامل.'),
+        tone: 'ok',
+      })
       await loadCluster()
+      return true
     } catch (err) {
-      pushToast({ title: bi(locale, 'Failed to save peer', 'فشل حفظ النظير'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      pushToast({ title: bi(locale, 'Failed to save the peers', 'فشل حفظ الأقران'), description: extractErrorMessage(err, locale).message, tone: 'bad' })
+      return false
     } finally {
       setSavingPeers(false)
+    }
+  }
+
+  const handleAddAxfrPeer = async () => {
+    if (!secCluster || !peerName.trim() || !peerAddress.trim()) return
+    const added = { name: peerName.trim().toLowerCase(), address: peerAddress.trim() }
+    if (await saveAxfrPeers([...secCluster.policy.peers, added])) {
+      setPeerName('')
+      setPeerAddress('')
     }
   }
 
@@ -520,21 +562,49 @@ export default function DnsClusterPage({ surface, section, page }: WorkspacePage
           title={bi(locale, 'PowerDNS AXFR / NOTIFY peers', 'أقران PowerDNS AXFR / NOTIFY')}
           subtitle={bi(locale, 'Secondary nameservers allowed to transfer zones directly via AXFR.', 'خوادم الأسماء الثانوية المسموح لها بنقل المناطق عبر AXFR.')}
           actions={
-            <Button variant="primary" size="sm" loading={savingPeers} onClick={() => void handleApplyAxfr()}>
-              {bi(locale, 'Apply to PowerDNS', 'تطبيق على PowerDNS')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {secCluster && <StatusBadge {...axfrStatus(locale, secCluster.observation?.application ?? 'unavailable')} />}
+              <Button variant="primary" size="sm" loading={savingPeers} onClick={() => void handleApplyAxfr()}>
+                {bi(locale, 'Apply to PowerDNS', 'تطبيق على PowerDNS')}
+              </Button>
+            </div>
           }
         />
         <CardBody>
           <div className="space-y-4">
             <DataTable
-              rows={secCluster?.policy.peers ?? []}
+              rows={(secCluster?.policy.peers ?? []).map(
+                (peer): AxfrPeer => secCluster?.observation?.peers.find(seen => seen.name === peer.name && seen.address === peer.address) ?? peer,
+              )}
               getRowId={r => r.name}
               getRowLabel={r => r.name}
               searchable={false}
               columns={[
                 { id: 'name', header: bi(locale, 'Peer name', 'اسم النظير'), cell: r => <Bdi className="font-mono">{r.name}</Bdi>, mobileRole: 'primary' },
                 { id: 'address', header: bi(locale, 'IP address', 'عنوان IP'), cell: r => <Bdi className="font-mono">{r.address}</Bdi>, mobileRole: 'secondary' },
+                { id: 'transfer', header: bi(locale, 'Zone transfer', 'نقل المناطق'), cell: r => axfrAnswer(locale, r.transferAllowed) },
+                { id: 'notify', header: bi(locale, 'Change notices', 'إشعارات التغيير'), cell: r => axfrAnswer(locale, r.notified) },
+                {
+                  id: 'actions',
+                  header: t('common.actions'),
+                  align: 'end',
+                  mobileRole: 'actions',
+                  cell: r => (
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <CompareZones peer={r.name} />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        disabled={savingPeers}
+                        aria-label={t('common.delete')}
+                        onClick={() => void saveAxfrPeers((secCluster?.policy.peers ?? []).filter(peer => peer.name !== r.name))}
+                      >
+                        <Trash2 className="size-4 text-bad" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  ),
+                },
               ]}
             />
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">

@@ -4,6 +4,55 @@ use super::{ApiError, Value, count, flood, json, parse_iso_ms, revision, rows, u
 use crate::session::now_ms;
 use std::collections::HashSet;
 
+fn performance(view: &Value, now: i64) -> Result<Value, ApiError> {
+    let points = rows(&view["points"])?;
+    let samples = points
+        .iter()
+        .try_fold(0_u64, |total, point| {
+            let n = point["samples"].as_u64().filter(|n| *n > 0)?;
+            total.checked_add(n)
+        })
+        .ok_or_else(unavailable)?;
+    if samples == 0 || count(&view["samples"])? != samples || view["truncated"] != false {
+        return Err(unavailable());
+    }
+    // A recent load or memory reading cannot refresh an older CPU measurement.
+    let peak = |metric: &str| {
+        let mut maximum = 0_f64;
+        let mut latest = 0_i64;
+        for point in points {
+            let value = &point["values"][metric];
+            if value.is_null() {
+                continue;
+            }
+            let measured = value["observedAt"]
+                .as_str()
+                .and_then(parse_iso_ms)
+                .filter(|t| *t > 0 && *t <= now)
+                .ok_or_else(unavailable)?;
+            let n = value["max"]
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or_else(unavailable)?;
+            maximum = maximum.max(n);
+            latest = latest.max(measured);
+        }
+        if latest == 0 || now - latest > 300_000 {
+            return Err(unavailable());
+        }
+        Ok((maximum, latest))
+    };
+    let (cpu, cpu_at) = peak("cpuPercent")?;
+    let (memory, memory_at) = peak("memoryMb")?;
+    if cpu > 100.0 {
+        return Err(unavailable());
+    }
+    Ok(
+        json!({"samples":samples, "peakCpuPercent":cpu, "peakMemoryMb":memory,
+        "performanceAt":cpu_at.min(memory_at).div_euclid(1000)}),
+    )
+}
+
 pub(super) fn metrics(action: &str, view: &Value) -> Result<Value, ApiError> {
     match action {
         "mail-check" if view["state"] == "read" => {
@@ -50,24 +99,7 @@ pub(super) fn metrics(action: &str, view: &Value) -> Result<Value, ApiError> {
             )
         }
         "flood-check" => flood::metrics(view),
-        "performance-check" if view["state"] == "read" => {
-            let points = rows(&view["points"])?;
-            if points.is_empty() || count(&view["samples"])? != points.len() as u64 {
-                return Err(unavailable());
-            }
-            let peak = |metric: &str| {
-                points.iter().try_fold(0_f64, |max, p| {
-                    p["values"][metric]["max"]
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v >= 0.0)
-                        .map(|v| max.max(v))
-                        .ok_or_else(unavailable)
-                })
-            };
-            Ok(
-                json!({"samples":points.len(),"peakCpuPercent":peak("cpuPercent")?,"peakMemoryMb":peak("memoryMb")?}),
-            )
-        }
+        "performance-check" if view["state"] == "read" => performance(view, now_ms()),
         "accounts-check" if view["host"] == "read" && view["truncated"] == false => {
             let accounts = rows(&view["accounts"])?;
             let total = |metric: &str| {
@@ -153,6 +185,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn performance_requires_fresh_cpu_and_memory_even_if_the_bucket_is_recent() {
+        use crate::session::format_ms_iso;
+        use xpanel_db::{
+            Db,
+            repos::metrics::{HostMetricsObservation, record_host_metrics_sample},
+        };
+        let db = Db::open_test().unwrap();
+        let now = 1_800_000_000_000;
+        for (age, cpu) in [(300_000, Some(23.5)), (60_000, Some(12.0)), (0, None)] {
+            record_host_metrics_sample(
+                &db,
+                Some(&format_ms_iso(now - age)),
+                &HostMetricsObservation {
+                    cpu_percent: cpu,
+                    memory_total_bytes: Some(512 * 1_048_576),
+                    memory_available_bytes: Some(112 * 1_048_576),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let mut view = crate::workspace_views::performance::history(&db, "24h", now).unwrap();
+        assert_eq!(
+            performance(&view, now).unwrap(),
+            json!({
+                "samples":3,"peakCpuPercent":23.5,"peakMemoryMb":400.0,"performanceAt":(now-60_000)/1000
+            })
+        );
+        assert!(performance(&view, now + 240_001).is_err());
+        assert!(performance(&view, now - 1).is_err());
+        view["truncated"] = json!(true);
+        assert!(performance(&view, now).is_err());
+        view["truncated"] = json!(false);
+        view["points"][0]["values"]["cpuPercent"]["observedAt"] = Value::Null;
+        assert!(performance(&view, now).is_err());
+    }
+
+    #[test]
     fn probes_expose_only_numbers_and_refuse_missing_observations() {
         let cases = [
             (
@@ -170,11 +240,6 @@ mod tests {
                 "dns-check",
                 json!({"nameservers":["private"],"zones":[{"records":[]}]}),
                 json!({"nameservers":1,"zones":1,"emptyZones":1}),
-            ),
-            (
-                "performance-check",
-                json!({"state":"read","samples":1,"points":[{"values":{"cpuPercent":{"max":23.5},"memoryMb":{"max":400.0}}}]}),
-                json!({"samples":1,"peakCpuPercent":23.5,"peakMemoryMb":400.0}),
             ),
             (
                 "accounts-check",

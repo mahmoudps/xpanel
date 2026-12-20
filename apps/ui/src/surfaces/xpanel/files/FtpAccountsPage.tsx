@@ -35,6 +35,7 @@ import {
   type LimitValue,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { FolderPathField } from './FolderPathField.tsx'
 
 interface ServiceUserRow {
   readonly id: string
@@ -200,9 +201,12 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
     if (!anonymousOpened) return null
     const [anon, rep] = await Promise.all([
       canUseAnonymous ? apiGet<AnonymousFtpView>('/api/account/ftp/anonymous', { signal }).catch(() => null) : null,
-      canReadReports ? apiGet<FtpMonthlyReport>(`/api/account/ftp/monthly-report?month=${encodeURIComponent(appliedMonth)}`, { signal }).catch(() => null) : null,
+      canReadReports
+        ? apiGet<FtpMonthlyReport>(`/api/account/ftp/monthly-report?month=${encodeURIComponent(appliedMonth)}`, { signal })
+            .then(report => ({ report, error: null }), (error: unknown) => ({ report: null, error }))
+        : null,
     ])
-    return { anon, report: rep }
+    return { anon, report: rep?.report ?? null, reportError: rep?.error ?? null }
   }, { topics: ['state', 'job'], deps: [anonymousOpened, appliedMonth, canUseAnonymous, canReadReports] })
   const loadAnonymousAndReport = async (month: string) => {
     setAppliedMonth(month)
@@ -210,6 +214,11 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
   }
   const anonView = anonymousData?.anon ?? null
   const report = anonymousData?.report ?? null
+  const reportProblem = anonymousData?.reportError
+    ? formatApiError(anonymousData.reportError, locale).message
+    : report?.state === 'unavailable'
+      ? bi(locale, 'The FTP server’s journal could not be read, so this month’s transfers are unknown.', 'تعذرت قراءة سجل خادم FTP، لذلك تحويلات هذا الشهر غير معروفة.')
+      : null
   const savedAnonymous = useMemo(() => (anonView ? anonymousFormValues(anonView) : null), [anonView])
   const anonForm = useLiveForm(savedAnonymous, { enabled: false, uploads: false, welcome: '', revision: '' })
   const { enabled: anonEnabled, uploads: anonUploads, welcome: anonWelcome } = anonForm.values
@@ -721,7 +730,11 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                     </div>
                   </div>
 
-                  {report && (
+                  {reportProblem && (
+                    <ErrorState message={reportProblem} onRetry={() => { void reloadAnonymousAndReport() }} />
+                  )}
+
+                  {report && !reportProblem && (
                     <>
                       <StatStrip
                         items={[
@@ -745,8 +758,8 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                             label: bi(locale, 'Volume', 'الحجم المنقول'),
                             value: formatBytes(report.totals.bytes, locale),
                             badge: {
-                              tone: report.state === 'read' ? 'ok' : report.state === 'partial' ? 'warn' : 'neutral',
-                              label: report.state === 'read' ? t('states.verified') : report.state === 'partial' ? bi(locale, 'Partial', 'جزئي') : t('states.unavailable'),
+                              tone: report.state === 'read' ? 'ok' : 'warn',
+                              label: report.state === 'read' ? t('states.verified') : bi(locale, 'Only what the journal still holds', 'ما بقي في السجل فقط'),
                             },
                           },
                         ]}
@@ -881,22 +894,13 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          <Field
+          <FolderPathField
             label={bi(locale, 'Home directory', 'المجلد الرئيسي')}
             required
             hint={bi(locale, 'Relative to account home.', 'مسار نسبي داخل مجلد الحساب.')}
-          >
-            {({ id, describedBy }) => (
-              <Input
-                id={id}
-                value={ftpDir}
-                onChange={e => setFtpDir(e.target.value)}
-                aria-describedby={describedBy}
-                placeholder="public_html"
-                technicalLtr
-              />
-            )}
-          </Field>
+            value={ftpDir}
+            onChange={setFtpDir}
+          />
 
           {(!editingUser || editingUser.services.email) && (
             <div className="space-y-3 pt-2 border-t border-line">

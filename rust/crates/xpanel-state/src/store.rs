@@ -1791,6 +1791,7 @@ impl StateStore {
             limits: None,
             bandwidth_relief_date: None,
             logs: None,
+            trash: None,
             suspend_locked: None,
             home_move: None,
         })?;
@@ -2019,6 +2020,97 @@ impl StateStore {
         Ok(valid)
     }
 
+    /// Reserve the same identity and all its data. A suspended account retains its
+    /// original lock, reason and timestamp. Restoration never unlocks a prior suspension.
+    pub fn set_account_trash(
+        &self,
+        id: &str,
+        confirm_username: &str,
+        restore: bool,
+        opts: &MutationOptions,
+    ) -> Result<StoredAccount> {
+        if opts.expected_revision.is_none() {
+            return Err(validation("expectedRevision is required for account trash"));
+        }
+        let op = if restore {
+            "restore-account"
+        } else {
+            "trash-account"
+        };
+        self.run_locked_mutation(op, opts, |lease| {
+            let mut account = self
+                .get_account_by_id(id)?
+                .ok_or_else(|| not_found("account not found"))?;
+            if account.username != confirm_username {
+                return Err(validation("confirmation must match the account username"));
+            }
+            if account.home_move.is_some() || account.status == AccountStatus::Terminating {
+                return Err(conflict("another account operation is in progress"));
+            }
+            if restore {
+                let prior = account
+                    .trash
+                    .as_mut()
+                    .ok_or_else(|| conflict("account is not in the trash"))?;
+                prior.restoring_revision = opts.expected_revision;
+            } else {
+                if account.trash.is_some() {
+                    return Err(conflict("account is already in the trash"));
+                }
+                let moved_at = now_iso_utc();
+                account.trash = Some(crate::AccountTrash {
+                    moved_at: moved_at.clone(),
+                    restoring_revision: None,
+                    was_suspended: account.status == AccountStatus::Suspended,
+                });
+                account.status = AccountStatus::Suspended;
+                account.suspended_at.get_or_insert(moved_at);
+            }
+            let valid = validate_account_file(&account)?;
+            let rel = crate::paths::account_file(&valid.username);
+            Self::write_entity_locked(lease, &self.config.root, op, &rel, &valid, 0o600)?;
+            Ok(valid)
+        })
+        .map(|(account, _)| account)
+    }
+
+    pub fn finish_account_restore(
+        &self,
+        id: &str,
+        revision: u64,
+        applied: bool,
+    ) -> Result<StoredAccount> {
+        self.run_locked_mutation("restore-account", &MutationOptions::default(), |lease| {
+            let mut account = self
+                .get_account_by_id(id)?
+                .ok_or_else(|| not_found("account not found"))?;
+            let mut trash = account
+                .trash
+                .take()
+                .filter(|t| t.restoring_revision == Some(revision))
+                .ok_or_else(|| conflict("a newer account decision superseded this restore"))?;
+            if !applied {
+                trash.restoring_revision = None;
+                account.trash = Some(trash);
+            } else if !trash.was_suspended {
+                account.status = AccountStatus::Active;
+                account.suspended_at = None;
+            }
+            let valid = validate_account_file(&account)?;
+            let rel = crate::paths::account_file(&valid.username);
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "restore-account",
+                &rel,
+                &valid,
+                0o600,
+            )?;
+            Ok(valid)
+        })
+        .map(|(account, _)| account)
+    }
+
     pub fn suspend_account(
         &self,
         id: &str,
@@ -2053,6 +2145,9 @@ impl StateStore {
         let mut current = self
             .get_account_by_id(id)?
             .ok_or_else(|| not_found(format!("account {id} not found")))?;
+        if current.home_move.is_some() {
+            return Err(conflict("another account operation is in progress"));
+        }
         current.status = AccountStatus::Active;
         current.suspend_reason = None;
         current.suspended_at = None;
@@ -4573,7 +4668,6 @@ impl StateStore {
                 offline_mode: valid.offline_mode,
                 offline_message: valid.offline_message,
                 developer_mode: valid.developer_mode,
-                live_updates: valid.live_updates,
                 reverse_proxy_allowed_hosts: valid.reverse_proxy_allowed_hosts,
             }),
             updated_at: Some(valid.updated_at),
@@ -4588,7 +4682,6 @@ impl StateStore {
             offline_mode: valid.offline_mode,
             offline_message: valid.offline_message,
             developer_mode: valid.developer_mode,
-            live_updates: valid.live_updates,
             reverse_proxy_allowed_hosts: valid.reverse_proxy_allowed_hosts,
             updated_at: now_iso_utc(),
         })?;
@@ -4737,11 +4830,25 @@ impl StateStore {
     pub fn save_external_auth(&self, auth: &ExternalAuthFile) -> Result<ExternalAuthFile> {
         let mut normalized = auth.clone();
         normalized.version = 1;
+        let mut ids = std::collections::BTreeSet::new();
         for p in &normalized.providers {
-            assert_id(&p.id, "provider.id")?;
+            let named = (1..=32).contains(&p.id.len())
+                && p.id
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
+            if !named || !ids.insert(p.id.as_str()) {
+                return Err(validation(
+                    "each provider needs its own id of 1 to 32 lowercase letters, digits or hyphens",
+                ));
+            }
             assert_line(&p.label, 80, "provider.label", false)?;
-            assert_line(&p.issuer, 512, "provider.issuer", false)?;
+            assert_line(&p.issuer, 256, "provider.issuer", false)?;
+            if crate::monitoring_alerts::https_target(&p.issuer).is_none() || p.issuer.contains('?')
+            {
+                return Err(validation("the provider issuer must be an HTTPS address"));
+            }
             assert_line(&p.client_id, 256, "provider.clientId", false)?;
+            assert_line(&p.client_secret, 1024, "provider.clientSecret", false)?;
         }
         self.server_settings
             .write_json("panel/external-auth.json", &normalized)?;
@@ -4877,23 +4984,6 @@ impl StateStore {
             &rec,
             validate_sec_compiler_access_policy,
         )?))
-    }
-
-    pub fn save_sec_compiler_access(
-        &self,
-        policy: &SecCompilerAccessPolicy,
-    ) -> Result<SecRecord<SecCompilerAccessPolicy>> {
-        let rec = validate_sec_record(
-            &SecRecord {
-                version: 1,
-                policy: policy.clone(),
-                updated_at: now_iso_utc(),
-            },
-            validate_sec_compiler_access_policy,
-        )?;
-        self.server_settings
-            .write_json("compiler-access.json", &rec)?;
-        Ok(rec)
     }
 
     // Small convenience check ensuring abs paths on certificates are validated when referenced

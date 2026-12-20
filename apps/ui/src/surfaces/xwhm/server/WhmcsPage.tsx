@@ -25,7 +25,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
-import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   bi,
@@ -78,7 +78,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
   const { data: loaded, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
     const [whmcsRes, actRes] = await Promise.all([
       apiGet<WhmcsResponse>('/api/server/panel/whmcs', { signal }),
-      apiGet<{ entries: readonly WhmcsActivityRow[] }>('/api/server/panel/whmcs/activity', { signal }).catch(() => ({ entries: [] })),
+      readIfAllowed(apiGet<{ entries: readonly WhmcsActivityRow[] }>('/api/server/panel/whmcs/activity', { signal }), { entries: [] }),
     ])
     return { whmcs: whmcsRes, activity: actRes.entries }
   })

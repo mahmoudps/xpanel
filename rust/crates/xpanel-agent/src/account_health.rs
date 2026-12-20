@@ -255,6 +255,22 @@ pub struct PhpSite {
     pub binary: Option<(String, Result<(), ErrorKind>)>,
 }
 
+/// The binary a site's saved handler and version run on, with its `stat`; `None` when this host
+/// family has no such runtime.
+pub(crate) fn php_runtime(
+    profile: &xpanel_os::XpanelOsProfile,
+    php: &crate::ports::DomainPhpConfig,
+) -> Option<(String, Result<(), ErrorKind>)> {
+    let binary = match php.handler {
+        PhpHandler::Fpm => profile.php_fpm_binary(&php.version),
+        PhpHandler::Cgi | PhpHandler::Suphp => profile.php_cgi_binary(&php.version),
+        PhpHandler::Lsphp => profile.lsphp_binary(&php.version),
+    }
+    .ok()?;
+    let found = std::fs::metadata(&binary).map(|_| ()).map_err(|e| e.kind());
+    Some((binary, found))
+}
+
 pub fn php_check(sites: &[PhpSite]) -> Value {
     if sites.is_empty() {
         return check("php", "ok", "php_none", "0 PHP sites");
@@ -334,18 +350,7 @@ pub async fn evaluate(st: &AgentAppState, names: &[String]) -> xpanel_core::Resu
             .filter(|d| d.site_type == SiteType::Php)
             .filter_map(|d| {
                 let php = d.php.as_ref()?;
-                let bin = profile.as_ref().and_then(|p| {
-                    match php.handler {
-                        PhpHandler::Fpm => p.php_fpm_binary(&php.version),
-                        PhpHandler::Cgi | PhpHandler::Suphp => p.php_cgi_binary(&php.version),
-                        PhpHandler::Lsphp => p.lsphp_binary(&php.version),
-                    }
-                    .ok()
-                });
-                let binary = bin.map(|b| {
-                    let found = std::fs::metadata(&b).map(|_| ()).map_err(|e| e.kind());
-                    (b, found)
-                });
+                let binary = profile.as_ref().and_then(|p| php_runtime(p, php));
                 Some(PhpSite {
                     domain: d.name.clone(),
                     handler: php.handler,

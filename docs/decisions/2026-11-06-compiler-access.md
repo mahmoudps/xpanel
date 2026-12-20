@@ -17,7 +17,7 @@ an unexpected target, and every alias resolves to one of the restricted real fil
 matched files were `x86_64-linux-gnu-gcc-11`, `x86_64-linux-gnu-as`, `x86_64-linux-gnu-ld.bfd` and
 `x86_64-linux-gnu-ld.gold`. `make` is not a compiler and is left alone; the dynamic loader can never match.
 
-**State and modes.** `extended/server/compiler-access.json` holds `{ restricted, accountIds }`. `restricted: true` is
+**State and modes.** `compiler-access.json` in the server scope holds `{ restricted, accountIds }`. `restricted: true` is
 cPanel's "Disable Compilers" plus "Allow specific users"; `restricted: false` is "Enable Compilers" and gives back
 `0755 root:root` only to files that still carry the `xpanel-compilers` group. No file means the distribution's
 permissions are never touched. The group is a system group (`groupadd -r`). Membership is declarative: every
@@ -63,7 +63,8 @@ when everything is already restricted (one `sh`, one `stat` per matched file). N
 
 **Observation.** `GET /api/server/sec/compiler-access` returns the saved policy, the accounts that can be granted, and
 the agent's read of the group entry (`getent group`), the effective mode of each command (following symlinks) and the
-hook file. `state` is `applied` only when those match; otherwise `drift`.
+hook file. `observation.application` is `applied` only when those match, `drift` when they differ, and `unmanaged`
+while nothing was saved. A save applies before it answers; a host that refuses it keeps the previous policy.
 
 ## Directory Privacy
 

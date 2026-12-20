@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { RefreshCw, Save, ShieldCheck } from 'lucide-react'
+import { RefreshCw, Save, ShieldCheck, X } from 'lucide-react'
 import {
   Bdi,
   Button,
@@ -7,7 +7,10 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  Combobox,
   DataTable,
+  Field,
+  Input,
   LiveFormNotice,
   Select,
   StatusBadge,
@@ -19,7 +22,8 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
+import { TracerouteCard } from './AccessPolicies.tsx'
+import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 
@@ -55,32 +59,134 @@ interface ShellJailPolicy {
 interface ShellJailResponse {
   readonly policy: ShellJailPolicy
   readonly revision: string
+  readonly observation: { readonly application: 'applied' | 'off' | 'drift' }
 }
 
 interface CompilerAccessResponse {
   readonly revision: string
-  readonly policy: { readonly restricted: boolean; readonly accountIds: readonly string[] } | null
-  readonly accounts?: readonly { readonly id: string; readonly username: string; readonly jailedShell: boolean }[]
+  readonly policy: { readonly restricted: boolean; readonly accountIds: readonly string[] }
+  readonly accounts: readonly { readonly id: string; readonly username: string; readonly jailedShell: boolean }[]
+  readonly observation: {
+    readonly application: 'applied' | 'drift' | 'unmanaged'
+    readonly commands: readonly { readonly name: string; readonly present: boolean; readonly restricted: boolean | null }[]
+    readonly hook: { readonly available: boolean; readonly installed: boolean }
+  }
 }
 
 interface ForkBombResponse {
   readonly revision: string
-  readonly policy: { readonly enabled: boolean } | null
+  readonly policy: { readonly enabled: boolean }
+  readonly observation: {
+    readonly application: 'applied' | 'off' | 'drift' | 'pam_missing'
+    readonly expectedUsers: number
+    readonly limitedUsers: number
+    readonly slices: { readonly capped: number; readonly total: number } | null
+  }
+}
+
+/** One switch with what the host enforces for it now. */
+function BoundarySwitch({
+  status,
+  ...control
+}: {
+  readonly checked: boolean
+  readonly onCheckedChange: (value: boolean) => void
+  readonly label: string
+  readonly description?: string
+  readonly status?: { readonly tone: StatusTone; readonly label: string } | null
+}) {
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <Switch {...control} className="w-full" />
+      {status && <StatusBadge {...status} />}
+    </div>
+  )
 }
 
 interface PhpFunctionsResponse {
   readonly revision: string
-  readonly disabled: readonly string[] | null
+  readonly disabled: readonly string[]
   readonly available: readonly string[]
+  readonly alwaysDisabled: readonly string[]
+  readonly observation: { readonly application: 'applied' | 'drift' | 'no_sites'; readonly files: number; readonly matching: number }
+}
+
+/** Accounts whose login keeps the host view, each with a reason. */
+function JailExceptions({
+  accounts,
+  exceptions,
+  onChange,
+}: {
+  readonly accounts: readonly string[]
+  readonly exceptions: ShellJailPolicy['exceptions']
+  readonly onChange: (value: ShellJailPolicy['exceptions']) => void
+}) {
+  const { text } = useSecurityText()
+  const [username, setUsername] = useState('')
+  const [reason, setReason] = useState('')
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-[1fr_1fr_auto]">
+        <Field label={text('Exception account', 'حساب مستثنى')}>
+          {({ id }) => (
+            <Combobox
+              id={id}
+              value={username}
+              onChange={setUsername}
+              placeholder={text('Select account', 'اختر حسابًا')}
+              options={accounts
+                .filter((name) => !exceptions.some((item) => item.username === name))
+                .map((name) => ({ value: name, label: name }))}
+            />
+          )}
+        </Field>
+        <Field label={text('Reason', 'السبب')}>
+          {({ id }) => <Input id={id} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />}
+        </Field>
+        <Button
+          variant="secondary"
+          disabled={!username || !reason.trim()}
+          onClick={() => {
+            onChange([...exceptions, { username, reason: reason.trim() }])
+            setUsername('')
+            setReason('')
+          }}
+        >
+          {text('Add exception', 'إضافة استثناء')}
+        </Button>
+      </div>
+      {exceptions.length > 0 && (
+        <ul className="flex flex-col gap-2">
+          {exceptions.map((item) => (
+            <li key={item.username} className="flex items-center gap-2 text-[13px] text-text-2">
+              <Bdi className="font-mono text-text">{item.username}</Bdi>
+              <span className="min-w-0 flex-1 wrap-anywhere">{item.reason}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly
+                aria-label={text('Remove {account}', 'إزالة {account}', { account: item.username })}
+                onClick={() => onChange(exceptions.filter((other) => other.username !== item.username))}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 export function AccountIsolationPage(props: WorkspacePageProps) {
   const { locale, text, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
-  const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php'>('inspect')
+  const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php' | 'traceroute'>('inspect')
   const [saving, setSaving] = useState(false)
   const [chosenAccount, setSelectedAccount] = useState<string>('')
+  // What the account's own login shell answered, until another account is chosen.
+  const [loginProof, setLoginProof] = useState<{ readonly account: string; readonly checks: readonly IsolationCheck[] } | null>(null)
 
   const policies = useLiveResource(async (signal) => {
     const [jailR, compR, fbR, phpR] = await Promise.allSettled([
@@ -139,11 +245,13 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     () =>
       policies.data
         ? {
-            privateTmp: jailResp?.policy.privateTmp ?? true,
-            hiddenHomes: jailResp?.policy.hiddenHomes ?? true,
-            systemView: jailResp?.policy.systemView ?? true,
-            compilerRestricted: compilerResp?.policy?.restricted ?? true,
-            forkBombEnabled: forkBombResp?.policy?.enabled ?? true,
+            privateTmp: jailResp?.policy.privateTmp ?? false,
+            hiddenHomes: jailResp?.policy.hiddenHomes ?? false,
+            systemView: jailResp?.policy.systemView ?? false,
+            exceptions: jailResp?.policy.exceptions ?? [],
+            compilerRestricted: compilerResp?.policy.restricted ?? false,
+            compilerAccounts: [...(compilerResp?.policy.accountIds ?? [])],
+            forkBombEnabled: forkBombResp?.policy.enabled ?? false,
             jailRevision: jailResp?.revision ?? '',
             compilerRevision: compilerResp?.revision ?? '',
             forkBombRevision: forkBombResp?.revision ?? '',
@@ -152,26 +260,26 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     [policies.data, jailResp, compilerResp, forkBombResp],
   )
   const boundariesForm = useLiveForm(savedBoundaries, {
-    privateTmp: true,
-    hiddenHomes: true,
-    systemView: true,
-    compilerRestricted: true,
-    forkBombEnabled: true,
+    privateTmp: false,
+    hiddenHomes: false,
+    systemView: false,
+    exceptions: [] as ShellJailPolicy['exceptions'],
+    compilerRestricted: false,
+    compilerAccounts: [] as string[],
+    forkBombEnabled: false,
     jailRevision: '',
     compilerRevision: '',
     forkBombRevision: '',
   })
-  const { privateTmp, hiddenHomes, systemView, compilerRestricted, forkBombEnabled } = boundariesForm.values
-  const setPrivateTmp = (value: boolean) => boundariesForm.set('privateTmp', value)
-  const setHiddenHomes = (value: boolean) => boundariesForm.set('hiddenHomes', value)
-  const setSystemView = (value: boolean) => boundariesForm.set('systemView', value)
+  const { privateTmp, hiddenHomes, systemView, exceptions, compilerRestricted, compilerAccounts, forkBombEnabled } = boundariesForm.values
   const setCompilerRestricted = (value: boolean) => boundariesForm.set('compilerRestricted', value)
+  const setCompilerAccounts = (value: string[]) => boundariesForm.set('compilerAccounts', value)
   const setForkBombEnabled = (value: boolean) => boundariesForm.set('forkBombEnabled', value)
 
   const savedPhpFuncs = useMemo(
     () =>
       phpFuncsResp
-        ? { disabled: [...(phpFuncsResp.disabled ?? [])], revision: phpFuncsResp.revision }
+        ? { disabled: [...phpFuncsResp.disabled], revision: phpFuncsResp.revision }
         : null,
     [phpFuncsResp],
   )
@@ -183,25 +291,32 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
   const handleSaveBoundaries = async () => {
     setSaving(true)
     try {
-      if (jailResp) {
+      const jail: ShellJailPolicy = { privateTmp, hiddenHomes, systemView, exceptions }
+      const saved = jailResp?.policy
+      if (
+        saved &&
+        (privateTmp !== saved.privateTmp || hiddenHomes !== saved.hiddenHomes || systemView !== saved.systemView ||
+          JSON.stringify(exceptions) !== JSON.stringify(saved.exceptions))
+      ) {
         await apiPut<ShellJailResponse>('/api/server/security-tools/isolation/policy', {
-          privateTmp,
-          hiddenHomes,
-          systemView,
-          exceptions: jailResp.policy.exceptions,
           expectedRevision: boundariesForm.values.jailRevision,
+          policy: jail,
         })
       }
-      if (compilerResp?.policy) {
+      if (
+        compilerResp &&
+        (compilerRestricted !== compilerResp.policy.restricted ||
+          [...compilerAccounts].sort().join() !== [...compilerResp.policy.accountIds].sort().join())
+      ) {
         await apiPut('/api/server/sec/compiler-access', {
           expectedRevision: boundariesForm.values.compilerRevision,
           policy: {
             restricted: compilerRestricted,
-            accountIds: compilerResp.policy.accountIds,
+            accountIds: compilerAccounts,
           },
         })
       }
-      if (forkBombResp?.policy) {
+      if (forkBombResp && forkBombEnabled !== forkBombResp.policy.enabled) {
         await apiPut('/api/server/sec/fork-bomb', {
           expectedRevision: boundariesForm.values.forkBombRevision,
           policy: { enabled: forkBombEnabled },
@@ -212,7 +327,6 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
         tone: 'ok',
         title: text('Account isolation policies applied', 'تم تطبيق سياسات عزل الحسابات'),
       })
-      await loadData()
     } catch (err) {
       pushToast({
         tone: 'bad',
@@ -220,24 +334,81 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
         description: describeApiError(err, locale).message,
       })
     } finally {
+      // A failure can leave an earlier policy saved, so the page reads them again either way.
+      await loadData()
       setSaving(false)
     }
   }
+
+  const jailStatus = (seen: ShellJailResponse['observation']): { readonly tone: StatusTone; readonly label: string } =>
+    seen.application === 'applied'
+      ? { tone: 'ok', label: text('The login view is installed', 'عرض جلسات الدخول مثبّت') }
+      : seen.application === 'off'
+        ? { tone: 'neutral', label: text('Off', 'متوقف') }
+        : { tone: 'warn', label: text('The host differs from this policy', 'حالة الخادم تختلف عن هذه السياسة') }
+
+  const compilerStatus = (seen: CompilerAccessResponse['observation']): { readonly tone: StatusTone; readonly label: string } => {
+    if (!seen.commands.some((command) => command.present)) {
+      return { tone: 'neutral', label: text('No compiler is installed', 'لا يوجد مترجم مثبّت') }
+    }
+    if (seen.application === 'drift') {
+      return { tone: 'warn', label: text('The host differs from this policy', 'حالة الخادم تختلف عن هذه السياسة') }
+    }
+    if (seen.commands.some((command) => command.restricted)) {
+      return { tone: 'ok', label: text('Restricted on the host', 'مقيّدة على الخادم') }
+    }
+    return { tone: 'neutral', label: text('Open to every user', 'متاحة لكل المستخدمين') }
+  }
+
+  const forkBombStatus = (seen: ForkBombResponse['observation']): { readonly tone: StatusTone; readonly label: string } => {
+    switch (seen.application) {
+      case 'applied':
+        return {
+          tone: 'ok',
+          label: text('Limits apply to {count} shell accounts', 'الحدود مطبّقة على {count} من حسابات الصدفة', { count: formatNum(seen.limitedUsers) }),
+        }
+      case 'off':
+        return { tone: 'neutral', label: text('Off', 'متوقف') }
+      case 'pam_missing':
+        return { tone: 'warn', label: text('SSH logins do not read the limits (pam_limits is off)', 'لا تقرأ جلسات SSH هذه الحدود (pam_limits متوقف)') }
+      default:
+        return {
+          tone: 'warn',
+          label: text('{matching} of {count} shell accounts are limited', '{matching} من {count} من حسابات الصدفة محدودة', {
+            matching: formatNum(seen.limitedUsers),
+            count: formatNum(seen.expectedUsers),
+          }),
+        }
+    }
+  }
+
+  const phpFunctionsStatus = (seen: PhpFunctionsResponse['observation']): { readonly tone: StatusTone; readonly label: string } =>
+    seen.application === 'applied'
+      ? { tone: 'ok', label: text('Applied to all PHP site files ({count})', 'مطبّقة على كل ملفات مواقع PHP ({count})', { count: formatNum(seen.files) }) }
+      : seen.application === 'drift'
+        ? {
+            tone: 'warn',
+            label: text('{matching} of {count} PHP site files match', '{matching} من {count} من ملفات مواقع PHP مطابقة', {
+              matching: formatNum(seen.matching),
+              count: formatNum(seen.files),
+            }),
+          }
+        : { tone: 'neutral', label: text('No PHP site uses the list yet', 'لا يستخدم القائمة أي موقع PHP بعد') }
 
   const handleSavePhpFunctions = async () => {
     if (!phpFuncsResp) return
     setSaving(true)
     try {
-      const res = await apiPut<PhpFunctionsResponse & { reconcile?: string }>('/api/server/sec/php-functions', {
+      const res = await apiPut<PhpFunctionsResponse>('/api/server/sec/php-functions', {
         expectedRevision: phpForm.values.revision,
         disabled: disabledPhpFuncs,
       })
       phpForm.markSaved()
-      const rec = describeReconcile(res.reconcile ?? 'requested', locale)
+      const applied = phpFunctionsStatus(res.observation)
       pushToast({
-        tone: rec.tone === 'bad' ? 'warn' : 'ok',
+        tone: applied.tone === 'warn' ? 'warn' : 'ok',
         title: text('Disabled PHP functions updated', 'تم تحديث دوال PHP المعطلة'),
-        description: rec.label,
+        description: applied.label,
       })
       await policies.reload()
     } catch (err) {
@@ -258,13 +429,16 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
       const res = await apiPost<{ checks: readonly IsolationCheck[] }>('/api/server/security-tools/isolation/verify', {
         account: selectedAccount,
       })
-      const driftCount = res.checks.filter((c) => c.state === 'drift').length
+      setLoginProof({ account: selectedAccount, checks: res.checks })
+      const drift = res.checks.some((c) => c.state === 'drift')
+      const unproven = res.checks.some((c) => c.state === 'unavailable')
       pushToast({
-        tone: driftCount === 0 ? 'ok' : 'warn',
-        title:
-          driftCount === 0
-            ? text('Live shell jail verified', 'تم التحقق من حبس الصدفة الحي')
-            : text('Shell jail drift detected', 'تم رصد اختلاف في حبس الصدفة'),
+        tone: drift || unproven ? 'warn' : 'ok',
+        title: drift
+          ? text('The login shell differs from the policy', 'صدفة الدخول تختلف عن السياسة')
+          : unproven
+            ? text('This account has no login shell to check', 'لا توجد صدفة دخول لهذا الحساب لفحصها')
+            : text('Login shell verified', 'تم التحقق من صدفة الدخول'),
         description: selectedAccount,
       })
     } catch (err) {
@@ -354,14 +528,14 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     >
       <Tabs
         value={tab}
-        onValueChange={(next) => setTab(next as 'inspect' | 'boundaries' | 'php')}
+        onValueChange={(next) => setTab(next as typeof tab)}
         items={[
           {
             value: 'inspect',
             label: text('Cgroup & UID verification', 'التحقق من cgroup وUID'),
             content: isolation ? (
               <DataTable
-                rows={isolation.report?.checks ?? []}
+                rows={[...(isolation.report?.checks ?? []), ...(loginProof?.account === selectedAccount ? loginProof.checks : [])]}
                 columns={checkColumns}
                 getRowId={(row) => row.id}
                 getRowLabel={(row) => row.id}
@@ -386,7 +560,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                       disabled={!selectedAccount || saving}
                       onClick={() => void handleVerifyJail()}
                     >
-                      {text('Verify live shell jail', 'فحص حبس الصدفة الحي')}
+                      {text('Verify login shell', 'فحص صدفة الدخول')}
                     </Button>
                   </div>
                 }
@@ -422,30 +596,102 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                 <CardBody>
                   <div className="ds-form max-w-2xl">
                     <LiveFormNotice form={boundariesForm} />
+                    <p className="text-[13px] text-text-2">
+                      {text(
+                        'PHP, cron jobs, the browser terminal and web applications always run in a private view. These switches give SSH logins the same view.',
+                        'تعمل PHP ومهام cron والطرفية في المتصفح وتطبيقات الويب دائمًا ضمن عرض خاص. تمنح هذه المفاتيح جلسات SSH العرض نفسه.',
+                      )}
+                    </p>
                     <Switch
                       checked={privateTmp}
-                      onCheckedChange={setPrivateTmp}
-                      label={text('Private /tmp namespace per account', 'مساحة /tmp خاصة لكل حساب')}
+                      onCheckedChange={(value) => boundariesForm.set('privateTmp', value)}
+                      label={text('Private /tmp for each login', 'مجلد ‎/tmp خاص لكل جلسة دخول')}
                     />
                     <Switch
                       checked={hiddenHomes}
-                      onCheckedChange={setHiddenHomes}
-                      label={text('Hide peer account directories in /home', 'إخفاء مجلدات الحسابات الأخرى في /home')}
+                      onCheckedChange={(value) => boundariesForm.set('hiddenHomes', value)}
+                      label={text('Hide other account directories in /home', 'إخفاء مجلدات الحسابات الأخرى في /home')}
                     />
-                    <Switch
+                    <BoundarySwitch
                       checked={systemView}
-                      onCheckedChange={setSystemView}
-                      label={text('Restrict /proc visibility to own processes (hidepid)', 'تقييد رؤية /proc لعمليات الحساب فقط')}
+                      onCheckedChange={(value) => boundariesForm.set('systemView', value)}
+                      label={text('Hide other users, their processes and host logs', 'إخفاء المستخدمين الآخرين وعملياتهم وسجلات الخادم')}
+                      status={jailResp && jailStatus(jailResp.observation)}
                     />
-                    <Switch
+                    {(privateTmp || hiddenHomes || systemView) && (
+                      <JailExceptions
+                        accounts={(isolation?.accounts ?? []).map((account) => account.username)}
+                        exceptions={exceptions}
+                        onChange={(value) => boundariesForm.set('exceptions', value)}
+                      />
+                    )}
+                    <BoundarySwitch
                       checked={compilerRestricted}
                       onCheckedChange={setCompilerRestricted}
                       label={text('Restrict C/C++ compilers (gcc, cc, as, ld) to root', 'تقييد المترجمات (gcc, cc, as, ld) لـ root')}
+                      description={
+                        compilerResp && !compilerResp.observation.hook.available
+                          ? text(
+                              'This server has no package hook, so a compiler update opens the compilers until the next apply.',
+                              'لا يوجد خطاف حزم على هذا الخادم، لذلك يعيد تحديث المترجم فتحه حتى التطبيق التالي.',
+                            )
+                          : text('Package updates keep the restriction.', 'تحافظ تحديثات الحزم على هذا التقييد.')
+                      }
+                      status={compilerResp && compilerStatus(compilerResp.observation)}
                     />
-                    <Switch
+                    {compilerRestricted && compilerResp && (
+                      <Field
+                        label={text('Accounts that may compile', 'الحسابات المسموح لها بالترجمة')}
+                        hint={text('An account with a jailed shell stays restricted.', 'يبقى الحساب ذو الصدفة المحصورة مقيّدًا.')}
+                      >
+                        {({ id }) => (
+                          <div className="flex flex-col gap-2">
+                            <Combobox
+                              id={id}
+                              value=""
+                              onChange={(account) => setCompilerAccounts([...compilerAccounts, account])}
+                              placeholder={text('Add an account', 'إضافة حساب')}
+                              options={compilerResp.accounts
+                                .filter((account) => !account.jailedShell && !compilerAccounts.includes(account.id))
+                                .map((account) => ({ value: account.id, label: account.username }))}
+                            />
+                            {compilerAccounts.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {compilerAccounts.map((granted) => {
+                                  const username = compilerResp.accounts.find((account) => account.id === granted)?.username ?? granted
+                                  return (
+                                    <Button
+                                      key={granted}
+                                      variant="secondary"
+                                      size="sm"
+                                      trailingIcon={<X className="size-3.5" aria-hidden="true" />}
+                                      aria-label={text('Remove {account}', 'إزالة {account}', { account: username })}
+                                      onClick={() => setCompilerAccounts(compilerAccounts.filter((account) => account !== granted))}
+                                    >
+                                      <Bdi>{username}</Bdi>
+                                    </Button>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </Field>
+                    )}
+                    <BoundarySwitch
                       checked={forkBombEnabled}
                       onCheckedChange={setForkBombEnabled}
                       label={text('Enable shell fork-bomb protection (RLIMIT_NPROC)', 'تفعيل الحماية من انفجار العمليات في الصدفة')}
+                      status={forkBombResp && forkBombStatus(forkBombResp.observation)}
+                      description={[
+                        text('A shell may run 35 processes and open 100 files.', 'يمكن للصدفة تشغيل 35 عملية وفتح 100 ملف.'),
+                        forkBombResp?.observation.slices
+                          ? text('The plan caps all processes of {capped} of {total} shell accounts.', 'تحدّ الباقة كل عمليات {capped} من {total} من حسابات الصدفة.', {
+                              capped: formatNum(forkBombResp.observation.slices.capped),
+                              total: formatNum(forkBombResp.observation.slices.total),
+                            })
+                          : text('The plan process caps could not be read.', 'تعذّرت قراءة حدود العمليات في الباقات.'),
+                      ].join(' ')}
                     />
                   </div>
                 </CardBody>
@@ -470,6 +716,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                     'Functions disabled across all PHP-FPM pools unless explicitly exempted per account.',
                     'الدوال المعطلة في جميع تجمعات PHP-FPM ما لم يُستثنَ حساب محدد.',
                   )}
+                  actions={phpFuncsResp && <StatusBadge {...phpFunctionsStatus(phpFuncsResp.observation)} />}
                 />
                 <CardBody>
                   <LiveFormNotice form={phpForm} className="mb-4" />
@@ -481,6 +728,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                           key={fnName}
                           variant={active ? 'primary' : 'secondary'}
                           size="sm"
+                          aria-pressed={active}
                           onClick={() =>
                             setDisabledPhpFuncs((prev) =>
                               prev.includes(fnName) ? prev.filter((item) => item !== fnName) : [...prev, fnName],
@@ -492,6 +740,12 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                       )
                     })}
                   </div>
+                  {phpFuncsResp && (
+                    <p className="mt-4 text-[13px] text-text-2">
+                      {text('Always disabled for every site:', 'معطّلة دائمًا لكل المواقع:')}{' '}
+                      <Bdi className="font-mono wrap-anywhere">{phpFuncsResp.alwaysDisabled.join(', ')}</Bdi>
+                    </p>
+                  )}
                 </CardBody>
                 <CardFooter>
                   <Button variant="primary" loading={saving} onClick={() => void handleSavePhpFunctions()}>
@@ -500,6 +754,11 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                 </CardFooter>
               </Card>
             ),
+          },
+          {
+            value: 'traceroute',
+            label: text('Traceroute', 'Traceroute'),
+            content: <TracerouteCard />,
           },
         ]}
       />

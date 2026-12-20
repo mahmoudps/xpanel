@@ -17,6 +17,7 @@ import {
   Skeleton,
   StatStrip,
   StatusBadge,
+  Tabs,
   useToast,
 } from '../../../components/index.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
@@ -30,6 +31,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { HostsFileList, RamDiskList, SwapCard, TimeZoneCard } from './LinuxTools.tsx'
 
 interface ServerSettingsPayload {
   readonly hostname: string
@@ -232,7 +234,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
           <Skeleton heightClass="h-64" />
         </div>
       ) : (
-        <div className="space-y-6">
+        <div data-ds-dashboard="true" className="space-y-6">
           <StatStrip
             items={[
               {
@@ -372,6 +374,17 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               </Card>
             </div>
           </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <TimeZoneCard />
+            <SwapCard />
+          </div>
+          <Tabs
+            defaultValue="hosts-file"
+            items={[
+              { value: 'hosts-file', label: bi(locale, 'Hosts file', 'ملف المضيفين'), content: <HostsFileList /> },
+              { value: 'ram-disks', label: bi(locale, 'RAM disks', 'أقراص الذاكرة'), content: <RamDiskList /> },
+            ]}
+          />
         </div>
       )}
     </div>

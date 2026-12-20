@@ -106,8 +106,11 @@ export interface DatabaseInsightsTableRow {
   readonly freeBytes: number | null
 }
 
+export type DatabaseInsightsEngine = 'mariadb' | 'postgresql'
+
 export interface DatabaseInsightsDatabaseRow {
   readonly name: string
+  readonly engine: DatabaseInsightsEngine
   readonly server: 'present' | 'absent' | null
   readonly characterSet: string | null
   readonly collation: string | null
@@ -120,6 +123,7 @@ export interface DatabaseInsightsDatabaseRow {
 
 export interface DatabaseInsightsUserRow {
   readonly name: string
+  readonly engine: DatabaseInsightsEngine
   readonly server: 'present' | 'absent' | null
   readonly hosts: number | null
 }

@@ -87,6 +87,25 @@ The upgrade checks the active release's signed inventory and schema, verifies an
 
 - **From xWHM:** **Server > Upgrade** (`xwhmapi server upgrade_preflight` / `xwhmapi server upgrade_start`) displays staged releases, runs preflight, and triggers the upgrade over `/run/xpanel-lifecycle/upgrade.sock`, waking the socket-activated `xpanel-lifecycle` coordinator.
 
+### Staging a release and automatic updates
+
+xPanel has no release feed and downloads nothing. A release is staged by extracting its signed archive beside the running one; the command verifies the publisher signature, the archive key and the digest first:
+
+```sh
+xpanel-ctl release extract --archive <archive> --manifest <manifest> --sha256 <digest> \
+  --hmac-key-file /etc/xpanel/release-hmac.key --keys-file /etc/xpanel/release-keys.json \
+  --dest /opt/xpanel/releases/<version>
+```
+
+**Server > Upgrade** lists staged releases newer than the running one and offers the newest. Release retention keeps them until they have been installed here once.
+
+With automatic updates on, the agent serves the updater time of **Server > Scheduled tasks** (UTC, `30 3 * * *` unless saved). It starts the newest staged release the policy admits: patches of the running minor version, releases of the running major version, or every newer release. A release of another major version also waits the saved number of days after this server first saw it staged. The upgrade is the same one the page starts, with the same preflight, database backup and restore on failure.
+
+- It never starts while another job, a backup transfer or a lifecycle operation is active. It tries again every five minutes for one hour after the scheduled time, then waits for the next one.
+- A release that ran here before, or whose upgrade was already started here, is never taken again automatically. After a rollback or a failed upgrade, start it from the page.
+- The start is audited as `panel.upgrade.dispatch` by `system:updater`. The administrator address gets a mail when the update finishes, fails or could not start; the last result is also on the page and in `/var/lib/xpanel/updater.json`.
+- The policy names no security patches, because the signed release manifest does not mark them.
+
 ### Verifying API readiness after a release
 
 The lifecycle coordinator can start the API before it publishes the final journal entry and
@@ -127,7 +146,7 @@ the authenticated operator. Closing this record never stops, starts or rolls bac
 
 ### Operating system updates
 
-**Server > Updates** reads the plan from `apt-get -s upgrade` (security, kernel and version of each package, a revision, the reboot flag) and the package safety: package manager processes running now and `dpkg --audit` (`rpm -q rpm` on EL). `POST /api/server/updates/refresh` queues `apt-get update` (`dnf makecache` on EL); `POST /api/server/updates/apply` with the plan `revision` and `mode` `security`, `all` or `selected` (`packages`, each a planned package) re-reads the plan, refuses a changed one, and queues `apt-get install --only-upgrade` of exactly those names. Both run as host jobs and are refused while another package manager runs or the database needs repair. An apply job is verified by a new plan that no longer lists its packages.
+**Server > Updates** reads the plan from `apt-get -s upgrade`, or on EL from the saved `dnf` lists (`repoquery --upgrades` and the security advisories of `updateinfo`): security, kernel and version of each package, a revision and whether a restart is due (`/run/reboot-required`, or `needs-restarting -r` on EL) and the package safety: package manager processes running now and `dpkg --audit` (`rpm -q rpm` on EL). `POST /api/server/updates/refresh` queues `apt-get update` (`dnf makecache` on EL); `POST /api/server/updates/apply` with the plan `revision` and `mode` `security`, `all` or `selected` (`packages`, each a planned package) re-reads the plan, refuses a changed one, and queues `apt-get install --only-upgrade` (`dnf upgrade` on EL) of exactly those names. Both run as host jobs and are refused while another package manager runs or the database needs repair. An apply job is verified by a new plan that no longer lists its packages.
 
 ## Rollback and recovery
 
@@ -136,7 +155,7 @@ the authenticated operator. Closing this record never stops, starts or rolls bac
 | An upgrade failed its health checks | The upgrade returns an error. It checks the backup digest and integrity, restores the previous database, release, tools, receipts and any recorded state layout backup, then restarts the previous services. Failed recovery retains the writer barrier and reports `UPGRADE_RECOVERY_REQUIRED`. |
 | An upgrade or recovery was interrupted | `xpanel-ctl status` reports retained attention. Use the authenticated candidate controller to run `recover --apply --yes`. Recovery requires one pending journal matching the writer barrier for a restore. Do not delete lifecycle barrier files by hand. |
 | A committed release must be withdrawn | Run `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes` if prerequisites hold), or restore the off-host recovery set. A release-only rollback requires a matching database schema and complete tool inventory. It cannot safely replace a newer live database with an old snapshot. |
-| The root password is lost | As root: `(umask 077; read -rs -p "New root password: " p; printf %s "$p" > /var/lib/xpanel/root-password.request)`, then `chown xpanel:xpanel /var/lib/xpanel/root-password.request` and `systemctl restart xpanel-api`. At start the API takes the request once (a regular file of `xpanel`, mode `0600`, at most 4 KiB), deletes it, ends every root session and API token, clears the sign-in lockout and asks for a new password at the next sign-in (audit `server.root_password.reset_from_host`). |
+| The root password is lost | As root: `(umask 077; read -rs -p "New root password: " p; printf %s "$p" > /var/lib/xpanel/root-password.request)`, then `chown xpanel:xpanel /var/lib/xpanel/root-password.request` and `systemctl restart xpanel-api`. At start the API takes the request once (a regular file of `xpanel`, mode `0600`, at most 4 KiB), deletes it, ends every root session and API token, clears the sign-in lockout and the security questions of root and asks for a new password at the next sign-in (audit `server.root_password.reset_from_host`). |
 | A configuration change broke a service | Roll back to an earlier generation via xWHM or `xwhmapi` generation rollback (`POST /api/generations/{id}/rollback`). |
 | A reconciliation was interrupted (crash, kill, dropped request) | The agent recovers `generations/journal/active-journal.json` at start and before the next reconcile: before activation the generation is marked failed; from activation on the backed-up files are restored and the generation rolled back (audit `reconcile.recovered`). Do not delete the journal by hand. |
 | Reconcile refuses: the generation "needs operator attention" | The rollback did not complete, or host prerequisites new to the host were running. Check the host, then run `xwhmapi generations resolve_failed id=<generation>` (`POST /api/generations/{id}/resolve-failed`). It refuses unless every backed-up file equals its backup or the failed candidate and the previous generation is still active. Add `attestPreActions:=true` only after verifying the users, directories and quotas; the attestation is audited (`reconcile.attention_resolved`). |
@@ -145,7 +164,7 @@ Configuration generations and releases are separate: a generation rollback never
 
 ## Release retention
 
-Installed releases live side by side under `/opt/xpanel/releases`. After an upgrade settles successfully, `xpanel-ctl releases prune` removes releases nothing needs any more. It never prunes after a failed or rolled-back upgrade. A release stays when a verified record or live reference names it: the current release, the rollback target, an open transition, a newer or unfinished prepared release, a unit file, or a running process.
+Installed releases live side by side under `/opt/xpanel/releases`. After an upgrade settles successfully, `xpanel-ctl releases prune` removes releases nothing needs any more. It never prunes after a failed or rolled-back upgrade. A release stays when a verified record or live reference names it: the current release, the rollback target, an open transition, a newer or unfinished prepared release, a newer staged release that was never installed here, a unit file, or a running process.
 
 The upgrade reports the result as `releaseRetention` in its outcome. Retention reads only the schema 2 transition journals the upgrade writes; any other file in `/var/lib/xpanel-lifecycle/installation-transitions` stops it with `RELEASE_RETENTION_RECORD_UNVERIFIED`, naming the file, and nothing is removed.
 
@@ -293,9 +312,31 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - **Fail2ban.** The Software Center lists this optional package. The intrusion page shows **Fail2ban not installed** when `GET /api/server/security-tools/intrusion` reports `not_installed` for a missing client. A failed or unrecognized status read reports `unavailable`. Only a successful read can show zero jails. Direct unban in the address lookup requires an observed `sshd` jail. The panel manages SSH auto-ban independently.
 - **SSH auto-ban.** When enabled, the agent reads sshd failures in the policy window from the journal every minute and adds each address over the threshold to `xpanel_banned`/`xpanel_banned6` (SSH and panel ports) with an nftables timeout of the ban length. Panel bans are listed in `server/security-tools/ssh-autoban-bans.json`; every firewall apply runs `nft add element` with each running ban's remaining time right after `nft -f`, so a rule change never lifts a ban. A boot loads `/etc/nftables.conf` with empty ban sets and the next pass restores them within a minute. Loopback and the xWHM panel-access allowlist (`server/sec-panel-access.json`, `listeners.xwhm`) are never banned; an operator outside that allowlist who fails too often is locked out of SSH and the panel until the ban ends or is lifted from another address. Firewall accept rules do not exempt an address from auto-ban.
 - **Firewall rule order.** `POST /api/firewall/rules/{id}/move` with `position` (0-based) and `expectedRevision` reorders a rule through the same pending-confirm window. Rules read back with the page's actions: `allow` (accept), `deny` (drop) and `reject`; export keeps the stored `accept`/`drop`/`reject`.
+- **Disabled PHP functions.** The list in *Account isolation* is saved in `server/security-tools/php-functions.json` and rendered into the `disable_functions` line of every PHP pool and OpenLiteSpeed virtual host, less the account exceptions of the server settings. The save applies it before it answers, and the page counts the site files that carry exactly this list. Functions that defeat isolation (`pcntl_fork`, `dl` and others) stay disabled whatever the list says.
+- **Shell fork bomb protection.** Off until root turns it on. `server/security-tools/fork-bomb.json` then renders `/etc/security/limits.d/` entries for the accounts with a shell, and the browser terminal carries the same limits as unit properties. `nproc` counts every process of the account, its PHP workers included. The page reports `pam_missing` while SSH sessions do not load `pam_limits`, and how many account slices have a `TasksMax` of their own.
+- **Cron jobs.** A job runs as its account in `xpanel-<uid>.slice`, inside the same unit isolation as the other account processes, and cannot open a TCP port. Its command is in `/etc/xpanel/accounts/<username>/cron/<job id>.command` (`0640`, readable by that account), never in the unit, so `%` and `$` reach the shell unchanged and no other account can read it. When the account saved an address (`server/cron/mailto/<account id>.json`), a finished run starts `xpanel-cron-notify@<username>:<job id>.service`, which mails up to 200 lines of that run from the journal through the local `sendmail`, submitted as the account so its sending limits apply: after failures only, or after every run that printed something. The page offers the address only on a server with `sendmail`.
+- **Web Disk TLS.** The protocols and ciphers of ports 2078 and 2080 are saved in `server/security-tools/webdisk-tls.json` and rendered into every Web Disk and calendar listener. A save runs `nginx -t` and reload before it answers, and a refused cipher list leaves the previous policy in place. The panel ports keep their own policy in Web Services Configuration.
+- **Panel settings.** Offline maintenance mode closes xPanel, xWHM and xMail, their API and their live channels for everyone but root, with the saved message; root signs in on xWHM to end it. Sites and mail keep running. Developer mode adds a `Server-Timing` header to every API answer. The allowed remote hosts are the only addresses outside this server a site may proxy to; an empty list keeps every proxy on loopback. A host name also needs saved DNS resolvers, and nginx asks those. Private and reserved addresses are refused even when listed, and so is a local port another account already proxies to. Live updates have no switch: every page uses them.
 - **IP Blocker.** Each account's blocks are saved in `accounts/<username>/web/extras.json` (`ipBlocker`) and rendered as `deny` lines in every nginx site of the account; ranges and IPv4 prefixes become the exact covering CIDR blocks, a host name blocks the addresses it resolves to when added, and loopback is refused at save and again at render. The traffic monitor's block action adds one address or CIDR block to the same list.
 - **Service passwords.** Mailbox, FTP and Web Disk passwords are stored as `{SHA512-CRYPT}` hashes, the one scheme every supported Dovecot and Pure-FTPd reads (EL 9 Dovecot has no `ARGON2ID`). Panel sign-ins stay Argon2id. Hashes saved as `{ARGON2ID}` before this still verify in the panel and on Dovecot builds with libsodium; a new password replaces them.
 - **Directory Privacy.** The folder's `.htaccess` gets a `# BEGIN xPanel directory-privacy` block and the users go to `~/.htpasswds/<folder>/passwd` as SHA-512-crypt hashes. Both files are written by the confined account file helper, as the account and beneath its home, never by root. A hand-edited block, other access rules at the same level or an unknown password file line stop the save until reviewed.
+
+## Server tools
+
+Each tool saves one file under `/var/lib/xpanel/state/server/` and shows what the host reports after the change. A change that would leave root code on the server (tasks, scripts, triggers, webhooks, daemons, saved commands) or make an account an administrator needs a signed-in root session; API tokens are refused.
+
+- **Raw log files.** Logs, then Log files, lists the nginx and Apache logs of the server itself; site logs are on each account. Only plain files of those folders can be downloaded; any other name answers 404.
+- **Log cleanup.** Rotated web, mail and system logs are removed, current site error logs are emptied in place (access logs stay for the bandwidth count), and the journal is reduced to 64 MB. Download what you still need first.
+- **Lifecycle hooks.** Put the program in `/usr/local/libexec/xpanel/hooks` (root-owned, not writable by others), then register it under Developer Tools. It runs as `nobody`, reads the event as JSON from standard input and is stopped at its time limit. A hook that runs before a change can stop it. Editing the file turns the hook off until you register it again. Runs are in the audit log and in `/var/lib/xpanel/svc/hook-runs.json`.
+- **Scheduled tasks, scripts, triggers and webhooks** share `host-scheduler.json`. Each task is the unit `xpanel-task-<id>.service`, with a timer in UTC when it has a schedule. A webhook starts one script: `POST https://<panel>:2083/hook/<id>` with its key in `X-Hook-Key`. The key is shown once.
+- **Daemons** are systemd units from `daemons.json`. A daemon that keeps failing does not stop other server changes; its state and log are in Services.
+- **Direct SMTP.** The restriction is one nftables rule set over the account UIDs for ports 25, 465 and 587. Local delivery stays open.
+- **Process killer and nightly work.** One pass each night stops the listed programs of hosting accounts, updates rule vendors with automatic updates, applies the traceroute choice again after package updates and compares the installed release with its manifest. `/var/lib/xpanel/svc/nightly.json` holds the last day.
+- **Swap** is `/var/swapfile` with the unit `var-swapfile.swap`, made by a host job. **RAM disks** are mounted at `/mnt/ram-<name>` and stay empty and unmounted after a reboot until you choose Mount.
+- **Hosts file.** The panel owns one marked block of `/etc/hosts`; every other line stays as you wrote it.
+- **frp** is one pinned release, checked against its digest. The token is in `frp.json` (root only) and reaches the service as a systemd credential.
+- **Secondary DNS.** Compare zones, beside each peer in DNS clustering, asks the peer for the version of every zone and shows which ones are behind, missing or refused.
+- **Cloudflare accounts** need a user API token (`cfut_…`, or an older token of 40 characters). An account API token (`cfat_…`) is refused.
 
 ## Diagnostics
 
@@ -303,11 +344,18 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - Agent unreachable: compare `systemctl status xpanel-agent.service`, `journalctl -u xpanel-agent.service`, and `stat -c '%a %U:%G %n' /run/xpanel /run/xpanel/agent.sock`. Never widen the socket permissions.
 - Every step-by-step procedure is in the [operational runbooks](operations/runbooks.md).
 
+## Account trash
+
+Use the [account retention and restoration procedure](operations/account-trash.md)
+to suspend a hosted account and retain its data and import history. Termination
+and discarding archives are separate, destructive actions.
+
 ## xPanel Ops Assistant
 
 Open **Server health → xPanel Ops Assistant** in xWHM at
 `/whm/monitoring/health/ops-assistant`. Use the existing xWHM installation and release procedure.
-The assistant is built into the SPA and Rust API. There is no separate plugin runtime.
+The assistant is built into the SPA and Rust API. For local inference,
+see [Hermes activation and recovery](operations/hermes.md).
 
 ### Enable, delegate and revoke
 
@@ -317,33 +365,95 @@ The assistant is built into the SPA and Rust API. There is no separate plugin ru
 2. Grant only the actions needed, for example
    `XPANEL_OPS_ACTIONS=audit-changes,analyze-logs,rebuild-index`. Restart the API through
    the managed release path and refresh xWHM. The comma-separated list accepts at most
-   64 exact names. A wildcard, empty element or unknown action disables the whole list.
-3. In **Modules and policies**, choose **Approval**, **Automatic** or **Denied** independently.
-   Review the effect and type the action ID. A new grant starts with approval required.
+   96 exact names. A wildcard, empty element or unknown action disables the whole list.
+3. In **Modules and policies**, use **Autonomy** for all granted actions or open
+   **Individual policies** to adjust one action. Review the affected operations and type
+   `all` for a global change or the action ID for a single change.
    A policy change invalidates related reviews. A stale policy revision cannot overwrite a
    later choice. A denied action cannot run or be used as an inverse.
-4. To suspend activity, choose **Denied**. Removing grants at startup blocks those actions
-   even if the journal still has an automatic policy. Remove both variables and reload
+4. To suspend all activity, choose **Deny** under **Autonomy**. Removing grants at startup blocks those actions
+   even if the journal still has an automatic policy. Remove the Ops settings and reload
    through the managed procedure to hide the page, reject its requests and stop scheduling.
    Recorded policies survive restart and may resume when grants return. Set them to denied
    before a temporary shutdown if this would be unsafe. Revocation cannot recall a dispatched job.
+
+The product ships with the assistant off and no grants. **Running the Hermes
+installer's `enable` command without options grants all currently supported
+actions and defaults to automatic operation.** The installer saves a fixed
+list, including supported service actions. An upgrade cannot expand this list
+to include new actions. Use `--actions` to limit the scope before activation.
+
+The installer selects `--default-mode automatic` and writes
+`XPANEL_OPS_DEFAULT_MODE=automatic` unless you choose `--default-mode approval`.
+The approval option omits this setting for a request-first rollout. Existing
+integrations and direct API configurations without `XPANEL_OPS_DEFAULT_MODE`
+also use `approval` for newly granted actions.
+
+With the automatic default, the API initializes new grants under the lifecycle
+writer fence before opening its listeners. It uses the active local root operator
+and records a policy snapshot and audit event for each initialized action.
+The timer retries deferred grants after temporary blocks such as pending reviews
+clear. Only actions without a saved policy can receive this default.
+Check the mode and revision in **Individual policies** and verify **History**.
+Eligible scheduled checks and conditional actions can run without another
+prompt, so review the exact grant list before activation.
 
 The API checks the xWHM listener and interactive root session on every request. It excludes
 resellers, customers, mailboxes, teams, impersonation, CLI peers and tokens. Mutations require
 the usual CSRF and Origin checks. A policy limits the assistant only. Root's independent
 access to native administration pages remains subject to their own controls.
 
+### Choose the level of autonomy
+
+**Apply to all** replaces individual overrides across the entire grant list,
+including previously denied actions. Search, pagination and module filters do
+not limit its scope. The server cannot grant additional operations through this
+control. Review the scope before confirming, especially on a server with
+`hermes-review` enabled.
+
+| Autonomy | API profile | Scheduled checks, including `hermes-review` | On-request and conditional actions |
+|---|---|---|---|
+| Full autonomy | `automatic` | Automatic | Automatic when the trigger and safeguards allow |
+| Require my approval | `approval` | Automatic | Approval required. Conditional actions can queue scheduled proposals. |
+| Suggest only | `suggestion` | Automatic | Recommendations only. No queue or execution. |
+| Deny | `denied` | Denied | Denied |
+
+The report computes `profile` from current grants and saved rules. **Mixed**
+(`custom`) covers grants without saved rules or a combination outside these
+profiles. With no grants the API returns `custom` and xWHM shows **No grants**.
+When every grant is a scheduled check, only **Full autonomy** and **Deny**
+produce distinct global choices. Open **Individual policies** to adjust just
+one rule. To stop automatic model reviews while retaining other checks, set
+`hermes-review` itself to **Denied**.
+
+The installer's `--default-mode approval` starts new grants with manual reviews
+and no scheduled proposals. Choosing **Require my approval** in xWHM explicitly
+enables scheduled checks and conditional proposals across the grant list.
+
 ### When actions run
 
-- **On request** runs only when a root operator requests it. Automatic mode skips the
-  approval queue for that request. It never schedules a recurring change. Repeated automatic
-  runs under the same policy within 60 seconds are refused.
+| Policy | API mode | What the assistant can do |
+|---|---|---|
+| Automatic | `automatic` | Run an eligible action without another approval, subject to its trigger, cooldown and host checks. |
+| Approval | `approval` | Prepare a review. Execution requires a valid approval and a fresh check of the plan. |
+| Suggest only | `suggestion` | Let a separately authorized Hermes review recommend the action in History. The action cannot be queued, approved, executed or used as a rollback. |
+| Denied | `denied` | Exclude the action from the model's choices and block all assistant requests to run it. |
+
+The individual **Suggest only** and **Denied** policies skip scheduled checks and one-time rule evaluations
+for that action. **Suggest only** does not turn on the model. If the recommendation
+is worth following, review the policy and choose **Approval** before requesting a
+fresh preview. A suggestion carries no approval ID.
+
+- **On request** requires an interactive root request, including after automatic
+  activation. Automatic mode skips the approval queue for that request. It never
+  schedules a recurring change. Repeated automatic runs under the same policy
+  within 60 seconds are refused.
 - **Scheduled** checks run unattended in automatic mode. In approval mode, request a check
   when needed. The API evaluates eligible rules every minute while online. The usual minimum
-  interval is 15 minutes, 4 minutes for Linux health and the panel certificate, and one day for archive checks.
+  interval is 15 minutes, 4 minutes for Linux health, traffic and the panel certificate, and one day for archive checks.
 - **Conditional** actions require current evidence for unattended execution. In approval
   mode, enable scheduled proposals for the individual action to let the timer queue a review.
-  Each proposal still requires approval. New grants and changes into approval mode leave
+  Each proposal still requires approval. New approval grants and changes into approval mode leave
   scheduling off unless explicitly enabled. A root operator can request one evaluation from
   the page without enabling the timer. A cycle may dispatch at most one conditional change.
   The minimum interval is an hour for mail and service recovery and a day for the other
@@ -362,17 +472,17 @@ script, network target, file path or model response becomes an operation.
 | Infrastructure services | Grant `restart:<unit>.service`, `enable:<unit>.service` and `disable:<unit>.service` separately. Service Manager must permit the exact unit and verb. A timed restart requires an enabled, loaded, failed unit. Manual restarts can interrupt clients. Boot activation changes are on request only. |
 | Infrastructure packages | On request, `repair:dpkg-configure`, `repair:apt-fix-broken` and `repair:dnf-cache-refresh` require a current Repair Center diagnosis and ready preview. Package removal is refused. Installation and service interruptions remain possible. Check the job. |
 | Performance | Scheduled `assess-performance` summarizes CPU samples. On request, `performance-check` reads current monitoring and `cache-purge` advances the cache epoch for the reviewed enabled proxies. Expect cold caches. |
-| Security | Scheduled `review-security` summarizes login outcomes. On request, `flood-check` reads effective limits, `flood-protect` sets the nginx per-address connection ceiling to 100 without weakening a tighter limit, and `network-protect` or `network-disable` changes the network limits in the same flood policy. |
-| Logs | Scheduled `analyze-logs` counts audit failures, repeated failures and denials. Scheduled `log-rotation-check` inspects rotation. On request, `archive-logs` enables future default site log archiving and disables automatic expiry. Monitor disk use. Restoring the previous defaults may resume expiry. |
+| Security | Scheduled `review-security` summarizes login outcomes. Scheduled [traffic analysis](operations/traffic-observations.md) uses `flood-check`. Each of `adapt-echo`, `adapt-transport` and `adapt-web` needs a fresh proposal and interactive confirmation. On request, `flood-protect` sets the nginx per-address connection ceiling to 100 without weakening a tighter limit, and `network-protect` or `network-disable` changes the network limits in the same flood policy. |
+| Logs | Scheduled [log analysis](operations/log-analysis.md) compares hourly audit failures, sign-in failures and journal errors when coverage allows. Scheduled `log-rotation-check` inspects rotation. On request, `archive-logs` enables future default site log archiving and disables automatic expiry. Monitor disk use. Restoring the previous defaults may resume expiry. |
 | Backups | On request, `backup-check` reviews workspace and runs. `backup` uses the saved plan including eligible destinations, retention and optional control backup. Transfers can leave the host and retention may remove archives. Conditional `local-backup` and scheduled `verify-archive` have narrower limits below. |
 | Mail | Scheduled `mail-check` reads queue counts. Conditional `mail-retry` attempts delivery of one deferred message from a complete queue snapshot. An attempt does not establish delivery. |
 | TLS and DNS | Scheduled `panel-certificate` reads configured listeners. Conditional `renew-panel-tls` submits the existing management renewal unit for a matching certificate expiring within 14 days on all three listeners. Verify issuance independently. On request, `tls-check` and `dns-check` review the native workspaces. `autossl` starts a run only under an enabled policy and active scheduler. |
 | Accounts | Scheduled `review-accounts` aggregates the latest resource sweep. On request, `accounts-check` reads account health counts. Neither grants authority to suspend tenants. |
-| Predictive | Scheduled `hermes-review` invokes the optional local model. Its selection can request approval or execute one eligible action under that action's own policy. |
+| Predictive | Scheduled `hermes-review` invokes the optional local model. A selection can record a suggestion, request approval or execute one eligible action under that action's own policy. |
 | Predictive | Scheduled `forecast-capacity` projects disk usage one hour ahead by linear regression. It requires six or more observations spanning at least five minutes and rejects gaps over five minutes. Treat the result as an estimate. |
 | Changes | Scheduled `audit-changes` counts recognized changes, failures and approvals. On request, `rebuild-index` rebuilds local search from saved state. |
 
-Login and audit analysis examine at most the latest 256 records within 24 hours.
+`review-security` and `audit-changes` examine at most the latest 256 records within 24 hours.
 The dashboard retains aggregate numbers, never raw log text. The assistant does not
 install Fail2ban or infer an attack from a count.
 
@@ -393,7 +503,7 @@ removes these fixed limits and preserves the web settings. Use **Flood Protectio
 to review custom network limits, adaptive policies and inactive saved values.
 
 All three changes and a reversal of `flood-protect` share the flood policy and the
-firewall confirmation window. Check access to xWHM and hosted sites. Open
+firewall confirmation window, including in automatic mode. Check access to xWHM and hosted sites. Open
 **Flood Protection** in the initiating xWHM session and select **Confirm connectivity**
 within 120 seconds of the change. Without confirmation the server attempts to restore
 the previous policy. The assistant cannot confirm it. After confirmation or expiry,
@@ -412,30 +522,43 @@ The local job admits up to 32 accounts, requires a free margin of at least 10% a
 allowance and 2 GiB maximum. DNS and database staging share 2 GiB per account.
 It uses the plan's database, mail and DNS choices, excludes control data and external
 destinations, and runs no retention. It cannot satisfy the normal schedule.
-Archive verification reads one supported local archive without extraction. Limits are
-64 MiB compressed, 128 MiB expanded, 10,000 members and 10 seconds. Perform a separate
-restore drill to establish recoverability.
+Archive verification reads the newest standalone local archive within its limits (plain,
+gzip or Zstandard) without extraction: 512 MiB stored, 2 GiB expanded, 200,000 members and
+60 seconds. Perform a separate restore drill to establish recoverability.
 
 ### Approvals, history and rollback
 
 `GET /api/server/ops-assistant` returns the measurements, assessment, action policies,
-pending reviews and history. The following POST operations are relative to that path.
+pending reviews and history. Check `policies` for the grant and mode of each action.
+The `actions` list contains only granted operations in `approval` or `automatic` mode.
+The following POST operations are relative to that path.
 
 | Operation | Operator contract |
 |---|---|
-| `policy` | Send the action, mode, current revision and exact action ID in `confirm`. Only conditional actions entering or remaining in `approval` accept the optional boolean `scheduleProposals`. Keeping the mode requires an explicit change to that flag. |
+| `policy` | For one action, send the action, mode, current revision and exact action ID in `confirm`. Only conditional actions entering or remaining in `approval` accept the optional boolean `scheduleProposals`. Keeping a saved mode requires an explicit change to that flag. |
 | `preview`, `reject` | Queue by action or reject a preview ID. A new review replaces that session's earlier review of the same action. At most 64 reviews can wait. |
 | `execute` | Submit a preview ID and type the action ID in `confirm`. Interactive reviews expire after 60 seconds and require the same session. Conditional worker proposals expire after an hour and recheck the trigger. A changed plan requires fresh review. |
 | `run`, `cycle` | Run an automatic action at its current policy revision or evaluate eligible policies once with an empty object. |
-| `rollback` | Request a reviewed inverse using the history ID. Confirm it through `execute` even in automatic mode. |
+| `rollback` | Request a reviewed inverse using the history ID. Both the original and inverse actions must permit execution. Confirm the inverse through `execute` even in automatic mode. |
 | `acknowledge` | After independent verification, submit the history ID and exact action ID. This records the operator's review without asserting success or confirming a firewall change. |
 
-The report and policy response show `proposalsScheduled`. Changing the schedule increments
-the policy revision and revokes related pending reviews. For conditional approvals, policy
-history and audit events record `previousProposals` and `scheduledProposals`. To restore
-an earlier policy, submit its previous mode against the current revision. For a conditional
-approval, review and send the previous scheduling choice explicitly. Enabling the schedule
-binds it to the operator confirming that change. A background Hermes review can queue a
+For a global `POST /policy` change, send `mode`, `confirm: "all"` and a
+`revisions` object mapping **every granted action ID** to its revision in the
+latest report. Use a selectable profile from the [autonomy table](#choose-the-level-of-autonomy).
+The response's `updated` count covers changed policies. Refresh the report and
+check `profile` plus the individual policies. If the grant list or revisions
+changed, review the new scope before resubmitting.
+
+The report and single-action policy response show `proposalsScheduled`. Changing the mode or schedule
+increments the policy revision and revokes related pending reviews, including a Hermes
+review whose choice set has changed. Switching back does not revive revoked IDs.
+Restoring a previous policy is a new `policy` request, separate from an operational
+`rollback`. A suggestion-only policy can still be changed by an authorized root operator.
+For conditional approvals, policy history and audit events record `previousProposals`
+and `scheduledProposals`. To restore an earlier policy, submit its previous mode
+against the current revision. For a conditional approval, review and send the
+previous scheduling choice explicitly. Enabling the schedule binds it to the
+operator confirming that change. A background Hermes review can queue a
 conditional proposal only with the same operator's scheduled approval grant.
 
 The journal binds policy changes and single-use approvals to a server-authenticated
@@ -466,16 +589,24 @@ of an on-demand process. Only successful regular backup audit events count for b
 Follow the [add-on guide](../addons/hermes/README.md) for private local inference.
 The add-on is off unless explicitly granted and provisioned. One possible test grant
 set is `XPANEL_OPS_ACTIONS=linux-health,hermes-review,analyze-logs,restart:chronyd.service`.
-Review Linux health first. Choose **Approval** for a trial and read the proposed effect
-before invoking Hermes. An automatic policy on `hermes-review` permits periodic inference.
-Permission to run an operation always comes from its own policy.
+For a manual trial, activate with `--default-mode approval` and verify the saved
+policies before invoking Hermes. Review Linux health first. An automatic policy
+on `hermes-review` permits periodic inference.
+Setting `hermes-review` itself to **Suggest only** disables inference. Permission
+to run an operation always comes from its own policy.
 
-A review sends the health summary, the latest authorized Linux sample if at most five
-minutes old, the language and permitted action names. It sends no raw logs, credentials,
+A connected AI provider can write the review instead. Turn on **Hermes asks this provider first**
+in **Server assistant → Settings**. The [decision record](decisions/ai-server-assistant.md#hermes)
+lists what leaves the server, the budget and the return to the local model.
+
+A review sends the health summary, recent authorized numeric observations, the language
+and permitted action names with their effects. It sends no raw logs, credentials,
 customer records, addresses or command parameters. A policy change after preview
 invalidates the original scope. The model may return no action. The service accepts only
 an index into the supplied list. Text is inert. Each chosen operation still checks
 its own revision, cooldown, outstanding approvals, authorization and applicable trigger.
+For a suggestion-only choice, History records `advice.decision` as `suggested`.
+No child action or request for approval follows.
 
 A background review cannot borrow an interactive session for a request-only action.
 Use xWHM to review such a choice. An operator-initiated Hermes review can delegate
@@ -497,8 +628,12 @@ a labelled offline fixture, or add `--preview` on a graphical test machine. Use
 `cargo test --locked -p xpanel-agent --lib -- backup_verification ops_maintenance`
 for archive and maintenance tests. With matching local binaries as described in
 [Testing](TESTING.md), `node tests/ui/ops-assistant.mjs --rust` uses temporary state
-to exercise approvals, rejection, index rebuild, policy changes and rollback of log
-defaults. Run `node tests/ui/ops-assistant.mjs --stage-fixture` to check Stage access,
-foreign Origin refusal, concurrent approval consumption and one real worker interval on
-loopback with a temporary database. No installed Stage server is contacted. Host-specific
-operations still need a separately authorized isolated host test.
+to exercise approvals, rejection, index rebuild, individual policy changes, global
+profiles and rollback of log defaults. Run `node tests/ui/ops-assistant.mjs --stage-fixture`
+to check Stage access, foreign Origin refusal and concurrent approval consumption.
+Two isolated loopback fixtures run their first timer interval in parallel.
+One checks an explicit
+automatic grant. The other checks startup grants, a first-tick audit and preservation
+of **Denied**, **Suggest only** and **Approval** overrides. Neither requires a model worker or
+contacts an installed Stage server. Host-specific operations still need a
+separately authorized isolated host test.

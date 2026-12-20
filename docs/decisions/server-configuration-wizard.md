@@ -73,7 +73,8 @@ Rules and defaults the sizing uses:
 | Tweak Settings » SQL | `server/tweak-settings.json` (`sql.autotuneLimits`, `sql.innodbBufferPoolByRam` = a quarter of memory) rendered into `90-xpanel.cnf` | The `95-` drop-in wins over it |
 | Host facts | `/host/info` (memory, cores, kernel, OS, disks), `server_health` (swap) | — |
 | Firewall, SSH auto-ban, backups | `firewall` state (`enabled`), `security-tools/ssh-autoban.json`, `BackupSchedule` | Their own pages |
-| Not managed | OPcache (refused by `php_ini_scope`: it is a master setting), sysctl, swap, journald | — |
+| Kernel, journald and OPcache | `ServerSettings.host_tuning` in `server.json` (`swappiness`, `somaxconn`, `fileMax`, `journalMaxUseMib`, `opcacheMemoryMib`, `opcacheFiles`), bounded by the state validator | same as nginx; `xpanel_os::host_tuning` renders `/etc/sysctl.d/99-xpanel-tuning.conf` (loaded with `sysctl -p`), `/etc/systemd/journald.conf.d/99-xpanel-tuning.conf`, and `-d` options on each account's PHP-FPM unit, since OPcache sizes its memory when the master starts |
+| Redis memory limit | `redis.conf` | `POST /host/databases/services/redis/memory {maxMemoryBytes, expectedBytes}`: 409 when the limit changed, then the file and `CONFIG SET`, without a restart that would empty an unsaved cache |
 
 Config-as-code export/preview/apply covers `server.json` (and so nginx, Apache and pool defaults)
 but not the MariaDB drop-in; a generation rollback restores `server.json` only.
@@ -106,11 +107,11 @@ but not the MariaDB drop-in; a generation rollback restores `server.json` only.
      quarters of memory); `max_connections` = 50 + 2–4 per site, limited to the database budget at
      4 MiB a busy connection, 50–2000; `tmp_table_size = max_heap_table_size` = budget / 32 in
      16 MiB steps, 16–256 MiB; `table_open_cache` 200 + 20 per site, 400–8000.
-   - Advisory rows (shown, never written): OPcache memory and files, Redis `maxmemory`,
-     `vm.swappiness 10`, `somaxconn` at least 4096, `fs.file-max` at least 262144, swap by the Red
-     Hat table (at most a tenth of the free disk), journald cap 5 % of the root file system
-     (256 MiB–2 GiB), firewall on, SSH auto-ban on, a backup schedule on. Each links to the page
-     that changes it.
+   - Host rows: OPcache memory and files, Redis `maxmemory` (the cache budget, never below its use plus
+     a quarter), `vm.swappiness 10`, `somaxconn` at least 4096, `fs.file-max` at least 262144, journald
+     cap 5 % of the root file system (256 MiB–2 GiB).
+   - Advisory rows (shown, never written): swap by the Red Hat table (at most a tenth of the free
+     disk), firewall on, SSH auto-ban on, a backup schedule on. Each is changed on its own page.
    - On 1 vCPU / 1 GB (960 MiB reported): nginx 1024/8192, Apache 25, PHP `ondemand` 2 per pool,
      buffer pool 128 MiB, 50 connections, 16 MiB temporary tables, OPcache 64 MiB, swap 1920 MiB.
 3. **Review before change.** `POST /api/server/tuning/plan {goals}` returns the plan and its
@@ -135,10 +136,7 @@ but not the MariaDB drop-in; a generation rollback restores `server.json` only.
 
 ## Open
 
-- OPcache, sysctl, swap and journald are advisory until xPanel has a store and an agent renderer for
-  each (one file per aggregate, applied in generations).
-- Redis `maxmemory` has an apply path (`/api/server/databases/services/redis/settings`) without a
-  revision check; it stays advisory until that path takes one.
+- Swap is advisory here: its size changes on its own page.
 - The worker sizes (40/64/96 MiB PHP, 15 MiB Apache, 4 MiB per MariaDB connection) are planning
   figures; measuring the host's real RSS per pool would replace them.
 - Covered by unit tests (four host sizes) and an API feature test with the test agent; not yet run

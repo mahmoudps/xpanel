@@ -26,6 +26,8 @@ use xpanel_state::{MutationOptions, StateStore, now_iso_utc};
 use crate::AppState;
 use crate::routes::{ApiError, CallerContext};
 
+pub(crate) mod traffic;
+
 /// How long an applied change waits for the saving session to confirm it.
 pub const CONFIRM_WINDOW_SECS: i64 = 120;
 const PENDING_REL: &str = "firewall/pending.json";
@@ -150,8 +152,9 @@ fn flood_policy(store: &StateStore) -> Result<SecFloodPolicy, ApiError> {
 
 fn flood_view(
     store: &StateStore,
-    owner: &str,
+    owner: Option<&str>,
     preview: Option<&SecFloodPolicy>,
+    db: Option<&xpanel_db::Db>,
 ) -> Result<Value, ApiError> {
     let saved = store.get_sec_flood().map_err(xp)?;
     let policy = preview
@@ -164,9 +167,23 @@ fn flood_view(
         out["dryRun"] = json!(true);
     }
     out["effective"] = json!(policy.effective());
-    out["pending"] = json!(pending(store)?.map(|p| pending_view(&p, owner)));
+    if let Some(owner) = owner {
+        out["pending"] = json!(pending(store)?.map(|p| pending_view(&p, owner)));
+    }
+    if let Some(db) = db {
+        out["traffic"] = json!(traffic::observe(Some(db), &policy, &load(store)?));
+    }
     out["confirmWindowSeconds"] = json!(CONFIRM_WINDOW_SECS);
     Ok(out)
+}
+
+/// Read-only scheduled assessment under the same lock. No browser identity,
+/// confirmation token, pending details or changes to the host.
+pub(crate) async fn flood_observation(state: &AppState) -> Result<Value, ApiError> {
+    let _guard = FIREWALL_LOCK.lock().await;
+    let store = state.store.clone();
+    let db = state.db.clone();
+    blocking(move || flood_view(&store, None, None, db.as_deref())).await
 }
 
 /// A change still inside its confirm window; SSH changes wait for it.
@@ -679,7 +696,7 @@ async fn flood_change(
     if reset {
         reject_unknown(body, &["expectedRevision", "dryRun"])?;
     } else {
-        reject_unknown(body, &["expectedRevision", "policy", "dryRun"])?;
+        reject_unknown(body, &["expectedRevision", "policy", "dryRun", "adapt"])?;
     }
     let dry_run = match body.get("dryRun") {
         None => false,
@@ -700,8 +717,35 @@ async fn flood_change(
     // Preview reflects the proposed state without modifying the saved record.
     next.network_reviewed = next.enabled;
     let owner = confirmation_owner(caller)?;
+    if let Some(adapt) = body.get("adapt") {
+        if !caller.is_root()
+            || !caller.in_person()
+            || caller.cli_peer
+            || !caller.mfa_verified
+            || caller.force_password_change
+        {
+            return Err(owner_error());
+        }
+        let scope = adapt
+            .as_str()
+            .filter(|s| traffic::ACTIONS.contains(s))
+            .ok_or_else(|| invalid("invalid flood policy"))?;
+        // Re-evaluate the exact scoped proposal under FIREWALL_LOCK on both
+        // preview and save. No stale evidence or client-provided rate is trusted.
+        let db = state.db.clone();
+        let firewall = load(&state.store)?;
+        let saved = previous.clone();
+        let report =
+            blocking(move || Ok(traffic::observe(db.as_deref(), &saved, &firewall))).await?;
+        if report.proposals.get(scope) != Some(&next) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Conflict,
+                "the server changed since the plan was made; review the new plan",
+            ));
+        }
+    }
     if dry_run {
-        return flood_view(&state.store, &owner, Some(&next));
+        return flood_view(&state.store, Some(&owner), Some(&next), None);
     }
     let record = FirewallPendingChange {
         id: Uuid::new_v4().to_string(),
@@ -729,6 +773,7 @@ async fn flood_change(
                 detail: [
                     ("id".to_owned(), json!(record.id)),
                     ("reset".to_owned(), json!(reset)),
+                    ("adapt".to_owned(), body["adapt"].clone()),
                     ("previousRevision".to_owned(), json!(expected)),
                     ("revision".to_owned(), json!(record.applied_revision)),
                 ]
@@ -764,7 +809,7 @@ async fn flood_change(
         true,
     )
     .await;
-    flood_view(&state.store, &owner, None)
+    flood_view(&state.store, Some(&owner), None, None)
 }
 
 struct Change {
@@ -877,8 +922,9 @@ pub(crate) async fn read(
     let store = state.store.clone();
     let op = op.to_owned();
     let owner = confirmation_owner(caller)?;
+    let db = state.db.clone();
     blocking(move || match op.as_str() {
-        "flood" => flood_view(&store, &owner, None),
+        "flood" => flood_view(&store, Some(&owner), None, db.as_deref()),
         "export" => Ok(export_bundle(&load(&store)?)),
         "staged" => Ok(json!({ "staged": view(&store, &owner, client_ip.as_deref())?["staged"] })),
         _ => view(&store, &owner, client_ip.as_deref()),

@@ -155,6 +155,7 @@ export function stateTone(state: string | null | undefined): StatusTone {
       return 'ok'
     case 'partial':
     case 'security':
+    case 'grants-differ':
     case 'saved-only':
     case 'server-only':
     case 'unverified':
@@ -288,6 +289,8 @@ export function DriftBadge({
     switch (drift.replace(/_/g, '-')) {
       case 'in-sync':
         return bi(locale, 'In sync', 'متزامن')
+      case 'grants-differ':
+        return bi(locale, 'Grants differ', 'صلاحيات مختلفة')
       case 'saved-only':
         return bi(locale, 'Saved only', 'محفوظ فقط')
       case 'server-only':

@@ -382,6 +382,29 @@ async fn protected_folders<F: PrivacyFiles>(files: &F) -> Result<Vec<String>> {
     Ok(found)
 }
 
+/// Points the password files of every protected folder at the home the account moved to.
+pub(crate) async fn move_home_paths<F: PrivacyFiles>(
+    files: &F,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    let (old, new) = (
+        format!("AuthUserFile \"{from}/"),
+        format!("AuthUserFile \"{to}/"),
+    );
+    for folder in protected_folders(files).await? {
+        let path = format!("{folder}/.htaccess");
+        if let Some(text) = files.read(&path).await?
+            && text.content.contains(&old)
+        {
+            let next = text.content.replace(&old, &new);
+            let mode = xpanel_core::protocol::MAX_FILE_MODE;
+            files.write(&path, Some(&next), Some(&text), mode).await?;
+        }
+    }
+    Ok(())
+}
+
 fn exact_keys(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> bool {
     obj.len() == keys.len() && keys.iter().all(|k| obj.contains_key(*k))
 }
@@ -785,6 +808,28 @@ mod tests {
         dirs: RefCell<Vec<String>>,
         /// The files, with their content, when each relabel ran.
         relabels: RefCell<Vec<BTreeMap<String, String>>>,
+    }
+
+    #[tokio::test]
+    async fn protected_folders_follow_the_home() {
+        let files = MemFiles::default();
+        for dir in [".htpasswds", ".htpasswds/public_html", "public_html"] {
+            files.mkdir(dir).await.unwrap();
+        }
+        let block = |home: &str| render_block(home, "public_html", true, "Area").join("\n");
+        let put = |path: &str, text: String| {
+            files
+                .files
+                .borrow_mut()
+                .insert(path.to_owned(), (text, 0o640));
+        };
+        put(".htpasswds/public_html/passwd", String::new());
+        put("public_html/.htaccess", block("/home/alice"));
+        move_home_paths(&files, "/home/alice", "/home2/alice")
+            .await
+            .unwrap();
+        let saved = files.read("public_html/.htaccess").await.unwrap().unwrap();
+        assert_eq!(saved.content, block("/home2/alice"));
     }
 
     impl PrivacyFiles for MemFiles {

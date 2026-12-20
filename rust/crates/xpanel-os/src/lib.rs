@@ -13,6 +13,7 @@ pub mod dns;
 pub mod dns_cluster;
 pub mod geoip;
 pub mod git;
+pub mod host_tuning;
 pub mod mail;
 pub mod mail_policy;
 pub mod mail_routing;
@@ -20,6 +21,7 @@ pub mod mail_sieve;
 pub mod mail_spam;
 pub mod nfs;
 pub mod os_release;
+pub mod panel_release;
 pub mod pg_scram;
 pub mod profiles;
 pub mod proxy_projects;
@@ -122,7 +124,7 @@ pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,
     Certificate, CertificateSource, ConfigTest, DefaultSitePolicy, DefaultSiteResponse, Domain,
     EdgeExtras, FirewallAction, FirewallProtocol, FirewallRule, FirewallRuleKind, FpmSettings,
-    GzipSettings, HostAction, HostHeaderMode, InstallWarning, InstallWarningCode,
+    GzipSettings, HostAction, HostHeaderMode, HostTuning, InstallWarning, InstallWarningCode,
     ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers, OsBinaries, OsPaths,
     PackageManager, PackageRole, PassivePorts, PhpFunctionException, PhpSettings, ProxyHeader,
     ProxyOptions, RatePer, RecordInput, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions,
@@ -146,7 +148,7 @@ mod tests {
         DefaultZoneOptions, default_zone_records, pdns_rrsets, quote_txt, render_bind_zone,
     };
     use crate::systemd::{
-        CronJobInput, account_slice_name, render_account_slice, render_cron_units,
+        CronJobInput, CronMail, account_slice_name, render_account_slice, render_cron_units,
     };
     use xpanel_core::{Account, AccountStatus, Limit, ResourceLimits, ShellAccess};
 
@@ -291,20 +293,38 @@ mod tests {
         assert_eq!(account_slice_name("alice").unwrap(), "xpanel-alice.slice");
         let slice_file = render_account_slice(&acct, &lim, None, None).unwrap();
         assert!(slice_file.content.contains("MemoryMax=1024M"));
+        let guard = ["/guard".to_string(), "--".to_string()];
         let cron = render_cron_units(
             &acct,
             &CronJobInput {
                 id: "backup".to_string(),
                 schedule: "0 2 * * *".to_string(),
-                command: "echo ok".to_string(),
+                command: "echo \"$HOME\" $(date +%F)".to_string(),
                 enabled: true,
                 description: None,
                 max_runtime_sec: Some(600),
+                mail: CronMail::Always,
             },
-            None,
+            "Slice=xpanel-20001.slice",
+            &guard,
         )
         .unwrap();
-        assert_eq!(cron.len(), 2);
+        assert!(cron[0].content.contains(
+            "\nExecStart=/guard -- /bin/sh -l /etc/xpanel/accounts/alice/cron/backup.command\n"
+        ));
+        assert!(cron[0].content.ends_with("\nSlice=xpanel-20001.slice\n"));
+        assert_eq!(
+            (
+                cron[2].path.as_str(),
+                cron[2].content.as_str(),
+                cron[2].mode
+            ),
+            (
+                "/etc/xpanel/accounts/alice/cron/backup.command",
+                "echo \"$HOME\" $(date +%F)\n",
+                0o640
+            )
+        );
         assert!(cron[0].content.contains("\nTimeoutStartSec=600s\n"));
         let unbounded = CronJobInput {
             id: "backup".to_string(),
@@ -313,14 +333,20 @@ mod tests {
             enabled: true,
             description: None,
             max_runtime_sec: None,
+            mail: CronMail::Never,
         };
-        let plain = render_cron_units(&acct, &unbounded, None).unwrap();
+        let plain = render_cron_units(&acct, &unbounded, "", &guard).unwrap();
         assert!(!plain[0].content.contains("TimeoutStartSec"));
+        let notify = "xpanel-cron-notify@alice:backup.service\n";
+        assert!(cron[0].content.contains(&format!(
+            "\nOnFailure={notify}OnSuccess={notify}\n[Service]"
+        )));
+        assert!(!plain[0].content.contains("notify"));
         let too_long = CronJobInput {
             max_runtime_sec: Some(604_801),
             ..unbounded
         };
-        assert!(render_cron_units(&acct, &too_long, None).is_err());
+        assert!(render_cron_units(&acct, &too_long, "", &guard).is_err());
     }
 
     #[test]

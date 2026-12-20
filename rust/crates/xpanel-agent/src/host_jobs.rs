@@ -114,6 +114,9 @@ pub fn job_summary(summary: &StoredMessage, detail: Value) -> (Option<String>, V
 pub type Verify =
     Box<dyn FnOnce() -> BoxFuture<'static, std::result::Result<Value, String>> + Send>;
 
+/// Runs once the job left its steps, whatever their outcome.
+pub type After = Option<BoxFuture<'static, ()>>;
+
 pub struct JobPlan {
     pub kind: String,
     pub summary: StoredMessage,
@@ -281,7 +284,7 @@ struct Live {
 
 pub struct HostJobRunner {
     db: Arc<dyn AgentDbPort>,
-    tx: mpsc::Sender<(String, JobPlan)>,
+    tx: mpsc::Sender<(String, JobPlan, After)>,
     live: Arc<Mutex<HashMap<String, Live>>>,
     package_submission: tokio::sync::Mutex<()>,
     fenced: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -331,7 +334,7 @@ impl HostJobRunner {
         steps: Arc<dyn StepRunner>,
         fenced: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<Self> {
-        let (tx, mut rx) = mpsc::channel::<(String, JobPlan)>(QUEUE_CAPACITY);
+        let (tx, mut rx) = mpsc::channel::<(String, JobPlan, After)>(QUEUE_CAPACITY);
         let runner = Arc::new(Self {
             db,
             tx,
@@ -341,11 +344,14 @@ impl HostJobRunner {
         });
         let worker = Arc::downgrade(&runner);
         tokio::spawn(async move {
-            while let Some((id, plan)) = rx.recv().await {
+            while let Some((id, plan, after)) = rx.recv().await {
                 let Some(runner) = worker.upgrade() else {
                     break;
                 };
                 runner.execute(&id, plan, steps.as_ref()).await;
+                if let Some(after) = after {
+                    after.await;
+                }
             }
         });
         runner
@@ -372,6 +378,16 @@ impl HostJobRunner {
 
     /// Persists the plan as a queued job and hands it to the worker.
     pub async fn submit(&self, plan: JobPlan, actor: &str) -> Result<DurableJobRecord> {
+        self.submit_then(plan, actor, None).await
+    }
+
+    /// `submit`, with work that must also follow a failed or cancelled job.
+    pub async fn submit_then(
+        &self,
+        plan: JobPlan,
+        actor: &str,
+        after: After,
+    ) -> Result<DurableJobRecord> {
         if (self.fenced)() {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
@@ -441,7 +457,7 @@ impl HostJobRunner {
                 ..Live::default()
             },
         );
-        permit.send((saved.id.clone(), plan));
+        permit.send((saved.id.clone(), plan, after));
         Ok(saved)
     }
 
@@ -1112,7 +1128,14 @@ mod tests {
                 .unwrap()
                 .contains("Cancellation requested")
         );
-        assert!(runner.active_packages().is_empty());
+        // The result is saved before the live entry goes.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !runner.active_packages().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

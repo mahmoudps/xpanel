@@ -11,7 +11,7 @@ const { chromium, expect } = await import('@playwright/test')
 const axe = readFileSync(new URL(import.meta.resolve('axe-core/axe.min.js')), 'utf8')
 const origin = 'https://mail.invalid:2096'
 const mailbox = 'demo@example.invalid'
-const rows = Array.from({ length: 26 }, (_, i) => ({
+const sampleRows = Array.from({ length: 26 }, (_, i) => ({
   uid: i + 1, uidValidity: 7, uidValidityObserved: true, receivedAt: '2026-03-01T12:00:00Z',
   from: 'sender@example.invalid', fromName: 'Example sender', to: mailbox,
   subject: 'Subject #' + (i + 1), sizeBytes: 1200, unread: false, flagged: i === 1,
@@ -59,6 +59,8 @@ async function exercise(browser, language, theme) {
     '/api/webmail/folders': { mailbox, folders: [] },
   }
   let blocked = true
+  let rows = sampleRows
+  const opened = []
   const unexpected = []
   try {
     await context.routeWebSocket('**/*', socket => {
@@ -93,9 +95,12 @@ async function exercise(browser, language, theme) {
             } })
           }
           const row = rows.find(item => path === '/api/webmail/inbox/' + item.uid)
-          if (row) return route.fulfill({ json: { mailbox, folder, message: {
-            ...row, body: 'Example text ' + 'x'.repeat(160), hasRemoteImages: true,
-          } } })
+          if (row) {
+            opened.push(row.uid)
+            return route.fulfill({ json: { mailbox, folder, message: {
+              ...row, body: 'Example text ' + 'x'.repeat(160), hasRemoteImages: true,
+            } } })
+          }
         }
       }
       unexpected.push(request.method())
@@ -122,6 +127,8 @@ async function exercise(browser, language, theme) {
     blocked = false
     await button(list, ar ? 'تحديث' : 'Refresh').click()
     await expect(list).toContainText(range(25, 26))
+    await expect(article).toHaveCount(0)
+    assert.deepEqual(opened, [])
     await button(list, ar ? 'تحميل الأقدم' : 'Load older').click()
     await expect(list).toContainText(range(26, 26))
     const last = list.locator('li button').filter({ hasText: 'Subject #26' })
@@ -130,6 +137,7 @@ async function exercise(browser, language, theme) {
     await last.press('Enter')
     await expect(article).toHaveAccessibleName('Subject #26')
     await expect(article).toBeFocused()
+    assert.deepEqual(opened, [26])
     await button(article, ar ? 'العودة إلى قائمة الرسائل' : 'Back to messages').click()
     await expect(last).toBeFocused()
     await list.locator('[data-row-select]').last().check()
@@ -150,6 +158,15 @@ async function exercise(browser, language, theme) {
     await button(list, ar ? 'مسح البحث' : 'Clear search').click()
     await expect(list).toContainText(range(25, 26))
     await expect(search).toBeFocused()
+    await page.goto(origin + '/mail/inbox?uid=2')
+    await expect(article).toHaveAccessibleName('Subject #2')
+    await button(list, ar ? 'تحديث' : 'Refresh').click()
+    await expect(article).toHaveAccessibleName('Subject #2')
+    rows = rows.filter(row => row.uid !== 2)
+    await button(list, ar ? 'تحديث' : 'Refresh').click()
+    await expect(list).toContainText(range(25, 25))
+    await expect(article).toHaveCount(0)
+    assert.deepEqual(opened, [26, 2])
     await page.goto(origin + '/mail/compose')
     await main.locator('button[type=submit]').click()
     await expect(main.locator('#compose-to')).toBeFocused()

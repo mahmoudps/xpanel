@@ -417,6 +417,10 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean.starts_with("/transfers/cpanel-imports/") {
         return Some(Duration::from_secs(4 * 3600));
     }
+    // The hooks of one event run in turn, each up to its own limit.
+    if clean == "/host/lifecycle-hooks/run" {
+        return Some(Duration::from_secs(290));
+    }
     if clean == "/reconcile"
         || clean == "/state/apply"
         || clean.starts_with("/generations/")
@@ -425,9 +429,22 @@ fn route_timeout(path: &str) -> Option<Duration> {
         || clean.starts_with("/transfers/")
         || clean.ends_with("/certificates/issue")
         || clean == "/host/domain-forwards/certificate"
+        // Hooks that may stop a service restart run before it.
+        || (clean.starts_with("/host/services/") && clean.ends_with("/restart"))
         // A container change or policy save reconciles, which starts units that pull images.
         || clean == "/host/software/containers/op"
         || clean == "/host/software/containers/policy"
+        // A saved host control (PHP functions, process limits, DNS peers) reconciles too.
+        || clean.starts_with("/host/security-tools/")
+        // Host tools whose change applies a whole generation, and tools that ask a remote source
+        // (a rule vendor, a DNS provider, a PEAR channel, secondary name servers).
+        || clean.starts_with("/host/daemon")
+        || clean.starts_with("/host/frp-")
+        || clean.starts_with("/host/hooks")
+        || clean.starts_with("/host/scripts")
+        || clean.starts_with("/host/tasks")
+        || clean.starts_with("/host/triggers")
+        || clean.starts_with("/host/services/pear")
         // A software-center preview resolves the package manager's plan before any change.
         || clean.starts_with("/host/software-center/")
     {
@@ -536,6 +553,7 @@ mod tests {
             "/host/software/containers/op",
             "/host/software/containers/policy",
             "/host/software-center/preview",
+            "/host/security-tools/dns-cluster/apply",
         ] {
             assert_eq!(route_timeout(path), route_timeout("/reconcile"));
         }

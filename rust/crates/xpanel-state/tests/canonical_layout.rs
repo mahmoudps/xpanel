@@ -130,6 +130,7 @@ fn sample_server_settings() -> ServerSettings {
         ftp: None,
         ssh: None,
         default_ttl: None,
+        host_tuning: None,
     }
 }
 

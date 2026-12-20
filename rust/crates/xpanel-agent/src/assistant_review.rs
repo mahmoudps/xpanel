@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use time::OffsetDateTime;
-use xpanel_assistant::review::{Check, Journal, Measurement, Report, Source, State};
+use xpanel_assistant::review::{
+    Check, JOURNAL_LIMIT as LIMIT, Journal, JournalSnapshot, Measurement, Report, Source, State,
+};
 
 use crate::executor::LinuxHostExecutor;
 use crate::routes::AgentAppState;
 use crate::server_health::{self, HealthCheck, HealthState};
 
 const HOUR: i64 = 3600;
-const LIMIT: usize = 2048;
 const BYTES: usize = 2 * 1024 * 1024;
 const UNITS: &[(&str, Source)] = &[
     ("xpanel-api.service", Source::Panel),
@@ -40,6 +41,9 @@ fn journal_args(now: i64, history: bool) -> Vec<String> {
         "--quiet".into(),
         "--no-pager".into(),
         "--output=json".into(),
+        // Seek backward from --until for both queries. With systemd 252 a
+        // forward tail can miss the boundary record on a retained journal.
+        "--reverse".into(),
     ];
     let from = now - 2 * HOUR;
     if history {
@@ -54,7 +58,6 @@ fn journal_args(now: i64, history: bool) -> Vec<String> {
             format!("--until=@{now}"),
             "--priority=err".into(),
             format!("--lines={}", LIMIT + 1),
-            "--reverse".into(),
             "--output-fields=__REALTIME_TIMESTAMP,PRIORITY,_SYSTEMD_UNIT,_TRANSPORT".into(),
         ]);
         args.extend(
@@ -217,6 +220,14 @@ fn measurements(checks: &[HealthCheck]) -> BTreeMap<Check, Measurement> {
         .collect()
 }
 
+pub(crate) async fn journal_snapshot() -> Option<JournalSnapshot> {
+    let observed_at = OffsetDateTime::now_utc().unix_timestamp();
+    Some(JournalSnapshot {
+        observed_at,
+        journal: journal(observed_at).await?,
+    })
+}
+
 pub async fn collect(state: &AgentAppState) -> Report {
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let (health, journal) = tokio::join!(
@@ -263,6 +274,16 @@ mod tests {
         ] {
             assert!(summarize(&invalid, NOW, true).is_none());
         }
+    }
+
+    #[test]
+    fn retention_probe_reads_one_timestamp_backwards_from_the_window_start() {
+        let args = journal_args(NOW, true);
+        assert!(args.contains(&"--reverse".into()));
+        assert!(args.contains(&"--lines=1".into()));
+        assert!(args.contains(&format!("--until=@{}", NOW - 2 * HOUR)));
+        assert!(args.contains(&"--output-fields=__REALTIME_TIMESTAMP".into()));
+        assert!(!args.iter().any(|arg| arg.starts_with("--since")));
     }
 
     #[test]

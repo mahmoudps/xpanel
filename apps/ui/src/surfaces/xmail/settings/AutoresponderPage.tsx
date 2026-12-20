@@ -2,6 +2,7 @@ import { Code2, Save } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -355,12 +356,7 @@ export function AutoresponderPage(props: WorkspacePageProps) {
           </Button>
         }
       >
-        <pre
-          dir="ltr"
-          className="max-h-96 overflow-auto rounded-control bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono"
-        >
-          {view?.vacation?.compiledSieve ?? ''}
-        </pre>
+        <CodeBlock title={bi(locale, 'Automatic reply', 'الرد التلقائي')} language="Sieve" code={view?.vacation?.compiledSieve ?? ''} />
       </Dialog>
     </div>
   )

@@ -1,5 +1,4 @@
-//! Host PHP, Software, and Root Scheduled Tasks handlers
-//! for `/host/php/*`, `/host/software/*`, and `/host/tasks*`.
+//! Host PHP and software handlers for `/host/php/*` and `/host/software/*`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -14,7 +13,6 @@ use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
 use crate::executor::HostAction;
 use crate::ports::{DurableJobRecord, now_iso_millis_utc, now_iso_utc};
 use crate::routes::AgentAppState;
-use crate::state_store::read_json_if_exists;
 
 fn first_bin(candidates: &[&str]) -> Option<String> {
     candidates
@@ -40,45 +38,8 @@ fn parse_query_map(query: Option<&str>) -> HashMap<String, String> {
     out
 }
 
-/// `<area>/<key>.json` in the server scope.
-fn ext_rel(area: &str, key: &str) -> Result<String> {
-    if key.is_empty()
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(xpanel_err(ErrorCode::Validation, "invalid state key"));
-    }
-    Ok(xpanel_state::paths::server_file(&format!(
-        "{area}/{key}.json"
-    )))
-}
-
-fn read_ext(state: &AgentAppState, area: &str, key: &str) -> Result<Option<Value>> {
-    read_json_if_exists(&state.store.root_dir().join(ext_rel(area, key)?))
-}
-
-fn write_ext(state: &AgentAppState, area: &str, key: &str, val: &Value) -> Result<()> {
-    crate::state_store::write_state_setting(
-        state.store.root_dir(),
-        &ext_rel(area, key)?,
-        val,
-        0o600,
-    )
-}
-
 fn rev_of(tag: &str, val: &Value) -> String {
     sha256_hex(format!("{tag}:{val}").as_bytes())
-}
-
-fn check_cas(body: &Value, current: &str, msg: &str) -> Result<()> {
-    if let Some(given) = body.get("expectedRevision").and_then(Value::as_str)
-        && !given.is_empty()
-        && given != current
-    {
-        return Err(xpanel_err(ErrorCode::Conflict, msg));
-    }
-    Ok(())
 }
 
 async fn systemd_status(
@@ -1044,112 +1005,6 @@ async fn handle_one_click(state: &AgentAppState, q: &HashMap<String, String>) ->
         .await;
     }
     Ok(out)
-}
-
-pub async fn dispatch_host_tasks(
-    state: &AgentAppState,
-    method: &str,
-    id_opt: Option<&str>,
-    is_log: bool,
-    body: &Value,
-) -> Result<Value> {
-    let mut data = read_ext(state, "tasks", "registry")?
-        .unwrap_or_else(|| json!({ "rows": [], "runs": {}, "logs": {} }));
-    if is_log {
-        let id = id_opt.ok_or_else(|| xpanel_err(ErrorCode::Validation, "task id required"))?;
-        if method == "DELETE" {
-            if let Some(logs) = data.get_mut("logs").and_then(Value::as_object_mut) {
-                logs.remove(id);
-            }
-            write_ext(state, "tasks", "registry", &data)?;
-            return Ok(json!({ "ok": true }));
-        }
-        let log_txt = data
-            .get("logs")
-            .and_then(|l| l.get(id))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        return Ok(json!({ "log": log_txt, "text": log_txt, "output": log_txt }));
-    }
-
-    if method == "GET" && id_opt.is_none() {
-        let rows = data.get("rows").cloned().unwrap_or_else(|| json!([]));
-        let runs = data.get("runs").cloned().unwrap_or_else(|| json!({}));
-        let rev = rev_of("host-tasks", &rows);
-        return Ok(json!({ "revision": rev, "rows": rows, "runs": runs }));
-    }
-
-    if method == "POST" && id_opt.is_none() {
-        let cur_rows = data.get("rows").cloned().unwrap_or_else(|| json!([]));
-        check_cas(
-            body,
-            &rev_of("host-tasks", &cur_rows),
-            "scheduled tasks changed; reload",
-        )?;
-        let name = body
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "name is required"))?;
-        let schedule = body
-            .get("schedule")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "schedule is required"))?;
-        let command = body
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| xpanel_err(ErrorCode::Validation, "command is required"))?;
-        let id = format!(
-            "task-{}",
-            &sha256_hex(format!("{name}:{}", now_iso_millis_utc()).as_bytes())[..10]
-        );
-        let row = json!({
-            "id": id,
-            "name": name,
-            "schedule": schedule,
-            "command": command,
-            "enabled": body.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-            "comment": body.get("comment").and_then(Value::as_str).unwrap_or(""),
-        });
-        if let Some(arr) = data.get_mut("rows").and_then(Value::as_array_mut) {
-            arr.push(row);
-        }
-        write_ext(state, "tasks", "registry", &data)?;
-        let rows = data.get("rows").cloned().unwrap_or_else(|| json!([]));
-        let runs = data.get("runs").cloned().unwrap_or_else(|| json!({}));
-        return Ok(json!({ "revision": rev_of("host-tasks", &rows), "rows": rows, "runs": runs }));
-    }
-
-    let id = id_opt.ok_or_else(|| xpanel_err(ErrorCode::Validation, "task id required"))?;
-    if method == "PUT" {
-        if let Some(arr) = data.get_mut("rows").and_then(Value::as_array_mut) {
-            for item in arr {
-                if item.get("id").and_then(Value::as_str) == Some(id)
-                    && let Some(obj) = item.as_object_mut()
-                {
-                    for k in ["name", "schedule", "command", "enabled", "comment"] {
-                        if let Some(v) = body.get(k) {
-                            obj.insert(k.to_owned(), v.clone());
-                        }
-                    }
-                }
-            }
-        }
-        write_ext(state, "tasks", "registry", &data)?;
-    } else if method == "DELETE" {
-        if let Some(arr) = data.get_mut("rows").and_then(Value::as_array_mut) {
-            arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
-        }
-        write_ext(state, "tasks", "registry", &data)?;
-    }
-    let rows = data.get("rows").cloned().unwrap_or_else(|| json!([]));
-    let runs = data.get("runs").cloned().unwrap_or_else(|| json!({}));
-    Ok(json!({ "revision": rev_of("host-tasks", &rows), "rows": rows, "runs": runs }))
 }
 
 #[cfg(test)]

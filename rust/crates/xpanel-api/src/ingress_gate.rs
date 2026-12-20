@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use xpanel_core::{EntryPoint, ErrorCode};
-use xpanel_state::{PanelGateBasicAuth, PanelGatePolicy, SecPanelAccessPolicy};
+use xpanel_state::{PanelGateBasicAuth, PanelGatePolicy, SecAccessEntry, SecPanelAccessPolicy};
 
 use crate::auth::{verify_password_argon2id, verify_service_password};
 use crate::csrf::{constant_time_eq, has_valid_ingress_secret};
@@ -213,18 +213,19 @@ pub(crate) async fn sec_panel_access_admits(state: &AppState, client_ip: Option<
         EntryPoint::Xwhm => &policy.listeners.xwhm[..],
         EntryPoint::Xmail => &policy.listeners.xmail[..],
     };
-    if entries.is_empty() {
-        return true;
-    }
-    let Some(ip_str) = client_ip else {
-        return false;
-    };
-    let Ok(ip) = ip_str.parse::<std::net::IpAddr>() else {
-        return false;
-    };
-    entries
-        .iter()
-        .any(|entry| crate::session::cidr_contains(&entry.cidr, ip))
+    listener_admits(entries, client_ip)
+}
+
+/// Whether a panel's allowlist admits an address; an empty list admits every one.
+pub(crate) fn listener_admits(entries: &[SecAccessEntry], client_ip: Option<&str>) -> bool {
+    entries.is_empty()
+        || client_ip
+            .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| {
+                entries
+                    .iter()
+                    .any(|entry| crate::session::cidr_contains(&entry.cidr, ip))
+            })
 }
 
 pub async fn issue_gate_cookie_for_xwhm(state: &AppState, secure: bool) -> Option<String> {
@@ -590,18 +591,6 @@ pub async fn handle_hook_op(
                 .forward_agent_raw(None, Method::GET, "/integrations/whmcs/module", None, None)
                 .await
         }
-        "server-plugin-package" => {
-            let name = path_param.unwrap_or("");
-            state
-                .forward_agent_raw(
-                    None,
-                    Method::GET,
-                    &format!("/server/plugins/{name}/package"),
-                    None,
-                    None,
-                )
-                .await
-        }
         "login-handoff" => consume_panel_handoff_login(state, headers, body).await,
         "temporary-login-get" => {
             let tok = path_param.unwrap_or("");
@@ -656,22 +645,28 @@ pub async fn handle_hook_op(
                 )
                 .await
         }
-        "inbound-hook-get" | "inbound-hook-post" => {
-            let id = path_param
-                .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "hook id is required"))?;
-            let path = if query.is_empty() {
-                format!("/hook/{id}")
-            } else {
-                format!("/hook/{id}?{query}")
+        "inbound-hook-post" => {
+            let id = path_param.filter(|id| {
+                id.len() == 12
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            });
+            let key = headers.get("x-hook-key").and_then(|v| v.to_str().ok());
+            // A webhook that does not exist answers like a wrong key.
+            let (Some(id), Some(key)) = (id, key) else {
+                return Ok(plain_status(StatusCode::FORBIDDEN, &[]));
             };
-            let method = if op.ends_with("post") {
-                Method::POST
-            } else {
-                Method::GET
-            };
-            state
-                .forward_agent_raw(None, method, &path, Some(body), None)
-                .await
+            let call = json!({ "key": key, "ip": state.extract_client_ip(headers) });
+            let path = format!("/host/hooks/{id}/call");
+            let res = state
+                .forward_agent_json(None, Method::POST, &path, Some(call))
+                .await?;
+            let status = res["status"]
+                .as_u64()
+                .and_then(|code| StatusCode::from_u16(u16::try_from(code).ok()?).ok())
+                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+            Ok(plain_status(status, &[]))
         }
         "git-webhook" => {
             let wid = path_param.ok_or_else(|| {

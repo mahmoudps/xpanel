@@ -19,8 +19,27 @@ export function operationLabels(locale: LocaleCode) {
   }
   const modes: Record<Mode, string> = {
     denied: text('Denied', 'ممنوع'),
+    suggestion: text('Suggest only', 'اقتراح فقط'),
     approval: text('Approval', 'بموافقة'),
     automatic: text('Automatic', 'تلقائي'),
+  }
+  const profiles: Record<Mode, string> = {
+    automatic: text('Full autonomy', 'القيادة الذاتية الكاملة'),
+    approval: text('Require my approval', 'طلب موافقتي'),
+    suggestion: text('Suggest only', 'الاقتراح فقط'),
+    denied: text('Deny', 'منع التنفيذ'),
+  }
+  const profileNotes: Record<Mode | 'custom', string> = {
+    automatic: text('Eligible actions can run without your approval. Actions that need a browser session still require a request.',
+      'يمكن تنفيذ الإجراءات المستوفية للشروط دون موافقتك. تظل الإجراءات التي تحتاج إلى جلسة المتصفح عند الطلب.'),
+    approval: text('Scheduled checks and Hermes reviews run automatically. Other actions need your approval. Conditional proposals are scheduled.',
+      'تعمل الفحوص المجدولة ومراجعات Hermes تلقائيًا. تتطلب الإجراءات الأخرى موافقتك، وتُجدول الاقتراحات المشروطة.'),
+    suggestion: text('Scheduled checks and Hermes reviews run automatically. Other actions can only be suggested.',
+      'تعمل الفحوص المجدولة ومراجعات Hermes تلقائيًا. يقتصر دور المساعد في الإجراءات الأخرى على الاقتراح.'),
+    denied: text('The assistant stops new reviews and actions. Work already dispatched may continue.',
+      'يتوقف المساعد عن بدء مراجعات وإجراءات جديدة. قد يستمر العمل الذي أُرسل للتنفيذ.'),
+    custom: text('Individual policies differ. Choose a level to replace them or review each action below.',
+      'تختلف سياسات الإجراءات. اختر مستوى لتوحيدها أو راجع كل إجراء على حدة.'),
   }
   const triggers: Record<Policy['trigger'], string> = {
     scheduled: text('On schedule', 'حسب الجدول'),
@@ -29,16 +48,30 @@ export function operationLabels(locale: LocaleCode) {
   }
   const decisions: Record<Advice['decision'], string> = {
     none: text('No action proposed', 'لا إجراء مقترح'),
+    suggested: text('Suggestion only. No approval requested or action run.', 'اقتراح فقط. لم يُطلب منك تأكيده ولم يُنفّذ الإجراء.'),
     review: text('For your review', 'للمراجعة'),
     queued: text('Sent for approval', 'أُرسل للموافقة'),
     executed: text('Dispatched. Check the outcome in History.', 'أُرسل للتنفيذ. راجع النتيجة في السجل.'),
     deferred: text('Deferred', 'مؤجّل'),
   }
+  const engines: Record<Advice['engine'], string> = {
+    local: text('Local model', 'النموذج المحلي'),
+    anthropic: 'Anthropic Claude',
+    openai: 'OpenAI',
+    deepseek: 'DeepSeek',
+    gemini: 'Google Gemini',
+  }
+  const fallbacks: Record<NonNullable<Advice['fallback']>, string> = {
+    budget: text('The provider’s daily budget is spent.', 'استُنفدت ميزانية المزوّد اليومية.'),
+    declined: text('The provider refused the request. Check the key and the balance.', 'رفض المزوّد الطلب. تحقّق من المفتاح والرصيد.'),
+    unreachable: text('The provider did not answer in time.', 'لم يُجب المزوّد في الوقت المحدّد.'),
+    invalid: text('The provider’s answer could not be used.', 'تعذّر استخدام جواب المزوّد.'),
+  }
   const effects: Record<string, string> = {
     'linux-health': text('Reads Linux load, memory, storage, resource pressure, uptime and failed service counts.',
       'يفحص حمل نظام Linux والذاكرة والتخزين والضغط على الموارد ووقت التشغيل وعدد الخدمات المتعثّرة.'),
-    'hermes-review': text('Hermes Agent analyzes measurements on this server. It can queue or run one eligible, granted action according to its policy. Only interactive reviews can delegate actions that require your browser session.',
-      'يحلّل Hermes Agent القياسات على هذا الخادم. يمكنه طلب الموافقة على إجراء واحد مسموح به ومستوفٍ للشروط أو تنفيذه وفق سياسته. لا يمكن تفويض إجراء يتطلب جلسة المتصفح إلا عند بدء المراجعة من جلستك.'),
+    'hermes-review': text('Hermes Agent reviews measurements with the model on this server, or first with the AI provider you choose in Server assistant. It can suggest, queue or run one eligible, granted action according to its policy. Only interactive reviews can delegate actions that require your browser session.',
+      'يراجع Hermes Agent القياسات بالنموذج الموجود على هذا الخادم، أو يسأل أولًا مزوّد الذكاء الذي تختاره في مساعد الخادم. يمكنه اقتراح إجراء واحد مسموح به ومستوفٍ للشروط أو طلب الموافقة عليه أو تنفيذه وفق سياسته. لا يمكن تفويض إجراء يتطلب جلسة المتصفح إلا عند بدء المراجعة من جلستك.'),
     'rebuild-index': text('Rebuilds the search index from saved state.', 'يعيد بناء فهرس البحث من البيانات المحفوظة.'),
     backup: text('Runs the backup schedule now. Data may leave the server and retention rules may delete older archives.', 'يشغّل جدول النسخ الآن. قد يرسل البيانات خارج الخادم ويحذف أرشيفات قديمة حسب سياسة الاحتفاظ.'),
     restart: text('Restarts the service. Active connections may drop.', 'يعيد تشغيل الخدمة وقد يقطع الاتصالات الحالية.'),
@@ -47,7 +80,8 @@ export function operationLabels(locale: LocaleCode) {
     'repair:dpkg-configure': text('Completes interrupted package configuration. Services may restart.', 'يكمل إعداد الحزم المتوقفة وقد يعيد تشغيل خدمات.'),
     'repair:apt-fix-broken': text('Repairs package dependencies without approving removals.', 'يصلح اعتماديات الحزم دون السماح بإزالتها.'),
     'repair:dnf-cache-refresh': text('Refreshes the package cache from configured repositories.', 'يحدّث بيانات الحزم من المستودعات المضبوطة.'),
-    'analyze-logs': text('Groups failed operations in the last 256 audit events from the past day.', 'يجمع العمليات المتعثرة من آخر 256 حدثًا في سجل التدقيق خلال يوم.'),
+    'analyze-logs': text('Checks audit events, sign-ins and system errors locally. Compares the last hour with the previous hour where both are covered.',
+      'يفحص سجل التدقيق ومحاولات الدخول وأخطاء النظام محليًا. يقارن الساعة الأخيرة بسابقتها عند اكتمال بيانات الساعتين.'),
     'audit-changes': text('Reviews changes in the last 256 audit events from the past day.', 'يراجع التغييرات في آخر 256 حدثًا من سجل التدقيق خلال يوم.'),
     'review-security': text('Summarizes up to 256 sign-in attempts from the past day.', 'يلخّص آخر 256 محاولة دخول كحد أقصى خلال يوم.'),
     'forecast-capacity': text('Projects root disk usage one hour ahead from recent samples.', 'يتوقّع استخدام قرص النظام بعد ساعة بناءً على القياسات الأخيرة.'),
@@ -58,10 +92,18 @@ export function operationLabels(locale: LocaleCode) {
     'dns-check': text('Checks the saved nameservers and zones.', 'يفحص خوادم الأسماء والمناطق المحفوظة.'),
     'tls-check': text('Counts certificates that have expired or expire within 30 days.', 'يحصي الشهادات المنتهية أو التي تنتهي خلال 30 يومًا.'),
     autossl: text('Starts a server-wide certificate run. It may request certificates from an external issuer.', 'يبدأ معالجة شهادات الخادم بالكامل. قد يطلب شهادات من جهة إصدار خارجية.'),
-    'flood-check': text('Checks effective network, transport and web limits.', 'يفحص حدود الشبكة والنقل والويب الفعلية.'),
+    'flood-check': text('Checks effective limits and recent host rates. Missing or outdated measurements are omitted.',
+      'يفحص الحدود الفعلية ومعدّلات الخادم الأخيرة. يستبعد القياسات المفقودة والقديمة.'),
+    'adapt-echo': text('Tightens the ICMP echo limit per source only after a sustained rise. Requires an active firewall and allowed ping.',
+      'يخفّض حدّ طلبات صدى ICMP لكل مصدر عند استمرار الارتفاع فقط. يتطلب جدارًا ناريًا نشطًا يسمح بطلبات الصدى.'),
+    'adapt-transport': text('A sustained host-wide rise can tighten per-source TCP or UDP limits on hosting ports. Requires an active firewall. SSH and panel TCP ports are excluded.',
+      'يخفّض حدّ اتصالات TCP الجديدة أو حزم UDP لكل مصدر عند استمرار الارتفاع. يتطلب جدارًا ناريًا نشطًا. تُستثنى منافذ TCP للإدارة وSSH.'),
+    'adapt-web': text('Tightens the request rate per site and address after a sustained rise in total NGINX requests. Shared addresses may be affected.',
+      'يخفّض حدّ الطلبات لكل موقع وعنوان بعد ارتفاع مستمر في إجمالي طلبات NGINX. قد يتأثّر مستخدمو العناوين المشتركة.'),
     'flood-protect': text('Sets the web limit to 100 connections per address and keeps stricter limits. Shared addresses may be affected. Network limits stay unchanged.',
       'يضبط حدّ اتصالات الويب على 100 اتصال لكل عنوان ويُبقي أي حدّ أشدّ. قد يتأثر مستخدمو العناوين المشتركة. تبقى حدود الشبكة كما هي.'),
-    'performance-check': text('Checks peak CPU and memory use in available samples.', 'يفحص ذروة استخدام المعالج والذاكرة في العيّنات المتاحة.'),
+    'performance-check': text('Checks peak CPU and memory use over the last 24 hours. Both need a reading from the last five minutes.',
+      'يفحص ذروة استخدام المعالج والذاكرة خلال آخر 24 ساعة. يتطلب قياسًا لكل منهما خلال آخر خمس دقائق.'),
     'accounts-check': text('Checks the first batch of accounts.', 'يفحص الدفعة الأولى من الحسابات.'),
     'backup-check': text('Checks archive sizes and backup chains. Verify recovery separately.', 'يفحص أحجام الأرشيفات وترابط النسخ. تحقّق من الاستعادة باختبار مستقل.'),
     'log-rotation-check': text('Checks three log rotation configuration files.', 'يفحص ثلاثة ملفات لإعدادات تدوير السجلات.'),
@@ -125,6 +167,20 @@ export function operationLabels(locale: LocaleCode) {
     expiring: text('Expired or due in 30 days', 'المنتهية أو المتبقي عليها 30 يومًا أو أقل'),
     unassigned: text('Domains without a certificate', 'نطاقات بلا شهادة مسندة'), enabled: text('Enabled', 'التفعيل'),
     networkLimits: text('Network limits', 'حدود الشبكة'), transportLimits: text('Transport limits', 'حدود النقل'),
+    trafficAt: text('Traffic sample', 'وقت قياس الحركة'),
+    performanceAt: text('Performance measured through', 'قياسات الأداء حتى'),
+    echoRate: text('ICMP echo/s', 'طلبات الصدى في الثانية'), echoBaseline: text('Usual ICMP echo/s', 'معدّل الصدى المعتاد في الثانية'),
+    echoSustained: text('Sustained ICMP rise', 'ارتفاع مستمر في طلبات الصدى'),
+    tcpRate: text('Passive TCP opens/s', 'اتصالات TCP الواردة في الثانية'), tcpBaseline: text('Usual TCP opens/s', 'معدّل TCP المعتاد في الثانية'),
+    tcpSustained: text('Sustained TCP rise', 'ارتفاع مستمر في اتصالات TCP'),
+    udpRate: text('UDP datagrams/s', 'حزم UDP في الثانية'), udpBaseline: text('Usual UDP datagrams/s', 'معدّل UDP المعتاد في الثانية'),
+    udpSustained: text('Sustained UDP rise', 'ارتفاع مستمر في حزم UDP'),
+    webRate: text('NGINX requests/s', 'طلبات NGINX في الثانية'), webBaseline: text('Usual requests/s', 'معدّل الطلبات المعتاد في الثانية'),
+    webSustained: text('Sustained HTTP rise', 'ارتفاع مستمر في طلبات الويب'),
+    previousEchoLimit: text('Previous echo limit/s', 'حدّ الصدى السابق في الثانية'), proposedEchoLimit: text('New echo limit/s', 'حدّ الصدى الجديد في الثانية'),
+    previousTcpLimit: text('Previous TCP limit/s', 'حدّ TCP السابق في الثانية'), proposedTcpLimit: text('New TCP limit/s', 'حدّ TCP الجديد في الثانية'),
+    previousUdpLimit: text('Previous UDP limit/s', 'حدّ UDP السابق في الثانية'), proposedUdpLimit: text('New UDP limit/s', 'حدّ UDP الجديد في الثانية'),
+    previousWebLimit: text('Previous HTTP limit/s', 'حدّ الويب السابق في الثانية'), proposedWebLimit: text('New HTTP limit/s', 'حدّ الويب الجديد في الثانية'),
     previousWebConnections: text('Previous limit per address', 'الحد السابق لكل عنوان'), webConnections: text('Web connections per address', 'اتصالات الويب لكل عنوان'),
     problems: text('Problems', 'المشكلات'), unavailable: text('Unavailable', 'غير متاح'), pending: text('Pending', 'قيد الانتظار'),
     archives: text('Archives', 'الأرشيفات'), brokenChains: text('Broken chains', 'سلاسل ناقصة'),
@@ -139,7 +195,7 @@ export function operationLabels(locale: LocaleCode) {
     newConnectionsPerSecond: text('New connections per second', 'الاتصالات الجديدة في الثانية'),
     newConnectionsBurst: text('Burst limit', 'حد الدفعة'),
     confirmWindowSeconds: text('Confirmation window in seconds', 'مهلة التأكيد بالثواني'),
-    directories: text('Directories', 'المجلدات'), bytesRead: text('Bytes read', 'البايتات المقروءة'),
+    directories: text('Directories', 'المجلدات'), links: text('Links', 'الروابط'), bytesRead: text('Bytes read', 'البايتات المقروءة'),
   }
   const statuses: Record<string, [StatusTone, string]> = {
     completed: ['ok', text('Completed', 'اكتمل')],
@@ -157,10 +213,10 @@ export function operationLabels(locale: LocaleCode) {
   }
   const firewallStep = text('Check connectivity and confirm manually in Flood Protection within 120 seconds of the change, in the same xWHM session. Otherwise the server tries to restore the previous settings.',
     'تحقّق من الاتصال وأكّد التغيير يدويًا في صفحة الحماية من الإغراق خلال 120 ثانية من تطبيقه باستخدام جلسة xWHM نفسها، وإلا سيحاول الخادم استعادة الإعدادات السابقة.')
-  const networkChange = (action: string) => action === 'network-protect' || action === 'network-disable' || action === 'flood-protect'
+  const networkChange = (action: string) => ['network-protect', 'network-disable', 'flood-protect', 'adapt-echo', 'adapt-transport', 'adapt-web'].includes(action)
   function effect(action: string) {
     const description = effects[action] ?? effects[action.split(':')[0] ?? '']
     return networkChange(action) ? description + ' ' + firewallStep : description
   }
-  return { text, modules, modes, triggers, decisions, effect, metrics, statuses, networkChange, firewallStep }
+  return { text, modules, modes, profiles, profileNotes, triggers, decisions, engines, fallbacks, effect, metrics, statuses, networkChange, firewallStep }
 }

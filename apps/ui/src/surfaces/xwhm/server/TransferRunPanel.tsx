@@ -18,7 +18,7 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import { formatBytes, formatDuration, formatPercent } from '../../../lib/formatters.ts'
 import { bi, extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
-import type { TransferRevertLoss, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
+import type { TransferAccountProgress, TransferRevertImpact, TransferSessionEntry, TransferVerification } from './TransferSessionWizard.tsx'
 
 // Final states of a run; a session in one of them can be removed.
 export const TRANSFER_FINAL_STATES = ['completed', 'failed', 'cancelled']
@@ -64,15 +64,42 @@ function checkName(locale: LocaleCode, name: string): string {
 }
 
 function Verification({ locale, verification }: { readonly locale: LocaleCode; readonly verification: TransferVerification }) {
+  const web = verification.webCoverage
   return (
     <ul className="space-y-1 p-0 list-none text-[12px]">
-      {verification.checks.map(c => (
-        <li key={c.name} className="flex flex-wrap items-center gap-2">
+      {web && web.total > 0 && (
+        <li className="text-text-2">
+          {bi(locale, 'Sites checked', 'المواقع المفحوصة')} <Bdi>{`${web.probed}/${web.total}`}</Bdi>
+          {' · '}{bi(locale, 'Matched', 'المتطابقة')} <Bdi>{web.passed}</Bdi>
+        </li>
+      )}
+      {verification.checks.map((c, i) => (
+        <li key={c.name + i} className="flex flex-wrap items-center gap-2">
           <StatusBadge tone={checkTone(c.state)} label={`${checkName(locale, c.name)}: ${stateLabel(locale, c.state)}`} />
           <span className="text-text-2">{c.detail}</span>
         </li>
       ))}
     </ul>
+  )
+}
+
+/** What happened to one account, earlier attempts included. */
+function AccountLog({ locale, steps }: { readonly locale: LocaleCode; readonly steps: NonNullable<TransferAccountProgress['history']> }) {
+  return (
+    <details className="text-[12px]">
+      <summary className="cursor-pointer text-accent">
+        {bi(locale, 'Log', 'السجل')} <Bdi>{formatCount(steps.length, locale)}</Bdi>
+      </summary>
+      <ol className="mt-2 space-y-1 p-0 list-none">
+        {steps.map((s, i) => (
+          <li key={s.at + i}>
+            <span className="text-muted"><Bdi>{formatTimestamp(s.at, locale)}</Bdi></span>
+            {' · '}{stateLabel(locale, s.phase)}
+            {s.error && <p className="text-bad">{s.error}</p>}
+          </li>
+        ))}
+      </ol>
+    </details>
   )
 }
 
@@ -87,7 +114,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
   const { pushToast } = useToast()
   const { session, summary } = entry
   const [busy, setBusy] = useState(false)
-  const [revertPreview, setRevertPreview] = useState<TransferRevertLoss | null>(null)
+  const [revertPreview, setRevertPreview] = useState<TransferRevertImpact | null>(null)
   const errorTitle = bi(locale, 'The action was not done', 'لم يُنفَّذ الإجراء')
 
   const act = async (body: Record<string, unknown>, done: string) => {
@@ -108,7 +135,7 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
   const previewRevert = async (account: string) => {
     setBusy(true)
     try {
-      const res = await apiPatch<{ preview: TransferRevertLoss }>(`/api/transfers/sessions/${session.id}`, { action: 'revert-preview', account })
+      const res = await apiPatch<{ preview: TransferRevertImpact }>(`/api/transfers/sessions/${session.id}`, { action: 'revert-preview', account })
       setRevertPreview(res.preview)
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -118,16 +145,16 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
     }
   }
 
-  const describeLoss = (loss: TransferRevertLoss): string => {
+  const describeImpact = (impact: TransferRevertImpact): string => {
     const unknown = bi(locale, 'unknown', 'غير معروف')
-    const mail = loss.mail === 'unknown' ? unknown : formatCount(loss.mail.reduce((n, m) => n + m.messages, 0), locale)
-    const files = loss.files === 'unknown' ? unknown : formatCount(loss.files, locale)
-    const zones = loss.zones === 'unknown' ? unknown : `${formatCount(loss.zones.changed, locale)} / ${formatCount(loss.zones.total, locale)}`
-    const edge = loss.edgeNotCarriedBack === 'unknown' ? unknown : loss.edgeNotCarriedBack.join(', ') || '—'
+    const mail = impact.mail === 'unknown' ? unknown : formatCount(impact.mail.reduce((n, m) => n + m.messages, 0), locale)
+    const files = impact.files === 'unknown' ? unknown : formatCount(impact.files, locale)
+    const zones = impact.zones === 'unknown' ? unknown : `${formatCount(impact.zones.changed, locale)} / ${formatCount(impact.zones.total, locale)}`
+    const edge = impact.edgeNotCarriedBack === 'unknown' ? unknown : impact.edgeNotCarriedBack.join(', ') || '—'
     return bi(
       locale,
-      `The source serves the account again with its zones as they were at the cutover, and the copy here is removed. Nothing is carried back. Since the cutover: mail messages ${mail}; other files ${files}; databases on the copy ${formatCount(loss.databases.onCopy, locale)} (changes unknown); zones changed ${zones}; edge settings saved ${edge}.`,
-      `يعود المصدر لخدمة الحساب بمناطقه كما كانت عند التحويل، وتُحذف النسخة هنا. لا يُعاد شيء إلى المصدر. منذ التحويل: رسائل البريد ${mail}؛ ملفات أخرى ${files}؛ قواعد البيانات على النسخة ${formatCount(loss.databases.onCopy, locale)} (تغييراتها غير معروفة)؛ مناطق تغيّرت ${zones}؛ إعدادات الحافة المحفوظة ${edge}.`,
+      `The source resumes service with its prior zones. The destination copy moves to Account trash. New data stays there. Changes since cutover include mail messages ${mail}; other files ${files}; databases on the copy ${formatCount(impact.databases.onCopy, locale)} (changes unknown); zones changed ${zones}; edge settings saved ${edge}.`,
+      `يعود المصدر لخدمة الحساب بمناطقه كما كانت عند التحويل، وتنتقل نسخة الوجهة إلى سلة الحسابات. تبقى التغييرات الجديدة هناك. تشمل التغييرات منذ التحويل رسائل البريد ${mail}؛ ملفات أخرى ${files}؛ قواعد البيانات على النسخة ${formatCount(impact.databases.onCopy, locale)} (تغييراتها غير معروفة)؛ مناطق تغيّرت ${zones}؛ إعدادات الحافة المحفوظة ${edge}.`,
     )
   }
 
@@ -150,7 +177,8 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
     }
   }, [rows])
   const left = counts.total - counts.done
-  const canRetry = (session.state === 'failed' || session.state === 'cancelled') && left > 0 && entry.digest !== null
+  const recovery = rows.some(row => row.result?.recoveryRequired && (row.progress?.phase === 'done' || row.progress?.phase === 'failed'))
+  const canRetry = !recovery && (session.state === 'failed' || session.state === 'cancelled') && left > 0 && entry.digest !== null
 
   const columns: DataTableColumn<(typeof rows)[number]>[] = [
     {
@@ -195,25 +223,36 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
                 )}
               </p>
             )}
-            {row.progress?.error && <p className="text-[12px] text-bad">{row.progress.error}</p>}
-            {row.result?.rolledBack && (
+            {row.result?.recoveryRequired && (phase === 'done' || phase === 'failed') ? (
+              <p className="text-[12px] text-bad">
+                {phase === 'done'
+                  ? bi(locale, 'Reversal incomplete. Check both servers.', 'لم يكتمل التراجع. افحص الخادمين.')
+                  : row.result.sourceRevertConfirmed
+                    ? bi(locale, 'The source confirmed reversal. Review the retained copy.', 'أكّد المصدر التراجع. راجع النسخة المحفوظة في الوجهة.')
+                    : bi(locale, 'Source reversal unconfirmed. The destination copy was kept.', 'لم يتأكد التراجع في المصدر. احتفظنا بنسخة الوجهة.')}
+              </p>
+            ) : row.progress?.error && <p className="text-[12px] text-bad">{row.progress.error}</p>}
+            {(row.result?.rolledBack || row.result?.rollbackFailed) && (
               <p className="text-[12px] text-muted">
                 {row.result.rollbackFailed
                   ? bi(locale, 'Rollback failed: check the account by hand', 'فشل التراجع: افحص الحساب يدوياً')
                   : bi(locale, 'Rolled back', 'تم التراجع')}
               </p>
             )}
-            {row.result?.live && (
+            {row.result?.live && !row.result.recoveryRequired && (
               <p className="text-[12px] text-muted">
                 {row.result.live.revertedAt
                   ? <>{bi(locale, 'Cutover reverted', 'تم التراجع عن التحويل')} <Bdi>{formatTimestamp(row.result.live.revertedAt, locale)}</Bdi></>
                   : <>{bi(locale, 'Cut over', 'تم التحويل')} <Bdi>{formatTimestamp(row.result.live.cutoverAt, locale)}</Bdi></>}
               </p>
             )}
-            {row.result?.live && !row.result.live.revertedAt && (
+            {row.result?.live && !row.result.recoveryRequired && !row.result.live.revertedAt && (
               <Button size="sm" variant="secondary" disabled={busy} onClick={() => void previewRevert(row.source)}>
                 {bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
               </Button>
+            )}
+            {row.progress?.history && row.progress.history.length > 0 && (
+              <AccountLog locale={locale} steps={row.progress.history} />
             )}
           </div>
         )
@@ -306,7 +345,12 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
           )}
           {session.state === 'applying' && ` ${bi(locale, 'This view updates as each account moves.', 'يتحدّث هذا العرض مع نقل كل حساب.')}`}
         </p>
-        {session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
+        {recovery ? (
+          <ErrorState message={bi(locale,
+            'Retry is blocked. DNS or mail may still point to the destination. Check both servers for new messages and data before starting a new transfer.',
+            'إعادة المحاولة غير متاحة. قد تظل سجلات DNS أو حركة البريد موجّهة إلى الوجهة. افحص الرسائل والبيانات الجديدة على الخادمين قبل بدء نقل جديد.',
+          )} />
+        ) : session.error && TRANSFER_FINAL_STATES.includes(session.state) && <ErrorState message={session.error} />}
         <DataTable
           rows={rows}
           columns={columns}
@@ -325,8 +369,8 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
         open={revertPreview !== null}
         onOpenChange={(open) => { if (!open) setRevertPreview(null) }}
         title={bi(locale, 'Revert cutover', 'التراجع عن التحويل')}
-        description={revertPreview ? describeLoss(revertPreview) : ''}
-        targetLabel={revertPreview?.account}
+        description={revertPreview ? describeImpact(revertPreview) : ''}
+        targetLabel={revertPreview?.destination}
         confirmLabel={bi(locale, 'Revert', 'تراجع')}
         destructive
         onConfirm={async () => {

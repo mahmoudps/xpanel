@@ -5,7 +5,9 @@
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
-use xpanel_os::validate::{CidrVal, IpAddrVal, IpVersion, format_cidr, parse_cidr, parse_ip};
+use xpanel_os::validate::{
+    CidrVal, IpAddrVal, IpVersion, cidr_contains, format_cidr, parse_cidr, parse_ip,
+};
 use xpanel_state::StateStore;
 use xpanel_state::validate::panel_config_revision;
 
@@ -236,6 +238,16 @@ fn first_last(entry: &str) -> (String, String) {
     }
 }
 
+/// Whether one of the saved blocks covers the address `ip`.
+pub fn covers(entries: &[&str], ip: &str) -> bool {
+    parse_ip(ip).is_some_and(|ip| {
+        entries
+            .iter()
+            .filter_map(|e| parse_cidr(e))
+            .any(|block| cidr_contains(block, ip))
+    })
+}
+
 fn revision(aid: &str, entries: &[String]) -> String {
     panel_config_revision(&format!("ip-blocker-{aid}"), &json!(entries))
 }
@@ -354,6 +366,13 @@ mod tests {
             parse_input("2001:db8::-2001:db8::3").unwrap(),
             ["2001:db8::/126"]
         );
+    }
+
+    #[test]
+    fn a_block_covers_its_addresses_only() {
+        let blocks = ["203.0.113.4/31", "2001:db8::/126"];
+        assert!(covers(&blocks, "203.0.113.5") && covers(&blocks, "2001:db8::3"));
+        assert!(!covers(&blocks, "203.0.113.6") && !covers(&blocks, "-"));
     }
 
     #[test]

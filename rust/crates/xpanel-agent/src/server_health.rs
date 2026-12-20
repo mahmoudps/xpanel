@@ -59,7 +59,6 @@ pub const CHECK_IDS: [&str; 10] = [
     "bandwidth",
 ];
 const MAX_ITEMS: usize = 25;
-const REBOOT_REQUIRED_PATH: &str = "/run/reboot-required";
 /// Pseudo and read-only image filesystems are full by design; they are counted, not graded.
 const UNGRADED_FILESYSTEMS: [&str; 7] = [
     "tmpfs", "devtmpfs", "ramfs", "squashfs", "overlay", "efivarfs", "iso9660",
@@ -646,35 +645,26 @@ pub fn certificates_check(certs: &[CertificateRecord], now: OffsetDateTime) -> H
     aggregate("certificates", "certificates", items, &evidence)
 }
 
-/// Debian and Ubuntu create /run/reboot-required when an installed update needs a restart; RHEL
-/// has no such file.
-pub fn reboot_check(debian: bool, flag: std::io::Result<bool>) -> HealthCheck {
-    match (debian, flag) {
-        (false, _) => check(
-            "reboot",
-            HealthState::Unavailable,
-            "reboot_unsupported",
-            "this host family does not record a reboot flag file",
-        ),
-        (true, Err(_)) => check(
-            "reboot",
+/// Whether an installed update waits for a restart of the server.
+pub fn reboot_check(required: Option<bool>) -> HealthCheck {
+    let (state, reason, evidence) = match required {
+        None => (
             HealthState::Unavailable,
             "reboot_unread",
-            &format!("{REBOOT_REQUIRED_PATH} could not be read"),
+            "this host does not tell whether a restart is needed",
         ),
-        (true, Ok(false)) => check(
-            "reboot",
+        Some(false) => (
             HealthState::Ok,
             "reboot_not_required",
-            &format!("{REBOOT_REQUIRED_PATH} is absent"),
+            "no installed update waits for a restart",
         ),
-        (true, Ok(true)) => check(
-            "reboot",
+        Some(true) => (
             HealthState::Warning,
             "reboot_required",
-            &format!("{REBOOT_REQUIRED_PATH} is present"),
+            "an installed update waits for a restart",
         ),
-    }
+    };
+    check("reboot", state, reason, evidence)
 }
 
 /// Accounts graded against their plan's monthly bandwidth; an unmeasured account with a limit is
@@ -816,8 +806,7 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
     let drift = st.reconciler.check_drift().await.ok();
     let certificates = st.store.read_snapshot().map(|s| s.certificates).ok();
     let bandwidth = st.bandwidth.report().await.ok();
-    let debian = st.os.family == xpanel_core::OsFamily::Debian;
-    let flag = std::fs::exists(REBOOT_REQUIRED_PATH);
+    let reboot = crate::system_updates::reboot_required(&st.executor, st.os.family).await;
     let [memory, swap] = memory_checks(meminfo.as_deref());
     let [disk, inode] = disk_checks(space.as_deref(), inodes.as_deref());
     let certs = match certificates {
@@ -840,7 +829,7 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
             services_check(services.as_deref()),
             drift_check(drift.as_ref()),
             certs,
-            reboot_check(debian, flag),
+            reboot_check(reboot),
             bandwidth_check(bandwidth.as_ref()),
         ],
     )
@@ -906,12 +895,12 @@ mod tests {
         );
         assert_eq!(disk_checks(None, None)[1].reason, "filesystems_unread");
 
-        let reboot = reboot_check(true, Ok(true));
+        let reboot = reboot_check(Some(true));
         assert_eq!(
             (reboot.state, reboot.reason.as_str()),
             (HealthState::Warning, "reboot_required")
         );
-        assert_eq!(reboot_check(false, Ok(true)).reason, "reboot_unsupported");
+        assert_eq!(reboot_check(None).reason, "reboot_unread");
         assert_eq!(bandwidth_check(None).reason, "bandwidth_unread");
         let bw = json!({ "state": "complete", "month": "2026-12", "accounts": [
             { "username": "alice", "limitBytes": 100, "usedPercent": 120.0, "totalBytes": 120, "limited": true, "enforced": true },

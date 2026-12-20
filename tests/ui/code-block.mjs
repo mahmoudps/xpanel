@@ -11,6 +11,10 @@ const targets = [
   ['xmail', 'https://mail.invalid:2096', '/mail/settings/security', 'mailbox'],
   ['xpanel', 'https://panel.invalid:2083', '/security/account', 'user'],
   ['xwhm', 'https://whm.invalid:2087', '/whm/panel/api-tokens', 'root'],
+  ['xmail', 'https://mail.invalid:2096', '/mail/settings/autoresponder', 'mailbox', 'vacation'],
+  ['xmail', 'https://mail.invalid:2096', '/mail/settings/filters', 'mailbox', 'filters'],
+  ['xpanel', 'https://panel.invalid:2083', '/email/filters', 'user', 'filters'],
+  ['xpanel', 'https://panel.invalid:2083', '/files/directory-privacy', 'user', 'directives'],
 ]
 
 function responsesFor(surface, role, language, theme, ui) {
@@ -46,6 +50,36 @@ function responsesFor(surface, role, language, theme, ui) {
     responses['/api/auth/sessions'] = { sessions: [] }
   }
   return responses
+}
+
+function previewData(responses, surface, preview) {
+  const comment = '# Verify exact text and whitespace, including long lines inside the preview.'
+  if (preview === 'directives') {
+    const directives = [comment, 'AuthType Basic', 'Require valid-user']
+    responses['/api/web-features/demo/directory-privacy'] = {
+      context: { accountId: 'demo', username: 'demo' },
+      roots: [], capabilities: { canSave: true, reason: null }, application: { status: 'read' },
+      directories: [{ path: 'public_html/private', enabled: true, authName: 'Restricted', users: [],
+        revision: 'offline', conflict: null, directives, url: null }],
+    }
+    responses['/api/account/leech-protection'] = { capabilities: { canSave: true }, folders: [], limit: 1 }
+    return directives.join('\n')
+  }
+  const vacation = preview === 'vacation'
+  const compiledSieve = comment + '\n' + (vacation ? 'require "vacation";\nvacation "Away";' : 'if true {\n  keep;\n}') + '\n'
+  if (vacation) {
+    responses['/api/webmail/vacation'] = {
+      revision: 'offline', application: { state: 'applied', reason: null },
+      vacation: { enabled: true, subject: 'Away', body: 'Away', htmlBody: '', startDate: null, endDate: null,
+        replyIntervalHours: 24, compiledSieve },
+    }
+  } else {
+    responses['/api/service-users'] = { serviceUsers: [] }
+    responses[surface === 'xmail' ? '/api/webmail/filters' : '/api/mail/filters'] = {
+      filters: [], revision: 'offline', compilation: { status: 'ready' }, compiledSieve,
+    }
+  }
+  return compiledSieve
 }
 
 // Keep only the number of attempts and the outcome of exact, untrimmed comparisons.
@@ -94,9 +128,11 @@ async function checkLayout(page, width) {
   assert.equal(result, 'ok', width + 'px: ' + result)
 }
 
-async function checkExamples(browser, [surface, origin, path, role], language, ui, theme) {
-  const strings = JSON.parse(readFileSync(resolve(root, 'apps/ui/src/lib/locales', language + '.json'), 'utf8')).apiAccess
+async function checkExamples(browser, [surface, origin, path, role, preview], language, ui, theme) {
+  const locale = JSON.parse(readFileSync(resolve(root, 'apps/ui/src/lib/locales', language + '.json'), 'utf8'))
+  const strings = locale.apiAccess
   const responses = responsesFor(surface, role, language, theme, ui)
+  const source = preview && previewData(responses, surface, preview)
   const context = await browser.newContext({
     offline: true, serviceWorkers: 'block', reducedMotion: 'reduce', colorScheme: theme,
     locale: language, viewport: { width: 320, height: 844 },
@@ -129,15 +165,26 @@ async function checkExamples(browser, [surface, origin, path, role], language, u
     await page.goto(origin + path + '?ui=' + ui)
     await expect(page.locator('html')).toHaveAttribute('dir', language === 'ar' ? 'rtl' : 'ltr')
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-    if (surface === 'xpanel') await page.getByRole('tab', { name: strings.title }).click()
+    if (preview === 'directives') {
+      await page.getByRole('button', { name: '.htaccess', exact: true }).click()
+    } else if (preview) {
+      await page.locator('.ds-page-head').getByRole('button', { name: locale.common.moreActions }).click()
+      await page.getByRole('menuitem', { name: /Sieve/ }).click()
+    } else if (surface === 'xpanel') {
+      await page.getByRole('tab', { name: strings.title }).click()
+    }
     const blocks = page.locator('section[data-code-block]')
-    const count = surface === 'xmail' ? 3 : 4
+    const count = preview ? 1 : surface === 'xmail' ? 3 : 4
     await expect(blocks).toHaveCount(count)
     const examples = blocks.locator('pre code')
-    for (const fragment of ['curl ', 'access.get', 'mcpServers']) {
-      await expect(examples.filter({ hasText: fragment })).toHaveCount(1)
+    if (source) {
+      assert.equal(await examples.textContent(), source)
+    } else {
+      for (const fragment of ['curl ', 'access.get', 'mcpServers']) {
+        await expect(examples.filter({ hasText: fragment })).toHaveCount(1)
+      }
+      await expect(examples.filter({ hasText: 'xpanel-mcp ' })).toHaveCount(count - 3)
     }
-    await expect(examples.filter({ hasText: 'xpanel-mcp ' })).toHaveCount(count - 3)
     await checkLayout(page, 320)
     let attempts = 0
     async function copy(index, denied, keyboard) {
@@ -172,7 +219,7 @@ async function checkExamples(browser, [surface, origin, path, role], language, u
     await checkLayout(page, 1280)
     for (let index = 1; index < count; index++) await copy(index, false, false)
     assert.deepEqual(unexpected, [])
-    console.log('Code samples passed', surface, language, ui, theme)
+    console.log('Code samples passed', surface, preview ?? 'api', language, ui, theme)
   } finally {
     await context.close()
   }

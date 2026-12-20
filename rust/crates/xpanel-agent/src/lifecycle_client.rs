@@ -15,6 +15,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xpanel_core::{AuditOutcome, ErrorCode, Result, StoredMessage};
 use xpanel_db::NewAuditEntry;
+use xpanel_state::update_policy::version;
 
 use crate::backups::BackupRunController;
 use crate::crypto_util::{base64_decode, constant_time_eq, sha256_hex};
@@ -26,7 +27,8 @@ use crate::state_store::{FileDesiredStateStore, atomic_write_json, read_json_if_
 use crate::{DEFAULT_LIFECYCLE_OPERATOR_SOCK, DEFAULT_LIFECYCLE_UPGRADE_SOCK};
 
 pub const DEFAULT_LIFECYCLE_PUB_PATH: &str = "/etc/xpanel/lifecycle-launcher.pub";
-pub const DEFAULT_TRUSTED_RELEASES_DIR: &str = "/var/lib/xpanel/trusted-releases";
+/// Where `xpanel-lifecycle` takes an upgrade target from, and the only place it looks.
+pub const DEFAULT_RELEASES_DIR: &str = "/opt/xpanel/releases";
 pub const DEFAULT_LIFECYCLE_FENCE_PATH: &str = "/run/xpanel-lifecycle/fence";
 pub const DEFAULT_LIFECYCLE_LOCK_PATH: &str = "/run/xpanel-lifecycle/upgrade.lock";
 pub const DEFAULT_LIFECYCLE_MAINTENANCE_PATH: &str = "/run/xpanel-lifecycle/maintenance.json";
@@ -100,7 +102,7 @@ pub struct LifecycleClient {
     pub upgrade_sock: PathBuf,
     pub operator_sock: PathBuf,
     pub launcher_pub_path: PathBuf,
-    pub trusted_releases_dir: PathBuf,
+    pub releases_dir: PathBuf,
     pub state_store: Arc<FileDesiredStateStore>,
     pub db: Arc<dyn AgentDbPort>,
     pub executor: Arc<LinuxHostExecutor>,
@@ -125,18 +127,18 @@ impl LifecycleClient {
         upgrade_sock: PathBuf,
         operator_sock: PathBuf,
         launcher_pub_path: PathBuf,
-        trusted_releases_dir: PathBuf,
+        releases_dir: PathBuf,
         state_store: Arc<FileDesiredStateStore>,
         db: Arc<dyn AgentDbPort>,
         executor: Arc<LinuxHostExecutor>,
         backups: Arc<BackupRunController>,
     ) -> Self {
-        let current_version = read_current_panel_version().unwrap_or_else(|| "0.1.71".to_string());
+        let current_version = xpanel_os::panel_release::version();
         Self {
             upgrade_sock,
             operator_sock,
             launcher_pub_path,
-            trusted_releases_dir,
+            releases_dir,
             state_store,
             db,
             executor,
@@ -167,16 +169,16 @@ impl LifecycleClient {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_LIFECYCLE_PUB_PATH));
-        let trusted_releases_dir = std::env::var("XPANEL_TRUSTED_RELEASES_DIR")
+        let releases_dir = std::env::var("XPANEL_RELEASES_DIR")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_TRUSTED_RELEASES_DIR));
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_RELEASES_DIR));
         Self::new(
             upgrade_sock,
             operator_sock,
             launcher_pub_path,
-            trusted_releases_dir,
+            releases_dir,
             state_store,
             db,
             executor,
@@ -237,7 +239,7 @@ impl LifecycleClient {
             })
         });
         let trust = self.inspect_trust_material();
-        let staged = self.list_staged_releases();
+        let staged = self.staged_releases();
         let availability = self.probe_availability().await;
         let os = read_os_summary();
 
@@ -260,6 +262,9 @@ impl LifecycleClient {
             "rewind": rewind.unwrap_or_else(|| serde_json::json!({ "available": false })),
             "trust": trust,
             "staged": staged,
+            "updater": read_json_if_exists::<serde_json::Value>(Path::new(crate::updater::UPDATER_LEDGER))
+                .ok()
+                .flatten(),
             "availability": availability,
         }))
     }
@@ -349,7 +354,8 @@ impl LifecycleClient {
         // 2. Lock / retirement / maintenance
         let lock = read_lock_state();
         let retirement_pending = Path::new(DEFAULT_LIFECYCLE_RETIREMENT_PATH).exists();
-        let in_flight = self.db.host_operation_in_flight().await.unwrap_or(false);
+        // A job list that cannot be read may hide a running one.
+        let in_flight = self.db.host_operation_in_flight().await.unwrap_or(true);
         let lock_ok = !lock.locked && !retirement_pending && !in_flight;
         checks.push(serde_json::json!({
             "id": "lifecycle_lock",
@@ -946,33 +952,14 @@ impl LifecycleClient {
             "publicKeyPresent": pub_present,
             "publicKeyPath": self.launcher_pub_path.to_string_lossy(),
             "publicKeySha256": pub_sha,
-            "trustedReleasesDir": self.trusted_releases_dir.to_string_lossy(),
+            "releasesDir": self.releases_dir.to_string_lossy(),
         })
     }
 
-    pub(crate) fn list_staged_releases(&self) -> Vec<serde_json::Value> {
-        let Ok(entries) = fs::read_dir(&self.trusted_releases_dir) else {
-            return Vec::new();
-        };
-        let mut versions = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if validate_semver(&name).is_ok() {
-                let manifest_path = entry.path().join("manifest.json");
-                let sig_path = entry.path().join("manifest.sig");
-                versions.push(serde_json::json!({
-                    "version": name,
-                    "hasManifest": manifest_path.is_file(),
-                    "hasSignature": sig_path.is_file(),
-                }));
-            }
-        }
-        versions.sort_by(|a, b| {
-            let va = a.get("version").and_then(|v| v.as_str()).unwrap_or("");
-            let vb = b.get("version").and_then(|v| v.as_str()).unwrap_or("");
-            vb.cmp(va)
-        });
-        versions
+    /// Releases extracted on this host that are newer than the running one, newest first. The
+    /// lifecycle worker verifies the signed inventory before it changes anything.
+    pub(crate) fn staged_releases(&self) -> Vec<String> {
+        staged_releases(&self.releases_dir, &self.current_version)
     }
 
     async fn read_lifecycle_logs(&self) -> serde_json::Value {
@@ -999,6 +986,24 @@ impl LifecycleClient {
             }),
         }
     }
+}
+
+fn staged_releases(releases_dir: &Path, current: &str) -> Vec<String> {
+    let Some(current) = version(current) else {
+        return Vec::new();
+    };
+    let mut staged: Vec<_> = fs::read_dir(releases_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("release-manifest.json").is_file())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            Some((version(&name).filter(|v| *v > current)?, name))
+        })
+        .collect();
+    staged.sort_by(|a, b| b.cmp(a));
+    staged.into_iter().map(|(_, name)| name).collect()
 }
 
 fn verify_lifecycle_socket_dir(sock_path: &Path) -> Result<()> {
@@ -1223,28 +1228,6 @@ fn read_lock_state() -> LifecycleLockState {
         .unwrap_or_default()
 }
 
-fn read_current_panel_version() -> Option<String> {
-    for candidate in [
-        "/opt/xpanel/package.json",
-        "/opt/xpanel/VERSION",
-        "/etc/xpanel/version",
-    ] {
-        if let Ok(text) = fs::read_to_string(candidate) {
-            let trimmed = text.trim();
-            if candidate.ends_with(".json") {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
-                    && let Some(ver) = val.get("version").and_then(|v| v.as_str())
-                {
-                    return Some(ver.to_string());
-                }
-            } else if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
-}
-
 fn read_os_summary() -> serde_json::Value {
     let mut info = BTreeMap::new();
     if let Ok(content) = fs::read_to_string("/etc/os-release") {
@@ -1313,7 +1296,21 @@ async fn read_bounded_ipc_line<R: AsyncRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_IPC_LINE_BYTES, read_bounded_ipc_line};
+    use super::{MAX_IPC_LINE_BYTES, read_bounded_ipc_line, staged_releases};
+
+    #[test]
+    fn staged_releases_are_the_newer_extracted_ones_newest_first() {
+        let dir = crate::test_dir::TestDir::new("xpanel-releases");
+        for name in ["0.1.9", "0.1.10", "0.2.0", "0.1.8", "0.3.0-rc1", "notes"] {
+            let root = dir.join(name);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("release-manifest.json"), "{}").unwrap();
+        }
+        // An extraction that has not finished writes its manifest last.
+        std::fs::create_dir(dir.join("0.4.0")).unwrap();
+        assert_eq!(staged_releases(&dir, "0.1.9"), ["0.2.0", "0.1.10"]);
+        assert!(staged_releases(&dir, "unknown").is_empty());
+    }
 
     #[tokio::test]
     async fn read_bounded_ipc_line_rejects_oversized_frame() {

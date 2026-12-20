@@ -480,6 +480,7 @@ allow-axfr-ips=127.0.0.1
 setuid=pdns
 setgid=pdns
 security-poll-suffix=
+include-dir=/etc/powerdns/xpanel.d
 EOF
   if [[ -s "$PDNS_DNSSEC_DB" ]]; then printf 'bind-dnssec-db=%s\n' "$PDNS_DNSSEC_DB"; fi
 }
@@ -532,7 +533,7 @@ provision_fresh_dns() {
   assert_root_owned_path "$directory"
   [[ "$(id -u pdns)" != 0 ]] || die "PowerDNS requires its own unprivileged daemon identity."
   verify_fresh_pdns_vendor "$config"
-  install -d -o root -g root -m 0755 /etc/powerdns /var/lib/powerdns /var/lib/powerdns/zones
+  install -d -o root -g root -m 0755 /etc/powerdns /etc/powerdns/xpanel.d /var/lib/powerdns /var/lib/powerdns/zones
   create_pdns_dnssec_db
   if selinuxenabled 2> /dev/null; then restorecon -R /var/lib/powerdns; fi
   write_config "$config" render_fresh_pdns 0644 root

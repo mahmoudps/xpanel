@@ -54,7 +54,9 @@ server/
   preferences/<kind>/<principal id>.json   root sign-ins' preferences (ui, personal, admin, favorites, notifications)
   enhancements.json                    account enhancements (was extended/plans/enhancements.json)
   <feature>/…                          every other server setting, one file per aggregate (security-tools/,
-                                       backups/, panel/, mailx/, dns/, integrations.json, ddns.json, …)
+                                       backups/, panel/, mailx/, dns/, integrations.json, ddns.json,
+                                       hooks.json, host-scheduler.json, saved-commands.json, daemons.json,
+                                       linux-tools.json, frp.json, …)
 resellers/<username>/
   reseller.json                        the reseller
   plans/<id>.json

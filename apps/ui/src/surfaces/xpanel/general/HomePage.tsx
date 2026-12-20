@@ -37,6 +37,7 @@ import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatte
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { submitCrossPanelHandoff } from '../../login/HandoffLanding.tsx'
+import { PluginAnchor, usePluginLinks } from '../../PluginLinks.tsx'
 import {
   bi,
   buildBreadcrumbs,
@@ -81,6 +82,7 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
     apiGet<AccountHomePayload>('/api/account/home', { signal }),
   )
   const data = stale ? null : snapshot
+  const plugins = usePluginLinks()
   const canCreateDomain = !!data && domainsVisible && !me?.disabledFeatures?.includes('create-domain')
   const error = stale ? { message: t('states.stale'), unknownOutcome: false }
     : loadError ? extractErrorMessage(loadError, locale) : null
@@ -450,6 +452,21 @@ export function HomePage({ surface, section, page }: WorkspacePageProps) {
           <div data-ds-dashboard="true">
             <StatStrip items={stats} />
           </div>
+
+          {plugins.length > 0 && (
+            <Card>
+              <CardHeader title={bi(locale, 'Plugins', 'الإضافات')} />
+              <CardBody>
+                <ul className="flex flex-wrap gap-x-6 gap-y-2">
+                  {plugins.map(link => (
+                    <li key={`${link.plugin}/${link.id}`}>
+                      <PluginAnchor link={link} className="inline-flex min-h-10 items-center gap-2 font-medium text-accent" />
+                    </li>
+                  ))}
+                </ul>
+              </CardBody>
+            </Card>
+          )}
 
           {data.announcements.length > 0 && (
             <section aria-label={bi(locale, 'Announcements', 'الإعلانات')} className="space-y-3">

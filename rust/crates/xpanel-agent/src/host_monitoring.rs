@@ -672,7 +672,12 @@ fn run_bounded_benchmark(id: &str) -> (u64, u64, u64, bool) {
     (cpu_bps, write_bps, read_bps, cleanup_ok)
 }
 
-fn classify_protection(pid: u32, ppid: u32, uid: u32, comm: &str) -> Option<&'static str> {
+pub(crate) fn classify_protection(
+    pid: u32,
+    ppid: u32,
+    uid: u32,
+    comm: &str,
+) -> Option<&'static str> {
     if pid <= 1 {
         return Some("init");
     }
@@ -705,6 +710,24 @@ pub struct PsRow {
     pub started_at: String,
     pub stat: String,
     pub comm: String,
+}
+
+/// A running process for the tests of the process tools.
+#[cfg(test)]
+pub(crate) fn account_process(pid: u32, user: &str, uid: u32, comm: &str) -> PsRow {
+    PsRow {
+        pid,
+        ppid: 1,
+        uid,
+        user: user.to_owned(),
+        cpu_percent: 1.5,
+        memory_percent: 1.0,
+        rss_bytes: 1024 * 1024,
+        elapsed_seconds: 60,
+        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        stat: "S".to_owned(),
+        comm: comm.to_owned(),
+    }
 }
 
 const PS_FORMAT: &str = "pid=,ppid=,uid=,user:32=,pcpu=,pmem=,rss=,etimes=,stat=,comm=";
@@ -758,7 +781,7 @@ pub fn same_process(row: &PsRow, uid: u32, comm: &str, started_at: &str) -> bool
 }
 
 /// Every process now, or `None` when `ps` is missing or fails.
-async fn ps_rows(state: &AgentAppState) -> Result<Option<Vec<PsRow>>> {
+pub(crate) async fn ps_rows(state: &AgentAppState) -> Result<Option<Vec<PsRow>>> {
     let Some(ps_bin) = first_bin(&["/usr/bin/ps", "/bin/ps"]) else {
         return Ok(None);
     };

@@ -22,10 +22,15 @@ import type { SupportSummaryPayload, WorkspacePageProps } from './types.ts'
 
 // The bundle manifest names its parts by id; the server's English text is the fallback.
 const MANIFEST_TEXT: Record<string, readonly [string, string]> = {
-  versions: ['Panel runtime and OS metadata', 'بيانات تشغيل اللوحة ونظام التشغيل'],
-  services: ['System service health summary', 'ملخص صحة خدمات النظام'],
-  generations: ['Latest desired-state generation', 'آخر نسخة من الإعدادات المطلوبة'],
+  release: ['Installed panel release, operating system and uptime', 'إصدار اللوحة المثبّت ونظام التشغيل ومدة التشغيل'],
+  services: ['System services and their state', 'خدمات النظام وحالة كل منها'],
+  resources: ['Load, memory and disk use', 'الحِمل واستخدام الذاكرة والقرص'],
+  generation: ['Active configuration generation', 'نسخة الإعدادات النشطة'],
+  drift: ['Number of managed files that differ from it, by reason', 'عدد الملفات المُدارة المختلفة عنها حسب السبب'],
+  failedJobs: ['Last failed jobs with their redacted error', 'آخر المهام الفاشلة مع نص الخطأ بعد التنقيح'],
   secrets: ['Tokens, private keys, password hashes', 'الرموز والمفاتيح الخاصة وبصمات كلمات المرور'],
+  accounts: ['Account, domain, mailbox and database records', 'سجلات الحسابات والنطاقات وصناديق البريد وقواعد البيانات'],
+  configuration: ['Configuration files and their paths', 'ملفات الإعدادات ومساراتها'],
 }
 
 function manifestText(locale: LocaleCode, id: string, fallback: string): string {
@@ -95,50 +100,58 @@ export default function SupportPage(props: WorkspacePageProps) {
 
   const summary = data?.summary ?? null
 
-  const stats = useMemo<StatItem[]>(() => [
-    {
-      id: 'panel-version',
-      label: pick(locale, 'Panel release', 'إصدار اللوحة'),
-      value: summary?.versions.panel.version ? <Bdi>{summary.versions.panel.version}</Bdi> : '—',
-      helper: summary ? <Bdi>{summary.versions.node}</Bdi> : t('states.unavailable'),
-      badge: {
-        tone: summary?.versions.panel.state === 'read' ? 'ok' : 'neutral',
-        label: summary?.versions.panel.state === 'read' ? t('states.verified') : t('states.unavailable'),
+  const stats = useMemo<StatItem[]>(() => {
+    const installed = (summary?.services.items ?? []).filter((service) => service.unit !== null)
+    const stopped = installed.filter((service) => service.state !== 'active')
+    const generation = summary?.generation
+    const drift = summary?.drift
+    const failed = summary?.failedJobs
+    return [
+      {
+        id: 'release',
+        label: pick(locale, 'Panel release', 'إصدار اللوحة'),
+        value: summary?.release ? <Bdi>{summary.release}</Bdi> : '—',
+        helper: generation?.id !== undefined
+          ? pick(locale, 'Generation #{id}', 'الجيل #{id}').replace('{id}', formatNumber(generation.id, locale))
+          : undefined,
       },
-    },
-    {
-      id: 'os',
-      label: pick(locale, 'Operating system', 'نظام التشغيل'),
-      value: summary?.os.release.id ? <Bdi>{summary.os.release.id}</Bdi> : <Bdi>{summary?.os.profile.id ?? '—'}</Bdi>,
-      helper: summary?.os.release.prettyName ? <Bdi>{summary.os.release.prettyName}</Bdi> : t('states.unavailable'),
-    },
-    {
-      id: 'uptime',
-      label: pick(locale, 'Host uptime', 'مدة تشغيل الخادم'),
-      value: summary?.uptime.seconds !== null && summary?.uptime.seconds !== undefined
-        ? formatDuration(summary.uptime.seconds, locale)
-        : '—',
-      helper: summary?.generation.id !== null && summary?.generation.id !== undefined
-        ? pick(locale, 'Generation #{id}', 'الجيل #{id}').replace('{id}', formatNumber(summary.generation.id, locale))
-        : undefined,
-    },
-    {
-      id: 'failed-jobs',
-      label: pick(locale, 'Recent failed jobs', 'المهام الفاشلة الأخيرة'),
-      value: summary ? formatNumber(summary.failedJobs.items.length, locale) : '—',
-      helper: summary?.drift.count !== null && summary?.drift.count !== undefined
-        ? pick(locale, '{count} drifted files', '{count} ملفات منحرفة').replace('{count}', formatNumber(summary.drift.count, locale))
-        : undefined,
-      badge: summary
-        ? {
-            tone: summary.failedJobs.items.length > 0 ? 'warn' : 'ok',
-            label: summary.failedJobs.items.length > 0
-              ? pick(locale, 'Attention', 'تنبيه')
-              : pick(locale, 'Clear', 'سليم'),
-          }
-        : undefined,
-    },
-  ], [locale, summary, t])
+      {
+        id: 'os',
+        label: pick(locale, 'Operating system', 'نظام التشغيل'),
+        value: summary ? <Bdi>{`${summary.os.id} ${summary.os.versionId}`}</Bdi> : '—',
+        helper: summary?.os.prettyName ? <Bdi>{summary.os.prettyName}</Bdi> : undefined,
+      },
+      {
+        id: 'uptime',
+        label: pick(locale, 'Host uptime', 'مدة تشغيل الخادم'),
+        value: summary && summary.uptimeSeconds !== null ? formatDuration(summary.uptimeSeconds, locale) : '—',
+      },
+      {
+        id: 'services',
+        label: pick(locale, 'Services running', 'الخدمات العاملة'),
+        value: summary?.services.state === 'read'
+          ? <Bdi>{`${formatNumber(installed.length - stopped.length, locale)} / ${formatNumber(installed.length, locale)}`}</Bdi>
+          : '—',
+        helper: stopped.length > 0
+          ? <>{pick(locale, 'Stopped:', 'المتوقفة:')} <Bdi>{stopped.map((service) => service.label).join(', ')}</Bdi></>
+          : undefined,
+        badge: stopped.length > 0 ? { tone: 'warn', label: pick(locale, 'Attention', 'تنبيه') } : undefined,
+      },
+      {
+        id: 'failed-jobs',
+        label: pick(locale, 'Recent failed jobs', 'المهام الفاشلة الأخيرة'),
+        value: failed?.state === 'read' ? formatNumber(failed.items.length, locale) : '—',
+        helper: drift?.count !== undefined
+          ? pick(locale, '{count} drifted files', '{count} ملفات منحرفة').replace('{count}', formatNumber(drift.count, locale))
+          : undefined,
+        badge: failed?.state === 'read'
+          ? failed.items.length > 0
+            ? { tone: 'warn', label: pick(locale, 'Attention', 'تنبيه') }
+            : { tone: 'ok', label: pick(locale, 'Clear', 'سليم') }
+          : undefined,
+      },
+    ]
+  }, [locale, summary])
 
   return (
     <div className="space-y-6">
@@ -153,7 +166,7 @@ export default function SupportPage(props: WorkspacePageProps) {
                   ? pick(locale, 'Preparing bundle...', 'جارٍ تجهيز الحزمة...')
                   : pick(locale, 'Download bundle', 'تنزيل حزمة التشخيص'),
                 icon: <Download className="size-4" />,
-                disabled: downloading || !summary || summary.host !== 'read',
+                disabled: downloading || !summary,
                 onClick: () => {
                   void handleDownloadBundle()
                 },
@@ -291,10 +304,10 @@ export default function SupportPage(props: WorkspacePageProps) {
                           <div className="font-mono text-[13px] leading-[20px] font-semibold text-text">
                             <Bdi>{job.referenceCode ?? job.id}</Bdi> · <Bdi>{job.kind}</Bdi>
                           </div>
-                          {job.error && <div className="text-[12px] leading-[18px] text-text-2">{job.error}</div>}
+                          {job.error && <div className="text-[12px] leading-[18px] text-text-2 wrap-anywhere"><Bdi>{job.error}</Bdi></div>}
                         </div>
                         <span className="text-[12px] leading-[18px] text-muted tabular-nums" data-ds-ts="true">
-                          <Bdi>{formatDateTime(job.finishedAt ?? job.createdAt, locale)}</Bdi>
+                          <Bdi>{formatDateTime(job.failedAt, locale)}</Bdi>
                         </span>
                       </div>
                     ))}

@@ -136,6 +136,25 @@ pub(crate) fn extension(content_type: &str) -> &'static str {
     }
 }
 
+/// Checks an image and keeps it under its digest; the caller records it in the branding.
+pub(crate) fn save_image(
+    store: &StateStore,
+    kind: BrandingAssetKind,
+    bytes: &[u8],
+    declared: &str,
+) -> Result<BrandingAsset> {
+    let (content_type, width, height) = inspect(kind, bytes, declared)?;
+    let (sha256, _) = store.save_branding_asset(kind, extension(content_type), bytes)?;
+    Ok(BrandingAsset {
+        sha256,
+        content_type: content_type.to_owned(),
+        bytes: bytes.len() as u64,
+        width,
+        height,
+        uploaded_at: now_iso_utc(),
+    })
+}
+
 /// `PUT /api/server/panel/branding/{logo,favicon}`: `{asset, contentType, data (base64),
 /// expectedRevision}`; answers the branding view.
 pub(crate) fn asset_put(store: &StateStore, params: &Value) -> Result<Value> {
@@ -165,17 +184,8 @@ pub(crate) fn asset_put(store: &StateStore, params: &Value) -> Result<Value> {
         .get("contentType")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let (content_type, width, height) = inspect(kind, &bytes, declared)?;
-    let (sha256, _) = store.save_branding_asset(kind, extension(content_type), &bytes)?;
+    let asset = save_image(store, kind, &bytes, declared)?;
     let existing = cur.branding.unwrap_or_default();
-    let asset = BrandingAsset {
-        sha256,
-        content_type: content_type.to_owned(),
-        bytes: bytes.len() as u64,
-        width,
-        height,
-        uploaded_at: now_iso_utc(),
-    };
     let (old, logo, favicon) = match kind {
         BrandingAssetKind::Logo => (
             existing.logo.clone(),

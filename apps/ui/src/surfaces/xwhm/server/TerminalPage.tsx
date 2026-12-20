@@ -1,4 +1,5 @@
 import { Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
+import type { Terminal as XtermTerminal } from '@xterm/xterm'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Button,
@@ -25,6 +26,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { SavedCommandList } from './LinuxTools.tsx'
 
 interface TerminalStatusResponse {
   readonly capability: {
@@ -71,6 +73,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const disposeTerminalRef = useRef<(() => void) | null>(null)
+  const terminalRef = useRef<XtermTerminal | null>(null)
 
   const cleanupConnection = useCallback(() => {
     if (socketRef.current) {
@@ -136,6 +139,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
       const fitAddon = new FitAddon()
       term.loadAddon(fitAddon)
       term.open(hostEl)
+      terminalRef.current = term
       fitAddon.fit()
 
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -265,7 +269,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
       ) : loading ? (
         <Skeleton heightClass="h-64" />
       ) : (
-        <div className="space-y-6">
+        <div data-ds-dashboard="true" className="space-y-6">
           <StatStrip
             items={[
               {
@@ -395,6 +399,16 @@ export default function TerminalPage(props: WorkspacePageProps) {
               </div>
             )}
           </Card>
+
+          <SavedCommandList
+            onInsert={phase === 'connected'
+              ? (command) => {
+                  // bash and zsh hold a paste at the prompt until Enter.
+                  terminalRef.current?.paste(command)
+                  terminalRef.current?.focus()
+                }
+              : undefined}
+          />
         </div>
       )}
     </div>

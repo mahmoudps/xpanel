@@ -2,6 +2,7 @@
 //! package writers and database state that gate a change, and the reviewed refresh and apply
 //! jobs, which run through the host job runner with fixed argv.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,6 +18,11 @@ use crate::ports::now_iso_millis_utc;
 use crate::routes::AgentAppState;
 
 const APT_GET: &str = "/usr/bin/apt-get";
+const DNF: &str = "/usr/bin/dnf";
+/// Debian and Ubuntu create it when an installed update needs a restart.
+const REBOOT_REQUIRED: &str = "/run/reboot-required";
+/// dnf-utils; exit 1 names what a restart would renew.
+const NEEDS_RESTARTING: &str = "/usr/bin/needs-restarting";
 /// Process names of programs that write the package database.
 const WRITERS: &[&str] = &[
     "apt",
@@ -29,10 +35,29 @@ const WRITERS: &[&str] = &[
     "rpm",
 ];
 
-/// A package writer is running when its process name is one of `WRITERS`, except the
+/// A package writer is running when its process name is one of `WRITERS`, except queries and the
 /// unattended-upgrades shutdown helper (same truncated name), which waits idle for weeks.
 fn is_writer(comm: &str, cmdline: &str) -> bool {
-    WRITERS.contains(&comm) && !cmdline.contains("unattended-upgrade-shutdown")
+    let query = cmdline.split('\0').skip(1).any(|arg| match comm {
+        "rpm" => arg.starts_with("-q"),
+        "dnf" => matches!(arg, "repoquery" | "updateinfo"),
+        _ => false,
+    });
+    WRITERS.contains(&comm) && !query && !cmdline.contains("unattended-upgrade-shutdown")
+}
+
+/// Whether an installed update waits for a restart; `None` when the host cannot tell.
+pub async fn reboot_required(executor: &LinuxHostExecutor, family: OsFamily) -> Option<bool> {
+    match family {
+        OsFamily::Debian => std::fs::exists(REBOOT_REQUIRED).ok(),
+        OsFamily::Rhel if !Path::new(NEEDS_RESTARTING).exists() => None,
+        OsFamily::Rhel => {
+            let argv = [NEEDS_RESTARTING, "-r"].map(str::to_owned);
+            let r = executor.run_command(&argv).await.ok()?;
+            // A crash also exits 1, with nothing on stdout.
+            (r.ok || (r.code == 1 && !r.stdout.trim().is_empty())).then_some(!r.ok)
+        }
+    }
 }
 
 /// One upgradable package of an `apt-get -s upgrade` simulation.
@@ -67,6 +92,80 @@ fn parse_simulation(stdout: &str, exclude_kernel: bool) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn dnf_argv(args: &[&str]) -> Vec<String> {
+    // The saved lists only: the refresh action is what reads the repositories.
+    [DNF, "-q", "-C"]
+        .iter()
+        .chain(args)
+        .map(|a| (*a).to_owned())
+        .collect()
+}
+
+/// The newest `name evr` of every package with an update, or of every installed package.
+fn dnf_versions_argv(which: &str) -> Vec<String> {
+    let format = "%{name} %{evr}";
+    dnf_argv(&["repoquery", which, "--latest-limit=1", "--qf", format])
+}
+
+/// One row per package name from the newest versions dnf offers, the installed versions and the
+/// security advisories (`<id> <severity> <name>-<version>-<release>.<arch>`).
+fn parse_dnf(
+    upgrades: &str,
+    installed: &str,
+    advisories: &str,
+    exclude_kernel: bool,
+) -> Vec<Value> {
+    let versions = |text: &str| -> BTreeMap<String, String> {
+        text.lines()
+            .filter_map(|l| l.trim().split_once(' '))
+            .map(|(name, evr)| (name.to_owned(), evr.to_owned()))
+            .collect()
+    };
+    let security: BTreeSet<&str> = advisories
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(2)?.rsplitn(3, '-').nth(2))
+        .collect();
+    let installed = versions(installed);
+    versions(upgrades)
+        .into_iter()
+        .filter_map(|(name, candidate)| {
+            let kernel = name == "kernel" || name.starts_with("kernel-");
+            let security = security.contains(name.as_str());
+            (!(exclude_kernel && kernel)).then(|| {
+                json!({
+                    "current": installed.get(&name),
+                    "newInstall": !installed.contains_key(&name),
+                    "name": name,
+                    "candidate": candidate,
+                    "origin": if security { "security" } else { "archive" },
+                    "security": security,
+                    "kernel": kernel,
+                    "held": false,
+                })
+            })
+        })
+        .collect()
+}
+
+async fn read_dnf(executor: &LinuxHostExecutor, exclude_kernel: bool) -> Option<Vec<Value>> {
+    let mut read = Vec::new();
+    for argv in [
+        dnf_versions_argv("--upgrades"),
+        dnf_versions_argv("--installed"),
+        dnf_argv(&["updateinfo", "list", "--security", "--updates"]),
+    ] {
+        let r = executor.run_command(&argv).await.ok().filter(|r| r.ok)?;
+        read.push(r.stdout);
+    }
+    Some(parse_dnf(&read[0], &read[1], &read[2], exclude_kernel))
+}
+
+async fn read_apt(executor: &LinuxHostExecutor, exclude_kernel: bool) -> Option<Vec<Value>> {
+    let argv = [APT_GET, "-s", "-o", "Debug::NoLocking=true", "upgrade"].map(str::to_owned);
+    let r = executor.run_command(&argv).await.ok().filter(|r| r.ok)?;
+    Some(parse_simulation(&r.stdout, exclude_kernel))
 }
 
 /// The package writers running now and whether the package database is consistent.
@@ -137,32 +236,37 @@ fn refuse_unsafe(safety: &Value) -> xpanel_core::XpanelError {
 }
 
 /// The update plan: upgradable packages, their revision and the reboot flag.
-pub async fn read_plan(executor: &LinuxHostExecutor, exclude_kernel: bool) -> Value {
+pub async fn read_plan(
+    executor: &LinuxHostExecutor,
+    family: OsFamily,
+    exclude_kernel: bool,
+) -> Value {
     let observed_at = now_iso_millis_utc();
-    let reboot_required = Path::new("/var/run/reboot-required").exists();
-    let unavailable = |reason: &str| {
-        json!({
+    let reboot_required = match reboot_required(executor, family).await {
+        Some(required) => json!(required),
+        None => json!("not-read"),
+    };
+    let packages = match family {
+        OsFamily::Debian => read_apt(executor, exclude_kernel).await,
+        OsFamily::Rhel => read_dnf(executor, exclude_kernel).await,
+    };
+    let Some(packages) = packages else {
+        return json!({
             "state": "unavailable", "source": null, "observedAt": observed_at, "revision": null,
             "packages": [], "holds": null, "excludeKernel": exclude_kernel,
             "rebootRequired": reboot_required,
             "counts": { "total": 0, "security": 0, "kernel": 0, "held": 0 },
-            "reason": reason,
-        })
-    };
-    if !Path::new(APT_GET).exists() {
-        return unavailable("apt-get is not installed on this host");
-    }
-    let argv: Vec<String> = [APT_GET, "-s", "-o", "Debug::NoLocking=true", "upgrade"]
-        .map(str::to_owned)
-        .to_vec();
-    let packages = match executor.run_command(&argv).await {
-        Ok(r) if r.ok => parse_simulation(&r.stdout, exclude_kernel),
-        _ => return unavailable("the package manager could not simulate the upgrade"),
+            "reason": "the package manager could not list the updates; refresh the package lists",
+        });
     };
     let count = |key: &str| packages.iter().filter(|p| p[key] == true).count();
+    let source = match family {
+        OsFamily::Debian => "apt",
+        OsFamily::Rhel => "dnf",
+    };
     let revision = sha256_hex(format!("updates-plan:{}", json!(packages)).as_bytes());
     json!({
-        "state": "read", "source": "apt", "observedAt": observed_at, "revision": revision,
+        "state": "read", "source": source, "observedAt": observed_at, "revision": revision,
         "excludeKernel": exclude_kernel, "rebootRequired": reboot_required, "holds": [],
         "counts": { "total": packages.len(), "security": count("security"), "kernel": count("kernel"), "held": 0 },
         "packages": packages,
@@ -171,7 +275,7 @@ pub async fn read_plan(executor: &LinuxHostExecutor, exclude_kernel: bool) -> Va
 
 /// `GET /host/updates/plan[?excludeKernel=true]`.
 pub async fn plan_view(state: &AgentAppState, exclude_kernel: bool) -> Value {
-    let plan = read_plan(&state.executor, exclude_kernel).await;
+    let plan = read_plan(&state.executor, state.os.family, exclude_kernel).await;
     let safety = observe_safety(&state.executor, state.os.family).await;
     let jobs = safe(&safety);
     let apply = jobs && plan["state"] == "read" && plan["counts"]["total"] != 0;
@@ -182,7 +286,7 @@ pub async fn plan_view(state: &AgentAppState, exclude_kernel: bool) -> Value {
 pub fn refresh_argv(family: OsFamily) -> Vec<String> {
     match family {
         OsFamily::Debian => vec![APT_GET.into(), "update".into(), "-q".into()],
-        OsFamily::Rhel => vec!["/usr/bin/dnf".into(), "-q".into(), "makecache".into()],
+        OsFamily::Rhel => vec![DNF.into(), "-q".into(), "makecache".into()],
     }
 }
 
@@ -307,7 +411,7 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
         }
     };
     let family = state.os.family;
-    let plan = read_plan(&state.executor, exclude_kernel).await;
+    let plan = read_plan(&state.executor, state.os.family, exclude_kernel).await;
     if plan["state"] != "read" {
         return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
@@ -349,7 +453,7 @@ pub async fn apply(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
         on_failure: vec![],
         verify: Some(Box::new(move || {
             Box::pin(async move {
-                let after = read_plan(&executor, exclude_kernel).await;
+                let after = read_plan(&executor, family, exclude_kernel).await;
                 let left: Vec<String> = after["packages"]
                     .as_array()
                     .into_iter()
@@ -392,6 +496,26 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
             .map(|r| r["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(names, ["tzdata", "curl"]);
+    }
+
+    #[test]
+    fn dnf_rows_carry_both_versions_security_and_kernel_packages() {
+        let upgrades = "glibc 2.34-300.el9\nglibc 2.34-300.el9\nkernel-core 5.14.0-741.el9\nNetworkManager 1:1.54.4-3.el9\n";
+        let installed = "NetworkManager 1:1.54.3-5.el9_8\nglibc 2.34-200.el9\n";
+        let advisories = "RLSA-2026:1 Important/Sec. glibc-2.34-250.el9.x86_64\nRLSA-2026:2 Moderate/Sec. kernel-core-5.14.0-741.el9.x86_64\n";
+        let rows = parse_dnf(upgrades, installed, advisories, false);
+        let of = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap();
+        assert_eq!(rows.len(), 3, "one row for both architectures of a package");
+        assert_eq!(of("NetworkManager")["current"], "1:1.54.3-5.el9_8");
+        assert_eq!(of("NetworkManager")["candidate"], "1:1.54.4-3.el9");
+        assert_eq!(of("NetworkManager")["security"], false);
+        assert_eq!(of("glibc")["security"], true);
+        assert_eq!(of("kernel-core")["kernel"], true);
+        assert_eq!(of("kernel-core")["newInstall"], true);
+        assert_eq!(parse_dnf(upgrades, installed, advisories, true).len(), 2);
+        for argv in [dnf_versions_argv("--upgrades"), dnf_argv(&["updateinfo"])] {
+            LinuxHostExecutor::validate_argv(&argv).unwrap();
+        }
     }
 
     #[test]
@@ -475,5 +599,15 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
         ));
         assert!(is_writer("dpkg", "/usr/bin/dpkg\0--configure\0-a\0"));
         assert!(!is_writer("packagekitd", "/usr/libexec/packagekitd\0"));
+        assert!(!is_writer(
+            "dnf",
+            "/usr/bin/python3\0/usr/bin/dnf\0-q\0-C\0repoquery\0"
+        ));
+        assert!(is_writer(
+            "dnf",
+            "/usr/bin/python3\0/usr/bin/dnf\0upgrade\0"
+        ));
+        assert!(!is_writer("rpm", "rpm\0-qa\0"));
+        assert!(is_writer("rpm", "rpm\0-Uvh\0a.rpm\0"));
     }
 }

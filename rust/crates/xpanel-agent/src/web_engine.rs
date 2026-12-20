@@ -391,6 +391,7 @@ mod tests {
                     ftp: None,
                     edge: None,
                     default_ttl: None,
+                    host_tuning: None,
                 },
             }),
             plans: vec![PlanRecord {

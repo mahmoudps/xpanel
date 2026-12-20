@@ -275,6 +275,17 @@ pub fn mark_session_mfa_verified(db: &Db, id: &str) -> Result<SessionRecord> {
     })
 }
 
+/// Ending access to an account in the trash must not erase enrolments or API tokens.
+pub fn revoke_account_sessions(db: &Db, account_id: &str) -> Result<usize> {
+    let aid = assert_id(account_id, "accountId")?;
+    db.transaction(|tx| {
+        tx.execute(
+            "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL AND principal_id IN (SELECT id FROM principals WHERE account_id = ?2)",
+            params![now_iso(), aid],
+        ).map_db()
+    })
+}
+
 pub fn revoke_session(db: &Db, id: &str) -> Result<()> {
     let sid = assert_id(id, "id")?;
     let now = now_iso();

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 // @ts-expect-error: the generator is a plain script without types.
-import { render } from '../scripts/generate.mjs';
+import { PYTHON, render, renderPython } from '../scripts/generate.mjs';
 import { createClient, fillPath, XpanelApiError } from '../src/index.ts';
 
 type Seen = { url: string; method: string; headers: Record<string, string>; body: string | undefined };
@@ -29,6 +29,14 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 
 test('the generated operations match the published OpenAPI documents', () => {
   assert.equal(readFileSync(new URL('../src/operations.ts', import.meta.url), 'utf8'), render());
+  assert.equal(readFileSync(new URL(`../${PYTHON}`, import.meta.url), 'utf8'), renderPython());
+});
+
+test('an idempotency key makes a change repeatable', async () => {
+  const { fn, seen } = fakeFetch([new TypeError('reset'), json(200, { ok: true })]);
+  const xwhm = createClient({ surface: 'server', baseUrl: 'https://h:2087', token: 't', fetch: fn });
+  await xwhm.call('accounts.bulk_owner', { body: { owner: 'root' }, idempotencyKey: 'order-1' });
+  assert.deepEqual(seen.map((s) => s.headers['idempotency-key']), ['order-1', 'order-1']);
 });
 
 test('each surface exports its own OpenAPI document through the package', async () => {

@@ -137,10 +137,10 @@ pub(super) async fn prepare(
         }
         let (headers, meta) = actor.session()?;
         let (plan, impact) = if let Some(original) = undo {
-            if action != "flood-protect" {
+            if !native::reversible_traffic(action) {
                 return Err(unavailable());
             }
-            native::prepare_restore(state, headers, meta, original).await?
+            native::prepare_restore(state, headers, meta, action, original).await?
         } else {
             native::prepare(state, headers, meta, action).await?
         };
@@ -275,14 +275,14 @@ pub(super) async fn execute(
             "completed",
             super::hermes::host_metrics(&host(state, actor, "/host/ops/health", None).await?)?,
         ),
-        Plan::Insight => ("completed", insights::run(state, action).await?),
+        Plan::Insight => ("completed", insights::run(state, actor, action).await?),
         Plan::Read if action == "panel-certificate" => (
             "completed",
             panel_certificate(&host(state, actor, "/host/services/certificates", None).await?)?,
         ),
         Plan::Read => {
             let reply = host(state, actor, "/host/backups/verify", Some(json!({}))).await?;
-            if !["archives", "files", "directories", "bytesRead"]
+            if !["archives", "files", "directories", "links", "bytesRead"]
                 .iter()
                 .all(|k| reply[*k].is_u64())
                 || reply["archives"] != 1
@@ -370,7 +370,7 @@ pub(super) async fn execute(
         Plan::Native(value) => {
             let (headers, meta) = actor.session()?;
             let done = native::execute(state, headers, meta, action, &value).await?;
-            if action == "flood-protect" && value.get("restore").is_none() {
+            if native::reversible_traffic(action) && value.get("restore").is_none() {
                 rollback = Some(Undo {
                     action: action.to_owned(),
                     snapshot: value,

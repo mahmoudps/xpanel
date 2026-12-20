@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use xpanel_core::{Engine, ErrorCode, FpmMode, Result, XpanelError};
 use xpanel_state::validate::panel_config_revision;
-use xpanel_state::{ApacheWorkers, FpmSettings, NginxWorkers, StateStore};
+use xpanel_state::{ApacheWorkers, FpmSettings, HostTuning, NginxWorkers, StateStore};
 
 use crate::AppState;
 use crate::routes::{ApiError, CallerContext};
@@ -86,6 +86,14 @@ pub struct Facts {
     pub nginx: Option<NginxWorkers>,
     pub apache: Option<ApacheWorkers>,
     pub pool: Option<FpmSettings>,
+    /// The saved kernel, journal and OPcache values.
+    pub host: HostTuning,
+    pub opcache_memory_mib: Option<u64>,
+    pub opcache_files: Option<u64>,
+    /// The running Redis: its memory limit (0 is unlimited), its use and its eviction policy.
+    pub redis_max_bytes: Option<u64>,
+    pub redis_used_mib: Option<u64>,
+    pub redis_evicts: bool,
     pub firewall_enabled: Option<bool>,
     pub ssh_ban_enabled: Option<bool>,
     pub backups_enabled: Option<bool>,
@@ -119,6 +127,13 @@ impl Facts {
             journal_read: p["journal"]["read"] == json!(true),
             journal_max_use: p["journal"]["systemMaxUse"].as_str().map(str::to_owned),
             database: p["database"]["variables"].as_object().cloned(),
+            opcache_memory_mib: p["opcache"]["memoryMib"].as_u64(),
+            opcache_files: p["opcache"]["files"].as_u64(),
+            redis_max_bytes: p["redis"]["maxMemoryBytes"].as_u64(),
+            redis_used_mib: mib(&p["redis"]["usedMemoryBytes"]),
+            redis_evicts: p["redis"]["policy"]
+                .as_str()
+                .is_some_and(|policy| policy != "noeviction"),
             ..Facts::default()
         }
     }
@@ -297,7 +312,7 @@ pub fn plan(f: &Facts, goals: &Goals) -> Vec<Item> {
     web_server(&mut b, f, budget.as_ref(), cores);
     php_fpm(&mut b, f, budget.as_ref(), cores, goals);
     database(&mut b, f, budget.as_ref(), goals);
-    cache(&mut b, f, budget.as_ref(), goals);
+    cache(&mut b, f, budget.as_ref());
     kernel(&mut b, f);
     swap_and_logs(&mut b, f);
     security_and_backups(&mut b, f);
@@ -494,7 +509,7 @@ fn php_fpm(b: &mut Builder, f: &Facts, budget: Option<&Budget>, cores: Option<u6
         "php.opcacheMemory",
         "php",
         "opcache.memory_consumption",
-        Value::Null,
+        json!(f.opcache_memory_mib),
         mem.map(|m| {
             json!(match m {
                 m if m < 2048 => 64,
@@ -507,14 +522,14 @@ fn php_fpm(b: &mut Builder, f: &Facts, budget: Option<&Budget>, cores: Option<u6
             Some(m) => reason("tuning.reason.opcacheMemory", json!({ "memoryMib": m })),
             None => memory_unknown(),
         },
-        false,
-        Some("/whm/software/php"),
+        true,
+        None,
     );
     b.push(
         "php.opcacheFiles",
         "php",
         "opcache.max_accelerated_files",
-        Value::Null,
+        json!(f.opcache_files),
         Some(json!(if heavy || g.site_count >= 50 {
             20000
         } else {
@@ -525,8 +540,8 @@ fn php_fpm(b: &mut Builder, f: &Facts, budget: Option<&Budget>, cores: Option<u6
             "tuning.reason.opcacheFiles",
             json!({ "sites": g.site_count }),
         ),
-        false,
-        Some("/whm/software/php"),
+        true,
+        None,
     );
 }
 
@@ -634,23 +649,26 @@ fn database(b: &mut Builder, f: &Facts, budget: Option<&Budget>, g: &Goals) {
     );
 }
 
-fn cache(b: &mut Builder, f: &Facts, budget: Option<&Budget>, _g: &Goals) {
+fn cache(b: &mut Builder, f: &Facts, budget: Option<&Budget>) {
     if f.installed("redis") != Some(true) {
         return;
     }
+    // Never below what the cache holds now, plus a quarter.
+    let held = f.redis_used_mib.unwrap_or(0) * 5 / 4;
     b.push(
         "cache.redisMaxmemory",
         "cache",
         "maxmemory (Redis)",
-        Value::Null,
-        budget.map(|bud| json!(bud.cache_mib.max(64))),
+        json!(f.redis_max_bytes.map(|bytes| bytes / MIB)),
+        budget.map(|bud| json!(bud.cache_mib.max(64).max(held))),
         Some("MiB"),
         match budget {
-            Some(_) => reason("tuning.reason.redisMaxmemory", json!({})),
+            Some(_) if f.redis_evicts => reason("tuning.reason.redisMaxmemory", json!({})),
+            Some(_) => reason("tuning.reason.redisNoEviction", json!({})),
             None => memory_unknown(),
         },
-        false,
-        Some("/whm/databases/redis"),
+        true,
+        None,
     );
 }
 
@@ -665,7 +683,7 @@ fn kernel(b: &mut Builder, f: &Facts) {
         Some(json!(10)),
         None,
         reason("tuning.reason.swappiness", json!({})),
-        false,
+        true,
         None,
     );
     let somaxconn = cur("net.core.somaxconn");
@@ -677,7 +695,7 @@ fn kernel(b: &mut Builder, f: &Facts) {
         somaxconn.map(|v| json!(v.max(4096))),
         None,
         reason("tuning.reason.somaxconn", json!({})),
-        false,
+        true,
         None,
     );
     let file_max = cur("fs.file-max");
@@ -689,7 +707,7 @@ fn kernel(b: &mut Builder, f: &Facts) {
         file_max.map(|v| json!(v.max(262_144))),
         None,
         reason("tuning.reason.fileMax", json!({})),
-        false,
+        true,
         None,
     );
 }
@@ -748,7 +766,7 @@ fn swap_and_logs(b: &mut Builder, f: &Facts) {
             None => memory_unknown(),
         },
         false,
-        None,
+        Some("/whm/server/setup"),
     );
     let rec = f
         .root_total_mib
@@ -781,7 +799,7 @@ fn swap_and_logs(b: &mut Builder, f: &Facts) {
             },
             json!({ "rootMib": f.root_total_mib }),
         ),
-        false,
+        true,
         None,
     );
 }
@@ -948,6 +966,7 @@ async fn blocking<T: Send + 'static>(
 /// The desired-state half of the facts, and the number of sites the server hosts.
 fn state_facts(store: &StateStore, f: &mut Facts) -> Result<u64> {
     if let Some(s) = store.get_server_settings()? {
+        f.host = s.settings.host_tuning.clone().unwrap_or_default();
         f.engine = Some(s.settings.engine);
         f.nginx = Some(s.settings.nginx.clone());
         f.apache = Some(s.settings.apache.clone());
@@ -1107,8 +1126,37 @@ struct Changes {
     nginx: Option<(NginxWorkers, NginxWorkers)>,
     apache: Option<(ApacheWorkers, ApacheWorkers)>,
     pool: Option<(FpmSettings, FpmSettings)>,
+    host: Option<(HostTuning, HostTuning)>,
+    /// The Redis memory limit in bytes, before and after.
+    redis: Option<(u64, u64)>,
     /// The drop-in settings to write and the drop-in revision they replace.
     database: Option<(Map<String, Value>, String)>,
+}
+
+impl Changes {
+    fn server_changed(&self) -> bool {
+        self.nginx.is_some() || self.apache.is_some() || self.host.is_some()
+    }
+
+    /// Saves the chosen server sections in one generation, or puts the previous ones back.
+    async fn put_server(
+        &self,
+        state: &AppState,
+        caller: &CallerContext,
+        back: bool,
+    ) -> std::result::Result<Value, ApiError> {
+        fn side<T>(pair: Option<&(T, T)>, back: bool) -> Option<&T> {
+            pair.map(|(before, after)| if back { before } else { after })
+        }
+        put_server(
+            state,
+            caller,
+            side(self.nginx.as_ref(), back),
+            side(self.apache.as_ref(), back),
+            side(self.host.as_ref(), back),
+        )
+        .await
+    }
 }
 
 fn changes(
@@ -1160,7 +1208,12 @@ fn changes(
         }
         _ => None,
     };
-    let pool = match (picked.iter().any(|i| i.id.starts_with("php.")), &facts.pool) {
+    let pool = match (
+        picked
+            .iter()
+            .any(|i| i.id.starts_with("php.") && !i.id.starts_with("php.opcache")),
+        &facts.pool,
+    ) {
         (true, Some(cur)) => {
             let next = pool_from_plan(cur.clone(), items, chosen, facts, goals)
                 .ok_or_else(|| api(ErrorCode::Validation, "the PHP rows are incomplete"))?;
@@ -1170,6 +1223,40 @@ fn changes(
         }
         _ => None,
     };
+    let mut host = (facts.host.clone(), facts.host.clone());
+    let mut redis = None;
+    for item in &picked {
+        // A kernel value keeps its last setting when its line goes, so the value in use now is
+        // the one a revert writes back.
+        let (before, next, live) = match item.id {
+            "kernel.swappiness" => (&mut host.0.swappiness, &mut host.1.swappiness, true),
+            "kernel.somaxconn" => (&mut host.0.somaxconn, &mut host.1.somaxconn, true),
+            "kernel.fileMax" => (&mut host.0.file_max, &mut host.1.file_max, true),
+            "logs.journalMaxUse" => (
+                &mut host.0.journal_max_use_mib,
+                &mut host.1.journal_max_use_mib,
+                false,
+            ),
+            "php.opcacheMemory" => (
+                &mut host.0.opcache_memory_mib,
+                &mut host.1.opcache_memory_mib,
+                false,
+            ),
+            "php.opcacheFiles" => (&mut host.0.opcache_files, &mut host.1.opcache_files, false),
+            "cache.redisMaxmemory" => {
+                redis = facts
+                    .redis_max_bytes
+                    .zip(item.recommended.as_u64().map(|mib| mib * MIB));
+                continue;
+            }
+            _ => continue,
+        };
+        if live {
+            *before = item.current.as_u64();
+        }
+        *next = item.recommended.as_u64();
+    }
+    let host = (host.0 != host.1).then_some(host);
     let database = if picked.iter().any(|i| i.id.starts_with("db.")) {
         let rec = database_settings(facts, goals)
             .ok_or_else(|| api(ErrorCode::PreconditionFailed, "server memory is unknown"))?;
@@ -1201,15 +1288,18 @@ fn changes(
         nginx,
         apache,
         pool,
+        host,
+        redis,
         database,
     })
 }
 
-async fn put_web(
+async fn put_server(
     state: &AppState,
     caller: &CallerContext,
     nginx: Option<&NginxWorkers>,
     apache: Option<&ApacheWorkers>,
+    host: Option<&HostTuning>,
 ) -> std::result::Result<Value, ApiError> {
     let mut body = Map::new();
     body.insert("markSetupComplete".into(), json!(false));
@@ -1218,6 +1308,9 @@ async fn put_web(
     }
     if let Some(a) = apache {
         body.insert("apache".into(), json!(a));
+    }
+    if let Some(h) = host {
+        body.insert("hostTuning".into(), json!(h));
     }
     state
         .store_mutate(caller, "server.settings.put", Value::Object(body))
@@ -1239,6 +1332,29 @@ async fn put_pool(
             json!({ "caller": caller, "method": "PUT", "path": "pool-defaults", "body": body }),
         )
         .await
+}
+
+async fn put_redis(
+    state: &AppState,
+    caller: &CallerContext,
+    from: u64,
+    to: u64,
+) -> std::result::Result<(), ApiError> {
+    let reply = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/databases/services/redis/memory",
+            Some(json!({ "maxMemoryBytes": to, "expectedBytes": from })),
+        )
+        .await?;
+    if reply["maxMemoryBytes"].as_u64() != Some(to) {
+        return Err(api(
+            ErrorCode::ServiceUnavailable,
+            "the Redis memory limit was not confirmed",
+        ));
+    }
+    Ok(())
 }
 
 async fn db_rollback(
@@ -1324,16 +1440,32 @@ pub(crate) async fn apply(
 }
 
 /// Puts the database drop-in back after a later step failed, and says so on the error.
-async fn undo_db(
+/// The steps of one apply that reached the host.
+#[derive(Default)]
+struct Done {
+    database: Option<String>,
+    redis: bool,
+    server: bool,
+}
+
+/// Takes back the steps before a failed one; `rolledBack` says whether all of them came back.
+async fn undo(
     state: &AppState,
     caller: &CallerContext,
-    after: Option<&str>,
+    c: &Changes,
+    done: &Done,
     mut err: ApiError,
 ) -> ApiError {
-    let back = match after {
-        Some(rev) => db_rollback(state, caller, rev).await.is_ok(),
-        None => true,
-    };
+    let mut back = true;
+    if done.server {
+        back &= c.put_server(state, caller, true).await.is_ok();
+    }
+    if let Some((before, after)) = c.redis.filter(|_| done.redis) {
+        back &= put_redis(state, caller, after, before).await.is_ok();
+    }
+    if let Some(rev) = &done.database {
+        back &= db_rollback(state, caller, rev).await.is_ok();
+    }
     err.detail.insert("rolledBack".into(), json!(back));
     err
 }
@@ -1378,7 +1510,7 @@ async fn apply_inner(
     let chosen: Vec<&str> = ids.iter().map(String::as_str).collect();
     let c = changes(&facts, &goals, &items, &chosen, &profile)?;
 
-    let mut db_after: Option<String> = None;
+    let mut done = Done::default();
     if let Some((settings, revision)) = &c.database {
         let res = state
             .forward_agent_json(
@@ -1388,7 +1520,7 @@ async fn apply_inner(
                 Some(json!({ "settings": settings, "expectedRevision": revision })),
             )
             .await?;
-        db_after = Some(
+        done.database = Some(
             res["revision"]
                 .as_str()
                 .filter(|rev| !rev.is_empty() && res["applied"] == true)
@@ -1401,35 +1533,22 @@ async fn apply_inner(
                 .to_owned(),
         );
     }
-    let web_changed = c.nginx.is_some() || c.apache.is_some();
-    if web_changed
-        && let Err(e) = put_web(
-            state,
-            caller,
-            c.nginx.as_ref().map(|(_, n)| n),
-            c.apache.as_ref().map(|(_, a)| a),
-        )
-        .await
-    {
-        return Err(undo_db(state, caller, db_after.as_deref(), e).await);
+    if let Some((before, after)) = c.redis {
+        if let Err(e) = put_redis(state, caller, before, after).await {
+            return Err(undo(state, caller, &c, &done, e).await);
+        }
+        done.redis = true;
+    }
+    if c.server_changed() {
+        if let Err(e) = c.put_server(state, caller, false).await {
+            return Err(undo(state, caller, &c, &done, e).await);
+        }
+        done.server = true;
     }
     if let Some((before, next)) = &c.pool
         && let Err(e) = put_pool(state, caller, before, next).await
     {
-        let web_restored = !web_changed
-            || put_web(
-                state,
-                caller,
-                c.nginx.as_ref().map(|(b, _)| b),
-                c.apache.as_ref().map(|(b, _)| b),
-            )
-            .await
-            .is_ok();
-        let mut err = undo_db(state, caller, db_after.as_deref(), e).await;
-        if !web_restored {
-            err.detail.insert("rolledBack".into(), json!(false));
-        }
-        return Err(err);
+        return Err(undo(state, caller, &c, &done, e).await);
     }
 
     let rows: Vec<Value> = items
@@ -1447,12 +1566,16 @@ async fn apply_inner(
             "nginx": c.nginx.as_ref().map(|(b, _)| json!(b)),
             "apache": c.apache.as_ref().map(|(b, _)| json!(b)),
             "pool": c.pool.as_ref().map(|(b, _)| json!(b)),
+            "host": c.host.as_ref().map(|(b, _)| json!(b)),
+            "redisBytes": c.redis.map(|(b, _)| b),
         },
         "after": {
             "nginx": c.nginx.as_ref().map(|(_, n)| json!(n)),
             "apache": c.apache.as_ref().map(|(_, n)| json!(n)),
             "pool": c.pool.as_ref().map(|(_, n)| json!(n)),
-            "databaseRevision": db_after,
+            "host": c.host.as_ref().map(|(_, n)| json!(n)),
+            "redisBytes": c.redis.map(|(_, n)| n),
+            "databaseRevision": done.database,
         },
         "reverted": null,
     });
@@ -1532,6 +1655,8 @@ async fn revert_inner(
     if !same("nginx", json!(facts.nginx))
         || !same("apache", json!(facts.apache))
         || !same("pool", json!(facts.pool))
+        || !same("host", json!(facts.host))
+        || !same("redisBytes", json!(facts.redis_max_bytes))
     {
         return Err(changed());
     }
@@ -1543,8 +1668,19 @@ async fn revert_inner(
     }
     let nginx: Option<NginxWorkers> = parse_part(&before["nginx"]);
     let apache: Option<ApacheWorkers> = parse_part(&before["apache"]);
-    if nginx.is_some() || apache.is_some() {
-        put_web(state, caller, nginx.as_ref(), apache.as_ref()).await?;
+    let host: Option<HostTuning> = parse_part(&before["host"]);
+    if nginx.is_some() || apache.is_some() || host.is_some() {
+        put_server(
+            state,
+            caller,
+            nginx.as_ref(),
+            apache.as_ref(),
+            host.as_ref(),
+        )
+        .await?;
+    }
+    if let (Some(from), Some(to)) = (after["redisBytes"].as_u64(), before["redisBytes"].as_u64()) {
+        put_redis(state, caller, from, to).await?;
     }
     if let (Some(prev), Some(cur)) = (
         parse_part::<FpmSettings>(&before["pool"]),
@@ -1612,6 +1748,7 @@ mod tests {
             firewall_enabled: Some(true),
             ssh_ban_enabled: Some(false),
             backups_enabled: Some(false),
+            ..Facts::default()
         }
     }
 
@@ -1757,6 +1894,28 @@ mod tests {
             );
         }
         assert!(!items.iter().any(|i| i.id == "cache.redisMaxmemory"));
+    }
+
+    #[test]
+    fn the_redis_limit_never_goes_below_what_the_cache_holds() {
+        let mut f = facts(2048, 2);
+        f.services.insert("redis".into(), "active".into());
+        let redis = |f: &Facts| {
+            plan(f, &goals(Workload::SmallSites, 5))
+                .into_iter()
+                .find(|i| i.id == "cache.redisMaxmemory")
+                .unwrap()
+        };
+        assert_eq!(redis(&f).state, "unknown", "Redis did not answer");
+        f.redis_max_bytes = Some(0);
+        f.redis_used_mib = Some(800);
+        let row = redis(&f);
+        assert_eq!(
+            (row.state, row.recommended),
+            ("change", json!(1000)),
+            "a quarter above its use"
+        );
+        assert_eq!(row.reason.key, "tuning.reason.redisNoEviction");
     }
 
     #[test]

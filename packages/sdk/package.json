@@ -14,7 +14,7 @@
   "scripts": {
     "generate": "node scripts/generate.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts && python3 -B -m unittest discover -s ../sdk-python"
   },
   "devDependencies": {
     "@types/node": "catalog:",

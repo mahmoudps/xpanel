@@ -1331,7 +1331,7 @@ async fn read_scope(state: &AgentAppState, acc: &AccountRecord) -> Result<Scope>
     }
     // One at a time: each read starts a Podman process on a 1 vCPU host.
     let mut out = Vec::new();
-    let mut task_limit = false;
+    let mut failure = "engine-unreachable";
     for read in [
         "containers",
         "images",
@@ -1352,14 +1352,17 @@ async fn read_scope(state: &AgentAppState, acc: &AccountRecord) -> Result<Scope>
             out.push(Some(result.stdout));
             continue;
         }
+        // The account's own processes can fill its task limit, so Podman cannot start its threads.
         let reason = if stale_pause(&result) {
             "stale-pause"
         } else if hit_task_limit(&result.stderr) {
-            task_limit = true;
             "account-task-limit"
         } else {
             "engine-unreachable"
         };
+        if failure == "engine-unreachable" {
+            failure = reason;
+        }
         tracing::warn!(
             uid = acc.account.uid,
             read,
@@ -1377,12 +1380,7 @@ async fn read_scope(state: &AgentAppState, acc: &AccountRecord) -> Result<Scope>
     let (Some(list), Some(images), Some(networks), Some(volumes), Some(dangling)) =
         (list, images, networks, volumes, dangling)
     else {
-        // The account's own processes fill its task limit, so Podman cannot start its threads.
-        scope.view["reason"] = json!(if task_limit {
-            "account-task-limit"
-        } else {
-            "engine-unreachable"
-        });
+        scope.view["reason"] = json!(failure);
         return Ok(scope);
     };
     let parsed = (|| {

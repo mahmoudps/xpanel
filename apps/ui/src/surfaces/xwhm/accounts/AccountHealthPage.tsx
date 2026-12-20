@@ -13,6 +13,7 @@ import {
   Select,
   StatusBadge,
   TableSkeleton,
+  Tabs,
   useToast,
   type DataTableBulkAction,
   type DataTableColumn,
@@ -21,6 +22,7 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { DemoModeSection } from './DemoModeSection.tsx'
 import {
   bi,
   buildBreadcrumbs,
@@ -320,20 +322,8 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
 
-  return (
+  const health = (
     <div className="space-y-4">
-      <PageHeader
-        title={pageTitle}
-        breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
-        statusPill={<LiveReadState state={hostState === 'unavailable' ? 'host-gated' : (page.disposition ?? 'verified')} />}
-        primaryAction={{
-          label: bi(locale, 'Check again', 'فحص مجددًا'),
-          icon: <RefreshCw className="size-4" />,
-          disabled: checking,
-          onClick: () => { void runHealthCheck() },
-        }}
-      />
-
       {error && <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void runHealthCheck()} />}
 
       {loading ? (
@@ -376,6 +366,30 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
           emptyDescription={bi(locale, 'Run a read-only check to inspect account health.', 'شغّل الفحص للقراءة فقط لفحص صحة الحسابات.')}
         />
       )}
+    </div>
+  )
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={pageTitle}
+        breadcrumbs={buildBreadcrumbs(surface, sectionTitle, pageTitle, page.route)}
+        statusPill={<LiveReadState state={hostState === 'unavailable' ? 'host-gated' : (page.disposition ?? 'verified')} />}
+        primaryAction={{
+          label: bi(locale, 'Check again', 'فحص مجددًا'),
+          icon: <RefreshCw className="size-4" />,
+          disabled: checking,
+          onClick: () => { void runHealthCheck() },
+        }}
+      />
+
+      <Tabs
+        defaultValue="health"
+        items={[
+          { value: 'health', label: bi(locale, 'Health', 'السلامة'), content: health },
+          { value: 'demo', label: bi(locale, 'Demo accounts', 'الحسابات التجريبية'), content: <DemoModeSection /> },
+        ]}
+      />
 
       <Drawer
         open={selectedAccount !== null}

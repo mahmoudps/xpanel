@@ -408,7 +408,7 @@ fn alert_text(id: &str, step: &str, restarts: usize) -> (String, String) {
     }
 }
 
-async fn alert_root(st: &AgentAppState, subject: &str, text: &str) {
+pub(crate) async fn alert_root(st: &AgentAppState, subject: &str, text: &str) {
     let host = st
         .store
         .get_server_settings()
@@ -452,7 +452,11 @@ fn active_pools(st: &AgentAppState) -> Result<BTreeSet<(String, String)>> {
 }
 
 /// One run over the due services and pools.
-pub async fn tick(st: &AgentAppState, state_path: &Path, at: i64) -> Result<String> {
+pub async fn tick(
+    st: &std::sync::Arc<AgentAppState>,
+    state_path: &Path,
+    at: i64,
+) -> Result<String> {
     let root = st.store.root_dir();
     let watchdog = read_watchdog(root);
     let guardian = read_guardian(root);
@@ -460,7 +464,7 @@ pub async fn tick(st: &AgentAppState, state_path: &Path, at: i64) -> Result<Stri
         .iter()
         .filter_map(|(id, probe, port)| {
             let row = watchdog.services.get(*id).filter(|r| r.enabled)?;
-            Some((*id, *probe, *port, row))
+            installed(id).then_some((*id, *probe, *port, row))
         })
         .collect();
     if watched.is_empty() && !guardian.enabled {
@@ -569,11 +573,30 @@ pub async fn tick(st: &AgentAppState, state_path: &Path, at: i64) -> Result<Stri
         })?;
     }
     atomic_write_json(state_path, &state, 0o600)?;
+    let stamp = iso_ms(at);
+    for event in state.events.iter().filter(|e| e.at == stamp) {
+        let point = match event.kind.as_str() {
+            "failure" => "service.failure",
+            "recovered" => "service.recovery",
+            _ => continue,
+        };
+        if WATCHED_SERVICES
+            .iter()
+            .any(|(id, _, _)| *id == event.target)
+        {
+            crate::lifecycle_hooks::service_event(st, point, &event.target, "watchdog");
+        }
+    }
     Ok(format!("{failing} failing"))
 }
 
 fn revision<T: Serialize>(tag: &str, value: &T) -> String {
     sha256_hex(format!("{tag}:{}", json!(value)).as_bytes())
+}
+
+/// A watched service that is not on this host is neither probed nor reported as down.
+fn installed(id: &str) -> bool {
+    crate::mail_policy::unit_installed(&format!("{id}.service"))
 }
 
 /// `GET /host/watchdog`: the saved settings, every watchable service with its live probe state,
@@ -591,6 +614,7 @@ pub fn watchdog_view(root: &Path, state_path: &Path, now: i64) -> Value {
             let entry = state.services.get(*id);
             json!({
                 "id": id,
+                "installed": installed(id),
                 "probe": probe,
                 "port": port,
                 "enabled": row.is_some_and(|r| r.enabled),

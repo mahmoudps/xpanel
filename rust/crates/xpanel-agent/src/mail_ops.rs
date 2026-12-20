@@ -2824,6 +2824,16 @@ async fn handle_boxtrapper_read(
     }))
 }
 
+/// Where the settings of the mailbox a call names are saved, and the account that owns it.
+pub(crate) fn boxtrapper_record(
+    store: &FileDesiredStateStore,
+    payload: &serde_json::Value,
+) -> Result<(PathBuf, AccountRecord)> {
+    let ctx = resolve_mailbox_context(store, payload, None, None)?;
+    let path = boxtrapper_config_path(store.root_dir(), &ctx);
+    Ok((path, ctx.account))
+}
+
 async fn handle_boxtrapper_update(
     executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,

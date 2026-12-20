@@ -24,6 +24,7 @@ import {
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { DynamicDnsSection } from './DynamicDnsSection.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -33,6 +34,7 @@ import {
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { FrpTab } from './FrpTab.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 interface NetworkObservationResponse {
@@ -99,12 +101,24 @@ export default function NetworkingPage(props: WorkspacePageProps) {
   const handleSaveRemoteIps = async () => {
     setSubmitting(true)
     try {
-      await apiPut('/api/server/remote-service-ips', {
+      const res = await apiPut<{ dns: { state: 'applied' | 'unavailable' } }>('/api/server/remote-service-ips', {
         smtp: parseCommaOrLineList(remoteSmtp),
         nameservers: parseCommaOrLineList(remoteNs),
       })
       remoteForm.markSaved()
-      pushToast({ title: bi(locale, 'Remote service IPs saved', 'تم حفظ عناوين الخدمات البعيدة'), tone: 'ok' })
+      pushToast({
+        title: bi(locale, 'Remote service IPs saved', 'تم حفظ عناوين الخدمات البعيدة'),
+        ...(res.dns.state === 'applied'
+          ? { tone: 'ok' as const }
+          : {
+              tone: 'warn' as const,
+              description: bi(
+                locale,
+                'PowerDNS does not let these nameservers transfer zones yet.',
+                'لا يسمح PowerDNS لخوادم الأسماء هذه بنقل المناطق بعد.',
+              ),
+            }),
+      })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
@@ -281,6 +295,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                   />
                 ),
               },
+              { value: 'ddns', label: bi(locale, 'Dynamic DNS', 'DNS الديناميكي'), content: <DynamicDnsSection /> },
               {
                 value: 'remote',
                 label: bi(locale, 'Remote service IPs', 'عناوين الخدمات البعيدة'),
@@ -308,6 +323,7 @@ export default function NetworkingPage(props: WorkspacePageProps) {
                   </Card>
                 ),
               },
+              { value: 'frp', label: bi(locale, 'Tunnels (frp)', 'الأنفاق (frp)'), content: <FrpTab /> },
             ]}
           />
           <StatStrip

@@ -336,7 +336,11 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
     try {
       const [ctx, idRes, draftRes] = await Promise.all([
         fetchWebmailContext(locale),
-        fetchMailIdentities().catch(() => ({ identities: [] })),
+        // Writing goes on from the mailbox's own address without the identities.
+        fetchMailIdentities().catch((err: unknown) => {
+          pushToast({ title: mailText(locale, 'identitiesUnread'), description: err instanceof Error ? err.message : undefined, tone: 'warn' })
+          return { identities: [] }
+        }),
         replyMode && replyUid
           ? fetchComposeDraft({ mode: replyMode, uid: replyUid, folder: replyFolder })
           : Promise.resolve(null),
@@ -378,7 +382,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
       setLoadingInit(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locale, replyFolder, replyMode, replyUid, t])
+  }, [locale, pushToast, replyFolder, replyMode, replyUid, t])
 
   useEffect(() => {
     // MessageEditor is keyed by navigation. A language change must not reinitialize a reply.

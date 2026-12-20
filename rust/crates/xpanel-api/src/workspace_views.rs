@@ -1,8 +1,10 @@
 //! Canonical workspace JSON builders aligning `xpanel-api` store reads with UI contracts.
 
+pub(crate) mod performance;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use uuid::Uuid;
 use xpanel_core::{ErrorCode, Limit, Principal, XpanelError};
 use xpanel_state::backup_target;
@@ -24,105 +26,16 @@ fn scope_key(reseller_id: Option<&str>) -> &str {
     reseller_id.unwrap_or("root")
 }
 
-/// Canonical payload for `GET /api/server/support` (`SupportSummaryPayload`).
-pub(crate) fn build_server_support(store: &StateStore) -> xpanel_core::Result<Value> {
-    let saved = store
-        .server_settings()
-        .read_or_default("support.json", json!({}))?;
-    let tickets = saved.get("tickets").cloned().unwrap_or_else(|| json!([]));
-    let contact = saved
-        .get("contact")
-        .cloned()
-        .unwrap_or_else(|| json!({ "state": "not-configured" }));
-    let os_release = read_os_release_fields();
-    let release_state = if os_release.0.is_some() {
-        "read"
+/// The support contact saved in Branding.
+pub(crate) fn support_contact(store: &StateStore) -> xpanel_core::Result<Value> {
+    let saved = store.get_panel_branding()?.branding.unwrap_or_default();
+    let filled = |s: String| (!s.trim().is_empty()).then_some(s);
+    let (url, email) = (filled(saved.support_url), filled(saved.support_email));
+    Ok(if url.is_some() || email.is_some() {
+        json!({ "state": "configured", "url": url, "email": email })
     } else {
-        "unavailable"
-    };
-    Ok(json!({
-        "summary": {
-            "observedAt": now_iso_utc(),
-            "host": "unavailable",
-            "versions": {
-                "panel": {
-                    "state": "read",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "releasePath": Value::Null,
-                },
-                "node": "none (pure-rust)",
-            },
-            "os": {
-                "profile": {
-                    "id": os_release.0.as_deref().unwrap_or("linux"),
-                    "versionId": os_release.1.as_deref().unwrap_or(""),
-                    "family": "debian",
-                },
-                "release": {
-                    "state": release_state,
-                    "id": os_release.0,
-                    "versionId": os_release.1,
-                    "prettyName": os_release.2,
-                },
-            },
-            "uptime": { "state": "unavailable", "seconds": Value::Null },
-            "services": { "state": "unavailable", "items": [] },
-            "generation": {
-                "state": "none",
-                "id": Value::Null,
-                "status": Value::Null,
-                "createdAt": Value::Null,
-                "testedAt": Value::Null,
-                "activatedAt": Value::Null,
-                "checksum": Value::Null,
-            },
-            "drift": {
-                "state": "none",
-                "generationId": Value::Null,
-                "manifestMissing": Value::Null,
-                "count": Value::Null,
-                "byReason": {},
-            },
-            "failedJobs": { "state": "read", "items": [] },
-        },
-        "manifest": {
-            "id": "support-bundle",
-            "schemaVersion": 1,
-            "format": "tar.gz",
-            "sections": [
-                { "id": "versions", "text": "Panel runtime and OS metadata" },
-                { "id": "services", "text": "System service health summary" },
-                { "id": "generations", "text": "Latest desired-state generation" },
-            ],
-            "excluded": [
-                { "id": "secrets", "text": "Tokens, private keys, password hashes" },
-            ],
-        },
-        "contact": contact,
-        "tickets": tickets,
-    }))
-}
-
-fn read_os_release_fields() -> (Option<String>, Option<String>, Option<String>) {
-    let Ok(raw) = std::fs::read_to_string("/etc/os-release") else {
-        return (None, None, None);
-    };
-    let mut id = None;
-    let mut version_id = None;
-    let mut pretty = None;
-    for line in raw.lines() {
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let clean = v.trim().trim_matches('"').to_owned();
-        match k.trim() {
-            "ID" => id = Some(clean),
-            "VERSION_ID" => version_id = Some(clean),
-            "PRETTY_NAME" => pretty = Some(clean),
-            _ => {}
-        }
-    }
-    (id, version_id, pretty)
+        json!({ "state": "not-configured" })
+    })
 }
 
 /// Canonical payload for `GET /api/accounts/preflight` (`PreflightResult`).
@@ -498,7 +411,7 @@ pub(crate) fn build_mail_routing_domains(store: &StateStore) -> xpanel_core::Res
     let accounts = store.list_stored_accounts(None)?;
     let active: HashMap<&str, &str> = accounts
         .iter()
-        .filter(|a| a.status != xpanel_core::AccountStatus::Terminating)
+        .filter(|a| a.trash.is_none() && a.status != xpanel_core::AccountStatus::Terminating)
         .map(|a| (a.id.as_str(), a.username.as_str()))
         .collect();
     let owners: HashMap<&str, &str> = accounts
@@ -964,6 +877,17 @@ fn backup_schedule_wire(
     }))
 }
 
+/// The save request for `next`, with this server's own destinations and accounts.
+pub(crate) fn backup_schedule_body(store: &StateStore, next: &Value) -> xpanel_core::Result<Value> {
+    let current = store.server_settings().get_backup_schedule()?;
+    let destinations = store.server_settings().list_backup_destinations()?;
+    let mut body = next.clone();
+    body["expectedRevision"] = json!(backups_workspace_revision(&destinations, &current));
+    body["destinationIds"] = json!(current.destination_ids);
+    body["selectedAccounts"] = backup_schedule_wire(store, &current)?["selectedAccounts"].clone();
+    Ok(body)
+}
+
 /// `PUT /api/backups/workspace/schedule`: saves the schedule the agent's scheduler runs.
 pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_core::Result<Value> {
     let invalid = |m: &str| XpanelError::new(ErrorCode::Validation, m);
@@ -1406,39 +1330,6 @@ pub(crate) fn build_developer_surface(
     }))
 }
 
-/// Canonical payload for `GET /api/account/site-health` (`SiteHealthView`).
-pub(crate) fn build_account_site_health(
-    store: &StateStore,
-    aid: &str,
-) -> xpanel_core::Result<Value> {
-    let domains = store.list_domains(Some(aid))?;
-    let total = domains.len();
-    let domain_rows: Vec<Value> = domains
-        .into_iter()
-        .map(|d| {
-            json!({
-                "domainId": d.id,
-                "name": d.name,
-                "kind": d.kind,
-                "checks": [],
-            })
-        })
-        .collect();
-    Ok(json!({
-        "context": { "accountId": aid },
-        "checkedAt": now_iso_utc(),
-        "domains": domain_rows,
-        "total": total,
-        "truncated": false,
-        "scope": {
-            "dns": "unavailable",
-            "http": "unavailable",
-            "certificate": "unavailable",
-            "php": "unavailable",
-        },
-    }))
-}
-
 /// Canonical payload for `GET /api/account/web-disk` (`WebDiskView`).
 pub(crate) fn build_account_web_disk(store: &StateStore, aid: &str) -> xpanel_core::Result<Value> {
     let acc = store
@@ -1722,7 +1613,8 @@ pub(crate) fn build_account_cron(
         "capabilities": {
             "runNow": true,
             "observation": false,
-            "outputEmail": false,
+            // Cron output goes through the local sendmail; a server without mail has none.
+            "outputEmail": std::path::Path::new("/usr/sbin/sendmail").exists(),
             "unitPreview": true,
         },
     }))
@@ -1807,71 +1699,6 @@ pub(crate) fn cron_preview(body: &Value) -> xpanel_core::Result<Value> {
         "timezone": host_time_zone(),
         "stateChanged": false,
     }))
-}
-
-/// Canonical payload for `GET /api/server/monitoring/performance` (`PerformanceHistory`).
-pub(crate) fn build_monitoring_performance_history(raw: &Value, query: &str) -> Value {
-    let window = query
-        .split('&')
-        .filter_map(|p| p.split_once('='))
-        .find(|(k, _)| *k == "window")
-        .map(|(_, v)| v)
-        .filter(|w| matches!(*w, "1h" | "6h" | "24h" | "7d" | "30d"))
-        .unwrap_or("24h");
-    let now = now_iso_utc();
-    let from = raw
-        .get("from")
-        .and_then(Value::as_str)
-        .unwrap_or(now.as_str())
-        .to_owned();
-    let to = raw
-        .get("to")
-        .and_then(Value::as_str)
-        .unwrap_or(now.as_str())
-        .to_owned();
-    let items = raw
-        .get("items")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let points: Vec<Value> = items
-        .iter()
-        .map(|s| {
-            let cpu = s.get("cpuPercent").and_then(Value::as_f64);
-            let mem = s.get("memoryMb").and_then(Value::as_f64);
-            let load1 = s.get("load1").and_then(Value::as_f64);
-            let procs = s.get("processes").and_then(Value::as_f64);
-            let disk = s.get("diskMb").and_then(Value::as_f64);
-            let mut vals = Map::new();
-            let mut insert_metric = |k: &str, v: Option<f64>| {
-                if let Some(n) = v {
-                    vals.insert(k.to_owned(), json!({ "avg": n, "max": n }));
-                } else {
-                    vals.insert(k.to_owned(), Value::Null);
-                }
-            };
-            insert_metric("cpuPercent", cpu);
-            insert_metric("memoryMb", mem);
-            insert_metric("load1", load1);
-            insert_metric("processes", procs);
-            insert_metric("diskMb", disk);
-            json!({
-                "at": s.get("at").cloned().unwrap_or_else(|| json!(now)),
-                "samples": 1,
-                "values": Value::Object(vals),
-            })
-        })
-        .collect();
-    json!({
-        "state": "read",
-        "window": window,
-        "from": from,
-        "to": to,
-        "bucketSeconds": 300,
-        "samples": points.len(),
-        "truncated": raw.get("hasMore").and_then(Value::as_bool).unwrap_or(false),
-        "points": points,
-    })
 }
 
 /// Canonical payload for `GET /api/server/default-site` (`DefaultSiteConfigResponse`).

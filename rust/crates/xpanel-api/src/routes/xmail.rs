@@ -157,7 +157,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/webmail/boxtrapper/queue",
-            get(webmail_boxtrapper_queue).post(webmail_boxtrapper_queue),
+            post(webmail_boxtrapper_queue),
         )
         // Mailbox security, preferences, identities, vacation/autoresponder & filters
         .route("/api/webmail/security", get(webmail_security_get))
@@ -2395,21 +2395,21 @@ async fn webmail_boxtrapper(
     } else {
         Value::Null
     };
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            if method == Method::GET {
-                "webmail.boxtrapper.read"
-            } else {
-                "webmail.boxtrapper.update"
-            },
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "body": parsed,
-            }),
-        )
-        .await?;
+    let result = super::xpanel::boxtrapper_op(
+        &state,
+        &caller,
+        if method == Method::GET {
+            "webmail.boxtrapper.read"
+        } else {
+            "webmail.boxtrapper.update"
+        },
+        json!({
+            "mailbox": ctx.mailbox,
+            "accountId": ctx.account_id,
+            "body": parsed,
+        }),
+    )
+    .await?;
     Ok(json_response(result))
 }
 
@@ -2418,7 +2418,6 @@ async fn webmail_boxtrapper_queue(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     method: Method,
-    OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let (caller, ctx) = require_mailbox(
@@ -2430,24 +2429,14 @@ async fn webmail_boxtrapper_queue(
         &["sender-verification"],
     )
     .await?;
-    let parsed = if matches!(method, Method::POST | Method::PUT) {
-        parse_json_value(&body)?
-    } else {
-        Value::Null
-    };
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.boxtrapper.queue",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "method": method.as_str(),
-                "query": Value::Object(query_map_json(uri.query())),
-                "body": parsed,
-            }),
-        )
-        .await?;
+    let parsed = parse_json_value(&body)?;
+    let result = super::xpanel::boxtrapper_op(
+        &state,
+        &caller,
+        "webmail.boxtrapper.queue",
+        json!({ "mailbox": ctx.mailbox, "accountId": ctx.account_id, "body": parsed }),
+    )
+    .await?;
     Ok(json_response(result))
 }
 

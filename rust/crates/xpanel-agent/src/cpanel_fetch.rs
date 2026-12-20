@@ -751,16 +751,49 @@ async fn copy_archive(
         .trim()
         .parse()
         .map_err(|_| fetch_failed("reading the source clock", "unexpected answer"))?;
-    let home = passwd_home(
-        &run(
-            vec![GETENT, "passwd", "--", user],
-            "reading the account home",
+    let home = if matches!(method, Method::Panel { .. }) {
+        String::new()
+    } else {
+        passwd_home(
+            &run(
+                vec![GETENT, "passwd", "--", user],
+                "reading the account home",
+            )
+            .await?,
+            user,
         )
-        .await?,
-        user,
-    )
-    .ok_or_else(|| fetch_failed("reading the account home", "unexpected answer"))?;
-    if let Method::Site {
+        .ok_or_else(|| fetch_failed("reading the account home", "unexpected answer"))?
+    };
+    if let Method::Panel { panel, account } = method {
+        let words = [
+            NICE,
+            "-n",
+            "19",
+            IONICE,
+            "-c",
+            "3",
+            "/bin/sh",
+            "-s",
+            "--",
+            *panel,
+            *account,
+            remote_dir,
+            remote_file,
+        ];
+        let out = executor
+            .run_command_input(
+                &ssh_argv(source, known_hosts, &words),
+                None,
+                Some(export::PANEL_EXPORT.as_bytes()),
+            )
+            .await?;
+        if !out.ok {
+            return Err(fetch_failed(
+                "the source panel's account backup",
+                &out.stderr,
+            ));
+        }
+    } else if let Method::Site {
         uid,
         domain,
         databases,
@@ -837,7 +870,7 @@ async fn copy_archive(
         return Err(fetch_failed("copying the archive", ""));
     }
 
-    if matches!(method, Method::Full) {
+    if matches!(method, Method::Full | Method::Panel { .. }) {
         std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
         return Ok((bytes, digest, started));
     }

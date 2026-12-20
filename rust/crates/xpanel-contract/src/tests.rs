@@ -76,6 +76,7 @@ fn concrete(path: &str) -> String {
 /// refuses bearer credentials, the public hooks (health, branding, webhooks, DDNS, handoffs,
 /// shares) authenticate with their own secrets or none, and `/api/mcp` is the MCP endpoint
 /// that serves this contract. Assistant management requires an interactive root session.
+/// Account retention accepts direct root sessions and the local root CLI only.
 fn excluded(file: &str, path: &str) -> bool {
     file == "hooks.rs"
         || (file == "xmail.rs" && !authz::mailbox_token_route(path))
@@ -83,11 +84,23 @@ fn excluded(file: &str, path: &str) -> bool {
         || path == "/api/mcp"
         || matches!(
             path,
-            "/api/server/assistant"
+            "/api/server/account-trash"
+                | "/api/server/assistant"
                 | "/api/server/assistant/{action}"
                 | "/api/server/ops-assistant"
                 | "/api/server/ops-assistant/{command}"
         )
+}
+
+#[test]
+fn account_trash_is_absent_from_every_token_surface() {
+    for surface in Surface::ALL {
+        assert!(
+            operations(surface)
+                .iter()
+                .all(|op| op.path != "/api/server/account-trash")
+        );
+    }
 }
 
 #[test]

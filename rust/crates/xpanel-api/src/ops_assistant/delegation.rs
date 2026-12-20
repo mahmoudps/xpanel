@@ -1,8 +1,8 @@
 //! A model can select a position in the reviewed grant set. The API alone
 //! resolves that position to a capability and constructs the native request.
 use super::{
-    Actor, ApiError, AppState, Ledger, Mode, dispatch, hermes, measurements, now, perform_one,
-    permit, queue, schedule, trigger, unavailable, unverified,
+    Actor, ApiError, AppState, Ledger, Mode, dispatch, evidence::Evidence, hermes, measurements,
+    now, perform_one, permit, queue, schedule, trigger, unavailable, unverified,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,6 +12,16 @@ pub(super) struct Advice {
     pub text: String,
     pub action: Option<String>,
     pub decision: String,
+    /// `local` or the provider that wrote the text. Only the local model wrote older entries.
+    #[serde(default = "local_engine")]
+    pub engine: String,
+    /// Why the connected provider did not write it.
+    #[serde(default)]
+    pub fallback: Option<String>,
+}
+
+fn local_engine() -> String {
+    hermes::LOCAL.to_owned()
 }
 
 type Grants = Vec<(String, Mode, u64)>;
@@ -29,8 +39,40 @@ pub(super) fn grants(state: &AppState, book: &Ledger) -> Grants {
         .collect()
 }
 
-fn select(choices: &[String], text: String, index: Option<usize>) -> Result<Advice, ApiError> {
-    let action = index
+pub(super) async fn status(state: &AppState, book: &Ledger, at: i64) -> Value {
+    let rule = book.rule(state, "hermes-review");
+    if !rule.mode.executable() || state.config.offline_mode {
+        return json!({"state":"disabled"});
+    }
+    let automatic = rule.mode == Mode::Automatic;
+    let worker = automatic.then_some(rule.operator.as_str());
+    let evidence = Evidence::collect(book, &grants(state, book), worker, at);
+    let provider = crate::assistant::hermes_provider(state).await;
+    let status = if book.blocked("hermes-review") {
+        "blocked"
+    } else if automatic
+        && !schedule::authorized(state, &rule.operator)
+            .await
+            .unwrap_or(false)
+    {
+        "revoked"
+    } else if provider.is_some() || hermes::ready().await {
+        "ready"
+    } else {
+        "unavailable"
+    };
+    let next = book
+        .checked
+        .get("hermes-review")
+        .filter(|_| automatic && !book.pending.iter().any(|r| r.action == "hermes-review"))
+        .map(|last| last.saturating_add(schedule::interval("hermes-review")));
+    let engine = provider.map(|(id, model)| json!({"provider":id,"model":model}));
+    json!({"state":status,"sources":evidence.count(),"eligibleAt":next,"engine":engine})
+}
+
+fn select(choices: &[String], reply: hermes::Reply) -> Result<Advice, ApiError> {
+    let action = reply
+        .index
         .map(|i| {
             choices
                 .get(i)
@@ -40,7 +82,9 @@ fn select(choices: &[String], text: String, index: Option<usize>) -> Result<Advi
         })
         .transpose()?;
     Ok(Advice {
-        text,
+        text: reply.text,
+        engine: reply.engine.to_owned(),
+        fallback: reply.fallback.map(str::to_owned),
         decision: if action.is_some() { "deferred" } else { "none" }.into(),
         action,
     })
@@ -51,8 +95,11 @@ pub(super) async fn analyze(
     actor: &Actor<'_>,
     reviewed: Grants,
 ) -> Result<Advice, ApiError> {
+    if state.config.offline_mode {
+        return Err(unavailable());
+    }
     let book = Ledger::load(state).await?;
-    if grants(state, &book) != reviewed {
+    if !book.rule(state, "hermes-review").mode.executable() || grants(state, &book) != reviewed {
         return Err(super::conflict());
     }
     let secure = actor
@@ -60,33 +107,55 @@ pub(super) async fn analyze(
         .is_some_and(|(_, m)| m.trusted_ingress && m.is_tls && m.cli_peer.is_none());
     let summary = measurements(state, &book, secure).await;
     // Never collect a separate host diagnostic under the model's grant.
-    let host = book
-        .history
-        .iter()
-        .find(|e| e.action == "linux-health")
-        .filter(|e| {
-            e.status == "completed"
-                && (0..=300).contains(&(summary.measured_at - e.at))
-                && book.rule(state, "linux-health").mode != Mode::Denied
-        })
-        .map_or(&Value::Null, |e| &e.metrics);
-    let actions: Vec<_> = reviewed.into_iter().map(|(id, _, _)| id).collect();
-    let (text, index) = hermes::advise(&summary, host, &actions, actor.locale).await?;
-    select(&actions, text, index)
+    let worker = actor.web.is_none().then_some(actor.principal);
+    let evidence = Evidence::collect(&book, &reviewed, worker, summary.measured_at);
+    let mut actions = Vec::new();
+    let mut effects = Vec::new();
+    for (id, mode, _) in reviewed {
+        if !schedule::due(&book, &id, summary.measured_at)
+            || worker
+                .is_some_and(|principal| !worker_allowed(&book.rule(state, &id), &id, principal))
+        {
+            continue;
+        }
+        effects.push(effect(mode, trigger(&id), worker.is_none()));
+        actions.push(id);
+    }
+    let reply = hermes::advise(
+        state,
+        actor.principal,
+        &summary,
+        &evidence,
+        &actions,
+        &effects,
+        actor.locale,
+    )
+    .await?;
+    select(&actions, reply)
 }
 
 fn disposition(mode: Mode, trigger: &str, interactive: bool) -> &'static str {
     match mode {
         Mode::Denied => "deferred",
+        Mode::Suggestion => "suggested",
         _ if trigger == "request" && !interactive => "review",
         Mode::Approval => "queued",
         Mode::Automatic => "executed",
     }
 }
 
+fn effect(mode: Mode, trigger: &str, interactive: bool) -> &'static str {
+    match disposition(mode, trigger, interactive) {
+        "executed" => "automatic",
+        "queued" => "approval",
+        _ => "review",
+    }
+}
+
 fn worker_allowed(rule: &super::Rule, action: &str, principal: &str) -> bool {
     match rule.mode {
         Mode::Denied => false,
+        Mode::Suggestion => true,
         Mode::Automatic => rule.operator == principal,
         Mode::Approval if trigger(action) == "condition" => {
             rule.proposals_scheduled(action) && rule.operator == principal
@@ -104,7 +173,7 @@ async fn apply(
     if action == "hermes-review" || !schedule::due(book, action, now()) {
         return Ok("deferred");
     }
-    let rule = permit(state, book, action)?;
+    let rule = book.rule(state, action);
     // A worker cannot borrow another administrator's unattended permission.
     if !schedule::authorized(state, actor.principal).await?
         || (actor.web.is_none() && !worker_allowed(&rule, action, actor.principal))
@@ -112,6 +181,12 @@ async fn apply(
         return Ok("deferred");
     }
     let when = trigger(action);
+    let decision = disposition(rule.mode, when, actor.web.is_some());
+    // Advice never probes the target, opens a review or dispatches the action.
+    if !rule.mode.executable() {
+        return Ok(decision);
+    }
+    permit(state, book, action)?;
     if when == "condition"
         && !schedule::condition(
             state,
@@ -126,7 +201,6 @@ async fn apply(
     {
         return Ok("deferred");
     }
-    let decision = disposition(rule.mode, when, actor.web.is_some());
     match decision {
         "queued" => {
             let owner = if when == "request" {
@@ -207,20 +281,51 @@ mod tests {
     }
 
     #[test]
+    fn advisory_choices_only_offer_review_for_every_trigger() {
+        let rule = super::super::Rule {
+            mode: Mode::Suggestion,
+            revision: 1,
+            operator: String::new(),
+            locale: xpanel_core::Locale::En,
+        };
+        assert!(!rule.mode.executable());
+        for id in ["mail-retry", "analyze-logs", "backup"] {
+            assert!(worker_allowed(&rule, id, "operator"));
+            for interactive in [true, false] {
+                assert_eq!(effect(rule.mode, trigger(id), interactive), "review");
+                assert_eq!(
+                    disposition(rule.mode, trigger(id), interactive),
+                    "suggested"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_a_reviewed_position_can_select_a_non_recursive_action() {
         let ids = vec!["mail-check".into(), "hermes-review".into()];
-        let text = "restart:nginx.service".to_owned();
-        assert_eq!(select(&ids, text.clone(), None).unwrap().action, None);
+        let reply = |index| hermes::Reply {
+            text: "restart:nginx.service".into(),
+            index,
+            engine: hermes::LOCAL,
+            fallback: None,
+        };
+        assert_eq!(select(&ids, reply(None)).unwrap().action, None);
         assert_eq!(
-            select(&ids, text.clone(), Some(0))
-                .unwrap()
-                .action
-                .as_deref(),
+            select(&ids, reply(Some(0))).unwrap().action.as_deref(),
             Some("mail-check")
         );
-        assert!(select(&ids, text.clone(), Some(1)).is_err());
-        assert!(select(&ids, text, Some(2)).is_err());
+        assert!(select(&ids, reply(Some(1))).is_err());
+        assert!(select(&ids, reply(Some(2))).is_err());
     }
+
+    #[test]
+    fn older_entries_name_the_local_model() {
+        let old = json!({"text":"ok","action":null,"decision":"none"});
+        let advice: Advice = serde_json::from_value(old).unwrap();
+        assert_eq!((advice.engine.as_str(), advice.fallback), ("local", None));
+    }
+
     #[test]
     fn delegated_choices_still_need_their_own_permission_and_transport() {
         for interactive in [true, false] {

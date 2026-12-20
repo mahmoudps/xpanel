@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use super::export::{BACKUP_PANELS, is_panel_account, named_by_domain};
 use super::*;
 use crate::website_backups::free_bytes;
 
@@ -51,6 +52,71 @@ if [ "$panel" = linux ]; then
         break
     done
 fi
+
+# Other panels: their own list of accounts. Sizes stay unknown when measuring takes too long.
+measure() {
+    if [ "$SECONDS" -lt 60 ]; then
+        timeout 10 du -scxB1 --apparent-size -- "$@" 2>/dev/null | awk 'END {if (NR) print $1}' || :
+    fi
+}
+value() { sed -n "s/^$1=['\"]\{0,1\}\([^'\"]*\).*/\1/p" "$2" 2>/dev/null | head -n 1 || :; }
+account() { printf 'account\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6"; }
+case "$panel" in
+directadmin)
+    if [ -x /usr/local/directadmin/directadmin ]; then printf 'tool\taccount-backup\n'; fi
+    for dir in /usr/local/directadmin/data/users/*/; do
+        conf="$dir/user.conf"
+        [ -f "$conf" ] || continue
+        megabytes=$(value quota "$dir/user.usage")
+        megabytes=${megabytes%%.*}
+        size=
+        case "$megabytes" in ''|*[!0-9]*) ;; *) size=$((megabytes * 1048576)) ;; esac
+        account "$(basename "$dir")" "$(value domain "$conf")" "$(value package "$conf")" "$size" "$(value suspended "$conf")" yes
+    done
+    ;;
+plesk)
+    if [ -x /usr/sbin/plesk ]; then
+        printf 'tool\taccount-backup\n'
+        plesk bin subscription --list </dev/null 2>/dev/null | while read -r domain; do
+            set -- "/var/www/vhosts/$domain"
+            if [ -d "/var/qmail/mailnames/$domain" ]; then set -- "$@" "/var/qmail/mailnames/$domain"; fi
+            account "$domain" "$domain" '' "$(measure "$@")" '' yes
+        done
+    fi
+    ;;
+hestia)
+    root=/usr/local/hestia
+    if [ -x "$root/bin/v-backup-user" ]; then printf 'tool\taccount-backup\n'; fi
+    system=$(value BACKUP_SYSTEM "$root/conf/hestia.conf")
+    for dir in "$root"/data/users/*/; do
+        conf="$dir/user.conf"
+        [ -f "$conf" ] || continue
+        user=$(basename "$dir")
+        limit=$(value BACKUPS "$conf")
+        records=$(grep -c "^BACKUP='" "$dir/backup.conf" 2>/dev/null || :)
+        files=$(find /backup -maxdepth 1 -type f -name "$user.[0-9]*.tar" 2>/dev/null | wc -l || :)
+        ready=no
+        case "$limit" in ''|*[!0-9]*) ;; *)
+            if [ "$system" = local ] && [ "$(value SUSPENDED "$conf")" = no ] &&
+                [ "${records:-0}" -lt "$limit" ] && [ "$files" -lt "$limit" ]; then ready=yes; fi ;;
+        esac
+        megabytes=$(value U_DISK "$conf")
+        size=
+        case "$megabytes" in ''|*[!0-9]*) ;; *) size=$((megabytes * 1048576)) ;; esac
+        account "$user" "$(value DOMAIN "$dir/web.conf")" "$(value PACKAGE "$conf")" "$size" "$(value SUSPENDED "$conf")" "$ready"
+    done
+    ;;
+cyberpanel)
+    if [ -x /usr/bin/cyberpanel ]; then
+        printf 'tool\taccount-backup\n'
+        printf 'websites\t%s\n' "$(cyberpanel listWebsitesJson </dev/null 2>/dev/null | tail -n 1)"
+        for dir in /home/*/public_html; do
+            home=${dir%/public_html}
+            [ -d "$dir" ] && printf 'size\t%s\t%s\n' "${home##*/}" "$(measure "$home")"
+        done
+    fi
+    ;;
+esac
 printf 'end\tok\n'
 "#;
 
@@ -67,6 +133,89 @@ fn capacity(cpus: u64, memory: u64) -> u64 {
     } else {
         1
     }
+}
+
+/// A name this server can give an account its own panel calls `account`: the letters and digits
+/// of a login, or of the first label where the panel names accounts by domain, made unique
+/// among `taken`.
+fn local_name(panel: &str, account: &str, taken: &BTreeMap<String, Value>) -> String {
+    let first = match account.split_once('.') {
+        Some((label, _)) if named_by_domain(panel) => label,
+        _ => account,
+    };
+    let plain: String = first
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .skip_while(char::is_ascii_digit)
+        .collect();
+    let base = if plain.is_empty() { "site" } else { &plain };
+    (1u32..)
+        .map(|n| {
+            let tail = if n == 1 { String::new() } else { n.to_string() };
+            let room = 16 - tail.len();
+            format!("{}{tail}", &base[..base.len().min(room)])
+        })
+        .find(|name| !taken.contains_key(name))
+        .unwrap_or_default()
+}
+
+/// The accounts another panel lists, each under the name it would get here.
+fn panel_accounts(panel: &str, text: &str) -> Result<Vec<Value>> {
+    let known = |s: &str| (!s.is_empty()).then(|| s.chars().take(120).collect::<String>());
+    let sizes: BTreeMap<&str, u64> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("size\t")?.split_once('\t'))
+        .filter_map(|(site, n)| Some((site, n.parse().ok()?)))
+        .collect();
+    let mut found: Vec<(String, Value)> = Vec::new();
+    for line in text.lines() {
+        let row: Vec<_> = line.split('\t').collect();
+        match row.as_slice() {
+            ["account", name, domain, plan, size, suspended, ready]
+                if is_panel_account(panel, name) =>
+            {
+                let domain = Some(*domain).filter(|d| xpanel_os::validate::is_domain_name(d));
+                found.push((
+                    (*name).to_owned(),
+                    json!({
+                        "domain": domain, "plan": known(plan), "diskBytes": size.parse::<u64>().ok(),
+                        "suspended": *suspended == "yes", "exportable": *ready == "yes"
+                    }),
+                ));
+            }
+            ["websites", list] => {
+                let list: Vec<Value> = serde_json::from_str(list).map_err(|_| malformed())?;
+                for site in &list {
+                    let name = site["domain"].as_str().unwrap_or_default();
+                    if is_panel_account(panel, name) {
+                        found.push((
+                            name.to_owned(),
+                            json!({
+                                "domain": name, "plan": known(site["package"].as_str().unwrap_or_default()),
+                                "diskBytes": sizes.get(name), "suspended": site["state"] == "Suspended",
+                                "exportable": true
+                            }),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if found.len() > MAX_LISTED_ACCOUNTS {
+        return Err(malformed());
+    }
+    // Sorted first, so an account keeps its name here between the review and the approval.
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut rows = BTreeMap::new();
+    for (name, mut row) in found {
+        let user = local_name(panel, &name, &rows);
+        row["user"] = json!(user);
+        row["sourceAccount"] = json!(name);
+        rows.insert(user, row);
+    }
+    Ok(rows.into_values().collect())
 }
 
 fn parse_probe(text: &str) -> Result<Value> {
@@ -91,6 +240,7 @@ fn parse_probe(text: &str) -> Result<Value> {
                         | "runuser"
                         | "mariadb-dump"
                         | "mysqldump"
+                        | "account-backup"
                 ) =>
             {
                 tools.push(*tool)
@@ -145,7 +295,8 @@ fn parse_probe(text: &str) -> Result<Value> {
     }
     let number = |key| field(key).and_then(|v| v.parse::<u64>().ok());
     let known = field("databases") == Some("ok");
-    let rows = sites
+    let panel = field("panel").unwrap_or_default();
+    let mut rows = sites
         .into_iter()
         .map(|(user, (uid, disk))| {
             json!({
@@ -154,6 +305,9 @@ fn parse_probe(text: &str) -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
+    if BACKUP_PANELS.contains(&panel) {
+        rows = panel_accounts(panel, text)?;
+    }
     Ok(json!({
         "accounts": rows,
         "source": {
@@ -221,6 +375,32 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_panels_list_their_accounts_under_a_name_this_server_takes() {
+        let v = parse_probe(
+            "panel\thestia\naccount\tbob.smith\tbob.example.test\tdefault\t1048576\tno\tyes\n\
+             account\t9bob-smith\t\tdefault\t\tyes\tno\naccount\t--all\t\t\t\t\tyes\nend\tok\n",
+        )
+        .unwrap();
+        let rows = v["accounts"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["user"], "bobsmith");
+        assert_eq!(rows[0]["sourceAccount"], "9bob-smith");
+        assert_eq!(rows[0]["diskBytes"], Value::Null);
+        assert_eq!(rows[0]["exportable"], false);
+        assert_eq!(rows[1]["user"], "bobsmith2");
+        assert_eq!(rows[1]["domain"], "bob.example.test");
+
+        let v = parse_probe(
+            "panel\tcyberpanel\nwebsites\t[{\"domain\":\"a-very-long-shop-name.example.test\",\"package\":\"Default\",\"state\":\"Suspended\"}]\n\
+             size\ta-very-long-shop-name.example.test\t42\nend\tok\n",
+        )
+        .unwrap();
+        assert_eq!(v["accounts"][0]["user"], "averylongshopnam");
+        assert_eq!(v["accounts"][0]["diskBytes"], 42);
+        assert_eq!(v["accounts"][0]["suspended"], true);
+    }
 
     #[test]
     fn plain_sites_get_only_databases_the_account_can_own() {

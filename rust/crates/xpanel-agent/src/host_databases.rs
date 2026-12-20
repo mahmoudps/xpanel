@@ -1,7 +1,7 @@
 //! Host database observation, runtime inspection, and configuration handlers
 //! for `/host/databases/*`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -9,7 +9,8 @@ use xpanel_core::{ErrorCode, OsFamily, Result};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{host_gated, xpanel_err};
-use crate::ports::now_iso_millis_utc;
+use crate::mariadb_grants;
+use crate::ports::{DatabaseRecord, DatabaseUserRecord, StateSnapshot, now_iso_millis_utc};
 use crate::routes::AgentAppState;
 
 fn first_bin(candidates: &[&str]) -> Option<String> {
@@ -152,104 +153,168 @@ pub async fn dispatch_databases(
     }
 }
 
-async fn handle_overview(state: &AgentAppState) -> Result<Value> {
-    let observed_at = now_iso_millis_utc();
-    let accounts = state.store.list_account_records()?;
-    let mut acc_rows = Vec::new();
-    let mut db_rows = Vec::new();
-    let mut total_dbs = 0usize;
-    let mut total_trashed = 0usize;
-    let total_users = 0usize;
-    let total_grants = 0usize;
+fn is_mariadb(engine: &str) -> bool {
+    engine.is_empty() || engine == "mariadb"
+}
 
-    let mut acc_name_by_db: HashMap<String, String> = HashMap::new();
-    let mut saved_dbs = Vec::new();
-    for acc in &accounts {
-        let acc_id = &acc.account.id;
-        let dbs = state.store.list_databases(acc_id)?;
-        let active_dbs = dbs.iter().filter(|d| d.trashed_at.is_none()).count();
-        let trashed_dbs = dbs.len() - active_dbs;
-        total_dbs += active_dbs;
-        total_trashed += trashed_dbs;
-        acc_rows.push(json!({
-        "account": acc.account.username,
-        "owner": Value::Null,
-        "status": if acc.account.status == xpanel_core::AccountStatus::Suspended { "suspended" } else { "active" },
-        "databases": active_dbs,
-        "trashedDatabases": trashed_dbs,
-        "users": 0,
-        "grants": 0,
-        "observedSizeBytes": Value::Null,
-    }));
-        for db in dbs {
-            acc_name_by_db.insert(db.name.clone(), acc.account.username.clone());
-            saved_dbs.push(db);
+const SYSTEM_SCHEMAS: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
+
+/// Saved databases against the schemas the server has: what each side holds and where they
+/// differ. `schemas` maps a schema to its bytes and tables, `None` when the server did not answer.
+fn overview_rows(
+    snap: &StateSnapshot,
+    schemas: Option<&BTreeMap<String, (u64, u64)>>,
+) -> (Vec<Value>, Value, Vec<Value>, Value) {
+    let names: HashMap<&str, &str> = snap
+        .accounts
+        .iter()
+        .map(|a| (a.account.id.as_str(), a.account.username.as_str()))
+        .collect();
+    let resellers: HashMap<&str, &str> = snap
+        .resellers
+        .iter()
+        .map(|r| (r.id.as_str(), r.username.as_str()))
+        .collect();
+    let saved: Vec<&DatabaseRecord> = snap
+        .databases
+        .iter()
+        .filter(|d| is_mariadb(&d.engine))
+        .collect();
+    let mut totals = [0usize; 4];
+    let accounts: Vec<Value> = snap
+        .accounts
+        .iter()
+        .map(|a| {
+            let id = &a.account.id;
+            let own: Vec<&&DatabaseRecord> = saved.iter().filter(|d| &d.account_id == id).collect();
+            let trashed = own.iter().filter(|d| d.trashed_at.is_some()).count();
+            let users: Vec<&DatabaseUserRecord> = snap
+                .database_users
+                .iter()
+                .filter(|u| &u.account_id == id && is_mariadb(&u.engine))
+                .collect();
+            let grants: usize = users.iter().map(|u| u.grants.len()).sum();
+            for (total, n) in
+                totals
+                    .iter_mut()
+                    .zip([own.len() - trashed, trashed, users.len(), grants])
+            {
+                *total += n;
+            }
+            json!({
+                "account": a.account.username,
+                "owner": a.account.owner_id.as_deref().and_then(|o| resellers.get(o)),
+                "status": a.account.status,
+                "databases": own.len() - trashed,
+                "trashedDatabases": trashed,
+                "users": users.len(),
+                "grants": grants,
+                "observedSizeBytes": schemas.map(|s| {
+                    own.iter().filter_map(|d| s.get(&d.name)).map(|(bytes, _)| bytes).sum::<u64>()
+                }),
+            })
+        })
+        .collect();
+    let mut rows: Vec<Value> = saved
+        .iter()
+        .map(|d| {
+            let live = schemas.and_then(|s| s.get(&d.name));
+            json!({
+                "name": d.name,
+                "account": names.get(d.account_id.as_str()),
+                "trashed": d.trashed_at.is_some(),
+                "sizeBytes": live.map(|l| l.0),
+                "tables": live.map(|l| l.1),
+                "drift": match (schemas, live) {
+                    (None, _) => "unverified",
+                    (_, Some(_)) => "in-sync",
+                    _ => "saved-only",
+                },
+            })
+        })
+        .collect();
+    let known: BTreeSet<&str> = saved.iter().map(|d| d.name.as_str()).collect();
+    for (name, (bytes, tables)) in schemas.into_iter().flatten() {
+        if !known.contains(name.as_str()) {
+            let system = SYSTEM_SCHEMAS.contains(&name.as_str());
+            rows.push(json!({
+                "name": name, "account": null, "trashed": null, "sizeBytes": bytes,
+                "tables": tables, "drift": if system { "system" } else { "server-only" },
+            }));
         }
     }
+    let totals = json!({
+        "accounts": accounts.len(), "databases": totals[0], "trashedDatabases": totals[1],
+        "users": totals[2], "grants": totals[3],
+    });
+    let drift = drift_counts(&rows, schemas.is_some());
+    (accounts, totals, rows, drift)
+}
 
+/// How many rows only one side has, and how many users hold other rights than saved; null when
+/// the server was not read.
+fn drift_counts(rows: &[Value], read: bool) -> Value {
+    if !read {
+        return Value::Null;
+    }
+    let count = |drift: &str| rows.iter().filter(|r| r["drift"] == drift).count();
+    json!({
+        "savedOnly": count("saved-only"), "serverOnly": count("server-only"),
+        "grantsDiffer": count("grants-differ"),
+    })
+}
+
+async fn handle_overview(state: &AgentAppState) -> Result<Value> {
+    let snap = state.store.read_snapshot()?;
     let version = run_mariadb_sql(state, "SELECT VERSION()")
         .await
         .map(|s| s.trim().to_owned());
-    let mut live_sizes: HashMap<String, (u64, u64)> = HashMap::new();
-    if let Some(sizes_raw) = run_mariadb_sql(
+    // Every schema, the empty ones included.
+    let schemas: Option<BTreeMap<String, (u64, u64)>> = run_mariadb_sql(
         state,
-        "SELECT table_schema, COUNT(*), COALESCE(SUM(data_length + index_length), 0) FROM information_schema.TABLES GROUP BY table_schema",
+        "SELECT s.SCHEMA_NAME, COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0), COUNT(t.TABLE_NAME) FROM information_schema.SCHEMATA s LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME GROUP BY s.SCHEMA_NAME",
     )
     .await
-    {
-        for line in sizes_raw.lines() {
-            let cols: Vec<&str> = line.split('\t').collect();
-            if cols.len() >= 3 {
-                let tables = cols[1].parse::<u64>().unwrap_or(0);
-                let bytes = cols[2].parse::<u64>().unwrap_or(0);
-                live_sizes.insert(cols[0].to_owned(), (bytes, tables));
-            }
-        }
-    }
-
-    for db in &saved_dbs {
-        let live = live_sizes.get(&db.name);
-        db_rows.push(json!({
-            "name": db.name,
-            "account": acc_name_by_db.get(&db.name),
-            "trashed": db.trashed_at.is_some(),
-            "sizeBytes": live.map(|x| x.0),
-            "tables": live.map(|x| x.1),
-            "drift": if version.is_none() { "unobserved" } else if live.is_some() { "ok" } else { "saved_only" },
-        }));
-    }
-
-    let total_size_bytes: Option<u64> = version
-        .as_ref()
-        .map(|_| live_sizes.values().map(|v| v.0).sum());
-    let schema_count: Option<u64> = version.as_ref().map(|_| live_sizes.len() as u64);
-    let obs_state = if version.is_some() {
-        "read"
-    } else {
-        "unavailable"
+    .map(|out| {
+        out.lines()
+            .filter_map(|line| {
+                let mut cols = line.split('\t');
+                Some((
+                    cols.next()?.to_owned(),
+                    (cols.next()?.parse().ok()?, cols.next()?.parse().ok()?),
+                ))
+            })
+            .collect()
+    });
+    let status = run_mariadb_sql(
+        state,
+        "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime', 'Threads_connected', 'Threads_running', 'Connections', 'Max_used_connections', 'Aborted_connects', 'Questions', 'Slow_queries')",
+    )
+    .await
+    .map(|out| {
+        out.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .filter_map(|(k, v)| Some((k.to_owned(), json!(v.parse::<u64>().ok()?))))
+            .collect::<serde_json::Map<_, _>>()
+    });
+    let (accounts, totals, databases, drift) = overview_rows(&snap, schemas.as_ref());
+    let obs_state = match (&version, &schemas) {
+        (Some(_), Some(_)) => "read",
+        (None, None) => "unavailable",
+        _ => "partial",
     };
-
     Ok(json!({
         "observed": {
             "state": obs_state,
-            "observedAt": version.as_ref().map(|_| observed_at),
+            "observedAt": (obs_state != "unavailable").then(now_iso_millis_utc),
             "version": version,
-            "status": Value::Null,
-            "schemaCount": schema_count,
-            "totalSizeBytes": total_size_bytes,
+            "status": status,
+            "schemaCount": schemas.as_ref().map(BTreeMap::len),
+            "totalSizeBytes": schemas.as_ref().map(|s| s.values().map(|v| v.0).sum::<u64>()),
         },
-        "saved": {
-            "accounts": acc_rows,
-            "totals": {
-                "accounts": accounts.len(),
-                "databases": total_dbs,
-                "trashedDatabases": total_trashed,
-                "users": total_users,
-                "grants": total_grants,
-            },
-        },
-        "databases": db_rows,
-        "drift": Value::Null,
+        "saved": { "accounts": accounts, "totals": totals },
+        "databases": databases,
+        "drift": drift,
     }))
 }
 
@@ -357,38 +422,140 @@ async fn handle_maintenance(state: &AgentAppState, body: &Value) -> Result<Value
     }))
 }
 
-async fn handle_users(state: &AgentAppState) -> Result<Value> {
-    let observed_at = now_iso_millis_utc();
-    let raw = run_mariadb_sql(
-        state,
-        "SELECT User, Host FROM mysql.user WHERE User NOT IN ('mariadb.sys', 'mysql', 'root')",
-    )
-    .await;
-    let Some(txt) = raw else {
-        return Ok(json!({
-            "observed": { "state": "unavailable", "observedAt": Value::Null },
-            "users": [],
-            "drift": Value::Null,
-        }));
-    };
-    let mut users = Vec::new();
-    for line in txt.lines() {
-        let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() >= 2 {
-            users.push(json!({
-                "user": cols[0],
-                "host": cols[1],
-                "account": Value::Null,
-                "role": false,
-                "grants": [],
-                "drift": "observed",
+const SYSTEM_USERS: [&str; 5] = [
+    "root",
+    "mariadb.sys",
+    "mysql",
+    "mysql.sys",
+    "debian-sys-maint",
+];
+
+/// One user of `mysql.user`.
+struct ServerUser {
+    user: String,
+    host: String,
+    role: bool,
+}
+
+/// Saved users against the server's. A saved user is expected at each host it may sign in from,
+/// holding exactly its saved grants; `grants` is the `SHOW GRANTS` output of the server's users.
+/// `None` stands for a part that could not be read.
+fn user_rows(
+    snap: &StateSnapshot,
+    quota_locks: &BTreeSet<String>,
+    server: Option<&[ServerUser]>,
+    grants: Option<&str>,
+) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut known: BTreeSet<(String, String)> = BTreeSet::new();
+    for acc in &snap.accounts {
+        let dbs: BTreeMap<&str, &DatabaseRecord> = snap
+            .databases
+            .iter()
+            .filter(|d| d.account_id == acc.account.id && is_mariadb(&d.engine))
+            .map(|d| (d.id.as_str(), d))
+            .collect();
+        let users = snap
+            .database_users
+            .iter()
+            .filter(|u| u.account_id == acc.account.id && is_mariadb(&u.engine));
+        for want in users.flat_map(|u| mariadb_grants::desired(acc, u, &dbs, quota_locks)) {
+            let on_server =
+                server.map(|s| s.iter().any(|s| s.user == want.user && s.host == want.host));
+            let drift = match (on_server, grants) {
+                (None, _) => "unverified",
+                (Some(false), _) => "saved-only",
+                (Some(true), None) => "unverified",
+                (Some(true), Some(held)) => {
+                    if mariadb_grants::grant_changes(std::slice::from_ref(&want), held).is_empty() {
+                        "in-sync"
+                    } else {
+                        "grants-differ"
+                    }
+                }
+            };
+            rows.push(json!({
+                "user": want.user, "host": want.host, "account": acc.account.username,
+                "role": false, "drift": drift,
+                "grants": want.grants.iter().map(|(pattern, privileges)| json!({
+                    "database": pattern.replace('\\', ""), "privileges": privileges,
+                })).collect::<Vec<_>>(),
             }));
+            known.insert((want.user, want.host));
         }
     }
+    let held = grants.map(mariadb_grants::held_by_user);
+    for s in server.into_iter().flatten() {
+        let key = (s.user.clone(), s.host.clone());
+        if known.contains(&key) {
+            continue;
+        }
+        // phpMyAdmin sign-ins create a user for a few minutes.
+        let system =
+            !s.role && (SYSTEM_USERS.contains(&s.user.as_str()) || s.user.starts_with("xpsso-"));
+        rows.push(json!({
+            "user": s.user, "host": s.host, "account": null, "role": s.role,
+            "drift": if system { "system" } else { "server-only" },
+            "grants": held.as_ref().filter(|_| !s.role).map(|held| {
+                held.get(&key).into_iter().flatten().map(|(database, privileges)| json!({
+                    "database": database, "privileges": privileges,
+                })).collect::<Vec<_>>()
+            }),
+        }));
+    }
+    rows
+}
+
+/// `GET users`: every MariaDB user with the account that owns it, its grants and whether the
+/// server holds what is saved.
+async fn handle_users(state: &AgentAppState) -> Result<Value> {
+    let snap = state.store.read_snapshot()?;
+    let locks = crate::db_quota::read_locks(state.store.root_dir());
+    let server: Option<Vec<ServerUser>> = run_mariadb_sql(
+        state,
+        "SELECT User, Host, is_role FROM mysql.user WHERE User <> '' ORDER BY User, Host",
+    )
+    .await
+    .map(|out| {
+        out.lines()
+            .filter_map(|line| {
+                let cols: Vec<&str> = line.split('\t').collect();
+                let [user, host, role] = cols[..] else {
+                    return None;
+                };
+                Some(ServerUser {
+                    user: user.to_owned(),
+                    host: host.to_owned(),
+                    role: role == "Y",
+                })
+            })
+            .collect()
+    });
+    let grants = match &server {
+        Some(users) => {
+            let query: Vec<String> = users
+                .iter()
+                .filter(|u| !u.role)
+                .filter_map(|u| mariadb_grants::show_grants_statement(&u.user, &u.host))
+                .collect();
+            run_mariadb_sql(state, &query.join("\n")).await
+        }
+        None => None,
+    };
+    let users = user_rows(&snap, &locks, server.as_deref(), grants.as_deref());
+    let drift = drift_counts(&users, server.is_some());
+    let obs_state = match (&server, &grants) {
+        (None, _) => "unavailable",
+        (_, None) => "partial",
+        _ => "read",
+    };
     Ok(json!({
-        "observed": { "state": "read", "observedAt": observed_at },
+        "observed": {
+            "state": obs_state,
+            "observedAt": server.is_some().then(now_iso_millis_utc),
+        },
         "users": users,
-        "drift": { "savedOnly": 0, "serverOnly": 0 },
+        "drift": drift,
     }))
 }
 
@@ -404,6 +571,19 @@ async fn handle_processes(state: &AgentAppState) -> Result<Value> {
             "processes": Value::Null,
         }));
     };
+    let snap = state.store.read_snapshot()?;
+    let owners: HashMap<&str, &str> = snap
+        .database_users
+        .iter()
+        .filter(|u| is_mariadb(&u.engine))
+        .filter_map(|u| {
+            let acc = snap
+                .accounts
+                .iter()
+                .find(|a| a.account.id == u.account_id)?;
+            Some((u.name.as_str(), acc.account.username.as_str()))
+        })
+        .collect();
     let mut processes = Vec::new();
     for line in raw.lines() {
         let cols: Vec<&str> = line.split('\t').collect();
@@ -422,7 +602,7 @@ async fn handle_processes(state: &AgentAppState) -> Result<Value> {
                 "threadState": cols[6],
                 "protected": protected,
                 "protectedReason": protected.then_some("system_thread"),
-                "account": Value::Null,
+                "account": owners.get(user),
             }));
         }
     }
@@ -861,7 +1041,7 @@ pub fn config_value(text: &str, section: Option<&str>, key: &str) -> Option<Stri
 }
 
 /// Logs are read only under these roots, so a configured path cannot reach another file.
-fn reviewed_log(path: &str) -> bool {
+pub(crate) fn reviewed_log(path: &str) -> bool {
     Path::new(path).is_absolute()
         && !path.contains("/../")
         && [
@@ -879,7 +1059,7 @@ fn reviewed_log(path: &str) -> bool {
         .any(|root| path.starts_with(root))
 }
 
-async fn postgres_setting(state: &AgentAppState, sql: &str) -> Option<String> {
+pub(crate) async fn postgres_setting(state: &AgentAppState, sql: &str) -> Option<String> {
     crate::postgres::psql(&state.executor, sql)
         .await
         .ok()
@@ -888,7 +1068,7 @@ async fn postgres_setting(state: &AgentAppState, sql: &str) -> Option<String> {
 }
 
 /// The newest `*.log` file directly in `dir`.
-fn newest_log(dir: &str) -> Option<String> {
+pub(crate) fn newest_log(dir: &str) -> Option<String> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -898,16 +1078,31 @@ fn newest_log(dir: &str) -> Option<String> {
         .map(|(_, p)| p.display().to_string())
 }
 
+/// The log file PostgreSQL writes now: the collector's, or on Debian the cluster's own file.
+pub(crate) async fn postgresql_log_path(state: &AgentAppState) -> Option<String> {
+    match postgres_setting(state, "SELECT pg_current_logfile()").await {
+        Some(p) if p.starts_with('/') => Some(p),
+        Some(p) => postgres_setting(state, "SHOW data_directory")
+            .await
+            .map(|d| format!("{d}/{p}")),
+        None => newest_log("/var/log/postgresql").or_else(|| newest_log("/var/lib/pgsql/data/log")),
+    }
+}
+
 /// A daemon log line without control characters or anything that looks like a credential.
 pub fn redact_log_line(line: &str) -> String {
     use std::sync::OnceLock;
-    static PATTERNS: OnceLock<[(regex::Regex, &str); 4]> = OnceLock::new();
+    static PATTERNS: OnceLock<[(regex::Regex, &str); 5]> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         let re = |p: &str| regex::Regex::new(p).expect("valid redaction pattern");
         [
             (re(r#"SCRAM-SHA-256\$[^\s"',]*"#), "[REDACTED]"),
             (re(r"md5[0-9a-f]{32}"), "[REDACTED]"),
             (re(r"(?i)(PASSWORD\s+)'[^']*'"), "${1}'[REDACTED]'"),
+            (
+                re(r"(?i)(IDENTIFIED\s+(?:BY|(?:VIA|WITH)\s+\w+\s+(?:USING|AS|BY))\s+)'[^']*'"),
+                "${1}'[REDACTED]'",
+            ),
             (
                 re(r#"(?i)((?:pwd|password)"?\s*[:=]\s*)"[^"]*""#),
                 "${1}\"[REDACTED]\"",
@@ -942,14 +1137,7 @@ async fn service_file(state: &AgentAppState, svc_rest: &str) -> Result<Value> {
         },
         ("postgresql", "config") => postgres_setting(state, "SHOW config_file").await,
         ("postgresql", "hba") => postgres_setting(state, "SHOW hba_file").await,
-        ("postgresql", "log") => match postgres_setting(state, "SELECT pg_current_logfile()").await
-        {
-            Some(p) if p.starts_with('/') => Some(p),
-            Some(p) => postgres_setting(state, "SHOW data_directory")
-                .await
-                .map(|d| format!("{d}/{p}")),
-            None => newest_log("/var/log/postgresql"),
-        },
+        ("postgresql", "log") => postgresql_log_path(state).await,
         ("redis", "config") => first_existing(&[
             "/etc/valkey/valkey.conf",
             "/etc/redis/redis.conf",
@@ -1042,6 +1230,118 @@ async fn service_file(state: &AgentAppState, svc_rest: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn snapshot() -> StateSnapshot {
+        serde_json::from_value(json!({
+            "accounts": [{
+                "id": "a1", "username": "alice", "uid": 1001, "gid": 1001, "home": "/home/alice",
+                "primaryDomain": "alice.test", "planId": "p1", "ownerId": "r1",
+                "status": "active", "suspendReason": null, "contactEmail": "a@alice.test",
+                "ipv4": "192.0.2.1", "shell": "none", "createdAt": "2026-01-01T00:00:00Z"
+            }],
+            "resellers": [{ "id": "r1", "username": "resella" }],
+            "databases": [
+                { "id": "d1", "accountId": "a1", "name": "alice_shop", "engine": "mariadb" },
+                { "id": "d2", "accountId": "a1", "name": "alice_gone", "engine": "mariadb" },
+                { "id": "d3", "accountId": "a1", "name": "alice_pg", "engine": "postgresql" }
+            ],
+            "databaseUsers": [
+                { "id": "u1", "accountId": "a1", "name": "alice_app", "engine": "mariadb",
+                  "grants": [{ "databaseId": "d1", "privileges": ["SELECT", "INSERT"] }] },
+                { "id": "u2", "accountId": "a1", "name": "alice_old", "engine": "mariadb" }
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn overview_compares_saved_databases_with_the_servers_schemas() {
+        let schemas: BTreeMap<String, (u64, u64)> = [
+            ("alice_shop".to_owned(), (4096, 2)),
+            ("mysql".to_owned(), (10, 1)),
+            ("stray".to_owned(), (0, 0)),
+        ]
+        .into();
+        let (accounts, totals, rows, drift) = overview_rows(&snapshot(), Some(&schemas));
+        assert_eq!(
+            accounts[0],
+            json!({
+                "account": "alice", "owner": "resella", "status": "active", "databases": 2,
+                "trashedDatabases": 0, "users": 2, "grants": 1, "observedSizeBytes": 4096,
+            })
+        );
+        assert_eq!(
+            (&totals["users"], &totals["grants"]),
+            (&json!(2), &json!(1))
+        );
+        let drifts: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r["name"].as_str().unwrap(), r["drift"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            drifts,
+            [
+                ("alice_shop", "in-sync"),
+                ("alice_gone", "saved-only"),
+                ("mysql", "system"),
+                ("stray", "server-only"),
+            ]
+        );
+        assert_eq!(drift["savedOnly"], 1);
+        let (accounts, _, rows, drift) = overview_rows(&snapshot(), None);
+        assert_eq!(accounts[0]["observedSizeBytes"], Value::Null);
+        assert_eq!(
+            (&rows[0]["drift"], &drift),
+            (&json!("unverified"), &Value::Null)
+        );
+    }
+
+    #[test]
+    fn users_show_their_account_grants_and_drift() {
+        let user = |user: &str, host: &str, role| ServerUser {
+            user: user.into(),
+            host: host.into(),
+            role,
+        };
+        let server = [
+            user("alice_app", "localhost", false),
+            user("alice_app", "%", false),
+            user("root", "localhost", false),
+            user("readers", "", true),
+        ];
+        let rows =
+            |grants: Option<&str>| user_rows(&snapshot(), &BTreeSet::new(), Some(&server), grants);
+        let exact = "GRANT USAGE ON *.* TO `alice_app`@`localhost`\n\
+            GRANT SELECT, INSERT ON `alice\\_shop`.* TO `alice_app`@`localhost`\n\
+            GRANT ALL PRIVILEGES ON *.* TO `alice_app`@`%`";
+        let read = rows(Some(exact));
+        let drift: Vec<&str> = read.iter().map(|r| r["drift"].as_str().unwrap()).collect();
+        assert_eq!(
+            drift,
+            [
+                "in-sync",
+                "saved-only",
+                "server-only",
+                "system",
+                "server-only"
+            ]
+        );
+        assert_eq!(read[0]["account"], "alice");
+        assert_eq!(read[0]["grants"][0]["database"], "alice_shop");
+        assert_eq!(read[2]["grants"][0]["database"], "*");
+        assert_eq!(
+            (&read[4]["role"], &read[4]["grants"]),
+            (&json!(true), &Value::Null)
+        );
+        let narrowed = exact.replace("SELECT, INSERT", "SELECT");
+        assert_eq!(rows(Some(&narrowed))[0]["drift"], "grants-differ");
+        // Grants that could not be read are unverified, never in sync.
+        assert_eq!(rows(None)[0]["drift"], "unverified");
+        assert_eq!(rows(None)[2]["grants"], Value::Null);
+        let unread = user_rows(&snapshot(), &BTreeSet::new(), None, None);
+        assert_eq!(unread.len(), 2);
+        assert_eq!(unread[1]["drift"], "unverified");
+    }
 
     #[test]
     fn service_files_read_the_configured_log_path() {

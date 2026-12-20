@@ -648,7 +648,6 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.sec.fork-bomb.saved" => Some("Saved shell fork bomb protection"),
         "server.sec.outbound-spam.saved" => Some("Saved outbound sending limits"),
         "server.sec.php_functions.updated" => Some("Updated disabled PHP functions"),
-        "server.sec.php-fpm-defaults.saved" => Some("Saved the system PHP-FPM defaults"),
         "server.sec.process-killer.saved" => Some("Saved the background process killer"),
         "server.sec.security_questions.reset" => Some("Reset the security questions of a user"),
         "server.sec.security_questions.saved" => Some("Saved the verified-address policy"),
@@ -2924,10 +2923,6 @@ pub fn audit_labels_map(locale: Locale) -> HashMap<&'static str, String> {
     map.insert(
         "server.sec.php_functions.updated",
         t.t("Updated disabled PHP functions"),
-    );
-    map.insert(
-        "server.sec.php-fpm-defaults.saved",
-        t.t("Saved the system PHP-FPM defaults"),
     );
     map.insert(
         "server.sec.process-killer.saved",

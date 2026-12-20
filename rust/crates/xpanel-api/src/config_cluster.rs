@@ -11,12 +11,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
+use axum::http::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_state::StateStore;
+use xpanel_state::update_policy::UpdatePreferences;
 
 use crate::AppState;
+use crate::portable_settings::{SECTIONS, Section, section};
 use crate::routes::{ApiError, CallerContext};
 use crate::server_nodes::{self as nodes, api, exact, host_of};
 use crate::session::{now_iso_utc, sha256_hex};
@@ -43,101 +46,17 @@ fn invalid(message: &str) -> ApiError {
     ApiError::unchanged(ErrorCode::Validation, message)
 }
 
-/// A portable configuration file: nothing in it names an address, a certificate or a
-/// credential of one server.
-pub struct Section {
-    pub id: &'static str,
-    pub file: &'static str,
-    pub mode: u32,
-    pub valid: fn(&Value) -> bool,
-}
-
-pub const SECTIONS: [Section; 4] = [
-    Section {
-        id: "tweak-settings",
-        file: crate::tweak_settings::FILE,
-        mode: 0o640,
-        valid: crate::tweak_settings::is_valid_file,
-    },
-    Section {
-        id: "update-preferences",
-        file: crate::UPDATE_PREFERENCES_FILE,
-        mode: 0o600,
-        valid: |v| update_preferences(v).is_ok() && v.as_object().is_some_and(|o| o.len() == 4),
-    },
-    Section {
-        id: "maintenance-schedule",
-        file: crate::server_network::MAINTENANCE,
-        mode: 0o600,
-        valid: crate::server_network::is_valid_maintenance_file,
-    },
-    Section {
-        id: "sign-in-policy",
-        file: "panel/sign-in-policy.json",
-        mode: 0o600,
-        valid: valid_sign_in_policy,
-    },
-];
-
-fn section(id: &str) -> Option<&'static Section> {
-    SECTIONS.iter().find(|s| s.id == id)
-}
-
-/// The update preferences as they are saved: tier, updates, security patches, major delay.
-pub fn update_preferences(body: &Value) -> Result<Value> {
-    let bad = |m: &str| XpanelError::new(ErrorCode::Validation, m);
-    let tier = body
-        .get("tier")
-        .and_then(Value::as_str)
-        .filter(|t| matches!(*t, "long-term" | "stable" | "release" | "current" | "edge"))
-        .ok_or_else(|| bad("valid update tier is required"))?;
-    let updates = body
-        .get("updates")
-        .and_then(Value::as_str)
-        .filter(|u| matches!(*u, "automatic" | "manual"))
-        .ok_or_else(|| bad("updates must be automatic or manual"))?;
-    let security_patches = body
-        .get("securityPatches")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| bad("securityPatches boolean is required"))?;
-    let major_delay_days = body
-        .get("majorDelayDays")
-        .and_then(Value::as_u64)
-        .filter(|&d| d <= 365)
-        .ok_or_else(|| bad("majorDelayDays must be between 0 and 365"))?;
-    Ok(json!({
-        "tier": tier,
-        "updates": updates,
-        "securityPatches": security_patches,
-        "majorDelayDays": major_delay_days,
-    }))
-}
-
-fn valid_sign_in_policy(v: &Value) -> bool {
-    serde_json::from_value::<xpanel_state::types::SignInPolicyRecord>(v.clone()).is_ok_and(|r| {
-        r.version == 1
-            && xpanel_state::atomic::parse_iso_utc(&r.updated_at, "updatedAt").is_ok()
-            && xpanel_state::validate::validate_sign_in_policy(&xpanel_state::types::SignInPolicy {
-                lockout: r.lockout,
-                password_strength: r.password_strength,
-                session: r.session,
-            })
-            .is_ok()
-    })
-}
-
-fn read_section(store: &StateStore, s: &Section) -> Result<Option<Value>> {
-    store.server_settings().read_value_if_exists(s.file)
-}
-
-/// Writes one file to `next`, or back to no file at all.
-fn write_section(store: &StateStore, s: &Section, next: Option<&Value>) -> Result<()> {
-    match next {
-        Some(v) => store
-            .server_settings()
-            .write_json_with_mode(s.file, v, s.mode),
-        None => store.server_settings().remove(s.file),
-    }
+/// The update preferences as they are saved: tier, updates, major delay.
+pub fn update_preferences(body: &Value) -> Result<UpdatePreferences> {
+    serde_json::from_value::<UpdatePreferences>(body.clone())
+        .ok()
+        .filter(UpdatePreferences::valid)
+        .ok_or_else(|| {
+            XpanelError::new(
+                ErrorCode::Validation,
+                "tier must be long-term, stable or current, updates automatic or manual, and majorDelayDays 0 to 365",
+            )
+        })
 }
 
 fn content_revision(v: Option<&Value>) -> String {
@@ -322,12 +241,7 @@ pub fn export(store: &StateStore, from: &Value) -> Api<Value> {
     }
     let sections = SECTIONS
         .iter()
-        .map(|s| {
-            Ok((
-                s.id.to_owned(),
-                read_section(store, s)?.unwrap_or(Value::Null),
-            ))
-        })
+        .map(|s| Ok((s.id.to_owned(), s.read(store)?.unwrap_or(Value::Null))))
         .collect::<Result<BTreeMap<String, Value>>>()
         .map_err(xp)?;
     Ok(json!({ "digest": digest_of(&sections), "sections": sections }))
@@ -338,12 +252,15 @@ pub fn compare(store: &StateStore, source: &Value, export: &Value) -> Api<Value>
     let sections = export["sections"].as_object().cloned().unwrap_or_default();
     let rows = SECTIONS
         .iter()
+        // A source on an earlier release does not offer every section.
+        .filter(|s| sections.contains_key(s.id))
         .map(|s| {
             let there = sections.get(s.id).filter(|v| !v.is_null());
-            let here = read_section(store, s)?;
+            let here = s.read(store)?;
+            let next = s.taken(here.as_ref(), there);
             Ok(json!({
                 "id": s.id,
-                "changed": content_revision(there) != content_revision(here.as_ref()),
+                "changed": content_revision(next.as_ref()) != content_revision(here.as_ref()),
                 "valid": there.is_none_or(|v| (s.valid)(v)),
                 "sourceDefault": there.is_none(),
             }))
@@ -473,7 +390,7 @@ pub async fn create_version(state: &AppState, caller: &CallerContext, body: &Val
                 Some("section_unknown"),
             )
         })?;
-        let raw = read_section(store, s).map_err(xp)?;
+        let raw = s.read(store).map_err(xp)?;
         if raw.as_ref().is_some_and(|v| !(s.valid)(v)) {
             let mut e = api(
                 ErrorCode::PreconditionFailed,
@@ -690,6 +607,44 @@ struct Prepared {
     next: Option<Value>,
 }
 
+fn in_table_order(items: &mut [Prepared]) {
+    items.sort_by_key(|p| SECTIONS.iter().position(|s| s.id == p.section.id));
+}
+
+/// Saves every section, then applies what the host renders. When either fails, every section
+/// holds what it held before.
+async fn save(state: &AppState, caller: &CallerContext, items: &[Prepared]) -> Api<()> {
+    let store = &state.store;
+    let write = |p: &Prepared, forward: bool| {
+        let v = if forward { &p.next } else { &p.before };
+        p.section.write(store, v.as_ref())
+    };
+    write_in_order(items, write).map_err(xp)?;
+    let host = items.iter().any(|p| p.section.host() && p.next != p.before);
+    if !host {
+        return Ok(());
+    }
+    let on_host =
+        || state.forward_agent_json(Some(caller), Method::POST, "/state/apply", Some(json!({})));
+    let Err(mut e) = on_host().await else {
+        return Ok(());
+    };
+    let restored = items.iter().rev().all(|p| write(p, false).is_ok()) && on_host().await.is_ok();
+    e.message = if restored {
+        format!(
+            "this server could not apply the settings, so nothing was changed: {}",
+            e.message
+        )
+    } else {
+        format!(
+            "this server could not apply the settings; check its services: {}",
+            e.message
+        )
+    };
+    e.detail.insert("stateChanged".to_owned(), json!(!restored));
+    Err(e)
+}
+
 /// `POST /api/server/nodes/peer/config/apply` from the master. Every file validates before the
 /// first one changes, and what each held is saved before it does.
 pub async fn apply(
@@ -739,8 +694,8 @@ pub async fn apply(
             e.detail.insert("section".to_owned(), json!(id));
             e
         })?;
-        let next = Some(value.clone()).filter(|v| !v.is_null());
-        if next.as_ref().is_some_and(|v| !(s.valid)(v)) {
+        let there = Some(value).filter(|v| !v.is_null());
+        if there.is_some_and(|v| !(s.valid)(v)) {
             let mut e = api(
                 ErrorCode::PreconditionFailed,
                 "a pushed file fails validation here; nothing was changed",
@@ -749,12 +704,14 @@ pub async fn apply(
             e.detail.insert("section".to_owned(), json!(id));
             return Err(e);
         }
+        let before = s.read(store).map_err(xp)?;
         prepared.push(Prepared {
             section: s,
-            before: read_section(store, s).map_err(xp)?,
-            next,
+            next: s.taken(before.as_ref(), there),
+            before,
         });
     }
+    in_table_order(&mut prepared);
     // What each file held is saved first: a crash between files still leaves a way back.
     let entry = Applied {
         master: master_id.to_owned(),
@@ -781,23 +738,12 @@ pub async fn apply(
         Ok(())
     })
     .map_err(xp)?;
-    let written = write_in_order(&prepared, |p, forward| {
-        write_section(
-            store,
-            p.section,
-            if forward {
-                p.next.as_ref()
-            } else {
-                p.before.as_ref()
-            },
-        )
-    });
-    if let Err(e) = written {
+    if let Err(e) = save(state, caller, &prepared).await {
         let _ = change_received(store, |d| {
             d.applied.pop();
             Ok(())
         });
-        return Err(xp(e));
+        return Err(e);
     }
     nodes::audit(
         state,
@@ -847,7 +793,7 @@ pub async fn rollback(
                 Some("section_unknown"),
             )
         })?;
-        let current = read_section(store, s).map_err(xp)?;
+        let current = s.read(store).map_err(xp)?;
         if content_revision(current.as_ref()) != kept.after && !overwrite {
             let mut e = api(
                 ErrorCode::Conflict,
@@ -863,18 +809,10 @@ pub async fn rollback(
             next: kept.before.clone(),
         });
     }
-    write_in_order(&restore, |p, forward| {
-        write_section(
-            store,
-            p.section,
-            if forward {
-                p.next.as_ref()
-            } else {
-                p.before.as_ref()
-            },
-        )
-    })
-    .map_err(xp)?;
+    // The reverse of applying: a plan goes before the feature list it names.
+    in_table_order(&mut restore);
+    restore.reverse();
+    save(state, caller, &restore).await?;
     change_received(store, |d| {
         d.applied.pop();
         Ok(())
@@ -933,10 +871,7 @@ mod tests {
     fn sections_validate_with_their_own_rules() {
         let prefs = section("update-preferences").unwrap();
         assert!((prefs.valid)(
-            &json!({ "tier": "stable", "updates": "manual", "securityPatches": true, "majorDelayDays": 0 })
-        ));
-        assert!(!(prefs.valid)(
-            &json!({ "tier": "stable", "updates": "manual", "securityPatches": true, "majorDelayDays": 0, "owner": "x" })
+            &json!({ "tier": "stable", "updates": "manual", "majorDelayDays": 0 })
         ));
         assert!(!(prefs.valid)(&json!({ "tier": "nightly" })));
         let maint = section("maintenance-schedule").unwrap();
@@ -949,5 +884,18 @@ mod tests {
             &json!({ "version": 1 })
         ));
         assert!(section("hostname").is_none());
+        let plan = |name: &str| json!({ "name": name });
+        let lists = section("feature-lists").unwrap();
+        assert!((lists.valid)(&json!([plan("a"), plan("b")])));
+        assert!(!(lists.valid)(&json!([plan("a"), plan("A")])));
+        assert_eq!(
+            lists.taken(
+                Some(&json!([{ "name": "Basic", "disabled": ["x"] }, { "name": "Local" }])),
+                Some(&json!([{ "name": "basic", "disabled": [] }, { "name": "Away" }])),
+            ),
+            Some(
+                json!([{ "name": "Away" }, { "name": "Basic", "disabled": [] }, { "name": "Local" }])
+            )
+        );
     }
 }

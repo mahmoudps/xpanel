@@ -1011,7 +1011,7 @@ pub fn dig_argv(name: &str, kind: &str) -> Vec<String> {
 
 /// Runs host queries a few at a time and keeps their order. The futures are made first, so
 /// the stream holds no closure.
-async fn at_most<T>(futures: Vec<impl Future<Output = T>>) -> Vec<T> {
+pub(crate) async fn at_most<T>(futures: Vec<impl Future<Output = T>>) -> Vec<T> {
     futures::stream::iter(futures)
         .buffered(QUERIES_AT_ONCE)
         .collect()

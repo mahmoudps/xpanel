@@ -673,7 +673,6 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
                 "git",
                 "cache",
                 "containers",
-                "apps",
                 "analytics",
                 "firewall",
                 "generations",
@@ -771,7 +770,6 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
             "git",
             "cache",
             "containers",
-            "apps",
             "analytics",
         ],
     ) {
@@ -2395,9 +2393,15 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static ACCTS_REARR_POL: OnceLock<Regex> = OnceLock::new();
     if ACCTS_REARR_POL
+        .get_or_init(|| Regex::new(r"^/api/accounts/[^/]+/rearrange$").expect("valid re"))
+        .is_match(pathname)
+    {
+        return Ok(p("accounts", None, None, true, &[]));
+    }
+    static ACCTS_SKEL_POL: OnceLock<Regex> = OnceLock::new();
+    if ACCTS_SKEL_POL
         .get_or_init(|| {
-            Regex::new(r"^/api/accounts/(?:skeleton|web-templates|[^/]+/rearrange)(?:/|$)")
-                .expect("valid re")
+            Regex::new(r"^/api/accounts/(?:skeleton|web-templates)(?:/|$)").expect("valid re")
         })
         .is_match(pathname)
     {
@@ -2793,15 +2797,6 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             Some(ResellerAcl::EditAccount),
             false,
             &["account-cache-services"],
-        ));
-    }
-    if pathname.starts_with("/api/apps/") || pathname == "/api/apps" {
-        return Ok(p(
-            "apps",
-            None,
-            Some(ResellerAcl::EditAccount),
-            false,
-            &["web-apps"],
         ));
     }
     if pathname == "/api/analytics" || pathname.starts_with("/api/analytics/") {

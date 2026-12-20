@@ -19,6 +19,7 @@ A release stays for every reason that names it. The reasons come from protected 
 - `transition`: both sides of an installation transition that is not published.
 - `coordinator`: the helper release of `coordinator.json`.
 - `prepared`: a complete prepared record for a release newer than current (acquired, not yet installed).
+- `staged`: a release newer than current that no installation transition names as its target, so it was extracted here and never installed.
 - `preparation-open`: a prepared record with only its intent (an acquisition in progress or interrupted).
 - `unit`: any file in `/etc/systemd/system`, `/run/systemd/system` or `/run/systemd/transient` (and their `.d` drop-ins) that names `/opt/xpanel/releases/<version>`, so `ExecStart` and `WorkingDirectory` both count.
 - `process`: the working directory, executable or arguments of a live process.

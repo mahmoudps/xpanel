@@ -26,14 +26,14 @@ fn refuse(reason: &str, message: &str) -> XpanelError {
     )
 }
 
-fn is_name(s: &str) -> bool {
+pub(crate) fn is_name(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 /// Plain text: not blank, no control character and none of `< > & "`.
-fn is_plain(s: &str, max: usize) -> bool {
+pub(crate) fn is_plain(s: &str, max: usize) -> bool {
     s.chars().count() <= max
         && !s.trim().is_empty()
         && !s
@@ -77,18 +77,50 @@ fn is_feature(v: &Value) -> bool {
     }
 }
 
-fn installed_items(store: &StateStore) -> Result<Vec<Value>> {
-    let installed = store
+fn installed_packages(store: &StateStore) -> Result<Vec<Value>> {
+    Ok(store
         .server_settings()
         .read_value_if_exists(INSTALLED_FILE)?
-        .unwrap_or(Value::Null);
-    Ok(installed["plugins"]
-        .as_array()
+        .and_then(|v| v["plugins"].as_array().cloned())
+        .unwrap_or_default())
+}
+
+/// Every installed item with the plugin it belongs to.
+fn installed_items(store: &StateStore) -> Result<Vec<Value>> {
+    let mut items = Vec::new();
+    for package in installed_packages(store)? {
+        for item in package["items"].as_array().into_iter().flatten() {
+            let mut item = item.clone();
+            item["plugin"] = package["name"].clone();
+            items.push(item);
+        }
+    }
+    Ok(items)
+}
+
+fn not_found() -> XpanelError {
+    XpanelError::new(ErrorCode::NotFound, "this plugin is not installed")
+}
+
+/// An installed plugin as the package file that installs it on another server.
+pub(crate) fn package(store: &StateStore, name: &str) -> Result<Value> {
+    installed_packages(store)?
         .into_iter()
-        .flatten()
-        .flat_map(|package| package["items"].as_array().into_iter().flatten())
-        .cloned()
-        .collect())
+        .find(|p| p["name"] == name)
+        .map(|p| json!({ "format": FORMAT, "name": p["name"], "items": p["items"] }))
+        .ok_or_else(not_found)
+}
+
+pub(crate) fn remove(store: &StateStore, name: &str) -> Result<Value> {
+    let mut plugins = installed_packages(store)?;
+    let before = plugins.len();
+    plugins.retain(|p| p["name"] != name);
+    if plugins.len() == before {
+        return Err(not_found());
+    }
+    let left = json!({ "plugins": plugins });
+    store.server_settings().write_json(INSTALLED_FILE, &left)?;
+    Ok(left)
 }
 
 /// Only the feature and its display name belong in a reseller's plan editor.
@@ -111,7 +143,7 @@ pub(crate) fn plan_features(store: &StateStore) -> Result<Value> {
     Ok(json!({ "pluginFeatures": rows }))
 }
 
-pub(crate) fn account_items(store: &StateStore, disabled: &[String]) -> Result<Value> {
+fn visible_items(store: &StateStore, disabled: &[String]) -> Result<Vec<Value>> {
     let mut items = installed_items(store)?;
     items.retain(|item| {
         let Some(id) = item["feature"].as_str() else {
@@ -123,7 +155,39 @@ pub(crate) fn account_items(store: &StateStore, disabled: &[String]) -> Result<V
             .unwrap_or(id);
         !disabled.iter().any(|d| d == key)
     });
+    Ok(items)
+}
+
+/// The plugin links an account sees, by group and priority. The icon has its own address.
+pub(crate) fn account_items(store: &StateStore, disabled: &[String]) -> Result<Value> {
+    let mut items = visible_items(store, disabled)?;
+    for item in &mut items {
+        if let Some(fields) = item.as_object_mut() {
+            fields.remove("icon");
+        }
+    }
+    items.sort_by_key(|item| {
+        (
+            item["group"].as_str().unwrap_or_default().to_owned(),
+            item["priority"].as_u64().unwrap_or(99),
+            item["name"].as_str().unwrap_or_default().to_owned(),
+        )
+    });
     Ok(json!({ "items": items }))
+}
+
+/// The icon of one link the account may see.
+pub(crate) fn account_icon(
+    store: &StateStore,
+    disabled: &[String],
+    plugin: &str,
+    id: &str,
+) -> Result<Value> {
+    visible_items(store, disabled)?
+        .into_iter()
+        .find(|item| item["plugin"] == plugin && item["id"] == id)
+        .map(|item| item["icon"].clone())
+        .ok_or_else(not_found)
 }
 
 fn png_size(bytes: &[u8]) -> Option<(f64, f64)> {
@@ -374,11 +438,7 @@ pub(crate) fn generate(store: &StateStore, body: &Map<String, Value>) -> Result<
             "item ids must be unique in a plugin",
         ));
     }
-    let installed = store
-        .server_settings()
-        .read_value_if_exists(INSTALLED_FILE)?
-        .and_then(|v| v["plugins"].as_array().cloned())
-        .unwrap_or_default();
+    let installed = installed_packages(store)?;
     let same = |p: &Value| p["name"].as_str() == Some(name);
     if installed.iter().any(same) && !overwrite {
         return Err(conflict(

@@ -367,6 +367,8 @@ pub struct ServerSettingsRecord {
     pub edge: Option<serde_json::Value>,
     #[serde(default)]
     pub default_ttl: Option<u64>,
+    #[serde(default)]
+    pub host_tuning: Option<xpanel_os::HostTuning>,
 }
 
 const fn default_panel_port() -> u16 {
@@ -410,6 +412,8 @@ pub struct IpPoolEntry {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtendedAccountFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash: Option<xpanel_state::AccountTrash>,
     #[serde(default)]
     pub limits: Option<AccountOverrides>,
     #[serde(default)]
@@ -467,6 +471,39 @@ pub struct AccountRecord {
     pub account: Account,
     #[serde(flatten)]
     pub extra: ExtendedAccountFields,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AccountRestore {
+    pub account_id: String,
+    pub revision: u64,
+}
+
+impl AccountRestore {
+    pub fn project(
+        &self,
+        status: &mut xpanel_core::AccountStatus,
+        trash: &mut Option<xpanel_state::AccountTrash>,
+    ) -> xpanel_core::Result<()> {
+        let prior = trash
+            .as_ref()
+            .filter(|t| {
+                t.restoring_revision == Some(self.revision)
+                    && *status == xpanel_core::AccountStatus::Suspended
+            })
+            .ok_or_else(|| {
+                xpanel_core::XpanelError::new(
+                    xpanel_core::ErrorCode::Conflict,
+                    "stale account restoration",
+                )
+            })?;
+        if !prior.was_suspended {
+            *status = xpanel_core::AccountStatus::Active;
+        }
+        *trash = None;
+        Ok(())
+    }
 }
 
 impl AccountRecord {
@@ -660,6 +697,8 @@ pub struct HostMetricsObservation {
     pub disk_available_bytes: Option<u64>,
     pub cpu_percent: Option<f64>,
     pub processes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<xpanel_db::repos::metrics::TrafficCounters>,
 }
 
 impl HostMetricsObservation {
@@ -669,6 +708,7 @@ impl HostMetricsObservation {
             || self.disk_total_bytes.is_some()
             || self.cpu_percent.is_some()
             || self.processes.is_some()
+            || self.traffic.is_some()
     }
 }
 

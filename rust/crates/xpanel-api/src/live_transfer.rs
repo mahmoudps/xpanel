@@ -4,7 +4,8 @@
 //!
 //! Destination (orchestrates): first copy, then `freeze` on the source, a final package of what
 //! changed since the first (`base`), its incremental restore, then `cutover` on the source. A
-//! failure after the freeze calls `revert` on the source and removes the copy here.
+//! failure after the freeze requests `revert` on the source. Keep the destination when it
+//! may have received traffic or the source cannot confirm the reversal.
 //!
 //! Source (`POST /api/server/nodes/peer/live/<user>/<step>`, a linked node's token with
 //! `nodes:write`, over its pinned channel): `freeze` suspends the account and marks it moved with
@@ -196,14 +197,34 @@ fn held(store: &StateStore, aid: &str, params: &Value) -> Result<Option<SourceRe
     Ok(record)
 }
 
+pub(crate) fn ensure_idle(store: &StateStore, aid: &str) -> Result<()> {
+    if read_record(store, aid)?.is_some()
+        || moved_rel(store, aid)?
+            .map(|p| store.read_json_value(&p))
+            .transpose()?
+            .flatten()
+            .is_some()
+    {
+        return Err(refuse(
+            ErrorCode::Conflict,
+            "a live transfer holds this account",
+            None,
+        ));
+    }
+    Ok(())
+}
+
 fn account(store: &StateStore, aid: &str) -> Result<xpanel_state::StoredAccount> {
-    store.get_account_by_id(aid)?.ok_or_else(|| {
-        refuse(
-            ErrorCode::NotFound,
-            "account not found",
-            Some("account_not_found"),
-        )
-    })
+    store
+        .get_account_by_id(aid)?
+        .filter(|a| a.trash.is_none())
+        .ok_or_else(|| {
+            refuse(
+                ErrorCode::NotFound,
+                "account not found",
+                Some("account_not_found"),
+            )
+        })
 }
 
 /// `transfers.live.freeze`: the record, the mark without an address (mail waits from now), then
@@ -483,17 +504,48 @@ pub(crate) async fn step(
     step: &str,
     body: Value,
 ) -> Api<Value> {
-    crate::server_nodes::call_node(
+    let reply = crate::server_nodes::call_node(
         state,
         node,
         "POST",
         &format!("/api/server/nodes/peer/live/{username}/{step}"),
         Some(body),
     )
-    .await
+    .await?;
+    if !confirmed(step, &reply) {
+        return Err(unconfirmed_step());
+    }
+    Ok(reply)
 }
 
-/// Edge settings of the copy saved after `cutover_at` (the revert drops them with the copy), or
+fn unconfirmed_step() -> ApiError {
+    ApiError::with_detail(
+        ErrorCode::PreconditionFailed,
+        "the source did not confirm the live transfer step; review both servers",
+        BTreeMap::from([
+            ("stateChanged".to_owned(), json!(true)),
+            ("reason".to_owned(), json!("live_step_unconfirmed")),
+        ]),
+    )
+}
+
+// An acknowledged transport is not proof of the requested state. In particular,
+// a missing source record returns HTTP 200 with reverted=false.
+fn confirmed(step: &str, reply: &Value) -> bool {
+    match step {
+        "freeze" => reply["frozen"] == true && reply["repeated"] == false,
+        "cutover" => {
+            reply["cutover"] == true && reply["repeated"] == false && reply["zones"].is_u64()
+        }
+        "revert" => {
+            reply["reverted"] == true
+                && matches!(reply["stage"].as_str(), Some("frozen" | "cutover"))
+        }
+        _ => false,
+    }
+}
+
+/// Edge settings of the copy saved after `cutover_at` (kept on the destination after reversal), or
 /// None when one cannot be read.
 fn edge_after(store: &StateStore, aid: &str, cutover_at: &str) -> Option<Vec<&'static str>> {
     let cut = crate::session::parse_iso_ms(cutover_at)?;
@@ -522,7 +574,7 @@ fn edge_after(store: &StateStore, aid: &str, cutover_at: &str) -> Option<Vec<&'s
 /// copy's home gained, its databases (their changes cannot be measured cheaply), the zones whose
 /// serial moved and the edge settings saved since. A category this server cannot read is
 /// `unknown`, never zero. `digest` binds a confirmation to exactly this observation.
-async fn observe_loss(
+async fn observe_impact(
     state: &AppState,
     caller: &CallerContext,
     account: &str,
@@ -577,7 +629,7 @@ async fn observe_loss(
         .iter()
         .filter(|z| z.account_id.as_deref() == Some(target.id.as_str()))
         .collect();
-    let zone_loss = live["zoneSerials"].as_object().map(|serials| {
+    let zone_impact = live["zoneSerials"].as_object().map(|serials| {
         let changed = zones
             .iter()
             .filter(|z| serials.get(&z.name).and_then(Value::as_u64) != Some(u64::from(z.serial)))
@@ -590,6 +642,8 @@ async fn observe_loss(
     });
     let observed = json!({
         "account": account,
+        "destination": target.username,
+        "destinationId": target.id,
         "cutoverAt": cutover_at,
         "mail": home.as_ref().map_or(json!("unknown"), |h| h["mail"].clone()),
         "files": home.as_ref().map_or(json!("unknown"), |h| h["files"].clone()),
@@ -597,24 +651,28 @@ async fn observe_loss(
             "onCopy": snap.databases.iter().filter(|d| d.account_id == target.id).count(),
             "changes": "unknown",
         },
-        "zones": zone_loss.unwrap_or(json!("unknown")),
+        "zones": zone_impact.unwrap_or(json!("unknown")),
         "edgeNotCarriedBack": edge_after(&state.store, &target.id, cutover_at).map_or(json!("unknown"), |e| json!(e)),
     });
-    let mut loss = observed.clone();
-    loss["digest"] = json!(hex::encode(Sha256::digest(observed.to_string().as_bytes())));
-    Ok((loss, target))
+    let mut impact = observed.clone();
+    impact["digest"] = json!(hex::encode(Sha256::digest(observed.to_string().as_bytes())));
+    Ok((impact, target))
 }
 
-/// `revert-preview` and `revert` of a transfer session's account: the preview observes what the
-/// revert drops; the revert needs that preview's digest, releases the source (its zones as they
-/// were at the cutover, unsuspended) and removes the copy here, keeping the confirmed loss as
-/// `lost`.
+/// Confirm the impact, release the source, then retain the destination in account trash.
+/// Any ambiguous step leaves the persistent recovery guard in place.
 pub(crate) async fn revert_cutover(
     state: &AppState,
     caller: &CallerContext,
     id: &str,
     body: &Value,
 ) -> Api<Value> {
+    if !caller.is_root() || !caller.in_person() {
+        return Err(crate::routes::ApiError::unchanged(
+            ErrorCode::Forbidden,
+            "a direct root session is required",
+        ));
+    }
     let confirm = body["action"] == "revert";
     let optional: &[&str] = if confirm { &["confirmation"] } else { &[] };
     crate::server_nodes::exact(body, &["action", "account"], optional).map_err(api)?;
@@ -632,7 +690,7 @@ pub(crate) async fn revert_cutover(
     {
         return Err(api(refuse(
             ErrorCode::PreconditionFailed,
-            "preview what the revert drops and confirm that preview first",
+            "preview the effects of reverting and confirm that preview first",
             Some("revert_preview_required"),
         )));
     }
@@ -645,46 +703,97 @@ pub(crate) async fn revert_cutover(
         )));
     }
     let result = session.results.get(account).cloned().unwrap_or(Value::Null);
-    let (loss, target) = observe_loss(state, caller, account, &result).await?;
-    if !confirm {
-        return Ok(json!({ "preview": loss }));
+    if result["recoveryRequired"] == true {
+        return Err(api(refuse(
+            ErrorCode::Conflict,
+            "review the live transfer on both servers before making any more changes",
+            Some("live_step_unconfirmed"),
+        )));
     }
-    if body["confirmation"] != loss["digest"] {
+    let (impact, target) = observe_impact(state, caller, account, &result).await?;
+    if !confirm {
+        return Ok(json!({ "preview": impact }));
+    }
+    if body["confirmation"] != impact["digest"] {
         let mut e = refuse(
             ErrorCode::Conflict,
-            "what the revert drops changed since the preview; preview it again",
+            "the destination changed since the preview; preview it again",
             Some("revert_preview_stale"),
         );
-        e.detail.insert("preview".to_owned(), loss);
+        e.detail.insert("preview".to_owned(), impact);
         return Err(api(e));
     }
     let node = source_node(&state.store, &session.auth.url).map_err(api)?;
-    step(state, &node, account, "revert", json!({ "session": id })).await?;
-    crate::routes::xwhm::terminate_account(state, caller, &xpanel_core::Account::from(&target))
-        .await?;
+    let mut pending = result.clone();
+    pending["recoveryRequired"] = json!(true);
+    crate::transfer_runs::save_result(&state.store, id, account, &result, pending.clone())
+        .map_err(api)?;
+    let reply = step(state, &node, account, "revert", json!({ "session": id })).await;
+    if !reply.is_ok_and(|r| r["stage"] == "cutover") {
+        return Err(unconfirmed_step());
+    }
+    let revision = state.store.authority().map_err(api)?.revision;
+    crate::routes::xwhm::change_account_trash(
+        state,
+        caller,
+        serde_json::Map::from_iter([
+            ("action".into(), json!("trash")),
+            ("accountId".into(), json!(target.id)),
+            ("confirmUsername".into(), json!(target.username)),
+            ("expectedRevision".into(), json!(revision)),
+        ]),
+    )
+    .await?;
     let reverted_at = xpanel_state::now_iso_utc();
     let mut live = result["live"].clone();
     if let Some(o) = live.as_object_mut() {
         o.remove("zoneSerials");
         o.insert("revertedAt".to_owned(), json!(reverted_at));
-        o.insert("lost".to_owned(), loss.clone());
+        o.insert("retained".to_owned(), impact.clone());
     }
     crate::server_nodes::audit(
         state,
         Some(caller),
         "transfer.account.live_reverted",
         format!("account:{}", target.username),
-        json!({ "source": account, "lost": loss }),
+        json!({ "accountId": target.id, "retained": true, "previewDigest": impact["digest"] }),
         true,
     )
     .await;
-    crate::transfer_runs::save_result(&state.store, id, account, |r| r["live"] = live.clone())
-        .map_err(api)
+    let mut finished = result;
+    finished["live"] = live;
+    crate::transfer_runs::save_result(&state.store, id, account, &pending, finished).map_err(api)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_transfer_steps_require_positive_evidence_before_advancing_or_removing_a_copy() {
+        for reply in [Value::Null, json!({"ok":true}), json!({"reverted":false})] {
+            for step in ["freeze", "cutover", "revert"] {
+                assert!(!confirmed(step, &reply));
+            }
+        }
+        assert!(!confirmed("revert", &json!({"reverted":true})));
+        assert!(!confirmed(
+            "cutover",
+            &json!({"cutover":true,"repeated":false})
+        ));
+        assert!(!confirmed(
+            "cutover",
+            &json!({"cutover":true,"repeated":true,"zones":1})
+        ));
+        assert!(confirmed(
+            "revert",
+            &json!({"reverted":true,"stage":"frozen"})
+        ));
+        assert!(confirmed(
+            "revert",
+            &json!({"reverted":true,"stage":"cutover"})
+        ));
+    }
 
     fn record(name: &str, kind: DnsRecordType, content: &str) -> DnsRecord {
         DnsRecord {

@@ -288,6 +288,7 @@ pub async fn save(
         ("POST", "mysql/preview" | "mariadb/preview") => Box::pin(mysql_preview(state, body)).await,
         ("POST", "postgresql/settings") => Box::pin(pg_save_settings(state, body)).await,
         ("POST", "redis/settings") => Box::pin(redis_save_settings(state, body)).await,
+        ("POST", "redis/memory") => Box::pin(crate::db_redis::set_memory(state, body)).await,
         ("POST", "mongodb/settings") => Box::pin(mongodb_save_settings(state, body)).await,
         ("POST", "redis/version") => {
             Box::pin(crate::db_switch::redis_version(state, actor, body)).await
@@ -1275,6 +1276,11 @@ pub fn redis_candidate(text: &str, body: &Value) -> Result<String> {
     Ok(candidate)
 }
 
+/// The configuration with only its memory limit changed.
+pub(crate) fn redis_memory_candidate(text: &str, bytes: u64) -> String {
+    set_redis_directives(text, &[("maxmemory", vec![bytes.to_string()])])
+}
+
 async fn redis_save_settings(state: &AgentAppState, body: &Value) -> Result<Value> {
     let path = REDIS_CONFIGS
         .iter()
@@ -1621,6 +1627,15 @@ mod tests {
         assert_eq!(err.detail["restored"], json!(false));
         assert_eq!(err.detail["verificationRequired"], json!(true));
         assert_eq!(err.detail["reason"], json!("mysql_settings_restore_failed"));
+    }
+
+    #[test]
+    fn a_memory_limit_replaces_only_its_own_line() {
+        let conf = "port 6379\n# maxmemory <bytes>\nMaxMemory 1gb\nrequirepass Very-Secret-1\n";
+        assert_eq!(
+            redis_memory_candidate(conf, 67_108_864),
+            "port 6379\n# maxmemory <bytes>\nrequirepass Very-Secret-1\nmaxmemory 67108864\n"
+        );
     }
 
     #[test]

@@ -132,13 +132,15 @@ pub fn admit_archives(policy: &mut MailPolicy, snapshot: &StateSnapshot) {
     }
 }
 
-const SYSTEMD_DIRS: [&str; 3] = [
+const SYSTEMD_DIRS: [&str; 4] = [
     "/etc/systemd/system",
     "/usr/lib/systemd/system",
     "/lib/systemd/system",
+    // Units systemd makes from the init scripts a package still ships.
+    "/run/systemd/generator.late",
 ];
 
-fn unit_installed(unit: &str) -> bool {
+pub(crate) fn unit_installed(unit: &str) -> bool {
     SYSTEMD_DIRS
         .iter()
         .any(|d| Path::new(&format!("{d}/{unit}")).exists())

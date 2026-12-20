@@ -15,8 +15,35 @@ fn check(name: &str, state: &str, detail: String) -> Value {
     json!({ "name": name, "state": state, "detail": detail })
 }
 
-/// Sites of one account compared after a move; the rest are left to the reader.
-const MAX_PROBED_SITES: usize = 10;
+/// Limit the saved report, never the number of domains required to pass. Keep the
+/// sequential probe budget of ten source/destination pairs at 15 seconds per read.
+const WEB_DETAILS: usize = 10;
+const WEB_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn report(mut checks: Vec<Value>, mut web: Vec<Value>, total: usize) -> Value {
+    let probed = web.len();
+    let passed = web.iter().filter(|c| c["state"] == "passed").count();
+    if probed < total {
+        checks.push(check(
+            "web",
+            "unverified",
+            "the time limit expired before every domain was checked".to_owned(),
+        ));
+    }
+    let states = ["failed", "unverified", "differs", "passed"];
+    if web.len() > WEB_DETAILS {
+        // Keep problems visible even when the first ten sites answered correctly.
+        web.sort_by_key(|c| states.iter().position(|&s| c["state"] == s));
+        web.truncate(WEB_DETAILS);
+    }
+    checks.extend(web);
+    let worst = states
+        .into_iter()
+        .find(|s| checks.iter().any(|c| c["state"] == *s))
+        .unwrap_or("unverified");
+    json!({ "state": worst, "checks": checks, "checkedAt": crate::session::now_iso_utc(),
+        "webCoverage": { "total": total, "probed": probed, "passed": passed } })
+}
 
 /// The site check: the page here against the page at the source.
 pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
@@ -293,13 +320,14 @@ impl SourcePages {
             .map(|domains| domains.into_iter().map(|d| d.name).collect::<BTreeSet<_>>());
         match expected.zip(actual) {
             Some((expected, actual))
-                if expected == actual && actual.contains(&account.primary_domain) =>
+                if expected == actual
+                    && actual.contains(&account.primary_domain)
+                    && actual.len() <= crate::transfer_sessions::MAX_DOMAINS =>
             {
                 sites.extend(
                     actual
                         .into_iter()
-                        .filter(|site| site != &account.primary_domain)
-                        .take(MAX_PROBED_SITES - 1),
+                        .filter(|site| site != &account.primary_domain),
                 );
             }
             Some(_) => {
@@ -323,32 +351,62 @@ impl SourcePages {
                 Some(json!({ "domain": domain, "via": via })),
             )
         };
-        for site in &sites {
-            if let Some(host) = source_host
-                && let Ok(page) = probe(site, host).await
-            {
-                self.0.insert(site.clone(), page);
+        let mut web = Vec::new();
+        let _ = tokio::time::timeout(WEB_BUDGET, async {
+            for site in &sites {
+                if let Some(host) = source_host
+                    && let Ok(page) = probe(site, host).await
+                    // Bound retained redirect data, even for thousands of domains.
+                    && page["finalUrl"].as_str().is_some_and(|url| url.len() <= 4096)
+                {
+                    self.0.insert(site.clone(), page);
+                }
+                web.push(match (probe(site, "here").await, self.0.get(site)) {
+                    (Ok(page), Some(reference)) => judge_web(site, &page, reference),
+                    _ => check(
+                        "web",
+                        "unverified",
+                        format!("{site} could not be probed from this server"),
+                    ),
+                });
             }
-            checks.push(match (probe(site, "here").await, self.0.get(site)) {
-                (Ok(page), Some(reference)) => judge_web(site, &page, reference),
-                _ => check(
-                    "web",
-                    "unverified",
-                    format!("{site} could not be probed from this server"),
-                ),
-            });
-        }
-        let worst = ["failed", "unverified", "differs", "passed"]
-            .into_iter()
-            .find(|s| checks.iter().any(|c| c["state"] == *s))
-            .unwrap_or("unverified");
-        json!({ "state": worst, "checks": checks, "checkedAt": crate::session::now_iso_utc() })
+        })
+        .await;
+        report(checks, web, sites.len())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_includes_late_failures_and_incomplete_sites_beyond_the_display_limit() {
+        let mut web = vec![check("web", "passed", "matched".into()); WEB_DETAILS];
+        let total = web.len() + 1;
+        let partial = report(vec![], web.clone(), total);
+        assert_eq!(partial["state"], "unverified");
+        assert_eq!(
+            partial["webCoverage"],
+            json!({"total":11,"probed":10,"passed":10})
+        );
+        web.push(check("web", "failed", "last.example.test".into()));
+        let failed = report(vec![], web.clone(), total);
+        assert_eq!(failed["checks"][0]["detail"], "last.example.test");
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(
+            failed["webCoverage"],
+            json!({"total":11,"probed":11,"passed":10})
+        );
+        web[WEB_DETAILS] = check("web", "passed", "matched".into());
+        let complete = report(vec![], web, total);
+        assert_eq!(complete["checks"].as_array().unwrap().len(), WEB_DETAILS);
+        assert_eq!(complete["state"], "passed");
+        assert_eq!(
+            complete["webCoverage"],
+            json!({"total":11,"probed":11,"passed":11})
+        );
+    }
 
     #[test]
     fn a_site_passes_only_when_it_answers_here_as_at_the_source() {

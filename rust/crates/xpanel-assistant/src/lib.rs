@@ -7,10 +7,12 @@
 //! call as it does any other. [`gate`] decides what the model may do on its own: reads run,
 //! allow-listed low-risk writes run in Fix and Autorun runs, and every other change becomes a
 //! [`run::Proposal`] a person approves. [`redact`] keeps secrets out of what the provider, the
-//! transcript and the audit log see.
+//! transcript and the audit log see. [`consult`] is the single question Hermes may ask the same
+//! provider.
 //!
 //! This crate holds no I/O: the API supplies the [`run::Host`].
 
+pub mod consult;
 pub mod gate;
 pub mod prompt;
 pub mod provider;

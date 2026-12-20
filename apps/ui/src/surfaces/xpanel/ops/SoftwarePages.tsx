@@ -46,6 +46,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { PerlModules } from './PerlModules.tsx'
 
 // ---------------------------------------------------------------------------
 // Shared Runtime View type (/api/account/runtime)
@@ -1724,13 +1725,10 @@ export function HtaccessPage({ surface, section, page }: WorkspacePageProps) {
 
 interface SwOptimizeView {
   readonly state: 'read' | 'unavailable'
-  readonly reason: string | null
   readonly policy: {
     readonly compression: 'on' | 'off'
     readonly types: readonly string[]
     readonly minLength: number | null
-    readonly proxied: readonly string[]
-    readonly cache: { readonly configured: boolean; readonly maxSize: string | null }
   } | null
   readonly domains: readonly { readonly name: string; readonly redirect: boolean; readonly suspended: boolean }[]
 }
@@ -1777,9 +1775,13 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
   const stats = useMemo<StatItem[]>(() => [
     {
       id: 'gzip',
-      label: tr(locale, 'Edge compression', 'ضغط الحافة'),
-      value: data?.policy ? data.policy.compression.toUpperCase() : '—',
-      badge: { tone: data?.policy?.compression === 'on' ? 'ok' : 'neutral', label: data?.state ?? '—' },
+      label: tr(locale, 'Server default', 'افتراضي الخادم'),
+      value: data?.policy
+        ? data.policy.compression === 'on' ? t('common.enabled') : t('common.disabled')
+        : '—',
+      helper: data && !data.policy
+        ? tr(locale, "The server's compression settings could not be read.", 'تعذّرت قراءة إعدادات الضغط في الخادم.')
+        : undefined,
     },
     {
       id: 'min',
@@ -1789,7 +1791,7 @@ export function OptimizeWebsitePage({ surface, section, page }: WorkspacePagePro
     {
       id: 'types',
       label: tr(locale, 'MIME types', 'أنواع MIME'),
-      value: formatNumber(data?.policy?.types.length ?? 0, locale),
+      value: data?.policy ? formatNumber(data.policy.types.length, locale) : '—',
     },
     {
       id: 'domains',
@@ -2023,6 +2025,68 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
     },
   ], [busy, data?.engine, locale, t])
 
+  const pear = (data: AccountPackagesView) => (
+    <div className="space-y-6">
+      <StatStrip items={stats} />
+
+      <Card>
+        <CardHeader title={tr(locale, 'Include path & PEAR search', 'مسار التضمين والبحث عن PEAR')} />
+        <CardBody className="space-y-4">
+          <div className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] overflow-x-auto">
+            <Bdi>{data.includeSnippet}</Bdi>
+          </div>
+          <form
+            className="flex flex-wrap items-end gap-3"
+            onSubmit={async (e: FormEvent) => {
+              e.preventDefault()
+              if (!searchQuery.trim() || busy) return
+              setBusy(true)
+              try {
+                const next = await apiPost<AccountPackagesView>('/api/account/packages', {
+                  op: 'search',
+                  query: searchQuery.trim(),
+                })
+                setResults(next.results)
+              } catch (err) {
+                pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <div className="flex-1 min-w-[220px]">
+              <Field label={tr(locale, 'Search PEAR repository', 'بحث في مستودع PEAR')}>
+                {({ id }) => (
+                  <Input id={id} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Mail_Mime" technicalLtr />
+                )}
+              </Field>
+            </div>
+            <Button type="submit" variant="primary" loading={busy} disabled={!data.engine}>
+              {t('common.search')}
+            </Button>
+          </form>
+        </CardBody>
+      </Card>
+
+      {data.results.length > 0 && (
+        <DataTable
+          rows={data.results}
+          columns={searchCols}
+          getRowId={r => r.name}
+          getRowLabel={r => r.name}
+        />
+      )}
+
+      <DataTable
+        rows={data.packages}
+        columns={installedCols}
+        getRowId={r => r.name}
+        getRowLabel={r => r.name}
+        emptyTitle={tr(locale, 'No user PEAR packages installed', 'لا توجد حزم PEAR مثبتة للمستخدم')}
+      />
+    </div>
+  )
+
   return (
     <OpsPageShell
       surface={surface}
@@ -2033,67 +2097,13 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       error={error}
       onRetry={load}
     >
-      {data && (
-        <div className="space-y-6">
-          <StatStrip items={stats} />
-
-          <Card>
-            <CardHeader title={tr(locale, 'Include path & PEAR search', 'مسار التضمين والبحث عن PEAR')} />
-            <CardBody className="space-y-4">
-              <div className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] overflow-x-auto">
-                <Bdi>{data.includeSnippet}</Bdi>
-              </div>
-              <form
-                className="flex flex-wrap items-end gap-3"
-                onSubmit={async (e: FormEvent) => {
-                  e.preventDefault()
-                  if (!searchQuery.trim() || busy) return
-                  setBusy(true)
-                  try {
-                    const next = await apiPost<AccountPackagesView>('/api/account/packages', {
-                      op: 'search',
-                      query: searchQuery.trim(),
-                    })
-                    setResults(next.results)
-                  } catch (err) {
-                    pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-                  } finally {
-                    setBusy(false)
-                  }
-                }}
-              >
-                <div className="flex-1 min-w-[220px]">
-                  <Field label={tr(locale, 'Search PEAR repository', 'بحث في مستودع PEAR')}>
-                    {({ id }) => (
-                      <Input id={id} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Mail_Mime" technicalLtr />
-                    )}
-                  </Field>
-                </div>
-                <Button type="submit" variant="primary" loading={busy} disabled={!data.engine}>
-                  {t('common.search')}
-                </Button>
-              </form>
-            </CardBody>
-          </Card>
-
-          {data.results.length > 0 && (
-            <DataTable
-              rows={data.results}
-              columns={searchCols}
-              getRowId={r => r.name}
-              getRowLabel={r => r.name}
-            />
-          )}
-
-          <DataTable
-            rows={data.packages}
-            columns={installedCols}
-            getRowId={r => r.name}
-            getRowLabel={r => r.name}
-            emptyTitle={tr(locale, 'No user PEAR packages installed', 'لا توجد حزم PEAR مثبتة للمستخدم')}
-          />
-        </div>
-      )}
+      <Tabs
+        defaultValue={data ? 'pear' : 'perl'}
+        items={[
+          { value: 'pear', label: tr(locale, 'PHP packages', 'حزم PHP'), content: data ? pear(data) : null },
+          { value: 'perl', label: tr(locale, 'Perl modules', 'وحدات Perl'), content: <PerlModules /> },
+        ]}
+      />
     </OpsPageShell>
   )
 }

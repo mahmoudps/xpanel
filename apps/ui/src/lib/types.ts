@@ -116,6 +116,8 @@ export interface AuthMeResponse {
   readonly adminPreferences?: AdminPreferencesData | null
   readonly qualificationMode?: boolean
   readonly opsAssistant?: boolean
+  /** xWHM: the registered applications this administrator may open. */
+  readonly applications?: readonly { readonly name: string; readonly label: string; readonly url: string }[]
   readonly activeGeneration?: { readonly id: string; readonly activatedAt: string | null } | string | null
 }
 

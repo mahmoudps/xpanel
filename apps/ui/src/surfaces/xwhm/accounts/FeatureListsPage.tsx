@@ -18,7 +18,7 @@ import {
   useToast,
   type DataTableColumn,
 } from '../../../components/index.ts'
-import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
+import { apiDelete, apiGet, apiPatch, apiPost, readIfAllowed } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
@@ -56,7 +56,7 @@ export default function FeatureListsPage({ surface, section, page }: WorkspacePa
     const [flRes, plugRes, planRes] = await Promise.all([
       apiGet<{ featureLists: readonly FeatureListRecord[] }>('/api/feature-lists', { signal }),
       apiGet<{ pluginFeatures: readonly PluginFeatureEntry[] }>('/api/server/plan-features/plugins', { signal }),
-      apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }).catch(() => ({ plans: [] as PlanRecord[] })),
+      readIfAllowed(apiGet<{ plans: readonly PlanRecord[] }>('/api/plans', { signal }), { plans: [] }),
     ])
     return { lists: flRes.featureLists ?? [], pluginFeatures: plugRes.pluginFeatures ?? [], plans: planRes.plans ?? [] }
   })

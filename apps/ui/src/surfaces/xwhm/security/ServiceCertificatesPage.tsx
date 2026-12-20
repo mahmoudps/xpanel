@@ -23,7 +23,7 @@ import {
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
-import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
+import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 
@@ -62,7 +62,12 @@ interface CertificatesServiceDetail {
 interface WebdiskTlsView {
   readonly state: 'default' | 'saved' | 'invalid'
   readonly revision: string
-  readonly policy: { readonly protocols: readonly string[]; readonly ciphers: string } | null
+  readonly policy: { readonly protocols: readonly string[]; readonly ciphers: string }
+  readonly observation: {
+    readonly application: 'applied' | 'drift' | 'no_listener'
+    readonly listeners: number
+    readonly matching: number
+  }
 }
 
 interface CertificateWorkspaceResp {
@@ -100,9 +105,9 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
     () =>
       webdiskTls
         ? {
-            tls12: webdiskTls.policy ? webdiskTls.policy.protocols.includes('TLSv1.2') : true,
-            tls13: webdiskTls.policy ? webdiskTls.policy.protocols.includes('TLSv1.3') : true,
-            ciphers: webdiskTls.policy?.ciphers ?? 'ECDHE+AESGCM:ECDHE+CHACHA20',
+            tls12: webdiskTls.policy.protocols.includes('TLSv1.2'),
+            tls13: webdiskTls.policy.protocols.includes('TLSv1.3'),
+            ciphers: webdiskTls.policy.ciphers,
             revision: webdiskTls.revision,
           }
         : null,
@@ -132,6 +137,18 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
   const [fullchainPem, setFullchainPem] = useState('')
   const [privateKeyPem, setPrivateKeyPem] = useState('')
 
+  const tlsStatus = (view: WebdiskTlsView): { readonly tone: StatusTone; readonly label: string } => {
+    if (view.state === 'invalid') {
+      return { tone: 'warn', label: text('The saved policy is not valid; the default is in use', 'السياسة المحفوظة غير صالحة والافتراضية هي المستخدمة') }
+    }
+    if (view.observation.application === 'applied') {
+      return { tone: 'ok', label: text('Applied on the host', 'مطبّقة على الخادم') }
+    }
+    return view.observation.application === 'no_listener'
+      ? { tone: 'neutral', label: text('No Web Disk or calendar listener', 'لا يوجد منفذ للقرص الشبكي أو التقويم') }
+      : { tone: 'warn', label: text('The host differs from this policy', 'حالة الخادم تختلف عن هذه السياسة') }
+  }
+
   const handleSaveTls = async () => {
     if (!webdiskTls) return
     const protocols: string[] = []
@@ -143,17 +160,12 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
     }
     setSaving(true)
     try {
-      const res = await apiPut<{ reconcile?: string }>('/api/server/sec/webdisk-tls', {
+      await apiPut<WebdiskTlsView>('/api/server/sec/webdisk-tls', {
         expectedRevision: tlsForm.values.revision,
         policy: { protocols, ciphers: ciphers.trim() },
       })
       tlsForm.markSaved()
-      const rec = describeReconcile(res.reconcile ?? 'requested', locale)
-      pushToast({
-        tone: rec.tone === 'bad' ? 'warn' : 'ok',
-        title: text('Service TLS policy saved', 'تم حفظ سياسة TLS للخدمات'),
-        description: rec.label,
-      })
+      pushToast({ tone: 'ok', title: text('Web Disk TLS policy applied', 'طُبّقت سياسة TLS للقرص الشبكي') })
       await loadData()
     } catch (err) {
       pushToast({
@@ -365,11 +377,12 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
             content: (
               <Card>
                 <CardHeader
-                  title={text('Service listener TLS policy', 'سياسة TLS لمنافذ الخدمات')}
+                  title={text('Web Disk and calendar TLS policy', 'سياسة TLS للقرص الشبكي والتقويم')}
                   subtitle={text(
-                    'Configure permitted TLS versions and OpenSSL AEAD cipher suites.',
-                    'تهيئة إصدارات TLS المسموح بها ومجموعات التشفير الحديثة.',
+                    'TLS versions and OpenSSL ciphers of ports 2078 and 2080. The panel ports have their own policy.',
+                    'إصدارات TLS وتشفيرات OpenSSL للمنفذين 2078 و2080. لمنافذ اللوحة سياسة مستقلة.',
                   )}
+                  actions={webdiskTls && <StatusBadge {...tlsStatus(webdiskTls)} />}
                 />
                 <CardBody>
                   <div className="ds-form max-w-xl">

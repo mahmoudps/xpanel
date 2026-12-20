@@ -4,7 +4,10 @@ Open **Inbox** to read the current folder. On wide screens folders, messages and
 reader share the workspace. At intermediate widths use the folder selector above the
 list and reader. On a phone, choose a row to move focus to the reader below the list.
 **Back to messages** returns to the selected row, or to the search box if a filter
-has removed the row. The first message opens without moving keyboard focus.
+has removed the row. Opening a folder leaves the reader closed. Choose a message
+or follow a direct message link to open it. A refresh preserves the open message
+while its UID and mailbox generation still match. If it disappears from the
+refreshed list, the reader closes without opening the next message.
 
 ## Counts and search
 
@@ -28,7 +31,11 @@ to 50 results per request. A missing quota limit does not establish unlimited st
 ## Messages and settings
 
 Opening a message in the folder reader can mark it read. A search result uses a
-separate preview read. Remote images require an explicit choice. Display reports
+separate preview that keeps the unread flag. A visible Inbox checks the first
+page every 30 seconds even when no mail events arrive. This check can notify you
+about [display reports](read-receipts.md) without replacing loaded older pages or
+a quick reply in progress. Hidden tabs, active server searches and pending
+mailbox operations defer the check. Remote images require an explicit choice. Display reports
 and read receipt requests remain separate from delivery and opening a message
 sends no receipt.
 

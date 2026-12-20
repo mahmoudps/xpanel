@@ -22,7 +22,13 @@ type PathOf<S extends Surface, Id extends OperationId<S>> = Operations<S>[Id] ex
   : never;
 export type Page = { nextCursor?: string | null; [key: string]: unknown };
 export type Query = Record<string, string | number | boolean | undefined>;
-type Common = { query?: Query; body?: Record<string, unknown>; signal?: AbortSignal };
+type Common = {
+  query?: Query;
+  body?: Record<string, unknown>;
+  signal?: AbortSignal;
+  /** Makes a `POST` or `PATCH` safe to repeat for a day, so it is retried like a read. */
+  idempotencyKey?: string;
+};
 /** A call's arguments: `path` names every `{param}` of the operation's path. */
 export type CallArgs<P> = [ParamNames<P>] extends [never]
   ? Common & { path?: undefined }
@@ -134,6 +140,9 @@ export function createClient<S extends Surface>(options: ClientOptions<S>): Clie
       headers['content-type'] = 'application/json';
       body = JSON.stringify(args.body ?? {});
     }
+    const keyed = args.idempotencyKey !== undefined && (op.method === 'POST' || op.method === 'PATCH');
+    if (keyed) headers['idempotency-key'] = args.idempotencyKey as string;
+    const repeatable = op.idempotent || keyed;
     for (let attempt = 0; ; attempt += 1) {
       const signals = [AbortSignal.timeout(timeoutMs), ...(args.signal ? [args.signal] : [])];
       let response: Response;
@@ -143,7 +152,7 @@ export function createClient<S extends Surface>(options: ClientOptions<S>): Clie
           method: op.method, headers, body, signal: AbortSignal.any(signals),
           credentials: 'omit', redirect: 'error',
         });
-        if (op.idempotent && attempt < retries && !args.signal?.aborted && RETRY_STATUS.has(response.status)) {
+        if (repeatable && attempt < retries && !args.signal?.aborted && RETRY_STATUS.has(response.status)) {
           await response.body?.cancel();
           await new Promise((r) => setTimeout(r, retryDelay(attempt, response.headers.get('retry-after'))));
           continue;
@@ -158,7 +167,7 @@ export function createClient<S extends Surface>(options: ClientOptions<S>): Clie
           parsed = text;
         }
       } catch {
-        if (op.idempotent && attempt < retries && !args.signal?.aborted) {
+        if (repeatable && attempt < retries && !args.signal?.aborted) {
           await new Promise((r) => setTimeout(r, retryDelay(attempt, null)));
           continue;
         }

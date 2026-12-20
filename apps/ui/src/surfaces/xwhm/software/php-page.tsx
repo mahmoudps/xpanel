@@ -22,6 +22,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
+import { PhpGuardian } from '../server/HostWatch.tsx'
 import {
   ApiErrorBanner,
   FactGrid,
@@ -845,6 +846,7 @@ export function PhpPage(props: WorkspacePageProps) {
                   />
                 ),
               },
+              { value: 'guardian', label: bi(locale, 'Worker guardian', 'حارس العمليات'), content: <PhpGuardian /> },
               {
                 value: 'exceptions',
                 label: bi(locale, 'Function exceptions', 'استثناءات الدوال'),

@@ -142,7 +142,13 @@ pub struct PhpIsolationOptions {
     pub global_disabled_functions: Option<Vec<String>>,
     pub allowed_functions: Vec<String>,
     pub include_system_php_lib: bool,
-    pub pear_library: Option<String>,
+    /// The PHP versions with server PEAR packages; a site of one reads them.
+    pub pear_versions: BTreeSet<String>,
+}
+
+/// The server's PEAR packages of one PHP version.
+pub fn pear_library(version: &str) -> String {
+    format!("/usr/share/xpanel/pear/{version}/php")
 }
 
 #[derive(Debug, Clone)]
@@ -151,11 +157,14 @@ pub struct PhpIsolation {
     pub open_basedir: String,
     pub disable_functions: String,
     pub admin: Vec<(String, String)>,
+    /// Set when the server has PEAR packages for this version.
+    pub include_path: Option<String>,
 }
 
 pub fn php_isolation(
     account: &Account,
     os: &XpanelOsProfile,
+    version: &str,
     opts: &PhpIsolationOptions,
 ) -> Result<PhpIsolation> {
     let tmp_dir = format!("{}/tmp", account.home);
@@ -163,11 +172,11 @@ pub fn php_isolation(
     if opts.include_system_php_lib {
         dirs.push(system_php_lib_dir(os).to_string());
     }
-    if let Some(pear) = &opts.pear_library
-        && !pear.is_empty()
-    {
-        dirs.push(pear.clone());
-    }
+    let pear = opts
+        .pear_versions
+        .contains(version)
+        .then(|| pear_library(version));
+    dirs.extend(pear.clone());
     let open_basedir = dirs.join(":");
     let mut list = disabled_functions(&opts.allowed_functions)?;
     if let Some(global) = &opts.global_disabled_functions {
@@ -208,6 +217,7 @@ pub fn php_isolation(
         open_basedir,
         disable_functions,
         admin,
+        include_path: pear.map(|library| format!(".:{library}")),
     })
 }
 
@@ -268,7 +278,7 @@ pub fn render_fpm_pool(
         return Err(refuse_prefork());
     }
     let user = &account.username;
-    let iso = php_isolation(account, os, &opts.isolation)?;
+    let iso = php_isolation(account, os, &domain_php.version, &opts.isolation)?;
 
     let locked: BTreeSet<&str> = opts
         .ini_defaults
@@ -358,12 +368,10 @@ pub fn render_fpm_pool(
         lines.push(format!("php_value[{k}] = {v}"));
     }
     lines.extend(inherited_lines);
-    if let Some(pear) = &opts.isolation.pear_library
-        && !pear.is_empty()
-    {
+    if let Some(path) = &iso.include_path {
         lines.push(format!(
             "php_value[include_path] = {}",
-            ini_value(&format!(".:{pear}"), "PEAR library")?
+            ini_value(path, "PEAR library")?
         ));
     }
 
@@ -1091,7 +1099,7 @@ pub fn render_php_cgi_wrapper(
         ));
     }
     let version = assert_php_version(&domain.php.version)?;
-    let iso = php_isolation(account, os, opts)?;
+    let iso = php_isolation(account, os, version, opts)?;
     let bin = os.php_cgi_binary(version)?;
     let ini = ini_entries(&domain.php.ini, None)?;
 
@@ -1101,6 +1109,10 @@ pub fn render_php_cgi_wrapper(
     for (k, v) in iso.admin {
         let quoted = ini_value(&v, &k)?;
         pairs.push((k, quoted));
+    }
+    if let Some(path) = &iso.include_path {
+        let quoted = ini_value(path, "PEAR library")?;
+        pairs.push(("include_path".to_string(), quoted));
     }
     pairs.push(("cgi.force_redirect".to_string(), "1".to_string()));
 
@@ -1670,7 +1682,7 @@ pub fn render_ols_ext_processor(
     )?;
     let w = validate_fpm(&php.fpm, opts.worker_cap.unwrap_or(Limit::Unlimited))?;
     let user = &account.username;
-    let iso = php_isolation(account, os, &opts.isolation)?;
+    let iso = php_isolation(account, os, &php.version, &opts.isolation)?;
     let lsphp_bin = os.lsphp_binary(&php.version)?;
     let max_req = if w.max_requests == 0 {
         10_000
@@ -1841,7 +1853,7 @@ fn ols_render_group(
                     ),
                 )?],
             ));
-            let iso = php_isolation(account, os, &opts.isolation)?;
+            let iso = php_isolation(account, os, &d.php.version, &opts.isolation)?;
             let ini = ini_entries(&d.php.ini, None)?;
             let mut php_ov = Vec::new();
             for (k, v) in iso.admin.into_iter().chain(ini.pool) {
@@ -1849,6 +1861,12 @@ fn ols_render_group(
             }
             for (k, v) in ini.user {
                 php_ov.push(format!("php_value {k} {}", ols_quoted_ini(&k, &v)?));
+            }
+            if let Some(path) = &iso.include_path {
+                php_ov.push(format!(
+                    "php_value include_path {}",
+                    ols_quoted_ini("include_path", path)?
+                ));
             }
             vh_body.extend(ols_block("phpIniOverride", &php_ov));
         }
@@ -2136,6 +2154,7 @@ mod ols_tests {
             ftp: None,
             ssh: None,
             default_ttl: None,
+            host_tuning: None,
         }
     }
 
@@ -2357,6 +2376,61 @@ listener xpanel-backend {{
             r.vhconfs[1]
                 .content
                 .contains("add                     lsapi:lsphp-alice-74 php")
+        );
+    }
+
+    #[test]
+    fn only_the_sites_of_a_php_version_with_pear_packages_read_them() {
+        let opts = OlsPhpOptions {
+            isolation: PhpIsolationOptions {
+                pear_versions: BTreeSet::from(["8.3".to_owned()]),
+                ..PhpIsolationOptions::default()
+            },
+            ..OlsPhpOptions::default()
+        };
+        let domains = [
+            domain(
+                "d1",
+                "example.com",
+                DomainKind::Primary,
+                "/home/alice/public_html",
+                "8.3",
+            ),
+            domain(
+                "d2",
+                "old.example",
+                DomainKind::Addon,
+                "/home/alice/old.example",
+                "7.4",
+            ),
+        ];
+        let server = settings(Engine::Openlitespeed);
+        let r = render_ols_account(&alice(), &domains, &server, &debian(), &opts).unwrap();
+        let library = "/usr/share/xpanel/pear/8.3/php";
+        for line in [
+            format!("php_admin_value open_basedir \"/home/alice:/home/alice/tmp:{library}\""),
+            format!("php_value include_path \".:{library}\""),
+        ] {
+            assert!(
+                r.vhconfs[0].content.contains(&line),
+                "{}",
+                r.vhconfs[0].content
+            );
+        }
+        assert!(!r.vhconfs[1].content.contains("/pear/"));
+        assert!(!r.vhconfs[1].content.contains("include_path"));
+
+        let mut php = domains[0].php.clone();
+        php.handler = PhpHandler::Fpm;
+        let fpm = FpmPoolOptions {
+            isolation: opts.isolation,
+            ..FpmPoolOptions::default()
+        };
+        let pool = render_fpm_pool(&alice(), &php, &debian(), &fpm);
+        let pool = pool.unwrap().content;
+        assert!(
+            pool.contains(&format!("php_value[include_path] = .:{library}\n")),
+            "{pool}"
         );
     }
 

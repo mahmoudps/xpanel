@@ -89,10 +89,10 @@ describe('account workspaces', () => {
 
   it('only displays the slice returned by the host', () => {
     const live = {
-      state: 'read', account: { configuredSlice: 'xpanel-acct-12345.slice' },
+      state: 'read', account: { configuredSlice: 'xpanel-12345.slice' },
       counts: { addonDomains: 0, mailboxes: 0, mariadbDatabases: 0 }, usage: { processCount: 0 },
     }
-    expect(renderPage('/resources', { home, live })).toContain('xpanel-acct-12345.slice')
+    expect(renderPage('/resources', { home, live })).toContain('xpanel-12345.slice')
     expect(renderPage('/resources', { home, live: null })).not.toContain('.slice')
   })
 

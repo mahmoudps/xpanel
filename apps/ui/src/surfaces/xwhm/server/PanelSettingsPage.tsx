@@ -33,7 +33,6 @@ interface PanelSettingsData {
   readonly offlineMode: boolean
   readonly offlineMessage: string
   readonly developerMode: boolean
-  readonly liveUpdates: boolean
   readonly reverseProxyAllowedHosts: readonly string[]
 }
 
@@ -117,7 +116,6 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
             offlineMode: panelData.settings.offlineMode,
             offlineMessage: panelData.settings.offlineMessage,
             developerMode: panelData.settings.developerMode,
-            liveUpdates: panelData.settings.liveUpdates,
             proxyHostsText: panelData.settings.reverseProxyAllowedHosts.join('\n'),
             revision: panelData.revision,
           }
@@ -128,15 +126,13 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
     offlineMode: false,
     offlineMessage: '',
     developerMode: false,
-    liveUpdates: true,
     proxyHostsText: '',
     revision: '',
   })
-  const { offlineMode, offlineMessage, developerMode, liveUpdates, proxyHostsText } = panelForm.values
+  const { offlineMode, offlineMessage, developerMode, proxyHostsText } = panelForm.values
   const setOfflineMode = (value: boolean) => panelForm.set('offlineMode', value)
   const setOfflineMessage = (value: string) => panelForm.set('offlineMessage', value)
   const setDeveloperMode = (value: boolean) => panelForm.set('developerMode', value)
-  const setLiveUpdates = (value: boolean) => panelForm.set('liveUpdates', value)
   const setProxyHostsText = (value: string) => panelForm.set('proxyHostsText', value)
 
   const savedTls = useMemo(
@@ -180,7 +176,6 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
         offlineMode,
         offlineMessage: offlineMessage.trim(),
         developerMode,
-        liveUpdates,
         reverseProxyAllowedHosts: parseCommaOrLineList(proxyHostsText),
         expectedRevision: panelForm.values.revision,
       })
@@ -355,23 +350,22 @@ export default function PanelSettingsPage(props: WorkspacePageProps) {
                     </Field>
 
                     <Switch
-                      checked={liveUpdates}
-                      onCheckedChange={setLiveUpdates}
-                      label={bi(locale, 'Live WebSocket telemetry updates', 'التحديثات المباشرة عبر WebSocket')}
-                    />
-
-                    <Switch
                       checked={developerMode}
                       onCheckedChange={setDeveloperMode}
-                      label={bi(locale, 'Developer tools & diagnostics', 'أدوات المطورين والتشخيص')}
+                      label={bi(locale, 'Developer mode', 'وضع المطوّر')}
+                      description={bi(
+                        locale,
+                        'Panel answers carry a Server-Timing header, so the browser network panel shows the time spent on each request.',
+                        'تحمل ردود اللوحة ترويسة Server-Timing، فتعرض أدوات الشبكة في المتصفح الوقت المستغرق لكل طلب.',
+                      )}
                     />
 
                     <Field
-                      label={bi(locale, 'Allowed reverse proxy host headers (one per line)', 'ترويسات المضيف المسموحة للوكيل العكسي')}
+                      label={bi(locale, 'Remote hosts sites may proxy to (one per line)', 'الخوادم البعيدة المسموح للمواقع بالتوجيه إليها (واحد في كل سطر)')}
                       hint={bi(
                         locale,
-                        'Hostnames permitted when serving xPanel/xWHM behind an upstream reverse proxy.',
-                        'أسماء المضيفين المسموح بها عند تشغيل اللوحة خلف وكيل عكسي.',
+                        'IP addresses or host names an account owner may use as a reverse proxy target. Empty keeps every proxy on this server. A host name also needs saved DNS resolvers.',
+                        'عناوين IP أو أسماء خوادم يمكن لصاحب الحساب توجيه موقعه إليها. اتركها فارغة لإبقاء كل توجيه على هذا الخادم. يحتاج اسم الخادم أيضاً إلى خوادم DNS محفوظة.',
                       )}
                     >
                       {({ id }) => (

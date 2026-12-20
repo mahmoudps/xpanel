@@ -30,6 +30,7 @@ import {
   type ServiceUserInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { FolderPathField } from '../files/FolderPathField.tsx'
 
 interface ServiceUsersResponse {
   readonly serviceUsers: readonly ServiceUserInfo[]
@@ -513,21 +514,13 @@ export function UserManagerPage({ surface, section, page }: WorkspacePageProps) 
           )}
 
           {(svcFtp || svcWebdisk) && (
-            <Field
+            <FolderPathField
               label={bi(locale, 'Home-relative directory', 'المجلد النسبي في الحساب')}
               hint={bi(locale, 'Example: public_html', 'مثال: public_html')}
-            >
-              {({ id }) => (
-                <Input
-                  id={id}
-                  value={ftpDir}
-                  onChange={e => setFtpDir(e.target.value)}
-                  disabled={formSaving}
-                  technicalLtr
-                  autoComplete="off"
-                />
-              )}
-            </Field>
+              value={ftpDir}
+              onChange={setFtpDir}
+              disabled={formSaving}
+            />
           )}
 
           {formError && <ErrorState message={formError} />}

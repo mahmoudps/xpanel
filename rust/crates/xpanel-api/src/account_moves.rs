@@ -72,6 +72,23 @@ pub(crate) fn change_ip(
     Ok(json!({ "account": Account::from(&result.account), "held": result.held }))
 }
 
+/// Assign IPv6 Addresses (`POST /api/accounts/:id/ipv6`): the next free address of a saved range.
+pub(crate) fn assign_ipv6(
+    store: &StateStore,
+    account_id: &str,
+    body: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let map = only(body, &["rangeId"], "an IPv6 assignment")?;
+    let range_id = map
+        .get("rangeId")
+        .and_then(Value::as_str)
+        .filter(|id| is_canonical_uuid(id))
+        .ok_or_else(|| invalid("rangeId must be an IPv6 range id"))?;
+    let (result, ip) = store.assign_account_ipv6_from_range(account_id, range_id, opts)?;
+    Ok(json!({ "account": Account::from(&result.account), "held": result.held, "ip": ip }))
+}
+
 /// Change Multiple Sites' IP Addresses (`POST /api/ips/change-many`): one journaled change.
 pub(crate) fn change_many(
     store: &StateStore,

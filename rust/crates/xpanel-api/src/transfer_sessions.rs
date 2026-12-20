@@ -29,6 +29,7 @@ const DOC: &str = "transfers/sessions.json";
 const CREDENTIALS: &str = "transfers/credentials.json";
 const MAX_SESSIONS: usize = 500;
 const MAX_ACCOUNTS: usize = 5000;
+pub(crate) const MAX_DOMAINS: usize = 5000;
 const MAX_LOG: usize = 5000;
 
 static DOC_LOCK: Mutex<()> = Mutex::new(());
@@ -182,7 +183,7 @@ pub(crate) struct Session {
 
 /// One account of a run: pending, exporting, copying, importing, reconciling, then for a live
 /// transfer freezing, syncing and cutting-over, and done or failed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Progress {
     pub target_username: String,
@@ -197,6 +198,36 @@ pub(crate) struct Progress {
     /// The bytes of the package copied here so far, while it copies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied: Option<u64>,
+    /// What happened to this account, oldest first, earlier attempts included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Step {
+    pub at: String,
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// About six attempts of a live move.
+const MAX_STEPS: usize = 60;
+
+impl Progress {
+    pub(crate) fn enter(&mut self, phase: &str, error: Option<String>) {
+        let at = crate::session::now_iso_utc();
+        self.history.push(Step {
+            at: at.clone(),
+            phase: phase.to_owned(),
+            error: error.clone(),
+        });
+        let extra = self.history.len().saturating_sub(MAX_STEPS);
+        self.history.drain(..extra);
+        self.phase = phase.to_owned();
+        self.phase_started_at = Some(at);
+        self.error = error;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -368,7 +399,7 @@ fn check_source_account(a: &SourceAccount) -> Result<()> {
     if !is_domain(&a.primary_domain) {
         return Err(invalid(format!("invalid primary domain of {who}")));
     }
-    if a.domains.len() > 5000 || !a.domains.contains(&a.primary_domain) {
+    if a.domains.len() > MAX_DOMAINS || !a.domains.contains(&a.primary_domain) {
         return Err(invalid(format!("invalid domains for {who}")));
     }
     if a.domains.iter().any(|d| !is_domain(d)) {
@@ -1079,36 +1110,93 @@ pub(crate) fn project(s: &Session) -> Value {
     })
 }
 
-/// The sessions newest first. A run this process no longer drives (the API restarted) is
-/// recorded as failed, with each account it was moving named for review.
-pub(crate) fn list(store: &StateStore) -> Result<Vec<Value>> {
+pub(crate) const LIVE_REVIEW: &str = "Live transfer unconfirmed. The destination was kept. Check DNS, mail and new writes on both servers before starting a new transfer.";
+
+pub(crate) fn requires_recovery(s: &Session) -> bool {
+    s.live && s.results.values().any(|r| r["recoveryRequired"] == true)
+}
+
+/// A durable freeze checkpoint protects both the source and the destination across
+/// restarts. A failed final write must leave the same guard in force.
+pub(crate) fn fail_unfinished(s: &mut Session) {
+    for (name, p) in &mut s.progress {
+        if matches!(p.phase.as_str(), "pending" | "done" | "failed") {
+            continue;
+        }
+        let recovery = s.live
+            && (s
+                .results
+                .get(name)
+                .is_some_and(|r| r["recoveryRequired"] == true)
+                || matches!(
+                    p.phase.as_str(),
+                    "freezing" | "syncing" | "verifying" | "cutting-over"
+                ));
+        let why = if recovery {
+            let result = s.results.entry(name.clone()).or_default();
+            if !result.is_object() {
+                *result = json!({});
+            }
+            result["recoveryRequired"] = json!(true);
+            LIVE_REVIEW.to_owned()
+        } else {
+            "The transfer stopped before completion. Review this account before retrying."
+                .to_owned()
+        };
+        p.enter("failed", Some(why));
+    }
+}
+
+/// Times one run goes on by itself after a restart; a run that keeps stopping the API waits
+/// for a person.
+const MAX_RESUMES: usize = 3;
+
+/// The interrupted run can go on by itself: nobody asked it to stop, no account reached a step
+/// that needs a check of both servers, and it did not go on too often already.
+pub(crate) fn resumable(s: &Session) -> bool {
+    s.state == "failed"
+        && s.stop_requested_at.is_none()
+        && !requires_recovery(s)
+        && s.log.iter().filter(|e| e.event == "resume").count() < MAX_RESUMES
+        && s.progress.values().any(|p| p.phase != "done")
+}
+
+/// Records each run this process no longer drives (the API restarted) as failed, with each
+/// account it was moving named for review; answers their ids.
+pub(crate) fn settle_interrupted(store: &StateStore) -> Result<Vec<String>> {
     let _guard = lock()?;
     let mut sessions = read_all(store)?;
-    let mut interrupted = false;
-    for s in &mut sessions {
+    let settled = settle(&mut sessions);
+    if !settled.is_empty() {
+        write_all(store, &sessions)?;
+    }
+    Ok(settled)
+}
+
+fn settle(sessions: &mut [Session]) -> Vec<String> {
+    let mut settled = Vec::new();
+    for s in sessions {
         if s.state != "applying" || crate::transfer_runs::is_running(&s.id) {
             continue;
         }
-        interrupted = true;
+        settled.push(s.id.clone());
         s.state = "failed".to_owned();
-        s.error = Some(if s.live {
+        fail_unfinished(s);
+        s.error = Some(if requires_recovery(s) {
+            LIVE_REVIEW.to_owned()
+        } else if s.live {
             "the transfer was interrupted by a restart; review the accounts it reached, here and on the source, where one may stay suspended for its move".to_owned()
         } else {
             "the transfer was interrupted by a restart; review the accounts it reached".to_owned()
         });
-        for p in s.progress.values_mut() {
-            if !matches!(p.phase.as_str(), "pending" | "done" | "failed") {
-                p.phase = "failed".to_owned();
-                p.error = Some(format!(
-                    "Interrupted by a restart; a retry removes what it left of {} and moves it again.",
-                    p.target_username
-                ));
-            }
-        }
     }
-    if interrupted {
-        write_all(store, &sessions)?;
-    }
+    settled
+}
+
+/// The sessions newest first.
+pub(crate) fn list(store: &StateStore) -> Result<Vec<Value>> {
+    settle_interrupted(store)?;
+    let mut sessions = read_all(store)?;
     sessions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(sessions.iter().map(project).collect())
 }
@@ -1523,6 +1611,12 @@ pub(crate) fn read_inventory_reply(reply: &Value) -> Result<Value> {
     Ok(raw)
 }
 
+/// A live transfer may suspend an account between packages. A retained account
+/// in the trash must never appear in inventory or supply another package.
+pub(crate) fn source_available(account: &xpanel_state::StoredAccount) -> bool {
+    account.trash.is_none() && account.status != AccountStatus::Terminating
+}
+
 /// `transfers.source.inventory`: what this server can hand to another xPanel destination,
 /// observed facts only. `disk` is the host's account disk usage reading.
 pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value> {
@@ -1555,7 +1649,7 @@ pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value
     let mut accounts: Vec<_> = snap
         .accounts
         .iter()
-        .filter(|a| a.status != AccountStatus::Terminating)
+        .filter(|a| source_available(a))
         .collect();
     accounts.sort_by(|a, b| a.username.cmp(&b.username));
     let mut out = Vec::new();
@@ -1618,7 +1712,7 @@ pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value
     }
     let plans: BTreeSet<&str> = snap.plans.iter().map(|p| p.name.as_str()).collect();
     Ok(json!({
-        "source": { "hostname": hostname, "version": env!("CARGO_PKG_VERSION") },
+        "source": { "hostname": hostname, "version": xpanel_os::panel_release::version() },
         "accounts": out,
         "plans": plans.into_iter().map(|name| json!({ "name": name })).collect::<Vec<_>>(),
     }))
@@ -1670,6 +1764,53 @@ mod tests {
             results: BTreeMap::new(),
             stop_requested_at: None,
             live: false,
+        }
+    }
+
+    #[test]
+    fn interrupted_live_transfer_preserves_destination_identity_and_blocks_retry() {
+        for (live, phase, blocked) in [
+            (true, "cutting-over", true),
+            (true, "syncing", true),
+            (true, "verifying", true),
+            (true, "copying", false),
+            (false, "verifying", false),
+        ] {
+            let mut session = created();
+            session.live = live;
+            session
+                .results
+                .insert("alice".into(), json!({"createdAccountId":"copy"}));
+            session.progress.insert(
+                "alice".into(),
+                Progress {
+                    target_username: "alice".into(),
+                    phase: phase.into(),
+                    ..Progress::default()
+                },
+            );
+            fail_unfinished(&mut session);
+            assert_eq!(session.progress["alice"].phase, "failed");
+            let last = session.progress["alice"].history.last().unwrap();
+            assert_eq!(
+                (last.phase.as_str(), &last.error),
+                ("failed", &session.progress["alice"].error)
+            );
+            assert_eq!(requires_recovery(&session), blocked);
+            session.state = "failed".into();
+            assert_eq!(resumable(&session), !blocked);
+            session.stop_requested_at = Some("2026-01-01T00:00:00.000Z".into());
+            assert!(!resumable(&session), "a person asked it to stop");
+            session.stop_requested_at = None;
+            for _ in 0..MAX_RESUMES {
+                session.log.push(LogEntry {
+                    at: String::new(),
+                    event: "resume".into(),
+                    detail: String::new(),
+                });
+            }
+            assert!(!resumable(&session), "it went on too often");
+            assert_eq!(session.results["alice"]["createdAccountId"], "copy");
         }
     }
 

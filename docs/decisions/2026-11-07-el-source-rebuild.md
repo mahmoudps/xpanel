@@ -18,7 +18,7 @@ VERSION, not RELEASE: a rebase changes the upstream version, and a security RELE
 ## Mechanism
 
 - **Record.** `scripts/el-source-builds.sh` holds the pins and builds, sourced by `install.sh`, so install and rebuild are one code path. Each build writes `/var/lib/xpanel/source-builds/<module>` with the package version (empty for Webalizer and AWStats). No record means the host never built that module, so it has no row.
-- **Trigger.** The dnf post-transaction-actions plugin, already a bootstrap package for Compiler Access. `xpanel-source-builds.action` touches a marker for `httpd*`, `dovecot*`, `gd*`, `libpng*`, `zlib*` and `perl*`. The agent's existing minute timer reads the marker. The agent also checks at start and every 6 hours, which covers `rpm -U`, `--noplugins` and a removed plugin, and paces retries. The reconciler renders the hook only while the plugin is installed, by the same proof as Compiler Access.
+- **Trigger.** The agent's 15-minute `nightly` pass compares the installed `httpd` and `dovecot` with the records, one `rpm -qa` of two names; once a night it also runs Webalizer and AWStats. A host that never built a module does nothing. A failed build is tried again after six hours.
 - **Rebuild.** One module at a time, in the transient unit `xpanel-source-build`: `Nice=19`, idle I/O, `CPUQuota=50%`, `MemoryMax=512M` (the plugin build peaked at 275 MB), `OOMScoreAdjust=1000`, `RuntimeMaxSec=1800`. A fetch, digest or build failure leaves the live file in place, because each build lands beside it as `<file>.new`.
 - **Headers.** The build refuses when `httpd-devel` or `dovecot-devel` is behind the installed package: it would build the old ABI and record the new version.
 
@@ -33,7 +33,7 @@ VERSION, not RELEASE: a rebase changes the upstream version, and a security RELE
 
 ## Rejected
 
-- Polling `rpm -q` from the minute timer: a timer can see a transaction half done (package updated, headers not yet) and start a build on the old headers. The hook runs after the transaction.
+- The dnf post-transaction hook of the first version: the pass above also covers `rpm -U` and a removed plugin, and a build on headers the transaction has not updated yet is refused by the script and tried again.
 - The build inside the hook: it would hold dnf for minutes.
 - A hook that rewrites Dovecot itself: the configuration is rendered, so the agent owns it.
 - `version_ignore=yes` in Dovecot: loads a plugin of another ABI, which can crash mail processes.
@@ -42,7 +42,7 @@ VERSION, not RELEASE: a rebase changes the upstream version, and a security RELE
 
 ## Limits
 
-- Between the dnf restart of Dovecot and the agent's reaction (up to a minute, plus a reconcile), a real ABI change refuses IMAP logins. LMTP defers, so no mail is lost.
+- Between the dnf restart of Dovecot and the agent's reaction (up to 15 minutes, plus a reconcile), a real ABI change refuses IMAP logins. LMTP defers, so no mail is lost.
 - A failed mpm-itk rebuild leaves the old module. If Apache truly cannot load it, Apache stays down, nginx answers 502 and the state says so. Serving accounts without isolation is not an option.
 - Rebuilds fetch from the Debian archive. A host that is offline, or a pin Debian has dropped, stays `rebuild_failed` until the fetch works or a release moves the pin.
 - A moved pin alone does not trigger a rebuild; the versions must differ. An installer re-run applies it.
@@ -53,7 +53,7 @@ VERSION, not RELEASE: a rebase changes the upstream version, and a security RELE
 
 Not run on any EL host. Tests use doubles for rpm, systemd, the network and the compilers.
 
-- The hook firing from `dnf` and from `dnf-automatic`, including under SELinux enforcing.
+- The pass noticing an update by `dnf` and by `dnf-automatic`, including under SELinux enforcing.
 - `systemd-run` with these properties on systemd 252 and 257, and the build finishing inside them on 1 vCPU / 1 GB.
 - The `rpm -q` line on a host where `dovecot` is missing (the `package ... is not installed` sentence).
 - Dovecot's refusal of a plugin of another ABI, and logins recovering once `96-xpanel-fts.conf` is gone.

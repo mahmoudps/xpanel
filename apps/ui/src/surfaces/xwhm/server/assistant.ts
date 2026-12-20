@@ -22,6 +22,7 @@ interface Settings {
   allowList: string[]
   specialties: string[]
   review: { enabled: boolean; everyHours: number; share: boolean }
+  hermes: boolean
   autorun: { enabled: boolean; everyHours: number; task: string; specialties: string[]; lastRunAt?: string | null }
 }
 
@@ -88,7 +89,7 @@ export function draftFrom({ settings, revision }: AssistantSnapshot) {
   return {
     revision, provider, model, language, enabled, scopes, allowList, specialties,
     localSchedule: settings.review.enabled, reviewHours: String(settings.review.everyHours), shareReview: settings.review.share,
-    key: '', everyHours: String(autorun.everyHours), scheduled: autorun.enabled, scheduledTask: autorun.task,
+    hermes: settings.hermes, key: '', everyHours: String(autorun.everyHours), scheduled: autorun.enabled, scheduledTask: autorun.task,
     scheduledAreas: autorun.specialties, dailyTokens: String(budget.dailyTokens),
     dailyUsd: String(budget.dailyCost / 1_000_000), maxSteps: String(budget.maxSteps),
     maxOutputTokens: String(budget.maxOutputTokens),
@@ -104,6 +105,7 @@ export function settingsRequest(draft: AssistantDraft) {
     ...(draft.key ? { key: draft.key } : {}),
     settings: {
       provider, model, language, enabled, scopes, allowList, specialties,
+      hermes: draft.hermes && enabled,
       review: {
         enabled: draft.localSchedule, everyHours: Number(draft.reviewHours),
         share: draft.shareReview && enabled && scopes.includes('server:read'),
@@ -121,7 +123,7 @@ export function settingsRequest(draft: AssistantDraft) {
 }
 
 export function changeProvider(draft: AssistantDraft, provider: AssistantSnapshot['providers'][number]): AssistantDraft {
-  return { ...draft, provider: provider.id, model: provider.models[0]?.id ?? '', key: '', shareReview: false }
+  return { ...draft, provider: provider.id, model: provider.models[0]?.id ?? '', key: '', shareReview: false, hermes: false }
 }
 
 export function toggle(values: string[], id: string) {

@@ -25,14 +25,17 @@ import {
   type TabItem,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPatch, apiPut } from '../../../lib/api-client.ts'
+import { formatBytes } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource, type LiveForm } from '../../../lib/live-resource.ts'
-import { useDomainCopy } from './labels.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
+import { useDomainCopy, type DomainCopy } from './labels.ts'
 import { TextareaField, parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DomainCustomConfig,
   DomainWorkspaceResponse,
   FpmMode,
+  LimitValue,
   PhpHandler,
   SiteDenyRule,
   SiteOptions,
@@ -61,6 +64,20 @@ function formatKeyValueLines(obj: Readonly<Record<string, string>> | undefined, 
   return Object.entries(obj).map(([k, v]) => `${k}${separator}${v}`).join('\n')
 }
 
+/** What the server enforces now, which can differ from the saved limit. */
+function quotaHint(
+  quota: SiteSettingsResponse['quota'],
+  saved: LimitValue,
+  locale: LocaleCode,
+  copy: DomainCopy['siteSettings'],
+) {
+  if (quota.state === 'unsupported') return copy.quotaUnsupported[quota.reason ?? 'filesystem']
+  if (quota.state !== 'ready') return copy.quotaUnavailable
+  if ((quota.limitMb ?? 'unlimited') !== saved) return copy.quotaNotApplied
+  if (quota.usedBytes == null) return copy.quotaReady
+  return `${copy.quotaUsed} \u2068${formatBytes(quota.usedBytes, locale)}\u2069`
+}
+
 /**
  * A live form scoped to the selected domain: switching domains shows the new domain's saved
  * values instead of flagging them as a change underneath the previous domain's edits.
@@ -78,7 +95,7 @@ function useDomainForm<F extends { readonly domainId: string }>(saved: F | null,
 
 export function SiteSettingsPage(props: WorkspacePageProps) {
   const { page } = props
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { copy } = useDomainCopy()
   const { pageTitle, breadcrumbs } = useDomainHeader(props)
   const { pushToast } = useToast()
@@ -508,7 +525,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <Field
                       label={copy.siteSettings.pathQuotaLabel}
-                      hint={siteDetail?.quota.state === 'ready' ? copy.siteSettings.quotaSupported : copy.siteSettings.quotaUnsupported}
+                      hint={siteDetail ? quotaHint(siteDetail.quota, selectedDomain.pathQuotaMb, locale, copy.siteSettings) : undefined}
                     >
                       {({ id, describedBy }) => (
                         <Input
@@ -542,7 +559,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                     label={copy.siteSettings.unlimitedQuotaLabel}
                     checked={unlimitedQuota}
                     onCheckedChange={setUnlimitedQuota}
-                    disabled={isAlias || saving}
+                    disabled={isAlias || saving || (unlimitedQuota && siteDetail?.quota.state !== 'ready')}
                   />
 
                   <Switch

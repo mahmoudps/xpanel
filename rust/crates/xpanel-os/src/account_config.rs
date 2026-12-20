@@ -29,6 +29,7 @@ pub enum Part {
     Nginx,
     Apache,
     PhpFpm,
+    Cron,
     Runtime,
 }
 
@@ -38,25 +39,32 @@ impl Part {
             Part::Nginx => "nginx",
             Part::Apache => "apache",
             Part::PhpFpm => "php-fpm",
+            Part::Cron => "cron",
             Part::Runtime => "runtime",
         }
     }
 
     /// Mode and group of the folder. Nginx and Apache read their files as root; a PHP-FPM
-    /// master runs as the account and reads its group-readable files; runtime files are read
-    /// by systemd only.
+    /// master and a cron job run as the account and read its group-readable files; runtime files
+    /// are read by systemd only.
     fn access(self, user: &str) -> (u32, String) {
         match self {
             Part::Nginx | Part::Apache => (0o755, "root".to_string()),
-            Part::PhpFpm => (0o750, user.to_string()),
+            Part::PhpFpm | Part::Cron => (0o750, user.to_string()),
             Part::Runtime => (0o700, "root".to_string()),
         }
     }
 
     fn parse(folder: &str) -> Option<Self> {
-        [Part::Nginx, Part::Apache, Part::PhpFpm, Part::Runtime]
-            .into_iter()
-            .find(|p| p.folder() == folder)
+        [
+            Part::Nginx,
+            Part::Apache,
+            Part::PhpFpm,
+            Part::Cron,
+            Part::Runtime,
+        ]
+        .into_iter()
+        .find(|p| p.folder() == folder)
     }
 }
 
@@ -88,6 +96,11 @@ pub fn fpm_config(user: &str, version: &str) -> String {
 /// The pool of the account's PHP-FPM instance of one version.
 pub fn fpm_pool(user: &str, version: &str) -> String {
     format!("{}/{version}.pool.conf", part_dir(user, Part::PhpFpm))
+}
+
+/// The command of one cron job, readable by its account only.
+pub fn cron_command(user: &str, id: &str) -> String {
+    format!("{}/{id}.command", part_dir(user, Part::Cron))
 }
 
 /// A runtime file of the account: a Web Disk or calendar configuration, or an environment file.

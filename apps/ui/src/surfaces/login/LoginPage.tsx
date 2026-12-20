@@ -4,7 +4,7 @@ import { IsolatedText } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { ErrorState } from '../../components/ErrorState.tsx'
 import { useSurfaceName } from '../../components/surface-brand.ts'
-import { ApiError, apiGet, apiPost } from '../../lib/api-client.ts'
+import { ApiError, apiGet, apiPost, type SecurityQuestionPrompt } from '../../lib/api-client.ts'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { LoginSuccessResponse } from '../../lib/types.ts'
@@ -12,6 +12,7 @@ import { getDefaultHomeRoute } from '../manifests.ts'
 import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
 import { AuthLayout } from './AuthLayout.tsx'
 import { MfaChallenge } from './MfaChallenge.tsx'
+import { SecurityQuestionsChallenge } from './SecurityQuestionsChallenge.tsx'
 
 interface PendingOidcResponse {
   readonly pending?: boolean
@@ -45,14 +46,16 @@ export function LoginPage() {
     username: string
     password: string
     external: boolean
-    oidcToken?: string
+  } | null>(null)
+  const [questionStep, setQuestionStep] = useState<{
+    username: string
+    password: string
+    questions: readonly SecurityQuestionPrompt[]
   } | null>(null)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
 
   const handoffFailed = context.handoffFailed || searchParams.get('handoff') === 'failed'
-  const oidcFailed = searchParams.get('oidc') === 'failed'
-    || searchParams.get('oidc') === 'denied'
-    || searchParams.get('external') === 'failed'
+  const external = searchParams.get('external')
 
   const surfaceName = useSurfaceName()
   const mailbox = surface === 'xmail'
@@ -83,30 +86,16 @@ export function LoginPage() {
 
   useEffect(() => {
     if (surface === 'xmail') return
-    const oidcToken = searchParams.get('token')?.trim() ?? ''
-    const isOidcPending = searchParams.get('oidc') === 'pending'
-      || searchParams.get('external') === 'verified'
-      || oidcToken.length > 0
-    if (!isOidcPending) return
+    if (external !== 'verified') return
     let active = true
-    const pendingPath = oidcToken
-      ? `/api/auth/oidc/pending?token=${encodeURIComponent(oidcToken)}`
-      : '/api/auth/oidc/pending'
-    void apiGet<PendingOidcResponse>(pendingPath, { silentAuth: true })
+    void apiGet<PendingOidcResponse>('/api/auth/oidc/pending', { silentAuth: true })
       .then(async (res) => {
-        if (!active || res.pending === false) return
-        if (!oidcToken && res.pending !== true) return
+        if (!active || !res.pending) return
         if (res.secondFactor === 'enrolled') {
-          setMfaStep({
-            username: res.username ?? '',
-            password: '',
-            external: true,
-            oidcToken: oidcToken || undefined,
-          })
+          setMfaStep({ username: res.username ?? '', password: '', external: true })
           return
         }
-        const loginPayload = oidcToken ? { oidcToken } : { external: true }
-        const loginRes = await apiPost<LoginSuccessResponse>('/api/auth/login', loginPayload, { silentAuth: true })
+        const loginRes = await apiPost<LoginSuccessResponse>('/api/auth/login', { external: true }, { silentAuth: true })
         if (!active) return
         await applyLoginSuccess(loginRes)
         if (loginRes.passwordChangeRequired) {
@@ -118,12 +107,7 @@ export function LoginPage() {
       .catch((err) => {
         if (!active) return
         if (err instanceof ApiError && err.mfaRequired) {
-          setMfaStep({
-            username: '',
-            password: '',
-            external: true,
-            oidcToken: oidcToken || undefined,
-          })
+          setMfaStep({ username: '', password: '', external: true })
         } else if (err instanceof ApiError) {
           setError({ message: err.message, unknownOutcome: err.unknownOutcome })
         } else {
@@ -133,7 +117,7 @@ export function LoginPage() {
     return () => {
       active = false
     }
-  }, [surface, searchParams, applyLoginSuccess, navigate, t])
+  }, [surface, external, applyLoginSuccess, navigate, t])
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -154,6 +138,9 @@ export function LoginPage() {
       if (err instanceof ApiError && err.mfaRequired) {
         setMfaStep({ username: cleanUser, password, external: false })
         setPassword('')
+      } else if (err instanceof ApiError && err.securityQuestions) {
+        setQuestionStep({ username: cleanUser, password, questions: err.securityQuestions })
+        setPassword('')
       } else if (err instanceof ApiError) {
         setPassword('')
         setError({ message: err.message, unknownOutcome: err.unknownOutcome })
@@ -172,7 +159,6 @@ export function LoginPage() {
         username={mfaStep.username}
         password={mfaStep.password}
         externalSignIn={mfaStep.external}
-        oidcToken={mfaStep.oidcToken}
         onCancel={() => {
           setMfaStep(null)
           setPassword('')
@@ -182,6 +168,10 @@ export function LoginPage() {
     )
   }
 
+  if (questionStep) {
+    return <SecurityQuestionsChallenge {...questionStep} onCancel={() => setQuestionStep(null)} onSuccess={handleLoginSuccess} />
+  }
+
   return (
     <AuthLayout
       title={<IsolatedText text={t('auth.signInTitle', { product: surfaceName })} tokens={[surfaceName]} />}
@@ -189,7 +179,7 @@ export function LoginPage() {
     >
       <form data-login-form="true" className="ds-form" aria-busy={submitting} onSubmit={(e) => { void handleSubmit(e) }} noValidate>
         {handoffFailed && <ErrorState title={t('auth.signInFailed')} message={t('auth.handoffFailed')} />}
-        {oidcFailed && <ErrorState title={t('auth.signInFailed')} message={t('auth.externalFailed')} />}
+        {external === 'failed' && <ErrorState title={t('auth.signInFailed')} message={t('auth.externalFailed')} />}
         {sessionExpiredNotice && <ErrorState title={t('auth.signInFailed')} message={t('auth.sessionExpired')} tone="warn" />}
         {listenerMismatchMessage && <ErrorState title={t('auth.signInFailed')} message={listenerMismatchMessage} />}
         <AuthFailure title={t('auth.signInFailed')} error={error} />

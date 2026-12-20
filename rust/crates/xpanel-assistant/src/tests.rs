@@ -642,3 +642,56 @@ fn settings_validate_and_budget_counts_per_day() {
     s.autorun.enabled = true;
     assert!(!s.autorun_due(None, 0), "no owner, no scheduled run");
 }
+
+#[test]
+fn hermes_gets_one_tool_whose_choices_are_the_offered_actions() {
+    use crate::consult;
+    let actions = ["mail-retry", "restart:nginx.service"];
+    let facts =
+        json!({ "summary": { "diskPercent": 91 }, "actions": { "mail-retry": "automatic" } });
+    let body = consult::body(Provider::Deepseek, "deepseek-flash", &facts, &actions);
+    let tool = &body["tools"][0]["function"];
+    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        tool["parameters"]["properties"]["action"]["enum"],
+        json!(["mail-retry", "restart:nginx.service", "none"])
+    );
+    assert_eq!(body["tool_choice"]["function"]["name"], tool["name"]);
+    assert_eq!(body["thinking"]["type"], "disabled");
+    assert_eq!(body["messages"][1]["content"], facts.to_string());
+    for p in [Provider::Anthropic, Provider::Openai, Provider::Gemini] {
+        let body = consult::body(p, p.default_model().id, &facts, &actions);
+        assert!(body.get("thinking").is_none() && body.get("tool_choice").is_none());
+    }
+
+    let reply = |calls: Value| json!({ "choices": [{ "finish_reason": "tool_calls", "message": { "role": "assistant", "tool_calls": calls } }] });
+    let call = |name: &str, args: &str| json!({ "id": "c", "type": "function", "function": { "name": name, "arguments": args } });
+    let read = |calls: Value| consult::answer(Provider::Deepseek, &reply(calls), &actions);
+    let good = call(
+        "review",
+        r#"{"text":"Disk is\n 91%.","action":"mail-retry"}"#,
+    );
+    assert_eq!(
+        read(json!([good])),
+        Some(("Disk is 91%.".into(), Some("mail-retry".into())))
+    );
+    let idle = call("review", r#"{"text":"Nothing to do.","action":"none"}"#);
+    assert_eq!(read(json!([idle])), Some(("Nothing to do.".into(), None)));
+    for bad in [
+        json!([]),
+        json!([good, idle]),
+        json!([call("read", r#"{"text":"x","action":"none"}"#)]),
+        json!([call(
+            "review",
+            r#"{"text":"x","action":"restart:sshd.service"}"#
+        )]),
+        json!([call("review", r#"{"text":"x","action":null}"#)]),
+        json!([call(
+            "review",
+            r#"{"text":"x","action":"none","command":"ls"}"#
+        )]),
+        json!([call("review", r#"{"text":"x""#)]),
+    ] {
+        assert_eq!(read(bad.clone()), None, "{bad}");
+    }
+}

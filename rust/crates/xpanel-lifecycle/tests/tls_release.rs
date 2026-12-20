@@ -590,6 +590,13 @@ fn release_retention_keep_set_and_host_pruning() {
                 previous: "0.1.83".to_string(),
                 target: "0.1.84".to_string(),
             },
+            TransitionFact {
+                id: Uuid::new_v4().to_string(),
+                phase: "published".to_string(),
+                selected: Some("previous".to_string()),
+                previous: "0.1.82".to_string(),
+                target: "0.1.86".to_string(),
+            },
         ],
         helper: Some("0.1.81".to_string()),
         prepared: vec![PreparedFact {
@@ -609,6 +616,8 @@ fn release_retention_keep_set_and_host_pruning() {
             "0.1.83".to_string(),
             "0.1.84".to_string(),
             "0.1.85".to_string(),
+            "0.1.86".to_string(),
+            "0.2.0".to_string(),
         ],
         staging: vec![
             StagingFact {
@@ -626,6 +635,7 @@ fn release_retention_keep_set_and_host_pruning() {
     let plan = plan_release_retention(&facts);
     let kept_names: Vec<&str> = plan.kept.iter().map(|k| k.name.as_str()).collect();
     for expected in [
+        "0.2.0",
         "0.1.85",
         "0.1.84",
         "0.1.83",
@@ -643,6 +653,8 @@ fn release_retention_keep_set_and_host_pruning() {
     assert!(!kept_names.contains(&"0.1.77"));
     let remove_names: Vec<&str> = plan.remove.iter().map(|r| r.name.as_str()).collect();
     assert!(remove_names.contains(&"0.1.77"));
+    // A newer release the host already left is not a staged one.
+    assert!(remove_names.contains(&"0.1.86"));
     assert!(remove_names.contains(&"stale-stage"));
 
     // Test end-to-end host pruning on a temp host fixture.

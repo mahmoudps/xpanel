@@ -105,6 +105,13 @@ language is offered. See [sign-in and passwords](operations/sign-in-interface.md
 
 ## Server directory
 
+**What the xWHM home keeps at hand.** Above the tools, root sees the failed jobs and failed changes nobody
+marked read (`GET /api/admin/notifications`, at most 100, read marks per administrator) and the pinned pages
+(`/api/admin/favorites`, at most 24); every administrator sees the registered applications its privileges allow
+(`applications` in `GET /api/auth/me`, registered under Developer tools). The standard layout shows the same three on the
+dashboard (`surfaces/xwhm/AdminHome.tsx`). The links of installed plugins appear on the xPanel home, grouped with the
+account information, when the plan allows their feature.
+
 **Section packing on the xWHM home.** Sections differ a lot in length, so a plain grid leaves holes under short
 cards. The home packs them instead (`packColumns` in `tools.ts`): as many columns of at least 280 px as fit, then each
 section, in menu order, goes into the column that is currently shortest (a tie goes to the inline-start column). The
@@ -226,14 +233,14 @@ page. Site health and Resources & quotas move from General to Metrics, where sit
 | Email | Global Email Filters | Email filters |
 | Email | Email Filters | Email filters; per mailbox in xMail Email filters |
 | Email | Email Deliverability | Deliverability |
-| Email | Address Importer | Not provided |
+| Email | Address Importer | Email accounts → Import addresses |
 | Email | Spam Filters | Spam filters |
 | Email | Encryption | Email encryption |
-| Email | BoxTrapper | Not provided as a page; Spam quarantine is the nearest tool |
+| Email | BoxTrapper | Spam filters → BoxTrapper; per mailbox in xMail Spam |
 | Email | Calendars and Contacts (Configuration, Sharing, Management) | Calendars and contacts; xMail Calendars & address books |
 | Email | Email Disk Usage | Email accounts (mailbox usage); xMail Disk usage |
 | Files | File Manager | File manager |
-| Files | Images | Not provided |
+| Files | Images | File manager → Image tools on an image |
 | Files | Directory Privacy | Directory privacy |
 | Files | Disk Usage | Resources & quotas |
 | Files | Web Disk | Web Disk |
@@ -412,16 +419,16 @@ media, web-application selectors) are not part of the base product and have no x
 
 | Reference section (in order) | xWHM pages |
 |---|---|
-| Server Configuration (basic setup, root password, tweak settings, cron, server profile, time, terminal, update preferences, link server nodes) | Server configuration: Set up this server, Server tuning, Panel settings, Scheduled tasks, Server nodes, Server role, Server assistant, Terminal, File sharing links, Panel data & recovery. Root password: Security center → Password and authenticator. Analytics, quotas setup and marketplace: not provided. |
+| Server Configuration (basic setup, root password, tweak settings, cron, server profile, time, terminal, update preferences, link server nodes) | Server configuration: Set up this server, Server tuning, Panel settings, Scheduled tasks, Server nodes, Server role, Server assistant, Terminal, File sharing links, Panel data & recovery. Root password: Security center → SSH. Analytics, quotas setup and marketplace: not provided. |
 | Support | Support |
 | Networking Setup (hostname, resolvers) | Networking, Trusted proxies |
 | Security Center (brute-force protection, host access, root SSH keys, ModSecurity, password strength, security advisor, two-factor, compiler and traceroute access) | Security advisor, Password and authenticator, SSH, Panel access, Firewall, Intrusion detection, Flood protection, Web application firewall, Account isolation, Antivirus, Audit log |
-| Server Contacts (contact manager, system mail preferences) | Notifications |
+| Server Contacts (contact manager, system mail preferences) | Notifications (with System mail) |
 | Resellers | Resellers, Reseller privileges, IPs & nameservers |
 | Service Configuration (Apache, mail server, FTP, nameserver selection, service SSL certificates, service manager) | Services, Web server, Default index files, NGINX reverse proxy, Mail server, FTP server, FTP log analysis, DNS server, Service certificates, Configuration health |
 | Locales | Languages, My preferences |
 | Backup (configuration, restoration, user selection, file and directory restoration) | Server backups, Backup destinations, Restore accounts, Restore files |
-| Clusters (configuration cluster, DNS cluster, remote access key) | DNS cluster; configuration cluster and remote access key: not provided |
+| Clusters (configuration cluster, DNS cluster, remote access key) | DNS cluster; configuration cluster: Server nodes → Shared settings; remote access key: not provided |
 | System Reboot | Not provided as a page |
 | Server Status (Apache status, daily process log, server information, service status, task queue) | Server dashboard (`/whm?view=overview`), Apache status, Server information, Jobs |
 | Account Information (list accounts, parked domains, subdomains, suspended, over quota, bandwidth, account enhancements) | Accounts, Account enhancements, Account health & repair, Bandwidth |

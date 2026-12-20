@@ -857,6 +857,24 @@ pub struct ServerSshSettings {
     pub jail: ShellJailPolicy,
 }
 
+/// Kernel, journal and OPcache values xPanel renders on the host. An unset value keeps the system's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct HostTuning {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swappiness: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub somaxconn: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_max: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal_max_use_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opcache_memory_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opcache_files: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSettings {
@@ -889,6 +907,8 @@ pub struct ServerSettings {
     pub ssh: Option<ServerSshSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_ttl: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_tuning: Option<HostTuning>,
 }
 
 // ---- Firewall ----------------------------------------------------------------------------------

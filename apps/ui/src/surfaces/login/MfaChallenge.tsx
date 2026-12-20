@@ -10,7 +10,6 @@ export interface MfaChallengeProps {
   readonly username: string
   readonly password: string
   readonly externalSignIn?: boolean
-  readonly oidcToken?: string
   readonly onCancel: () => void
   readonly onSuccess: (res: LoginSuccessResponse) => Promise<void>
 }
@@ -19,7 +18,6 @@ export function MfaChallenge({
   username,
   password,
   externalSignIn = false,
-  oidcToken,
   onCancel,
   onSuccess,
 }: MfaChallengeProps) {
@@ -44,7 +42,7 @@ export function MfaChallenge({
     try {
       const payload = externalSignIn
         ? {
-            ...(oidcToken ? { oidcToken } : { external: true }),
+            external: true,
             ...(useRecovery ? { recoveryCode: trimmed } : { totpCode: trimmed }),
           }
         : {

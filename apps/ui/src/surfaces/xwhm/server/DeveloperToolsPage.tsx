@@ -20,6 +20,7 @@ import {
 } from '../../../components/index.ts'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { RegisteredAppsSection } from './RegisteredAppsSection.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -27,6 +28,7 @@ import {
   type ParsedErrorInfo,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { LifecycleHooks } from './LifecycleHooks.tsx'
 
 interface ApiShellFunction {
   readonly module: string
@@ -309,6 +311,12 @@ export default function DeveloperToolsPage(props: WorkspacePageProps) {
                   </CardBody>
                 </Card>
               ),
+            },
+            { value: 'hooks', label: bi(locale, 'Lifecycle hooks', 'خطافات دورة الحياة'), content: <LifecycleHooks /> },
+            {
+              value: 'applications',
+              label: bi(locale, 'Registered applications', 'التطبيقات المسجلة'),
+              content: <RegisteredAppsSection />,
             },
           ]}
         />

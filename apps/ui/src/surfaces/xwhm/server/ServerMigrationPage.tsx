@@ -28,6 +28,7 @@ import {
   bi,
   extractErrorInfo,
   formatTimestamp,
+  sectionLabel,
   usePageIdentity,
   type WorkspacePageProps,
 } from './shared.tsx'
@@ -65,16 +66,6 @@ function windowLabel(locale: LocaleCode, w: string): string {
     case '24': return bi(locale, 'One day', 'يوم واحد')
     case '168': return bi(locale, 'Seven days', 'سبعة أيام')
     default: return bi(locale, 'Until I withdraw it', 'حتى أسحبه')
-  }
-}
-
-function sectionLabel(locale: LocaleCode, id: string): string {
-  switch (id) {
-    case 'tweak-settings': return bi(locale, 'Panel settings', 'إعدادات اللوحة')
-    case 'update-preferences': return bi(locale, 'Update preferences', 'تفضيلات التحديث')
-    case 'maintenance-schedule': return bi(locale, 'Maintenance schedule', 'جدول الصيانة')
-    case 'sign-in-policy': return bi(locale, 'Sign-in policy', 'سياسة تسجيل الدخول')
-    default: return id
   }
 }
 
@@ -404,6 +395,11 @@ export default function ServerMigrationPage(props: WorkspacePageProps) {
                         )
                       })}
                     </ul>
+                    <p className="text-sm text-muted">
+                      {bi(locale,
+                        'Move firewall rules with Export and Import on the firewall page, where each change is confirmed.',
+                        'انقل قواعد الجدار الناري بالتصدير والاستيراد من صفحته، حيث يُؤكَّد كل تغيير.')}
+                    </p>
                     <div className="flex flex-wrap items-center gap-4">
                       <Button variant="primary" loading={busy} disabled={busy || picked.length === 0} onClick={() => void takeSettings(chosen, settings.digest)}>
                         {bi(locale, 'Take the chosen settings', 'أخذ الإعدادات المختارة')}

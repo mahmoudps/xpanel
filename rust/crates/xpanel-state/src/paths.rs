@@ -40,6 +40,9 @@ pub fn scope_dir(scope: Scope) -> String {
     }
 }
 
+/// The server's saved DNS resolvers: `{ "resolvers": [ip] }`.
+pub const RESOLVERS_FILE: &str = "ops-resolvers.json";
+
 /// A server setting saved by the server settings store (`ServerSettingsStore`), by its path
 /// inside the server folder.
 pub fn server_file(rel: &str) -> String {

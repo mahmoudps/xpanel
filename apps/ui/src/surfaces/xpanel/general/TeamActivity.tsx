@@ -1,0 +1,93 @@
+import { useState } from 'react'
+import { Bdi } from '../../../components/Bdi.tsx'
+import { Button } from '../../../components/Button.tsx'
+import { Card, CardHeader } from '../../../components/Card.tsx'
+import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { ErrorState } from '../../../components/ErrorState.tsx'
+import { TableSkeleton } from '../../../components/Skeleton.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { apiGet } from '../../../lib/api-client.ts'
+import { formatDateTime } from '../../../lib/formatters.ts'
+import { useI18n } from '../../../lib/i18n.tsx'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { stateLabel } from '../../../lib/state-labels.ts'
+import { bi, extractErrorMessage } from './shared.tsx'
+
+interface ActivityRow {
+  readonly id: string
+  readonly at: string
+  readonly caller: string
+  readonly kind: 'owner' | 'team'
+  readonly action: string
+  readonly label: string
+  readonly target: string
+  readonly outcome: string
+}
+
+/** What the owner and the team members changed in this account, newest first. */
+export function TeamActivity() {
+  const { locale, t } = useI18n()
+  const [before, setBefore] = useState<string | null>(null)
+  const { data, loading, error, reload } = useLiveResource(
+    signal => apiGet<{ entries: readonly ActivityRow[] }>(`/api/account/team-audit${before ? `?before=${before}` : ''}`, { signal }),
+    { deps: [before] },
+  )
+  const entries = data?.entries ?? []
+  const columns: readonly DataTableColumn<ActivityRow>[] = [
+    {
+      id: 'action',
+      header: bi(locale, 'Action', 'الإجراء'),
+      mobileRole: 'primary',
+      cell: row => (
+        <div className="min-w-0">
+          <span className="block wrap-anywhere text-text">{row.label}</span>
+          <Bdi className="block wrap-anywhere font-mono text-[12px] text-muted">{row.action}</Bdi>
+          <Bdi className="block wrap-anywhere text-[13px] text-muted">{row.target}</Bdi>
+        </div>
+      ),
+    },
+    {
+      id: 'caller',
+      header: bi(locale, 'User', 'المستخدم'),
+      mobileRole: 'secondary',
+      cell: row => <span><Bdi>{row.caller}</Bdi> ({row.kind === 'owner' ? bi(locale, 'owner', 'المالك') : bi(locale, 'team', 'الفريق')})</span>,
+    },
+    { id: 'at', header: bi(locale, 'Time', 'الوقت'), mobileRole: 'secondary', cell: row => <Bdi>{formatDateTime(row.at, locale)}</Bdi> },
+    {
+      id: 'outcome',
+      header: t('common.status'),
+      align: 'end',
+      mobileRole: 'metric',
+      cell: row => <StatusBadge tone={row.outcome === 'ok' ? 'ok' : 'bad'} label={stateLabel(locale, row.outcome)} />,
+    },
+  ]
+
+  return (
+    <Card>
+      <CardHeader
+        title={bi(locale, 'Account activity', 'نشاط الحساب')}
+        actions={
+          <div className="flex gap-2">
+            {before && <Button size="sm" variant="secondary" onClick={() => setBefore(null)}>{bi(locale, 'Newest', 'الأحدث')}</Button>}
+            <Button size="sm" variant="secondary" disabled={entries.length < 50} onClick={() => setBefore(entries[entries.length - 1]?.id ?? null)}>{bi(locale, 'Older', 'الأقدم')}</Button>
+          </div>
+        }
+      />
+      {error && !data ? (
+        <ErrorState message={extractErrorMessage(error, locale).message} onRetry={() => void reload()} />
+      ) : loading && !data ? (
+        <TableSkeleton rows={5} columns={4} />
+      ) : (
+        <DataTable
+          rows={entries}
+          columns={columns}
+          getRowId={row => row.id}
+          getRowLabel={row => `${row.action} ${row.caller} ${row.target}`}
+          searchable
+          emptyTitle={bi(locale, 'No activity recorded', 'لا يوجد نشاط مسجل')}
+          emptyDescription={bi(locale, 'Sign-ins and changes of the account appear here.', 'تظهر هنا عمليات الدخول والتغييرات في الحساب.')}
+        />
+      )}
+    </Card>
+  )
+}

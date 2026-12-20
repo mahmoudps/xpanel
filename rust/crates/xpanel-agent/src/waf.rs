@@ -12,17 +12,18 @@ use std::path::Path;
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Limit, OsFamily, Result, XpanelError};
 use xpanel_os::types::{
-    EdgeExtras, ModsecurityRuleEngine, ModsecuritySettings, RatePer, WafGlobalPolicy, WafRateLimit,
-    WafSitePolicy,
+    EdgeExtras, ModsecurityRuleEngine, ModsecuritySettings, RatePer, VendorRuleFile,
+    WafGlobalPolicy, WafRateLimit, WafSitePolicy,
 };
-use xpanel_os::web::{modsec_rule_ids, modsec_rule_problem};
+use xpanel_os::web::{MODSEC_VENDOR_DIR, modsec_rule_ids, modsec_rule_problem};
+use xpanel_state::paths::server_file;
 use xpanel_state::types::{SecFloodPolicy, SecRecord, SecWafPolicy, SecWafSites};
 
 use crate::state_store::read_json_if_exists;
+use crate::waf_vendors::Vendors;
 
 /// The custom rule store `/host/security-tools/waf-rules` keeps.
 pub const RULES_STATE: &str = "server/security-tools/waf-rules.json";
-const VENDORS_STATE: &str = "server/security-tools/waf-vendors.json";
 const MAX_RULES: usize = 500;
 
 /// Where each OS family installs the nginx connector, the engine configuration and the CRS.
@@ -116,12 +117,12 @@ fn read_state<T: serde::de::DeserializeOwned>(root: &Path, rel: &str) -> Result<
 }
 
 /// The ModSecurity state on this host for the saved policy, and the settings to render.
-pub fn modsecurity_for(
+pub(crate) fn modsecurity_for(
     enabled: bool,
     family: OsFamily,
     probe: &dyn Probe,
     rules: &Value,
-    crs_disabled: &[String],
+    vendors: &Vendors,
 ) -> (Option<ModsecuritySettings>, Value) {
     if !enabled {
         return (None, json!({ "state": "off", "reason": null }));
@@ -142,6 +143,7 @@ pub fn modsecurity_for(
         );
     };
     let crs_dir = paths.crs_dirs.iter().find(|d| probe.dir(d)).copied();
+    let crs_disabled = &vendors.crs_disabled_files;
     let crs_files = crs_dir.filter(|_| !crs_disabled.is_empty()).map(|d| {
         probe
             .rule_files(&format!("{d}/rules"))
@@ -149,6 +151,21 @@ pub fn modsecurity_for(
             .filter(|n| !crs_disabled.contains(n))
             .collect()
     });
+    let vendor_files: Vec<VendorRuleFile> = vendors
+        .vendors
+        .iter()
+        .filter(|v| v.enabled)
+        .flat_map(|v| {
+            probe
+                .rule_files(&format!("{MODSEC_VENDOR_DIR}/{}", v.id))
+                .into_iter()
+                .filter(|name| !v.disabled_files.contains(name))
+                .map(|file| VendorRuleFile {
+                    vendor: v.id.clone(),
+                    file,
+                })
+        })
+        .collect();
     let rule_engine = match rules["deployedEngine"].as_str() {
         Some("On") => Some(ModsecurityRuleEngine::On),
         Some("DetectionOnly") => Some(ModsecurityRuleEngine::DetectionOnly),
@@ -167,7 +184,7 @@ pub fn modsecurity_for(
             crs_dir: crs_dir.map(str::to_owned),
             rule_engine,
             crs_files,
-            vendor_files: None,
+            vendor_files: (!vendor_files.is_empty()).then_some(vendor_files),
             custom_rules: (!custom.is_empty()).then_some(custom),
         }),
         json!({ "state": "verified", "reason": null }),
@@ -215,13 +232,9 @@ pub fn read_edge_waf(
         .map(|r| r.policy.sites)
         .unwrap_or_default();
     let rules = read_state::<Value>(root, RULES_STATE)?.unwrap_or(Value::Null);
-    let crs_disabled: Vec<String> = read_state::<Value>(root, VENDORS_STATE)?
-        .and_then(|v| {
-            serde_json::from_value(v.get("crsDisabledFiles").cloned().unwrap_or_default()).ok()
-        })
-        .unwrap_or_default();
-    let (modsec, modsecurity) =
-        modsecurity_for(waf.modsecurity, family, probe, &rules, &crs_disabled);
+    let vendors: Vendors =
+        read_state(root, &server_file(crate::waf_vendors::FILE))?.unwrap_or_default();
+    let (modsec, modsecurity) = modsecurity_for(waf.modsecurity, family, probe, &rules, &vendors);
     let mut sites = BTreeMap::new();
     for (name, account_id) in domains {
         // A switch saved for a domain that later moved to another account is not inherited.
@@ -416,7 +429,8 @@ mod tests {
             files: vec![],
             dirs: vec![],
         };
-        let (settings, state) = modsecurity_for(true, OsFamily::Debian, &none, &rules, &[]);
+        let (settings, state) =
+            modsecurity_for(true, OsFamily::Debian, &none, &rules, &Vendors::default());
         assert!(settings.is_none());
         assert_eq!(state["state"], json!("host_gated"));
         assert_eq!(state["reason"], json!("nginx-modsecurity-module-missing"));
@@ -425,9 +439,25 @@ mod tests {
             files: vec!["/usr/lib/nginx/modules/ngx_http_modsecurity_module.so"],
             dirs: vec![],
         };
-        let (_, state) = modsecurity_for(true, OsFamily::Debian, &module_only, &rules, &[]);
+        let (_, state) = modsecurity_for(
+            true,
+            OsFamily::Debian,
+            &module_only,
+            &rules,
+            &Vendors::default(),
+        );
         assert_eq!(state["reason"], json!("modsecurity-engine-config-missing"));
 
+        let vendors: Vendors = serde_json::from_value(json!({
+            "crsDisabledFiles": ["REQUEST-942.conf"],
+            "vendors": [
+                { "id": "ex", "name": "Example", "description": "", "version": "1",
+                  "enabled": true, "autoUpdate": false, "disabledFiles": ["REQUEST-901.conf"] },
+                { "id": "off", "name": "Off", "description": "", "version": "1",
+                  "enabled": false, "autoUpdate": false, "disabledFiles": [] },
+            ],
+        }))
+        .unwrap();
         let host = Fake {
             files: vec![
                 "/usr/lib/nginx/modules/ngx_http_modsecurity_module.so",
@@ -435,21 +465,23 @@ mod tests {
             ],
             dirs: vec!["/usr/share/modsecurity-crs"],
         };
-        let (settings, state) = modsecurity_for(
-            true,
-            OsFamily::Debian,
-            &host,
-            &rules,
-            &["REQUEST-942.conf".to_owned()],
-        );
+        let (settings, state) = modsecurity_for(true, OsFamily::Debian, &host, &rules, &vendors);
         assert_eq!(state["state"], json!("verified"));
         let s = settings.unwrap();
         assert_eq!(s.engine_conf, "/etc/modsecurity/modsecurity.conf");
         assert_eq!(s.rule_engine, Some(ModsecurityRuleEngine::DetectionOnly));
         assert_eq!(s.crs_files, Some(vec!["REQUEST-901.conf".to_owned()]));
         assert_eq!(s.custom_rules.as_ref().map(Vec::len), Some(1));
+        let loaded = s.vendor_files.unwrap();
+        assert!(
+            loaded
+                .iter()
+                .all(|f| f.vendor == "ex" && f.file == "REQUEST-942.conf")
+        );
+        assert_eq!(loaded.len(), 1);
 
-        let (settings, state) = modsecurity_for(false, OsFamily::Debian, &host, &rules, &[]);
+        let (settings, state) =
+            modsecurity_for(false, OsFamily::Debian, &host, &rules, &Vendors::default());
         assert!(settings.is_none());
         assert_eq!(state["state"], json!("off"));
     }

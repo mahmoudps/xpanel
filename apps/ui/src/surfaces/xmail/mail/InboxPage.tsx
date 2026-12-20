@@ -86,7 +86,7 @@ const MAILBOX_LIVE_TOPICS = ['state', 'job', ...MAIL_EVENT_TOPICS] as const
 function resolveFolderFromLocation(pathname: string, search: string): string {
   const params = new URLSearchParams(search)
   const queryFolder = params.get('folder')?.trim()
-  if (queryFolder) return queryFolder
+  if (queryFolder) return queryFolder.toUpperCase() === 'INBOX' ? 'INBOX' : queryFolder
   if (pathname === '/mail/sent') return 'Sent'
   if (pathname === '/mail/drafts') return 'Drafts'
   if (pathname === '/mail/trash') return 'Trash'
@@ -200,6 +200,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
   const listPane = useRef<HTMLElement>(null)
   const readerPane = useRef<HTMLElement>(null)
+  const quickReplyField = useRef<HTMLTextAreaElement>(null)
   const searchField = useRef<HTMLInputElement>(null)
   const listGenerationRef = useRef(0)
   const readGenerationRef = useRef(0)
@@ -273,32 +274,31 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
   // A folder or server search owns both the visible rows and the reader. A late read
   // (or a manifest for its attachments) cannot fill a different folder.
-  const resetReader = useCallback(() => {
+  const resetReader = useCallback((keepSelection = false) => {
     readGenerationRef.current++
     setActiveUid(null)
     setActiveMessage(null)
     setReaderError(null)
     setReaderLoading(false)
-    setSelectedUids(new Set())
+    if (!keepSelection) setSelectedUids(new Set())
   }, [])
 
   const loadFolder = useCallback(
-    async (folder: string, preserveSelection = false, requestedUid?: number) => {
+    async (folder: string, mode: 'open' | 'refresh' | 'background' = 'open', requestedUid?: number) => {
       const token = ++listGenerationRef.current
+      const read = readGenerationRef.current
+      const preserveSelection = mode !== 'open'
       setListLoading(!preserveSelection)
       setLoadingOlder(false)
-      setListError(null)
+      if (!preserveSelection) setListError(null)
       setServerSearchState(null)
       if (!preserveSelection) resetReader()
 
       try {
         const res = await fetchFolderMessages(folder, 0, pageSize)
-        if (token !== listGenerationRef.current) return
+        if (token !== listGenerationRef.current || (mode === 'background' && document.hidden)) return
         if (!Array.isArray(res.messages)) throw new Error(t('states.errorDefaultBody'))
         const messagesList = res.messages
-        if (preserveSelection) {
-          setSelectedUids(prev => new Set(messagesList.filter(m => prev.has(m.uid)).map(m => m.uid)))
-        }
         const reports = newDisplayReports(res, seenReports.current)
         if (reports > 0) {
           pushToast({
@@ -307,6 +307,16 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
             tone: 'info',
           })
         }
+        // A passive first-page check must not replace older pages, a newer selection or a reply in progress.
+        if (mode === 'background' && (messages.length > pageSize || quickReplyField.current?.value ||
+          read !== readGenerationRef.current)) return
+        setListError(null)
+        if (preserveSelection) {
+          // A UID can identify different mail after a mailbox generation change.
+          const previous = new Map(messages.filter(m => m.uidValidityObserved).map(m => [m.uid, m.uidValidity]))
+          setSelectedUids(prev => new Set(messagesList.filter(m => prev.has(m.uid) &&
+            m.uidValidityObserved && m.uidValidity && previous.get(m.uid) === m.uidValidity).map(m => m.uid)))
+        }
         setMessages(messagesList)
         setTotalMessages(res.total ?? null)
         setHasMore(res.hasMore === true)
@@ -314,23 +324,17 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         setCanMove(res.capabilities?.move === true)
         setCanFlag(res.capabilities?.flag === true)
 
-        const targetUid = requestedUid ?? (
-          preserveSelection && activeUid && messagesList.some(m => m.uid === activeUid)
-            ? activeUid : messagesList[0]?.uid ?? null
-        )
-
-        // A refresh keeps the open message: its body never changes on the server, and its flags
-        // come with the list row.
-        const keptRow =
-          preserveSelection && targetUid === activeUid
-            ? messagesList.find(m => m.uid === targetUid)
-            : undefined
-        if (keptRow) {
-          setActiveMessage(prev => (prev ? { ...prev, flagged: keptRow.flagged === true } : prev))
-        } else if (targetUid !== null) {
-          void openMessageByUid(targetUid, folder)
-        } else {
-          resetReader()
+        // The detail endpoint marks mail read. Only a direct link or a user action can open it.
+        if (requestedUid !== undefined) {
+          void openMessageByUid(requestedUid, folder)
+        } else if (preserveSelection && activeUid !== null && read === readGenerationRef.current) {
+          const kept = messagesList.find(m => m.uid === activeUid && m.uidValidityObserved && m.uidValidity &&
+            m.uidValidity === activeMessage?.uidValidity)
+          if (kept) {
+            setActiveMessage(prev => prev && { ...prev, flagged: kept.flagged === true, unread: kept.unread })
+          } else {
+            resetReader(true)
+          }
         }
       } catch (err) {
         if (token !== listGenerationRef.current) return
@@ -342,7 +346,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         if (token === listGenerationRef.current) setListLoading(false)
       }
     },
-    [activeUid, locale, openMessageByUid, pageSize, pushToast, resetReader, t],
+    [activeMessage, activeUid, locale, messages, openMessageByUid, pageSize, pushToast, resetReader, t],
   )
 
   const runServerSearch = useCallback(
@@ -422,7 +426,11 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
       void runServerSearch(initialQuery, activeFolder)
     } else {
       const requestedUid = initialUidParam && /^[1-9]\d*$/.test(initialUidParam) ? Number(initialUidParam) : undefined
-      void loadFolder(activeFolder, false, requestedUid)
+      void loadFolder(activeFolder, 'open', requestedUid)
+    }
+    return () => {
+      listGenerationRef.current++
+      readGenerationRef.current++
     }
     // Reload on navigation, never on a row selection or a change to the input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -432,8 +440,8 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   // refetch it through the shared refresh controller instead of a resource.
   const refreshListRef = useRef<() => Promise<void> | void>(() => {})
   refreshListRef.current = () => {
-    if (actionBusy || listLoading || loadingOlder || uncertainOutcome || serverSearchState?.active || listError?.query) return
-    return loadFolder(activeFolder, true)
+    if (actionBusy || readerLoading || listLoading || loadingOlder || uncertainOutcome || serverSearchState?.active || listError?.query) return
+    return loadFolder(activeFolder, 'background')
   }
   useEffect(
     () =>
@@ -441,8 +449,10 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
         refresh: () => refreshListRef.current(),
         topics: MAIL_EVENT_TOPICS,
         source: liveWsClient,
+        // Mail delivery can happen without a panel event, even on a connected socket.
+        pollWhileConnected: activeFolder === 'INBOX',
       }).start(),
-    [],
+    [activeFolder],
   )
 
   const selectFolder = (folder: string) => {
@@ -857,7 +867,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const refresh = useCallback(() => {
     const query = listError?.query ?? serverSearchState?.query
     void loadMeta()
-    return query ? runServerSearch(query, activeFolder) : loadFolder(activeFolder, listReady)
+    return query ? runServerSearch(query, activeFolder) : loadFolder(activeFolder, listReady ? 'refresh' : 'open')
   }, [activeFolder, listError?.query, listReady, loadFolder, loadMeta, runServerSearch, serverSearchState?.query])
 
   const secondaryHeaderActions = useMemo(() => {
@@ -894,6 +904,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
   const activeFolderUnread =
     folderEntries.allTargetFolders.find(item => item.folder === activeFolder)?.unread ?? null
   const showReader = listReady && activeUid !== null
+  const showFolders = listReady && messages.length > 0
   const partialAttachments = filterMode === 'attachments' && messages.some(row => row.attachments == null)
   const filtered = Boolean(searchInput.trim() || serverSearchState?.active || filterMode !== 'all')
   const clearSearch = () => {
@@ -939,14 +950,14 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
           onRetry={() => {
             setUncertainOutcome(false)
             void loadMeta()
-            void loadFolder(activeFolder, true)
+            void loadFolder(activeFolder, 'refresh')
           }}
         />
       )}
 
       <div className="@container/mail rounded-card border border-line bg-surface shadow-[var(--shadow)] overflow-hidden">
         {/* Mobile folder switcher */}
-        <div className={`${showReader ? '@min-[64rem]/mail:hidden' : ''} border-b border-line p-3 bg-subtle flex flex-wrap items-center gap-2`}>
+        <div className={`${showFolders ? '@min-[64rem]/mail:hidden' : ''} border-b border-line p-3 bg-subtle flex flex-wrap items-center gap-2`}>
           <label htmlFor="xmail-mobile-folder" className="text-[13px] leading-[20px] font-medium text-text-2">
             {mailText(locale, 'folders')}
           </label>
@@ -967,11 +978,11 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
 
         <div className={`grid grid-cols-1 items-start ${showReader
           ? '@min-[46rem]/mail:grid-cols-[minmax(0,42%)_minmax(0,1fr)] @min-[64rem]/mail:grid-cols-[13rem_minmax(0,32%)_minmax(0,1fr)]'
-          : ''}`}>
+          : showFolders ? '@min-[64rem]/mail:grid-cols-[13rem_minmax(0,1fr)]' : ''}`}>
           {/* Pane 1: Folders Sidebar */}
           <aside
             aria-label={mailText(locale, 'folders')}
-            className={`hidden ${showReader ? '@min-[64rem]/mail:flex' : ''} flex-col border-e border-line bg-subtle p-3 gap-4 self-stretch`}
+            className={`hidden ${showFolders ? '@min-[64rem]/mail:flex' : ''} flex-col border-e border-line bg-subtle p-3 gap-4 self-stretch`}
           >
             <div>
               <h2 className="px-2 pb-2 text-[12px] leading-[18px] font-semibold text-text-2">
@@ -1321,13 +1332,15 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           type="button"
                           onClick={() => {
                             // Only an explicit row choice moves focus. Background refresh never scrolls.
-                            readerPane.current?.focus({ preventScroll: true })
-                            readerPane.current?.scrollIntoView({ block: 'start' })
                             void openMessageByUid(
                               msg.uid,
                               activeFolder,
                               serverSearchState?.active ? { searchUidValidity: serverSearchState.uidValidity } : undefined,
                             )
+                            requestAnimationFrame(() => {
+                              readerPane.current?.focus({ preventScroll: true })
+                              readerPane.current?.scrollIntoView({ block: 'start' })
+                            })
                           }}
                           aria-current={isCurrent ? 'true' : undefined}
                           className="flex-1 min-w-0 text-start px-2 py-1 rounded-control cursor-pointer space-y-0.5 focus-visible:outline-2"
@@ -1806,6 +1819,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     </label>
                     <textarea
                       id="xmail-quick-reply-body"
+                      ref={quickReplyField}
                       rows={3}
                       dir="auto"
                       value={quickReplyText}

@@ -11,6 +11,7 @@ import { passwordSettingsRoute } from '../../lib/password-settings.ts'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { RouteSectionDef } from '../../lib/types.ts'
 import { getSurfaceManifest } from '../../surfaces/manifests.ts'
+import AdminHome from '../../surfaces/xwhm/AdminHome.tsx'
 import type { UiThemeId } from '../registry.ts'
 import { AccountInfo } from './AccountInfo.tsx'
 import { OVERVIEW_VIEW, TOOLS_HOME_LINK, TOOLS_HOME_ROUTES } from './catalog.ts'
@@ -70,7 +71,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
 
   let home: ReactNode = null
   if (onToolsHome) {
-    if (surface === 'xwhm') home = <ToolsHome title={t('toolsGrid.whm.homeTitle')} layout="list" />
+    if (surface === 'xwhm') home = <ToolsHome title={t('toolsGrid.whm.homeTitle')} layout="list" lead={principal?.kind === 'root' || me?.applications?.length ? <AdminHome layout="tools" /> : undefined} />
     else if (surface === 'xmail') home = <ToolsHome title={t('toolsGrid.mail.homeTitle')} aside={<MailboxInfo />} />
     else home = <ToolsHome title={t('toolsGrid.homeTitle')} aside={<AccountInfo />} />
   }
@@ -216,6 +217,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
               {t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
             </div>
           ) : null}
+          {me?.qualificationMode ? <div className="tg-banner" role="status">{t('shell.qualificationBanner')}</div> : null}
           {home ?? children}
         </main>
       </div>

@@ -241,12 +241,16 @@ pub async fn apply(
 
 /// Converges every account (or the one given) that has PostgreSQL roles or databases, so a
 /// suspension or unsuspension takes effect on the server with the rest of the state apply.
-pub async fn apply_all(
+pub(crate) async fn apply_all(
     exec: &LinuxHostExecutor,
     store: &StateStore,
     account_id: Option<&str>,
+    restore: Option<&crate::ports::AccountRestore>,
 ) -> Result<()> {
-    for acc in store.list_stored_accounts(None)? {
+    for mut acc in store.list_stored_accounts(None)? {
+        if let Some(request) = restore.filter(|r| r.account_id == acc.id) {
+            request.project(&mut acc.status, &mut acc.trash)?;
+        }
         if account_id.is_some_and(|id| id != acc.id) {
             continue;
         }

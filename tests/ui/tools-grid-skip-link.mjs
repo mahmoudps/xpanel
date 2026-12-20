@@ -30,6 +30,9 @@ async function checkNavigation(browser, surface, language, theme) {
       adminPreferences: { language, theme, density: 'comfortable' },
     },
     '/api/auth/ui-preferences': { state: 'default', uiTheme: 'tools-grid', stylesheet: null, revision: 'offline' },
+    '/api/account/plugins': { items: [] },
+    '/api/admin/favorites': { routes: [] },
+    '/api/admin/notifications': { items: [], unread: 0 },
     '/api/account/home': {
       account: { username: 'demo', primaryDomain: 'example.test', ipv4: '192.0.2.1', home: '/home/demo' },
       plan: { name: 'Example', caps: {}, resources: {} }, lastSignInAt: '2026-01-01T00:00:00Z',

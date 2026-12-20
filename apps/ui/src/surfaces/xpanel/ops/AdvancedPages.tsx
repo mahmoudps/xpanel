@@ -432,7 +432,13 @@ export function CronPage({ surface, section, page }: WorkspacePageProps) {
         {
           id: 'mailto',
           label: tr(locale, 'Output email', 'بريد المخرجات'),
-          value: mailtoData?.mailto ? <TechnicalCode>{mailtoData.mailto}</TechnicalCode> : tr(locale, 'None', 'لا يوجد'),
+          value: !data.capabilities.outputEmail ? (
+            tr(locale, 'No mail server on this host', 'لا يوجد خادم بريد على هذا الخادم')
+          ) : mailtoData?.mailto ? (
+            <TechnicalCode>{mailtoData.mailto}</TechnicalCode>
+          ) : (
+            tr(locale, 'None', 'لا يوجد')
+          ),
         },
       ]
     : []

@@ -1756,6 +1756,18 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
         limits,
         bandwidth_relief_date,
         logs,
+        trash: if let Some(trash) = &a.trash {
+            if a.status != AccountStatus::Suspended || a.home_move.is_some() {
+                return Err(validation("an account in the trash must remain suspended"));
+            }
+            Some(crate::AccountTrash {
+                moved_at: parse_iso_utc(&trash.moved_at, "trash.movedAt")?,
+                restoring_revision: trash.restoring_revision,
+                was_suspended: trash.was_suspended,
+            })
+        } else {
+            None
+        },
         suspend_locked: a.suspend_locked,
         home_move,
     })
@@ -2726,7 +2738,33 @@ pub fn validate_server_settings(s: &ServerSettings, allow_prefork: bool) -> Resu
             .map(|ssh| validate_server_ssh_settings(ssh, &port_set))
             .transpose()?,
         default_ttl: s.default_ttl,
+        host_tuning: s
+            .host_tuning
+            .as_ref()
+            .map(validate_host_tuning)
+            .transpose()?,
     })
+}
+
+/// Rendered into sysctl, journald and the PHP-FPM command line, so every value is bounded here.
+fn validate_host_tuning(t: &HostTuning) -> Result<HostTuning> {
+    for (name, value, range) in [
+        ("swappiness", t.swappiness, 0..=200),
+        ("somaxconn", t.somaxconn, 128..=65_535),
+        ("fileMax", t.file_max, 65_536..=i64::MAX as u64),
+        ("journalMaxUseMib", t.journal_max_use_mib, 64..=1_048_576),
+        ("opcacheMemoryMib", t.opcache_memory_mib, 8..=4096),
+        ("opcacheFiles", t.opcache_files, 200..=1_000_000),
+    ] {
+        if value.is_some_and(|v| !range.contains(&v)) {
+            return Err(validation(format!(
+                "hostTuning.{name} must be between {} and {}",
+                range.start(),
+                range.end()
+            )));
+        }
+    }
+    Ok(t.clone())
 }
 
 pub const SSH_ROOT_LOGINS: [&str; 4] = ["prohibit-password", "no", "yes", "forced-commands-only"];
@@ -3800,7 +3838,6 @@ pub fn validate_panel_settings_fields(f: &PanelSettingsFields) -> Result<PanelSe
         offline_mode: f.offline_mode,
         offline_message: f.offline_message.clone(),
         developer_mode: f.developer_mode,
-        live_updates: f.live_updates,
         reverse_proxy_allowed_hosts: hosts,
     })
 }
@@ -3813,7 +3850,6 @@ pub fn validate_panel_settings_record(r: &PanelSettingsRecord) -> Result<PanelSe
         offline_mode: r.offline_mode,
         offline_message: r.offline_message.clone(),
         developer_mode: r.developer_mode,
-        live_updates: r.live_updates,
         reverse_proxy_allowed_hosts: r.reverse_proxy_allowed_hosts.clone(),
     })?;
     Ok(PanelSettingsRecord {
@@ -3821,7 +3857,6 @@ pub fn validate_panel_settings_record(r: &PanelSettingsRecord) -> Result<PanelSe
         offline_mode: fields.offline_mode,
         offline_message: fields.offline_message,
         developer_mode: fields.developer_mode,
-        live_updates: fields.live_updates,
         reverse_proxy_allowed_hosts: fields.reverse_proxy_allowed_hosts,
         updated_at: parse_iso_utc(&r.updated_at, "updatedAt")?,
     })
@@ -4299,6 +4334,7 @@ mod tests {
             limits,
             bandwidth_relief_date: None,
             logs: None,
+            trash: None,
             suspend_locked: None,
             home_move: None,
         }

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CheckCircle2, Download, Plus, RefreshCw, ShieldOff, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, CheckCircle2, Download, Plus, RefreshCw, ShieldOff, Trash2, Upload } from 'lucide-react'
 import {
   Bdi,
   Button,
@@ -26,6 +26,7 @@ import { formatDeadline } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { confirmChange, hasPendingState, useConfirmationWindow, type PendingChange } from './firewall-confirmation.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
+import { FirewallImportDialog, StagedRulesCard, type StagedRules } from './FirewallDraft.tsx'
 import { HostNoticeCard, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 
@@ -56,6 +57,7 @@ interface FirewallStateResponse {
   readonly session: { readonly ip: string | null }
   readonly pending: PendingChange | null
   readonly confirmWindowSeconds: number
+  readonly staged: StagedRules | null
 }
 
 interface FirewallBanEntry {
@@ -104,6 +106,7 @@ export function FirewallPage(props: WorkspacePageProps) {
 
   // Add rule drawer: the revision it was opened on, so a concurrent change is refused (409)
   const [addOpen, setAddOpenState] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [addRevision, setAddRevision] = useState('')
   const setAddOpen = (open: boolean) => {
     if (open) setAddRevision(fw?.revision ?? '')
@@ -237,6 +240,23 @@ export function FirewallPage(props: WorkspacePageProps) {
     })
   }
 
+  const handleMoveRule = async (row: FirewallRule, position: number) => {
+    if (rulesLocked) return
+    setSaving(true)
+    try {
+      await apiPost<FirewallStateResponse>(`/api/firewall/rules/${encodeURIComponent(row.id)}/move`, {
+        position,
+        expectedRevision: fw.revision,
+      })
+      await loadData()
+      pushToast({ tone: 'warn', title: text('Rule moved — confirm change', 'نُقلت القاعدة — أكّد التغيير') })
+    } catch (err) {
+      pushToast({ tone: 'bad', title: text('Move refused', 'رُفض النقل'), description: describeApiError(err, locale).message })
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const handleUnban = async (addresses: readonly string[]) => {
     if (!addresses.length) return
     setSaving(true)
@@ -353,8 +373,27 @@ export function FirewallPage(props: WorkspacePageProps) {
         mobileRole: 'actions',
         cell: (row) => {
           const isSystem = row.id.startsWith('default-')
+          const position = fw?.rules.findIndex((rule) => rule.id === row.id) ?? -1
           return (
             <div className="flex justify-end">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={rulesLocked || position <= 0}
+                aria-label={text('Move rule up', 'نقل القاعدة لأعلى')}
+                onClick={() => void handleMoveRule(row, position - 1)}
+              >
+                <ArrowUp className="size-4" aria-hidden="true" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={rulesLocked || position >= fw.rules.length - 1}
+                aria-label={text('Move rule down', 'نقل القاعدة لأسفل')}
+                onClick={() => void handleMoveRule(row, position + 1)}
+              >
+                <ArrowDown className="size-4" aria-hidden="true" />
+              </Button>
               <Button
                 variant="ghost"
                 size="sm"
@@ -369,7 +408,7 @@ export function FirewallPage(props: WorkspacePageProps) {
         },
       },
     ],
-    [text, rulesLocked],
+    [text, rulesLocked, fw],
   )
 
   const banColumns = useMemo<DataTableColumn<FirewallBanEntry>[]>(
@@ -442,6 +481,13 @@ export function FirewallPage(props: WorkspacePageProps) {
       }}
       secondaryActions={[
         {
+          id: 'import',
+          label: text('Import ruleset JSON', 'استيراد القواعد JSON'),
+          icon: <Upload className="size-4" aria-hidden="true" />,
+          disabled: rulesLocked,
+          onSelect: () => setImportOpen(true),
+        },
+        {
           id: 'export',
           label: text('Export ruleset JSON', 'تصدير القواعد JSON'),
           icon: <Download className="size-4" aria-hidden="true" />,
@@ -492,6 +538,11 @@ export function FirewallPage(props: WorkspacePageProps) {
           )}
         </div>
       )}
+
+      {fw?.staged && !stale && (
+        <StagedRulesCard staged={fw.staged} revision={fw.revision} locked={rulesLocked} onChanged={loadData} />
+      )}
+      {fw && <FirewallImportDialog open={importOpen} onOpenChange={setImportOpen} revision={fw.revision} onChanged={loadData} />}
 
       {fw && !stale && <Tabs
         value={tab}

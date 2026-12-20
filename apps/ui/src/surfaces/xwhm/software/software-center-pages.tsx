@@ -17,7 +17,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
-import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { apiGet, apiPost, apiPut, readIfAllowed } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
@@ -39,7 +39,9 @@ import {
   BundlePackages, PackageControls, PackageLogs, PackageProgress, PackageResult, usePackageRefresh,
   type PackageJob, type ReviewChange,
 } from './package-jobs.tsx'
+import { PluginsSection } from './plugins-section.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { PearPackages } from './PearPackages.tsx'
 
 /** Catalog categories as the server codes them; runtimes keep their product names. */
 const CATEGORY_LABELS: Record<string, readonly [string, string]> = {
@@ -500,29 +502,9 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
   // Distro packages tab
   const [distroPageFilter, setDistroPageFilter] = useState('')
 
-  // Plugin import
-  const [pluginFile, setPluginFile] = useState<File | null>(null)
-  const [pluginOverwrite, setPluginOverwrite] = useState(false)
-
   const filteredCatalog = (sc.view?.components ?? []).filter(c =>
     c.page === 'catalog' && (!categoryFilter || c.category === categoryFilter))
   const distroRows = (sc.view?.components ?? []).filter(c => !distroPageFilter || c.page === distroPageFilter)
-
-  const importPlugin = async () => {
-    if (!pluginFile) return
-    sc.setBusy(true)
-    sc.setError(null)
-    try {
-      const parsed = JSON.parse(await pluginFile.text()) as unknown
-      await apiPost('/api/server/plugins', { package: parsed, overwrite: pluginOverwrite })
-      setPluginFile(null)
-      pushToast({ title: bi(locale, 'Plugin package imported.', 'تم استيراد حزمة الإضافة.'), tone: 'ok' })
-    } catch (err) {
-      sc.setError(parseApiFailure(err, locale))
-    } finally {
-      sc.setBusy(false)
-    }
-  }
 
   const capState: CapabilityState =
     !sc.stale && sc.view?.state === 'read' ? 'verified' : sc.view?.state === 'unavailable' ? 'host-gated' : 'unavailable'
@@ -599,44 +581,8 @@ export function SoftwareCatalogPage(props: WorkspacePageProps) {
             },
             {
               value: 'plugin',
-              label: bi(locale, 'Import plugin', 'استيراد إضافة'),
-              content: (
-                <Card>
-                  <CardHeader
-                    title={bi(locale, 'Import panel plugin package', 'استيراد حزمة إضافة للوحة')}
-                    subtitle={bi(
-                      locale,
-                      'Registers links and icons on the account home page; no third-party code executes.',
-                      'يسجل الروابط والأيقونات في الصفحة الرئيسية للحساب؛ لا يتم تنفيذ أي شيفرة خارجية.',
-                    )}
-                  />
-                  <CardBody className="space-y-4">
-                    <input
-                      type="file"
-                      accept="application/json,.json"
-                      disabled={sc.busy}
-                      onChange={e => setPluginFile(e.target.files?.[0] ?? null)}
-                      aria-label={bi(locale, 'Plugin package file', 'ملف حزمة الإضافة')}
-                      className="ds-input max-w-md"
-                    />
-                    <Switch
-                      checked={pluginOverwrite}
-                      onCheckedChange={setPluginOverwrite}
-                      disabled={sc.busy}
-                      label={bi(locale, 'Replace existing plugin of the same name', 'استبدال الإضافة الموجودة بنفس الاسم')}
-                    />
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      leadingIcon={<Upload className="size-4" />}
-                      disabled={sc.busy || !pluginFile}
-                      onClick={() => void importPlugin()}
-                    >
-                      {bi(locale, 'Import plugin', 'استيراد الإضافة')}
-                    </Button>
-                  </CardBody>
-                </Card>
-              ),
+              label: bi(locale, 'Panel plugins', 'إضافات اللوحة'),
+              content: <PluginsSection />,
             },
           ]}
         />
@@ -945,28 +891,38 @@ export function ModuleInstallersPage(props: WorkspacePageProps) {
       <ApiErrorBanner error={sc.error} onRetry={() => void sc.load()} locale={locale} />
       {sc.feedback}
 
-      {sc.loading && !sc.view ? (
-        <TableSkeleton rows={6} columns={5} />
-      ) : (
-        <ComponentTable
-          rows={filtered}
-          locale={locale}
-          {...sc.table}
-          toolbarExtra={
-            <Select
-              ariaLabel={bi(locale, 'Module group', 'مجموعة الوحدات')}
-              value={groupFilter}
-              onValueChange={setGroupFilter}
-              className="w-44"
-              options={[
-                { value: '', label: bi(locale, 'All modules', 'جميع الوحدات') },
-                ...(sc.view?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
-                { value: 'perl', label: bi(locale, 'Perl modules', 'وحدات Perl') },
-              ]}
-            />
-          }
-        />
-      )}
+      <Tabs
+        defaultValue="modules"
+        items={[
+          {
+            value: 'modules',
+            label: bi(locale, 'Modules', 'الوحدات'),
+            content: sc.loading && !sc.view ? (
+                <TableSkeleton rows={6} columns={5} />
+              ) : (
+                <ComponentTable
+                  rows={filtered}
+                  locale={locale}
+                  {...sc.table}
+                  toolbarExtra={
+                    <Select
+                      ariaLabel={bi(locale, 'Module group', 'مجموعة الوحدات')}
+                      value={groupFilter}
+                      onValueChange={setGroupFilter}
+                      className="w-44"
+                      options={[
+                        { value: '', label: bi(locale, 'All modules', 'جميع الوحدات') },
+                        ...(sc.view?.phpVersions ?? []).map(v => ({ value: v, label: `PHP ${v}` })),
+                        { value: 'perl', label: bi(locale, 'Perl modules', 'وحدات Perl') },
+                      ]}
+                    />
+                  }
+                />
+              ),
+          },
+          { value: 'pear', label: 'PEAR', content: <PearPackages /> },
+        ]}
+      />
 
       <PreviewChangeDialog
         preview={sc.preview}
@@ -1050,7 +1006,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
     async (signal) => {
       const [sv, inst, oc] = await Promise.all([
         apiGet<SiteSoftwareView>('/api/server/site-software', { signal }),
-        apiGet<{ instances: readonly SiteInstanceRow[] }>('/api/server/site-software/instances', { signal }).catch(() => ({ instances: [] })),
+        readIfAllowed(apiGet<{ instances: readonly SiteInstanceRow[] }>('/api/server/site-software/instances', { signal }), { instances: [] }),
         apiGet<OneClickData>('/api/server/software/one-click', { signal }).catch(() => null),
       ])
       return { siteView: sv, instances: inst.instances, oneClick: oc }

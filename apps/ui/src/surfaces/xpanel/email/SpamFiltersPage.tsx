@@ -3,10 +3,12 @@ import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
+import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { Input } from '../../../components/Input.tsx'
 import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
+import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
@@ -16,6 +18,7 @@ import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { BoxTrapperPanel } from '../../BoxTrapper.tsx'
 import {
   ApplicationBadge,
   EmailPageShell,
@@ -96,6 +99,43 @@ function spamPolicyFormValues(s: SpamSettingsState) {
 
 function greylistFormValues(view: GreylistingView): GreylistFormValues {
   return { revision: view.revision, domains: [...view.domains] }
+}
+
+/** Sender verification of one of the account's mailboxes. */
+function MailboxVerification() {
+  const { t } = useI18n()
+  const { tx } = useEmailTx()
+  const { data, error, reload } = useLiveResource(signal =>
+    apiGet<{ mailboxes: { mailbox: string; enabled: boolean }[] }>('/api/mail/boxtrapper', { signal }))
+  const [chosen, setChosen] = useState('')
+  if (!data) {
+    return error
+      ? <ErrorState message={getErrorDetail(error, t('states.errorDefaultBody')).message} onRetry={() => void reload()} />
+      : <TableSkeleton rows={4} columns={2} />
+  }
+  const mailbox = data.mailboxes.find(item => item.mailbox === chosen)?.mailbox
+    ?? (data.mailboxes.find(item => item.enabled) ?? data.mailboxes[0])?.mailbox
+  if (!mailbox) {
+    return <EmptyState title={tx('This account has no mailbox', 'لا توجد صناديق بريد في هذا الحساب')} />
+  }
+  return (
+    <div className="space-y-6">
+      <Field label={tx('Mailbox', 'صندوق البريد')} className="max-w-md">
+        {({ id }) => (
+          <Select
+            id={id}
+            value={mailbox}
+            onValueChange={setChosen}
+            options={data.mailboxes.map(item => ({
+              value: item.mailbox,
+              label: item.enabled ? `${item.mailbox} (${t('common.enabled')})` : item.mailbox,
+            }))}
+          />
+        )}
+      </Field>
+      <BoxTrapperPanel key={mailbox} route={`/api/mail/boxtrapper/${encodeURIComponent(mailbox)}`} />
+    </div>
+  )
 }
 
 export function SpamFiltersPage(props: WorkspacePageProps) {
@@ -369,7 +409,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
   return (
     <EmailPageShell
       {...props}
-      primaryAction={{
+      primaryAction={activeTab === 'verification' ? undefined : {
         label:
           activeTab === 'greylist'
             ? tx('Save greylisting', 'حفظ القائمة الرمادية')
@@ -621,6 +661,11 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                   />
                 </div>
               ),
+            },
+            {
+              value: 'verification',
+              label: tx('Sender verification', 'التحقق من المرسلين'),
+              content: <MailboxVerification />,
             },
           ]}
         />

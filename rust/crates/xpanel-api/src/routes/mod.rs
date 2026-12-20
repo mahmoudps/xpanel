@@ -273,6 +273,8 @@ impl IntoResponse for ApiError {
                 "lockedUntil",
                 "reason",
                 "fields",
+                "securityQuestionsRequired",
+                "questions",
             ];
             let mut details_map = Map::new();
             for (k, v) in self.detail {
@@ -342,6 +344,19 @@ pub fn translate_items(view: &mut Value, list: &str, field: &str, locale: Locale
         if let Some(text) = item.get(field).and_then(Value::as_str) {
             item[field] = json!(t.t(text));
         }
+    }
+}
+
+/// Names the action of every audit entry in the reader's language, beside its stable id.
+pub fn label_audit_entries(view: &mut Value, locale: Locale) {
+    for entry in view["entries"].as_array_mut().into_iter().flatten() {
+        let label = xpanel_core::audit::audit_action_label(
+            entry["action"].as_str().unwrap_or_default(),
+            locale,
+            None,
+            None,
+        );
+        entry["label"] = Value::String(label);
     }
 }
 

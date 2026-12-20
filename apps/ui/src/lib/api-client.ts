@@ -4,6 +4,11 @@ export interface ApiFieldError {
   readonly message?: string
 }
 
+export interface SecurityQuestionPrompt {
+  readonly position: number
+  readonly question: string
+}
+
 export interface ApiErrorDetail {
   readonly code?: string
   readonly error?: string
@@ -12,6 +17,8 @@ export interface ApiErrorDetail {
   readonly verificationRequired?: boolean
   readonly stateChanged?: boolean
   readonly mfaRequired?: boolean
+  readonly securityQuestionsRequired?: boolean
+  readonly questions?: readonly SecurityQuestionPrompt[]
   readonly lockedOut?: boolean
   readonly lockedUntil?: string
   readonly reason?: string
@@ -25,6 +32,8 @@ export class ApiError extends Error {
   readonly verificationRequired: boolean
   readonly stateChanged: boolean
   readonly mfaRequired: boolean
+  /** The questions a sign-in from an unverified address must answer; null when none were asked. */
+  readonly securityQuestions: readonly SecurityQuestionPrompt[] | null
   readonly lockedOut: boolean
   readonly lockedUntil: string | null
   readonly reason: string | null
@@ -41,6 +50,8 @@ export class ApiError extends Error {
     this.verificationRequired = detail.verificationRequired === true
     this.stateChanged = detail.stateChanged === true
     this.mfaRequired = detail.mfaRequired === true
+    this.securityQuestions =
+      detail.securityQuestionsRequired === true && Array.isArray(detail.questions) ? detail.questions : null
     this.lockedOut = detail.lockedOut === true
     this.lockedUntil = typeof detail.lockedUntil === 'string' ? detail.lockedUntil : null
     this.reason = typeof detail.reason === 'string' ? detail.reason : null
@@ -202,3 +213,13 @@ export const apiPatch = <T>(path: string, body?: unknown, opts?: Omit<ApiRequest
 
 export const apiDelete = <T>(path: string, body?: unknown, opts?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T> =>
   apiRequest<T>(path, { ...opts, method: 'DELETE', body })
+
+/** Answers `empty` when the signed-in person may not make this read; any other failure stays one. */
+export async function readIfAllowed<T>(read: Promise<T>, empty: T): Promise<T> {
+  try {
+    return await read
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 403) return empty
+    throw err
+  }
+}

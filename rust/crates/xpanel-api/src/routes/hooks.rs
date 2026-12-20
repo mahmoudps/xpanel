@@ -30,7 +30,7 @@ pub fn router() -> Router<AppState> {
             get(mail_unsubscribe_get).post(mail_unsubscribe_post),
         )
         .route("/nic/update", get(nic_update_get))
-        .route("/hook/{id}", get(inbound_hook_get).post(inbound_hook_post))
+        .route("/hook/{id}", post(inbound_hook_post))
         .route("/api/account/git/webhook/{webhook_id}", post(git_webhook))
         .route("/share/{*token}", get(share_download))
         .route("/api/dav/authorize", get(dav_authorize))
@@ -79,15 +79,9 @@ pub fn router() -> Router<AppState> {
             "/api/auth/security-questions/addresses",
             post(auth_security_questions_addresses),
         )
-        .route(
-            "/api/auth/oidc/start",
-            get(auth_oidc_start_get).post(auth_oidc_start_post),
-        )
+        .route("/api/auth/oidc/start", get(auth_oidc_start))
         .route("/api/auth/oidc/callback", get(auth_oidc_callback))
-        .route(
-            "/api/auth/oidc/pending",
-            get(auth_oidc_pending_get).post(auth_oidc_pending_post),
-        )
+        .route("/api/auth/oidc/pending", get(auth_oidc_pending))
         .route(
             "/api/auth/external-identities",
             get(auth_external_identities_list),
@@ -229,25 +223,6 @@ async fn nic_update_get(
             q.as_deref().unwrap_or(""),
             Bytes::new(),
             None,
-        )
-        .await
-}
-
-async fn inbound_hook_get(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
-) -> Result<Response, ApiError> {
-    require_entry_point(&state, EntryPoint::Xpanel)?;
-    require_public_host_and_https(&state, &headers)?;
-    state
-        .handle_hook_op(
-            "inbound-hook-get",
-            &headers,
-            q.as_deref().unwrap_or(""),
-            Bytes::new(),
-            Some(&id),
         )
         .await
 }
@@ -768,32 +743,14 @@ async fn auth_security_questions_addresses(
         .await
 }
 
-async fn auth_oidc_start_get(
+async fn auth_oidc_start(
     State(state): State<AppState>,
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     state
-        .handle_auth_op("oidc-start-get", &headers, q.as_deref().unwrap_or(""), None)
-        .await
-}
-
-async fn auth_oidc_start_post(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let parsed = parse_json_object(&body)?;
-    state
-        .handle_auth_op(
-            "oidc-start-post",
-            &headers,
-            q.as_deref().unwrap_or(""),
-            Some(serde_json::Value::Object(parsed)),
-        )
+        .handle_auth_op("oidc-start", &headers, q.as_deref().unwrap_or(""), None)
         .await
 }
 
@@ -808,36 +765,13 @@ async fn auth_oidc_callback(
         .await
 }
 
-async fn auth_oidc_pending_get(
+async fn auth_oidc_pending(
     State(state): State<AppState>,
     headers: HeaderMap,
-    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     state
-        .handle_auth_op(
-            "oidc-pending-get",
-            &headers,
-            q.as_deref().unwrap_or(""),
-            None,
-        )
-        .await
-}
-
-async fn auth_oidc_pending_post(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let parsed = parse_json_object(&body)?;
-    state
-        .handle_auth_op(
-            "oidc-pending-post",
-            &headers,
-            "",
-            Some(serde_json::Value::Object(parsed)),
-        )
+        .handle_auth_op("oidc-pending", &headers, "", None)
         .await
 }
 

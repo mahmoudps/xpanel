@@ -20,6 +20,7 @@ use xpanel_os::web::{
 use xpanel_state::MutationOptions;
 use xpanel_state::backup_cron::BackupCron;
 use xpanel_state::types::{IpOwnerKind, IpRole, ServerIpEntry};
+use xpanel_state::update_policy;
 use xpanel_state::validate::panel_config_revision;
 use xpanel_state::validate::{validate_ip_pool, validate_server_ip_entry};
 use xpanel_state::{DesiredStateStore, StateStore, now_iso_utc};
@@ -30,12 +31,11 @@ use crate::routes::{ApiError, CallerContext};
 const PANEL_TLS: &str = "panel-tls.json";
 const REMOTE_IPS: &str = "remote-service-ips.json";
 const ROLES: &str = "service-roles.json";
-pub(crate) const MAINTENANCE: &str = "maintenance-schedule.json";
+pub(crate) const MAINTENANCE: &str = update_policy::SCHEDULE_FILE;
 const TRUSTED: &str = "trusted-proxies.json";
 /// The applied trusted-proxy policy the generation renders; the saved one is a draft until then.
 const TRUSTED_ACTIVE: &str = "trusted-proxies-active.json";
 const BACKUP_SCHEDULE: &str = "backups/schedule.json";
-const DEFAULT_UPDATER: &str = "30 3 * * *";
 /// Roles whose daemons the generation starts and stops; the others are saved for the profile.
 const HOST_SWITCHED_ROLES: [&str; 2] = ["dns", "ftp"];
 
@@ -280,16 +280,40 @@ async fn remote_ips_put(
         json!({ "smtp": lists.smtp.len(), "nameservers": lists.nameservers.len() }),
     )
     .await;
-    Ok(json!({
-        "lists": lists,
-        "reconcile": { "status": "applied" },
-        // This server renders no PowerDNS settings file, so zone transfers are not opened here.
-        "dns": {
-            "state": "unavailable",
-            "reason": "host_gated",
-            "message": "remote nameservers are saved; PowerDNS zone transfers are not managed on this server",
-        },
-    }))
+    let dns = transfer_state(state, caller, &lists.nameservers).await;
+    Ok(json!({ "lists": lists, "reconcile": { "status": "applied" }, "dns": dns }))
+}
+
+/// Whether the running PowerDNS lets the saved nameservers transfer zones, as the host read it.
+async fn transfer_state(state: &AppState, caller: &CallerContext, nameservers: &[String]) -> Value {
+    if nameservers.is_empty() {
+        return json!({ "state": "applied" });
+    }
+    let observed = state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            "/host/security-tools/dns-cluster",
+            None,
+        )
+        .await
+        .unwrap_or_default();
+    let admitted = |n: &String| {
+        observed["observation"]["nameservers"]
+            .as_array()
+            .is_some_and(|l| {
+                l.iter()
+                    .any(|r| r["network"] == json!(n) && r["transferAllowed"] == json!(true))
+            })
+    };
+    if nameservers.iter().all(admitted) {
+        return json!({ "state": "applied" });
+    }
+    json!({
+        "state": "unavailable",
+        "reason": "zone_transfers_not_running",
+        "message": "the nameservers are saved, but the running PowerDNS does not let them transfer zones",
+    })
 }
 
 // ---- Server Profile, DNS and FTP server selection ------------------------------------------
@@ -518,7 +542,7 @@ pub(crate) fn maintenance_view(store: &StateStore) -> xpanel_core::Result<Value>
         .as_ref()
         .and_then(|v| v.get("updater"))
         .and_then(Value::as_str)
-        .unwrap_or(DEFAULT_UPDATER)
+        .unwrap_or(update_policy::DEFAULT_SCHEDULE)
         .to_owned();
     let backup = store
         .server_settings()

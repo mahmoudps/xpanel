@@ -105,6 +105,7 @@ pub mod generation;
 pub mod integrations;
 pub mod layout_move;
 pub mod lifecycle_admission;
+pub mod lifecycle_hooks;
 pub mod lock;
 pub mod mail_marketing;
 pub mod mail_outbound;
@@ -113,6 +114,7 @@ pub mod paths;
 pub mod server_settings;
 pub mod store;
 pub mod types;
+pub mod update_policy;
 pub mod validate;
 
 pub use atomic::{

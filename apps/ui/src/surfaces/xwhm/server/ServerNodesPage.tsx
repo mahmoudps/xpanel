@@ -19,6 +19,7 @@ import {
   Select,
   Skeleton,
   StatStrip,
+  Tabs,
   StatusBadge,
   useToast,
   type DataTableColumn,
@@ -26,6 +27,7 @@ import {
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { ConfigCluster } from './ConfigCluster.tsx'
 import {
   bi,
   extractErrorInfo,
@@ -402,97 +404,110 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
         ]}
       />
 
-      {loading ? (
-        <Skeleton heightClass="h-56" />
-      ) : error ? (
-        <ErrorState
-          message={error.message}
-          unknownOutcome={error.unknownOutcome}
-          onRetry={() => void loadNodes()}
-        />
-      ) : (
-        <div className="space-y-6">
-          <DataTable
-            rows={[...nodes]}
-            columns={columns}
-            getRowId={(r) => r.id}
-            getRowLabel={(r) => r.label}
-            searchable
-            searchPlaceholder={bi(locale, 'Filter linked nodes…', 'تصفية العقد المرتبطة…')}
-            searchMatcher={(r, q) =>
-              r.label.toLowerCase().includes(q)
-              || r.hostname.toLowerCase().includes(q)
-              || r.role.toLowerCase().includes(q)
-            }
-            emptyTitle={bi(locale, 'No linked server nodes', 'لا توجد عقد خوادم مرتبطة')}
-            emptyDescription={bi(
-              locale,
-              'Generate a one-time link code on the peer server, or link an existing peer using its invitation code.',
-              'أنشئ رمز ربط لمرة واحدة على الخادم النظير، أو اربط عقدة قائمة باستخدام رمز الدعوة.',
-            )}
-            emptyAction={
-              <Button variant="primary" onClick={() => setLinkDrawerOpen(true)}>
-                {bi(locale, 'Link remote node', 'ربط عقدة بعيدة')}
-              </Button>
-            }
-          />
+      <Tabs
+        items={[
+          {
+            value: 'nodes',
+            label: bi(locale, 'Linked servers', 'الخوادم المرتبطة'),
+            content: loading ? (
+              <Skeleton heightClass="h-56" />
+            ) : error ? (
+              <ErrorState
+                message={error.message}
+                unknownOutcome={error.unknownOutcome}
+                onRetry={() => void loadNodes()}
+              />
+            ) : (
+              <div className="space-y-6">
+                <DataTable
+                  rows={[...nodes]}
+                  columns={columns}
+                  getRowId={(r) => r.id}
+                  getRowLabel={(r) => r.label}
+                  searchable
+                  searchPlaceholder={bi(locale, 'Filter linked nodes…', 'تصفية العقد المرتبطة…')}
+                  searchMatcher={(r, q) =>
+                    r.label.toLowerCase().includes(q)
+                    || r.hostname.toLowerCase().includes(q)
+                    || r.role.toLowerCase().includes(q)
+                  }
+                  emptyTitle={bi(locale, 'No linked server nodes', 'لا توجد عقد خوادم مرتبطة')}
+                  emptyDescription={bi(
+                    locale,
+                    'Generate a one-time link code on the peer server, or link an existing peer using its invitation code.',
+                    'أنشئ رمز ربط لمرة واحدة على الخادم النظير، أو اربط عقدة قائمة باستخدام رمز الدعوة.',
+                  )}
+                  emptyAction={
+                    <Button variant="primary" onClick={() => setLinkDrawerOpen(true)}>
+                      {bi(locale, 'Link remote node', 'ربط عقدة بعيدة')}
+                    </Button>
+                  }
+                />
 
-          <StatStrip
-            items={[
-              {
-                id: 'topology',
-                label: bi(locale, 'Cluster mode', 'وضع العنقود'),
-                value: data?.singleNode
-                  ? bi(locale, 'Single server', 'خادم منفرد')
-                  : bi(locale, 'Linked cluster', 'عنقود مرتبط'),
-                helper: data?.thisServer.hostname ?? data?.thisServer.id ?? '—',
-              },
-              {
-                id: 'linked-count',
-                label: bi(locale, 'Linked peer nodes', 'العقد النظيرة المرتبطة'),
-                value: formatCount(nodes.length, locale),
-              },
-              {
-                id: 'invitations',
-                label: bi(locale, 'Active link codes', 'رموز الربط النشطة'),
-                value: formatCount(data?.invitations.active ?? 0, locale),
-                helper: data?.invitations.expiresAt ? formatTimestamp(data.invitations.expiresAt, locale) : undefined,
-              },
-              {
-                id: 'channel-check',
-                label: bi(locale, 'Peer channel', 'قناة النظراء'),
-                value: data?.channel.verification === 'available'
-                  ? bi(locale, 'Available', 'متاحة')
-                  : bi(locale, 'Unavailable', 'غير متاحة'),
-                badge: {
-                  tone: data?.channel.verification === 'available' ? 'ok' : 'warn',
-                  label: stateLabel(locale, data?.channel.verification ?? 'unavailable'),
-                },
-              },
-            ]}
-          />
+                <StatStrip
+                  items={[
+                    {
+                      id: 'topology',
+                      label: bi(locale, 'Cluster mode', 'وضع العنقود'),
+                      value: data?.singleNode
+                        ? bi(locale, 'Single server', 'خادم منفرد')
+                        : bi(locale, 'Linked cluster', 'عنقود مرتبط'),
+                      helper: data?.thisServer.hostname ?? data?.thisServer.id ?? '—',
+                    },
+                    {
+                      id: 'linked-count',
+                      label: bi(locale, 'Linked peer nodes', 'العقد النظيرة المرتبطة'),
+                      value: formatCount(nodes.length, locale),
+                    },
+                    {
+                      id: 'invitations',
+                      label: bi(locale, 'Active link codes', 'رموز الربط النشطة'),
+                      value: formatCount(data?.invitations.active ?? 0, locale),
+                      helper: data?.invitations.expiresAt ? formatTimestamp(data.invitations.expiresAt, locale) : undefined,
+                    },
+                    {
+                      id: 'channel-check',
+                      label: bi(locale, 'Peer channel', 'قناة النظراء'),
+                      value: data?.channel.verification === 'available'
+                        ? bi(locale, 'Available', 'متاحة')
+                        : bi(locale, 'Unavailable', 'غير متاحة'),
+                      badge: {
+                        tone: data?.channel.verification === 'available' ? 'ok' : 'warn',
+                        label: stateLabel(locale, data?.channel.verification ?? 'unavailable'),
+                      },
+                    },
+                  ]}
+                />
 
-          <Card>
-            <CardHeader
-              title={bi(locale, 'Local node identity', 'هوية العقدة المحلية')}
-              actions={<Server className="size-4 text-text-2" />}
-            />
-            <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[14px]">
-              <div>
-                <div className="text-text-2 text-[13px]">{bi(locale, 'Hostname', 'اسم المضيف')}</div>
-                <div className="font-mono"><Bdi>{data?.thisServer.hostname ?? '—'}</Bdi></div>
+                <Card>
+                  <CardHeader
+                    title={bi(locale, 'Local node identity', 'هوية العقدة المحلية')}
+                    actions={<Server className="size-4 text-text-2" />}
+                  />
+                  <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[14px]">
+                    <div>
+                      <div className="text-text-2 text-[13px]">{bi(locale, 'Hostname', 'اسم المضيف')}</div>
+                      <div className="font-mono"><Bdi>{data?.thisServer.hostname ?? '—'}</Bdi></div>
+                    </div>
+                    <div>
+                      <div className="text-text-2 text-[13px]">{bi(locale, 'Node identifier', 'معرّف العقدة')}</div>
+                      <div className="font-mono"><Bdi>{data?.thisServer.id ?? '—'}</Bdi></div>
+                    </div>
+                    {data?.channel.reason ? (
+                      <div className="sm:col-span-2 text-[13px] text-text-2">{reasonText(data.channel.reason, locale)}</div>
+                    ) : null}
+                  </CardBody>
+                </Card>
               </div>
-              <div>
-                <div className="text-text-2 text-[13px]">{bi(locale, 'Node identifier', 'معرّف العقدة')}</div>
-                <div className="font-mono"><Bdi>{data?.thisServer.id ?? '—'}</Bdi></div>
-              </div>
-              {data?.channel.reason ? (
-                <div className="sm:col-span-2 text-[13px] text-text-2">{reasonText(data.channel.reason, locale)}</div>
-              ) : null}
-            </CardBody>
-          </Card>
-        </div>
-      )}
+            ),
+          },
+          {
+            value: 'settings',
+            label: bi(locale, 'Shared settings', 'الإعدادات المشتركة'),
+            content: <ConfigCluster />,
+          },
+        ]}
+      />
 
       <Drawer
         open={linkDrawerOpen}

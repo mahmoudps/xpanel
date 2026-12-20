@@ -708,7 +708,6 @@ interface DbUserRow {
 interface DbUsersPayload {
   readonly observed: { readonly state: 'read' | 'partial' | 'unavailable'; readonly observedAt: string | null }
   readonly users: readonly DbUserRow[]
-  readonly drift: { readonly savedOnly: number; readonly serverOnly: number } | null
 }
 
 interface AccessHostsPayload {
@@ -779,13 +778,13 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
     },
     {
       id: 'grants',
-      header: bi(locale, 'Saved grants', 'الصلاحيات المحفوظة'),
+      header: bi(locale, 'Grants', 'الصلاحيات'),
       cell: row =>
         row.grants && row.grants.length > 0 ? (
           <div className="space-y-1">
             {row.grants.slice(0, 3).map(g => (
-              <div key={g.database} className="text-[13px] leading-[20px]">
-                <Tech>{g.database}</Tech>
+              <div key={g.database} className="text-[13px] leading-[20px]" title={g.privileges.join(', ')}>
+                {g.database === '*' ? bi(locale, 'All databases', 'كل قواعد البيانات') : <Tech>{g.database}</Tech>}
               </div>
             ))}
             {row.grants.length > 3 && (
@@ -903,6 +902,7 @@ export function DatabaseUsersPage(props: WorkspacePageProps) {
                       options={[
                         { value: '', label: bi(locale, 'All states', 'جميع الحالات') },
                         { value: 'in-sync', label: bi(locale, 'In sync', 'متزامن') },
+                        { value: 'grants-differ', label: bi(locale, 'Grants differ', 'صلاحيات مختلفة') },
                         { value: 'saved-only', label: bi(locale, 'Saved only', 'محفوظ فقط') },
                         { value: 'server-only', label: bi(locale, 'Server only', 'على الخادم فقط') },
                         { value: 'system', label: bi(locale, 'System', 'النظام') },

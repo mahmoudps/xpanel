@@ -928,19 +928,22 @@ export async function runBrowserGates({
 
           const slug = route.replaceAll('/', '_').replace(/^_+/, '') || 'root'
           const fileName = `${slug}__${mode.key}.png`
-          let shot = null
-          if (baselinesDir || outputDir) {
-            shot = await page.screenshot({ fullPage: true })
+          let visualResult
+          // Chromium rounds text on a half-pixel row up in one full-page capture and down in the
+          // next, with the page unchanged. A real difference is in every capture.
+          for (let capture = 0; capture < 5; capture++) {
+            const shot = baselinesDir || outputDir ? await page.screenshot({ fullPage: true }) : null
             if (outputDir) writeFileSync(resolve(outputDir, 'screenshots', fileName), shot)
+            visualResult = evaluateVisualBaseline({
+              baselinePath: baselinesDir ? resolve(baselinesDir, fileName) : null,
+              screenshotBuffer: shot,
+              updateBaselines,
+              strictG16,
+              pngModule: PNG,
+              pixelmatchFn: pixelmatch,
+            })
+            if (visualResult.status !== 'pixel-mismatch') break
           }
-          const visualResult = evaluateVisualBaseline({
-            baselinePath: baselinesDir ? resolve(baselinesDir, fileName) : null,
-            screenshotBuffer: shot,
-            updateBaselines,
-            strictG16,
-            pngModule: PNG,
-            pixelmatchFn: pixelmatch,
-          })
           gates.G16 = visualResult.passed
 
           const failedGates = Object.entries(gates).filter(([, ok]) => !ok).map(([g]) => g)

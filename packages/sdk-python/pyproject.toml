@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xpanel-sdk"
+version = "0.1.0"
+description = "Client for the xPanel account, xWHM server and xMail mailbox APIs, generated from their OpenAPI documents."
+license = "AGPL-3.0-only"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["xpanel_sdk"]
+
+[tool.setuptools.package-data]
+xpanel_sdk = ["operations.json"]

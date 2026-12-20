@@ -22,6 +22,7 @@ import {
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
+import { PanelAddress, type PanelBindingView } from './PanelAddress.tsx'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
 
@@ -75,6 +76,7 @@ interface PanelAccessResponse {
   readonly revision: string
   readonly temporaryLogins: readonly TemporaryLoginRow[]
   readonly publicOrigin: string | null
+  readonly host: PanelBindingView | null
 }
 
 function parseAllowlistLines(raw: string): SecAccessEntry[] {
@@ -100,7 +102,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
   const { locale, text, formatTs, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
-  const [tab, setTab] = useState<'allowlist' | 'gate' | 'temporary'>('allowlist')
+  const [tab, setTab] = useState<'allowlist' | 'gate' | 'temporary' | 'address'>('allowlist')
   const [saving, setSaving] = useState(false)
 
   const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
@@ -458,7 +460,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
     >
       <Tabs
         value={tab}
-        onValueChange={(next) => setTab(next as 'allowlist' | 'gate' | 'temporary')}
+        onValueChange={(next) => setTab(next as 'allowlist' | 'gate' | 'temporary' | 'address')}
         items={[
           {
             value: 'allowlist',
@@ -709,6 +711,11 @@ export function PanelAccessPage(props: WorkspacePageProps) {
                 </Card>
               </div>
             ),
+          },
+          {
+            value: 'address',
+            label: text('Address and ports', 'العنوان والمنافذ'),
+            content: <PanelAddress host={panelGate?.host ?? null} onChanged={loadData} />,
           },
           {
             value: 'temporary',

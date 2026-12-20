@@ -68,6 +68,16 @@ fn unknown_outcome() -> xpanel_core::XpanelError {
     )
 }
 
+/// The form of a Cloudflare API token; nothing else is sent as one. An older token is 40
+/// characters; a newer one has a prefix (`cfut_`, `cfat_`) and a checksum whose length Cloudflare
+/// does not publish.
+pub(crate) fn is_token(token: &str) -> bool {
+    (40..=128).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 /// The zone id and API token of a linked domain the account owns.
 pub fn linked_zone(root: &Path, owned: &[String], domain: &str) -> Result<(String, String)> {
     if !owned.iter().any(|d| d == domain) {
@@ -104,13 +114,7 @@ pub fn linked_zone(root: &Path, owned: &[String], domain: &str) -> Result<(Strin
         .ok_or_else(not_linked)?
         .get("token")
         .and_then(Value::as_str)
-        // Cloudflare API tokens are 40 URL-safe characters; nothing else is sent as one.
-        .filter(|t| {
-            t.len() == 40
-                && t
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        })
+        .filter(|t| is_token(t))
         .ok_or_else(|| {
             unchanged(
                 ErrorCode::PreconditionFailed,
@@ -144,7 +148,7 @@ pub fn purge_config(zone_id: &str, token: &str, address: std::net::IpAddr) -> Re
     Ok(curl_config(&req, &host, port, address))
 }
 
-fn unrecognized() -> xpanel_core::XpanelError {
+pub(crate) fn unrecognized() -> xpanel_core::XpanelError {
     unchanged(
         ErrorCode::ServiceUnavailable,
         "Cloudflare returned an unrecognized response",
@@ -425,14 +429,27 @@ async fn api_get(
     token: &str,
     path: &str,
 ) -> Result<Value> {
-    api_call(executor, address, token, path, None).await
+    api_call(executor, address, token, "GET", path, None).await
 }
 
-/// One v4 API call: a GET, or a POST of `body` as JSON.
-async fn api_call(
+/// The address of the API that its calls connect to.
+pub(crate) async fn address() -> Result<std::net::IpAddr> {
+    let (host, port) = https_target(API).ok_or_else(unrecognized)?;
+    public_address(&host, port).await.map_err(|_| {
+        unchanged(
+            ErrorCode::ServiceUnavailable,
+            "Cloudflare could not be reached",
+            "provider_unreachable",
+        )
+    })
+}
+
+/// One v4 API call, with `body` as JSON.
+pub(crate) async fn api_call(
     executor: &LinuxHostExecutor,
     address: std::net::IpAddr,
     token: &str,
+    method: &str,
     path: &str,
     body: Option<&str>,
 ) -> Result<Value> {
@@ -446,7 +463,7 @@ async fn api_call(
         headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
     }
     let req = HttpsRequest {
-        method: if body.is_some() { "POST" } else { "GET" },
+        method,
         url: &url,
         headers: &headers,
         body,
@@ -483,14 +500,7 @@ pub async fn zone(
     local: Option<&[crate::ports::DnsRecordEntry]>,
 ) -> Result<Value> {
     let (zone_id, token) = linked_zone(root, owned, domain)?;
-    let (host, port) = https_target(API).ok_or_else(unrecognized)?;
-    let address = public_address(&host, port).await.map_err(|_| {
-        unchanged(
-            ErrorCode::ServiceUnavailable,
-            "Cloudflare could not be reached",
-            "provider_unreachable",
-        )
-    })?;
+    let address = address().await?;
     let zone = api_get(executor, address, &token, &format!("/zones/{zone_id}")).await?;
     let ssl = api_get(
         executor,
@@ -531,7 +541,7 @@ fn site_link<'a>(file: &'a Value, owned: &[String], domain: &str, root: bool) ->
 }
 
 /// The ids of the zones in a `/zones?name=` answer named exactly `domain`.
-fn zone_ids_named(zones: &Value, domain: &str) -> Vec<String> {
+pub(crate) fn zone_ids_named(zones: &Value, domain: &str) -> Vec<String> {
     zones
         .as_array()
         .map(|rows| {
@@ -572,11 +582,6 @@ pub async fn publish_site_record(
     let Ok(file) = providers(root) else {
         return json!({ "state": "failed", "reason": "provider_file_unreadable" });
     };
-    let is_token = |t: &&str| {
-        t.len() == 40
-            && t.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    };
     let is_zone_id =
         |z: &str| z.len() == 32 && z.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let linked = match site_link(&file, owned, domain, is_root) {
@@ -590,7 +595,7 @@ pub async fn publish_site_record(
                 .and_then(Value::as_array)
                 .and_then(|a| a.iter().find(|acc| acc.get("id") == link.get("accountId")))
                 .and_then(|acc| acc.get("token").and_then(Value::as_str))
-                .filter(is_token);
+                .filter(|t| is_token(t));
             match (is_zone_id(zone_id), token) {
                 (true, Some(token)) => Some((zone_id.to_owned(), token.to_owned())),
                 _ => return json!({ "state": "failed", "reason": "link_invalid" }),
@@ -615,7 +620,7 @@ pub async fn publish_site_record(
                     .map(|a| {
                         a.iter()
                             .filter_map(|acc| acc.get("token").and_then(Value::as_str))
-                            .filter(is_token)
+                            .filter(|t| is_token(t))
                             .map(str::to_owned)
                             .collect::<Vec<_>>()
                     })
@@ -671,6 +676,7 @@ pub async fn publish_site_record(
             executor,
             address,
             token,
+            "POST",
             &format!("/zones/{zone_id}/dns_records"),
             Some(&record.to_string()),
         )

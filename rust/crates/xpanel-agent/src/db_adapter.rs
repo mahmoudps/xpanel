@@ -458,6 +458,7 @@ impl AgentDbPort for SqliteAgentDb {
             disk_available_bytes: observation.disk_available_bytes,
             cpu_percent: observation.cpu_percent,
             processes: observation.processes,
+            traffic: observation.traffic,
         };
         self.run_write(move || {
             let _ = metrics::record_host_metrics_sample(&db, Some(&at), &obs)?;
@@ -551,24 +552,18 @@ impl AgentDbPort for SqliteAgentDb {
     ) -> BoxFuture<'_, Result<Vec<DurableJobRecord>>> {
         let db = self.db.clone();
         let kind_prefix = kind_prefix.map(ToString::to_string);
-        let status_filter = status.map(ToString::to_string);
+        let status = status
+            .map(|s| serde_json::from_value::<jobs::JobStatus>(s.into()))
+            .transpose()
+            .map_err(|e| xpanel_err(ErrorCode::Validation, format!("invalid job status: {e}")));
         run_blocking(move || {
             let mut out = Vec::new();
-            let list = jobs::list_jobs(&db, None, None, Some(limit.max(50)))?;
+            let list = jobs::list_jobs(&db, None, status?, Some(limit.max(50)))?;
             for j in list {
                 if let Some(ref kp) = kind_prefix
                     && !j.kind.starts_with(kp)
                 {
                     continue;
-                }
-                if let Some(ref sf) = status_filter {
-                    let s = serde_json::to_value(j.status)
-                        .ok()
-                        .and_then(|v| v.as_str().map(ToString::to_string))
-                        .unwrap_or_default();
-                    if s != *sf {
-                        continue;
-                    }
                 }
                 if let Some(full) = jobs::get_durable_job(&db, &j.id)? {
                     out.push(map_durable_job(full));

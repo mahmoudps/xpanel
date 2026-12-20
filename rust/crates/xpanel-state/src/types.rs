@@ -156,6 +156,24 @@ impl Default for ServerSshSettings {
     }
 }
 
+/// Kernel, journal and OPcache values xPanel renders on the host. An unset value keeps the system's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct HostTuning {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swappiness: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub somaxconn: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_max: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal_max_use_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opcache_memory_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opcache_files: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSettings {
@@ -190,6 +208,8 @@ pub struct ServerSettings {
     pub ssh: Option<ServerSshSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_ttl: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_tuning: Option<HostTuning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,7 +664,20 @@ pub struct AccountLogSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountTrash {
+    /// Fences the confirmation of one in-flight restore. The panel remains
+    /// suspended until the host acknowledges the new configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restoring_revision: Option<u64>,
+    pub moved_at: String,
+    pub was_suspended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StoredAccount {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash: Option<AccountTrash>,
     pub id: Id,
     pub username: String,
     pub uid: u32,
@@ -1699,26 +1732,15 @@ pub struct PanelBrandingView {
     pub revision: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelSettingsFields {
     pub offline_mode: bool,
     pub offline_message: String,
+    /// API answers carry a `Server-Timing` header.
     pub developer_mode: bool,
-    pub live_updates: bool,
+    /// Remote hosts a site may proxy to; empty keeps every proxy on this server.
     pub reverse_proxy_allowed_hosts: Vec<String>,
-}
-
-impl Default for PanelSettingsFields {
-    fn default() -> Self {
-        Self {
-            offline_mode: false,
-            offline_message: String::new(),
-            developer_mode: false,
-            live_updates: true,
-            reverse_proxy_allowed_hosts: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1728,7 +1750,6 @@ pub struct PanelSettingsRecord {
     pub offline_mode: bool,
     pub offline_message: String,
     pub developer_mode: bool,
-    pub live_updates: bool,
     pub reverse_proxy_allowed_hosts: Vec<String>,
     pub updated_at: String,
 }
@@ -1994,8 +2015,9 @@ impl Default for SignInPolicy {
                     window_min: 15,
                     duration_min: 15,
                 },
+                // One address can be a whole office, so it takes more failures than one name.
                 ip: FailureLimit {
-                    attempts: 5,
+                    attempts: 25,
                     window_min: 15,
                     duration_min: 15,
                 },

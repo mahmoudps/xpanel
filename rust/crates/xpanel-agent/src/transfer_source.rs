@@ -7,6 +7,8 @@
 //! the server that holds it (a pinned certificate may be self-signed). Without a pin the system
 //! certificate authorities decide. Redirects are never followed and the reply is bounded.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_os::crypto::{base64_decode, base64_encode, sha256};
@@ -166,6 +168,8 @@ pub enum Call<'a> {
         path: &'a str,
         output: &'a str,
         max_bytes: u64,
+        /// Bytes `output` holds from an interrupted download; curl asks for the rest.
+        from: u64,
     },
 }
 
@@ -224,8 +228,14 @@ pub fn curl_config(req: &SourceRequest, spki_pin: Option<&str>, call: &Call<'_>)
             ));
         }
         Call::Download {
-            output, max_bytes, ..
+            output,
+            max_bytes,
+            from,
+            ..
         } => {
+            if *from > 0 {
+                lines.push(format!("continue-at = {from}"));
+            }
             lines.push("header = \"Accept: application/octet-stream\"".to_owned());
             lines.push(format!("output = \"{output}\""));
             lines.push(format!("max-filesize = {max_bytes}"));
@@ -460,9 +470,82 @@ pub fn page_title(page: &str) -> Option<String> {
     Some(title.chars().take(200).collect())
 }
 
-/// Downloads one package artifact into `output` (a new file in a root-only folder); curl stops
-/// past `max_bytes`. The caller checks the signed size and digest before using it.
+/// How a download that did not finish goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// The connection or the source's panel failed: ask for the rest.
+    Continue,
+    /// The source cannot send a part: start again.
+    Restart,
+    /// The source refused: asking again gives the same answer.
+    Stop,
+}
+
+/// curl's exit code: 33 is "no range support", 22 is an HTTP error, which is final below 500.
+fn next_after(code: i32, stderr: &str) -> Next {
+    match code {
+        33 => Next::Restart,
+        22 if !stderr.contains("error: 5") => Next::Stop,
+        // Over the signed size, a wrong pinned key or a full disk.
+        23 | 63 | 90 => Next::Stop,
+        _ => Next::Continue,
+    }
+}
+
+/// Pauses between attempts that brought nothing new: about two minutes, longer than a panel
+/// restart or upgrade on the source.
+const DOWNLOAD_PAUSES: [u64; 5] = [2, 5, 15, 40, 60];
+
+/// Downloads one package artifact into `output` (a file in a root-only folder), going on from
+/// the bytes it holds after an interruption; curl stops past `max_bytes`. The caller checks the
+/// signed size and digest before using it.
 pub async fn download(req: &SourceRequest, path: &str, output: &str, max_bytes: u64) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(DOWNLOAD_TIMEOUT_SECS);
+    let held = || std::fs::metadata(output).map_or(0, |m| m.len());
+    let mut idle = 0;
+    loop {
+        let from = held();
+        if from >= max_bytes {
+            return Ok(());
+        }
+        let (code, stderr) = match download_once(req, path, output, max_bytes, from).await {
+            Ok(None) => return Ok(()),
+            Ok(Some(failed)) => failed,
+            // A source that does not answer now may be restarting.
+            Err(e) if from == 0 => return Err(e),
+            Err(_) => (7, String::new()),
+        };
+        let refused = || {
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                "the source refused or interrupted the artifact download",
+            )
+        };
+        match next_after(code, &stderr) {
+            Next::Stop => return Err(refused()),
+            Next::Restart => {
+                let _ = std::fs::remove_file(output);
+            }
+            Next::Continue if held() > from => idle = 0,
+            Next::Continue => {}
+        }
+        let pause = DOWNLOAD_PAUSES.get(idle).copied().ok_or_else(refused)?;
+        if std::time::Instant::now() >= deadline {
+            return Err(refused());
+        }
+        idle += 1;
+        tokio::time::sleep(Duration::from_secs(pause)).await;
+    }
+}
+
+/// One curl run: `None` when it finished, else its exit code and message.
+async fn download_once(
+    req: &SourceRequest,
+    path: &str,
+    output: &str,
+    max_bytes: u64,
+    from: u64,
+) -> Result<Option<(i32, String)>> {
     if !is_source_path("GET", path) || path.split('/').count() != 9 {
         return Err(invalid("not a transfer artifact route"));
     }
@@ -475,6 +558,7 @@ pub async fn download(req: &SourceRequest, path: &str, output: &str, max_bytes: 
             path,
             output,
             max_bytes,
+            from,
         },
     );
     let out = executor
@@ -485,13 +569,7 @@ pub async fn download(req: &SourceRequest, path: &str, output: &str, max_bytes: 
         )
         .await
         .map_err(|_| unreachable_source())?;
-    if !out.ok {
-        return Err(xpanel_err(
-            ErrorCode::PreconditionFailed,
-            "the source refused or interrupted the artifact download",
-        ));
-    }
-    Ok(())
+    Ok((!out.ok).then_some((out.code, out.stderr)))
 }
 
 // ---- Linked nodes ------------------------------------------------------------------------------
@@ -728,8 +806,10 @@ mod tests {
                 path: artifact,
                 output: "/var/lib/xpanel/transfers/incoming/x/account.tar.gz.part",
                 max_bytes: 4096,
+                from: 1024,
             },
         );
+        assert!(download.contains("continue-at = 1024\n"));
         assert!(
             download.contains(
                 "output = \"/var/lib/xpanel/transfers/incoming/x/account.tar.gz.part\"\n"
@@ -737,6 +817,20 @@ mod tests {
         );
         assert!(download.contains("max-filesize = 4096\n") && download.contains("\nfail\n"));
         assert!(!download.contains("write-out"));
+    }
+
+    #[test]
+    fn an_interrupted_download_goes_on_and_a_refused_one_stops() {
+        let http = |status: u16| format!("curl: (22) The requested URL returned error: {status}");
+        assert_eq!(
+            next_after(18, "transfer closed with 10 bytes remaining"),
+            Next::Continue
+        );
+        assert_eq!(next_after(56, ""), Next::Continue);
+        assert_eq!(next_after(22, &http(502)), Next::Continue);
+        assert_eq!(next_after(22, &http(404)), Next::Stop);
+        assert_eq!(next_after(90, ""), Next::Stop);
+        assert_eq!(next_after(33, ""), Next::Restart);
     }
 
     #[test]

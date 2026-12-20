@@ -14,9 +14,10 @@ use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{HeaderMap, Method, StatusCode};
-use axum::response::Response;
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
+use base64::Engine;
 use serde_json::{Map, Value, json};
 use xpanel_core::{Account, AccountStatus, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
@@ -719,12 +720,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/account/applications/recover",
             post(account_applications_recover),
-        )
-        .route("/api/apps/{account}", get(apps_list).post(apps_create))
-        .route("/api/apps/{account}/{app_id}", delete(apps_delete))
-        .route(
-            "/api/apps/{account}/{app_id}/{action}",
-            post(apps_staging_action),
         )
         .route("/api/cache/{account}", get(cache_get))
 }
@@ -1939,13 +1934,14 @@ async fn team_audit_list(
     state
         .assert_account_features(&caller, &account, &["team-audit-log"])
         .await?;
-    let res = state
+    let mut res = state
         .db_op(
             Some(&caller),
             "team.audit",
             json!({ "accountId": account.id, "query": q.unwrap_or_default() }),
         )
         .await?;
+    super::label_audit_entries(&mut res, super::reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -2029,7 +2025,7 @@ async fn account_plugin_icon(
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let (caller, account) = assert_active_owner(
+    let (caller, _account) = assert_active_owner(
         &state,
         &headers,
         meta.as_deref(),
@@ -2038,13 +2034,31 @@ async fn account_plugin_icon(
         "plugins.read",
     )
     .await?;
-    let agent_path = format!(
-        "/accounts/{}/plugins/{plugin}/{item}/icon",
-        account.username
-    );
-    state
-        .forward_agent_raw(Some(&caller), Method::GET, &agent_path, None, None)
-        .await
+    let icon = state
+        .store_read(
+            "plugins.icon",
+            json!({ "caller": caller, "plugin": plugin, "item": item }),
+        )
+        .await?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(icon["data"].as_str().unwrap_or_default())
+        .unwrap_or_default();
+    let kind = if icon["type"] == "image/png" {
+        "image/png"
+    } else {
+        "image/svg+xml"
+    };
+    // The icon was checked when it was installed; an SVG opened on its own still gets no script.
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn collaboration_get(
@@ -2425,6 +2439,18 @@ async fn domains_create(
     )
     .await?;
     let username = acct.username.clone();
+    if parsed.get("pathQuotaMb").is_some_and(Value::is_number) {
+        // The new site has no folder yet; it will share the filesystem of the account's main site.
+        let sites = state
+            .store
+            .list_domains(Some(&acct.id))
+            .map_err(ApiError::from_xpanel)?;
+        let main = sites
+            .iter()
+            .find(|d| d.kind == xpanel_core::DomainKind::Primary)
+            .map_or("", |d| d.id.as_str());
+        require_site_quota(&state, &caller, &username, main).await?;
+    }
     parsed.insert("accountId".to_owned(), Value::String(acct.id));
     let auto_dns = match parsed.remove("autoDns") {
         None => false,
@@ -2751,6 +2777,40 @@ fn default_custom_config_view(
     })
 }
 
+/// What the host says of a site's disk limit; a host that cannot answer is `unavailable`.
+async fn site_quota(
+    state: &AppState,
+    caller: &CallerContext,
+    username: &str,
+    domain_id: &str,
+) -> Value {
+    state
+        .forward_agent_json(
+            Some(caller),
+            Method::GET,
+            &format!("/accounts/{username}/domains/{domain_id}/quota"),
+            None,
+        )
+        .await
+        .unwrap_or_else(|_| json!({ "state": "unavailable" }))
+}
+
+/// A site's disk limit is saved only where the host says it can enforce one.
+async fn require_site_quota(
+    state: &AppState,
+    caller: &CallerContext,
+    username: &str,
+    domain_id: &str,
+) -> Result<(), ApiError> {
+    if site_quota(state, caller, username, domain_id).await["state"] == "ready" {
+        return Ok(());
+    }
+    Err(ApiError::unchanged(
+        ErrorCode::PreconditionFailed,
+        "this server cannot limit the disk space of one site",
+    ))
+}
+
 async fn domain_site_settings_get(
     State(state): State<AppState>,
     Path(domain_id): Path<String>,
@@ -2764,7 +2824,7 @@ async fn domain_site_settings_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(
+    let (account, _) = assert_domain_access(
         &state,
         &caller,
         &domain_id,
@@ -2778,6 +2838,7 @@ async fn domain_site_settings_get(
             json!({ "caller": caller, "domainId": domain_id }),
         )
         .await?;
+    res["quota"] = site_quota(&state, &caller, &account.username, &domain_id).await;
     if let Some(obj) = res.as_object_mut()
         && !obj.contains_key("customConfigView")
     {
@@ -2816,7 +2877,7 @@ async fn domain_site_settings_put(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(
+    let (account, dom) = assert_domain_access(
         &state,
         &caller,
         &domain_id,
@@ -2825,6 +2886,12 @@ async fn domain_site_settings_put(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    if parsed
+        .get("pathQuotaMb")
+        .is_some_and(|v| v.is_number() && dom.get("pathQuotaMb") != Some(v))
+    {
+        require_site_quota(&state, &caller, &account.username, &domain_id).await?;
+    }
     let mut res = state
         .store_mutate(
             &caller,
@@ -8749,16 +8816,23 @@ async fn mail_import_csv(
     state
         .assert_account_features(&caller, &account, tools)
         .await?;
-    let mut rows = Vec::with_capacity(planned.len());
-    for p in &planned {
-        let hash = match p {
-            crate::mail_import::Planned::Mailbox { password, .. } if !dry_run => {
-                Some(crate::auth::hash_service_password(password))
-            }
-            _ => None,
-        };
-        rows.push(p.to_value(hash.as_deref()));
-    }
+    // Thousands of password hashes take seconds: they stay off the request threads.
+    let rows: Vec<Value> = tokio::task::spawn_blocking(move || {
+        planned
+            .iter()
+            .map(|p| {
+                let hash = match p {
+                    crate::mail_import::Planned::Mailbox { password, .. } if !dry_run => {
+                        Some(crate::auth::hash_service_password(password))
+                    }
+                    _ => None,
+                };
+                p.to_value(hash.as_deref())
+            })
+            .collect()
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "password hashing failed"))?;
     let params = json!({ "accountId": account.id, "rows": rows });
     let res = if dry_run {
         state.store_read("mail.import_csv.preview", params).await?
@@ -9018,6 +9092,58 @@ async fn resolve_owned_boxtrapper_mailbox(
     Ok((acct.id, normalized))
 }
 
+/// Runs a mailbox's BoxTrapper call; every change to settings, lists or held mail is audited.
+pub(super) async fn boxtrapper_op(
+    state: &AppState,
+    caller: &CallerContext,
+    op: &str,
+    payload: Value,
+) -> Result<Value, ApiError> {
+    let call = &payload["body"];
+    let queue_op = call["op"].as_str().unwrap_or_default();
+    let action = match (op, queue_op) {
+        ("webmail.boxtrapper.update", _) => Some("mail.boxtrapper.settings".to_owned()),
+        ("webmail.boxtrapper.queue", "act") => Some(format!(
+            "mail.boxtrapper.{}",
+            call["args"]["action"]
+                .as_str()
+                .filter(|a| ["deliver", "allow", "delete", "ignore", "deny"].contains(a))
+                .unwrap_or("act")
+        )),
+        ("webmail.boxtrapper.queue", "lists-set") => Some("mail.boxtrapper.lists".to_owned()),
+        ("webmail.boxtrapper.queue", "lists") if call["args"].get("lists").is_some() => {
+            Some("mail.boxtrapper.lists".to_owned())
+        }
+        _ => None,
+    };
+    let mailbox = payload["mailbox"].as_str().unwrap_or_default().to_owned();
+    let messages = call["args"]["ids"].as_array().map(Vec::len);
+    let res = state.mailbox_op(Some(caller), op, payload).await;
+    let Some(action) = action else { return res };
+    state
+        .emit_audit(
+            NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action,
+                target: format!("mailbox:{mailbox}"),
+                detail: messages
+                    .map(|n| ("messages".to_owned(), json!(n)))
+                    .into_iter()
+                    .collect(),
+                outcome: if res.is_ok() {
+                    xpanel_core::AuditOutcome::Ok
+                } else {
+                    xpanel_core::AuditOutcome::Failed
+                },
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await?;
+    res
+}
+
 async fn mail_boxtrapper_get(
     State(state): State<AppState>,
     Path(mailbox): Path<String>,
@@ -9070,13 +9196,13 @@ async fn mail_boxtrapper_put(
     let (account_id, mbx) =
         resolve_owned_boxtrapper_mailbox(&state, &caller, &mailbox, "mail.boxtrapper.write")
             .await?;
-    let res = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.boxtrapper.update",
-            json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
-        )
-        .await?;
+    let res = boxtrapper_op(
+        &state,
+        &caller,
+        "webmail.boxtrapper.update",
+        json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -9103,13 +9229,13 @@ async fn mail_boxtrapper_queue(
     let (account_id, mbx) =
         resolve_owned_boxtrapper_mailbox(&state, &caller, &mailbox, "mail.boxtrapper.write")
             .await?;
-    let res = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.boxtrapper.queue",
-            json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
-        )
-        .await?;
+    let res = boxtrapper_op(
+        &state,
+        &caller,
+        "webmail.boxtrapper.queue",
+        json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -10245,6 +10371,7 @@ async fn account_site_health(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
@@ -10258,8 +10385,25 @@ async fn account_site_health(
     state
         .assert_account_features(&caller, &account, &["account-health-overview"])
         .await?;
+    let query =
+        ensure_allowed_single_query(q.as_deref(), &["fresh"], "site health accepts only fresh")?;
+    let suffix = match query.get("fresh").map(String::as_str) {
+        None => "",
+        Some("true") => "?fresh=true",
+        Some(_) => {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "fresh accepts only true",
+            ));
+        }
+    };
     let res = state
-        .store_read("account.site_health", json!({ "accountId": account.id }))
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/site-health{suffix}", account.username),
+            None,
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -10282,8 +10426,21 @@ async fn traffic_monitor_get(
     state
         .assert_account_features(&caller, &account, &["traffic-monitor"])
         .await?;
-    let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
-    let res = state
+    let query = ensure_allowed_single_query(
+        q.as_deref(),
+        &["domain"],
+        "traffic monitor accepts only an optional domain selector",
+    )?;
+    let suffix = match query.get("domain") {
+        None => String::new(),
+        Some(name) => {
+            let name = xpanel_core::validation::validate_domain_name(name).map_err(|_| {
+                ApiError::unchanged(ErrorCode::Validation, "domain must be a valid hostname")
+            })?;
+            format!("?domain={name}")
+        }
+    };
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -10291,22 +10448,27 @@ async fn traffic_monitor_get(
             None,
         )
         .await?;
-    let mut res = res;
-    // The block action saves into the IP Blocker: hand out its revision and count.
+    // The block action saves into the IP Blocker: hand out its revision and what it covers.
     let available = state
         .assert_account_features(&caller, &account, &["ip-blocker"])
         .await
         .is_ok();
-    if available {
-        let blocker = state
-            .store_read("account.ip_blocker.get", json!({ "accountId": account.id }))
-            .await?;
-        res["ipBlocker"] = json!({
-            "available": true,
-            "revision": blocker["revision"],
-            "blockedCount": blocker["entries"].as_array().map_or(0, Vec::len),
-        });
+    let blocker = state
+        .store_read("account.ip_blocker.get", json!({ "accountId": account.id }))
+        .await?;
+    let entries: Vec<&str> = blocker["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["entry"].as_str())
+        .collect();
+    for row in res["topClientIps"].as_array_mut().into_iter().flatten() {
+        let ip = row["ip"].as_str().unwrap_or_default();
+        row["blocked"] = json!(crate::ip_blocker::covers(&entries, ip));
     }
+    res["ipBlocker"] = json!({
+        "available": available, "revision": blocker["revision"], "blockedCount": entries.len(),
+    });
     Ok(json_response(res))
 }
 
@@ -10386,7 +10548,6 @@ async fn analytics_websites_get(
     Path(domain_id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
-    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
     require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
     if !is_canonical_uuid(&domain_id) {
@@ -10395,17 +10556,24 @@ async fn analytics_websites_get(
     let caller = state
         .authenticate_request(&headers, meta.as_deref())
         .await?;
-    let _ = assert_domain_access(&state, &caller, &domain_id, "analytics.websites", &[]).await?;
-    let query = ensure_allowed_single_query(
-        q.as_deref(),
-        &["window"],
-        "website analytics accepts only window",
-    )?;
-    let window = query.get("window").map(String::as_str).unwrap_or("24h");
+    let (account, domain) = assert_domain_access(
+        &state,
+        &caller,
+        &domain_id,
+        "analytics.websites",
+        &["traffic-monitor"],
+    )
+    .await?;
+    let name = domain["name"].as_str().unwrap_or_default();
     let res = state
-        .store_read(
-            "analytics.websites",
-            json!({ "caller": caller, "domainId": domain_id, "window": window }),
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!(
+                "/accounts/{}/traffic-monitor?domain={name}",
+                account.username
+            ),
+            None,
         )
         .await?;
     Ok(json_response(res))
@@ -10429,7 +10597,12 @@ async fn account_optimize_get(
         .assert_account_features(&caller, &account, &["optimize-website"])
         .await?;
     let res = state
-        .store_read("account.optimize", json!({ "accountId": account.id }))
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/optimize", account.username),
+            None,
+        )
         .await?;
     Ok(json_response(res))
 }
@@ -10651,6 +10824,17 @@ async fn account_perl_modules_run(
         .assert_account_features(&caller, &account, &["perl-modules"])
         .await?;
     let parsed = parse_json_object(&body)?;
+    let detail = [
+        (
+            "action".to_owned(),
+            parsed.get("action").cloned().unwrap_or_default(),
+        ),
+        (
+            "module".to_owned(),
+            parsed.get("module").cloned().unwrap_or_default(),
+        ),
+    ]
+    .into();
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -10658,8 +10842,21 @@ async fn account_perl_modules_run(
             &format!("/accounts/{}/perl-modules", account.username),
             Some(Value::Object(parsed)),
         )
-        .await?;
-    Ok(json_response(res))
+        .await;
+    account_audit(
+        &state,
+        &caller,
+        &account,
+        "account.perl_modules",
+        detail,
+        if res.is_ok() {
+            xpanel_core::AuditOutcome::Ok
+        } else {
+            xpanel_core::AuditOutcome::Failed
+        },
+    )
+    .await;
+    Ok(json_response(res?))
 }
 
 async fn account_perl_modules_log(
@@ -10767,6 +10964,17 @@ async fn account_images_run(
         .assert_account_features(&caller, &account, &["images"])
         .await?;
     let parsed = parse_json_object(&body)?;
+    let detail = [
+        (
+            "op".to_owned(),
+            parsed.get("op").cloned().unwrap_or_default(),
+        ),
+        (
+            "path".to_owned(),
+            parsed.get("path").cloned().unwrap_or_default(),
+        ),
+    ]
+    .into();
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -10774,8 +10982,21 @@ async fn account_images_run(
             &format!("/accounts/{}/images", account.username),
             Some(Value::Object(parsed)),
         )
-        .await?;
-    Ok(json_response(res))
+        .await;
+    account_audit(
+        &state,
+        &caller,
+        &account,
+        "account.images",
+        detail,
+        if res.is_ok() {
+            xpanel_core::AuditOutcome::Ok
+        } else {
+            xpanel_core::AuditOutcome::Failed
+        },
+    )
+    .await;
+    Ok(json_response(res?))
 }
 
 async fn account_waf_get(
@@ -11781,163 +12002,6 @@ async fn account_applications_recover(
     )
     .await?;
     Ok(json_response(res))
-}
-
-fn web_apps_replaced_error() -> ApiError {
-    let mut detail = std::collections::BTreeMap::new();
-    detail.insert(
-        "reason".to_owned(),
-        Value::String("application_route_replaced".to_owned()),
-    );
-    detail.insert("stateChanged".to_owned(), Value::Bool(false));
-    detail.insert("nativeApplied".to_owned(), Value::Bool(false));
-    ApiError::with_detail(
-        ErrorCode::PreconditionFailed,
-        "applications are changed through the account applications page or /api/server/site-software/instances",
-        detail,
-    )
-}
-
-async fn apps_list(
-    State(state): State<AppState>,
-    Path(account): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    let acc = state
-        .assert_can_access_account(&caller, &account, "apps.manage", true)
-        .await?;
-    if caller.is_user() {
-        state
-            .assert_account_features(&caller, &acc, &["web-apps"])
-            .await?;
-    }
-    let rel = xpanel_state::paths::account_setting(
-        &acc.username,
-        xpanel_state::paths::AccountSetting::WebApps,
-    );
-    let apps = state
-        .read_state_json(&rel)
-        .await?
-        .unwrap_or_else(|| json!([]));
-    Ok(json_response(json!({ "apps": apps })))
-}
-
-async fn apps_create(
-    State(state): State<AppState>,
-    Path(account): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    let acc = state
-        .assert_can_access_account(&caller, &account, "apps.manage", true)
-        .await?;
-    if caller.is_user() {
-        state
-            .assert_account_features(&caller, &acc, &["web-apps"])
-            .await?;
-    }
-    let parsed = parse_json_object(&body)?;
-    if let Some(dom) = parsed.get("domain").and_then(Value::as_str) {
-        let _ = normalize_domain_name(dom)?;
-    }
-    let _ = acc;
-    Err(web_apps_replaced_error())
-}
-
-async fn apps_delete(
-    State(state): State<AppState>,
-    Path((account, app_id)): Path<(String, String)>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    let acc = state
-        .assert_can_access_account(&caller, &account, "apps.manage", true)
-        .await?;
-    if caller.is_user() {
-        state
-            .assert_account_features(&caller, &acc, &["web-apps"])
-            .await?;
-    }
-    let rel = xpanel_state::paths::account_setting(
-        &acc.username,
-        xpanel_state::paths::AccountSetting::WebApps,
-    );
-    let apps = state
-        .read_state_json(&rel)
-        .await?
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    if !apps
-        .iter()
-        .any(|a| a.get("id").and_then(Value::as_str) == Some(app_id.as_str()))
-    {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            format!("installed app \"{app_id}\" not found"),
-        ));
-    }
-    Err(web_apps_replaced_error())
-}
-
-async fn apps_staging_action(
-    State(state): State<AppState>,
-    Path((account, app_id, action)): Path<(String, String, String)>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    if !matches!(action.as_str(), "staging-clone" | "staging-push") {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "app staging action not found",
-        ));
-    }
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    let acc = state
-        .assert_can_access_account(&caller, &account, "apps.manage", true)
-        .await?;
-    if caller.is_user() {
-        state
-            .assert_account_features(&caller, &acc, &["web-apps"])
-            .await?;
-    }
-    let _ = parse_json_object(&body)?;
-    let rel = xpanel_state::paths::account_setting(
-        &acc.username,
-        xpanel_state::paths::AccountSetting::WebApps,
-    );
-    let apps = state
-        .read_state_json(&rel)
-        .await?
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    if !apps
-        .iter()
-        .any(|a| a.get("id").and_then(Value::as_str) == Some(app_id.as_str()))
-    {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            format!("installed app \"{app_id}\" not found"),
-        ));
-    }
-    Err(web_apps_replaced_error())
 }
 
 async fn cache_get(

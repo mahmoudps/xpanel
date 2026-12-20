@@ -102,7 +102,8 @@
     "surfaceXmail": "xMail",
     "breadcrumb": "Breadcrumb",
     "primaryNav": "Primary navigation",
-    "useToolsInterface": "Switch to the tools interface"
+    "useToolsInterface": "Switch to the tools interface",
+    "qualificationBanner": "Qualification mode is on. This is a test server: do not host live sites on it."
   },
   "auth": {
     "changePasswordHint": "Enter your current password, then choose a new one.",
@@ -161,7 +162,11 @@
     "returnHome": "Return to dashboard",
     "sessionExpired": "Your session expired. Please sign in again.",
     "listenerMismatch": "This request belongs to a different panel listener.",
-    "poweredBy": "Powered by xPanel"
+    "poweredBy": "Powered by xPanel",
+    "questionsTitle": "Answer your security questions",
+    "questionsSubtitle": "You have not signed in from this address before.",
+    "answerRequired": "Enter your answer.",
+    "answersFailed": "Could not verify your answers"
   },
   "states": {
     "stale": "This view could not be refreshed. Reload the latest data before continuing.",
@@ -527,7 +532,6 @@
     "emptySite": "Check that each site owner has a public_html folder in their home.",
     "emptyAccount": "Check that account listing is available on the source.",
     "linked": "Use Server migration to move accounts from this xPanel server.",
-    "archive": "Upload an account backup from this panel to review it here.",
     "siteSettings": "Choose site data",
     "scope": "Enter each domain and select the databases to copy with public_html. Create database users here and update the site configuration after import.",
     "domain": "Domain for",
@@ -542,12 +546,14 @@
       "pkgacct": "Full archive with pkgacct",
       "rsync": "Settings and databases with pkgacct, home via rsync",
       "tar": "Settings and databases with pkgacct, home via tar",
-      "site": "Site files from public_html"
+      "site": "Site files from public_html",
+      "panel": "The source panel's own account backup"
     },
     "checks": {
       "sourceSpace": "Insufficient or unknown free space on the source. Check the export volume.",
       "stagingSpace": "Insufficient or unknown archive space here. Check storage or select fewer accounts.",
       "limit": "An account exceeds the archive import limit. Reduce its size before copying.",
+      "panelBackup": "The source panel cannot back up one of the selected accounts without deleting one of its older backups, or the account is suspended there. Raise the account's backup limit there, or upload a backup you downloaded.",
       "tools": "Required export tools are missing on the source. Check the available tools above.",
       "dump": "Install a database dump tool on the source or deselect the databases.",
       "databases": "Could not list databases. Only site files will be copied.",
@@ -793,23 +799,24 @@
       "phpModeOndemand": "Workers start when a request arrives and stop when idle, so {sites} sites can share the memory.",
       "phpMaxChildren": "{phpMib} MiB is set aside for PHP, at about {workerMib} MiB per worker, shared by the sites busy at once (about 1 in {busyRatio} of {sites}).",
       "phpMaxRequests": "A worker restarts after 500 requests, which keeps slow memory leaks small.",
-      "opcacheMemory": "Sized for {memoryMib} MiB of memory. OPcache is set per PHP version, on the PHP page.",
-      "opcacheFiles": "Room for the script files of {sites} sites. OPcache is set per PHP version, on the PHP page.",
+      "opcacheMemory": "Sized for {memoryMib} MiB of memory. Each account has its own OPcache; memory is used only as scripts fill it. PHP restarts to take it.",
+      "opcacheFiles": "Room for the script files of {sites} sites. PHP restarts to take it.",
       "innodbBufferPool": "The database gets {databaseMib} MiB of memory. The buffer pool takes most of it, in steps of 128 MiB.",
       "maxConnections": "A base of 50 plus a few for each of the {sites} sites, limited so that connections of {connectionMib} MiB each fit in {databaseMib} MiB.",
       "tmpTableSize": "About a thirty-second of the {databaseMib} MiB for the database, from 16 to 256 MiB. The in-memory table limit is set to the same value.",
       "tableOpenCache": "Enough open tables for {sites} sites, from 400 to 8000.",
-      "redisMaxmemory": "A cap keeps the cache from pushing the server into swap. Set it on the Redis page.",
-      "swappiness": "A low value keeps sites and the database in memory and swaps only under pressure. The panel does not change kernel settings.",
-      "somaxconn": "A longer queue of waiting connections absorbs bursts. The panel does not change kernel settings.",
-      "fileMax": "Room for the open files of every service. The panel does not change kernel settings.",
+      "redisMaxmemory": "A cap keeps the cache from pushing the server into swap. When it is full, Redis removes old keys. It applies without a restart.",
+      "swappiness": "A low value keeps sites and the database in memory and swaps only under pressure.",
+      "somaxconn": "A longer queue of waiting connections absorbs bursts.",
+      "fileMax": "Room for the open files of every service.",
       "swap": "For {memoryMib} MiB of memory, by the common sizing table, and at most a tenth of the free disk. The panel does not create swap.",
       "swapHdd": "For {memoryMib} MiB of memory. Swap on a spinning disk is slow, so keep it as a safety net only. The panel does not create swap.",
-      "journal": "About 5% of the {rootMib} MiB root disk, so logs cannot fill it. The panel does not change this setting.",
-      "journalDefault": "No limit is set, so the journal may take up to 10% of the {rootMib} MiB root disk. A fixed limit keeps room for sites. The panel does not change this setting.",
+      "journal": "About 5% of the {rootMib} MiB root disk, so logs cannot fill it. Older entries go when the limit is passed.",
+      "journalDefault": "No limit is set, so the journal may take up to 10% of the {rootMib} MiB root disk. A fixed limit keeps room for sites. Older entries go when the limit is passed.",
       "firewall": "A firewall should be on. Manage it on the Firewall page.",
       "sshBan": "Blocking an address after repeated failed SSH sign-ins stops password guessing.",
-      "backups": "A backup schedule should be on, so a failed disk or a bad change can be recovered."
+      "backups": "A backup schedule should be on, so a failed disk or a bad change can be recovered.",
+      "redisNoEviction": "A cap keeps the cache from pushing the server into swap. This Redis removes no keys, so writes fail when it is full. Choose an eviction policy on the Redis page."
     }
   },
   "webStatus": {
@@ -1044,6 +1051,8 @@
     "connection": "Provider and access key",
     "enable": "Enable the server assistant",
     "stopHint": "Turning this off and saving stops new tasks and interrupts active tasks at the next step.",
+    "hermes": "Hermes asks this provider first",
+    "hermesHint": "Each review sends load, memory, disk, service and mail figures with the names of the permitted actions. Log text, files and account names stay on this server. If the provider does not answer, the local model reviews instead.",
     "provider": "Provider",
     "model": "Model",
     "price": "USD per million tokens, input {input} and output {output}.",

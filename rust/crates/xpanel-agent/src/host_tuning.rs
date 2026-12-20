@@ -1,6 +1,6 @@
 //! The host profile the server configuration wizard sizes from: CPU, memory, swap, the root and
-//! home disks with their type, OS, kernel, virtualization, the services installed here, the kernel
-//! and journal values the wizard reviews, and the MariaDB values the tuning drop-in manages.
+//! home disks with their type, OS, kernel, virtualization, the services installed here, the kernel,
+//! journal, OPcache and Redis values the wizard reviews, and the MariaDB values its drop-in manages.
 //! Read-only: nothing here changes the host. A fact the host does not report is `null`, never a
 //! guess, so the wizard shows it as unknown and leaves the setting alone.
 
@@ -55,6 +55,52 @@ pub fn parse_journal_max_use(merged: &str) -> Option<String> {
         .map(str::trim)
         .rfind(|v| !v.is_empty())
         .map(str::to_owned)
+}
+
+/// An OPcache value `php-fpm -i` prints as `name => local => master`.
+pub fn parse_php_value(info: &str, name: &str) -> Option<u64> {
+    let mut parts = info
+        .lines()
+        .map(|l| l.split(" => "))
+        .find(|p| p.clone().next() == Some(name))?
+        .skip(2);
+    whole(parts.next()?)
+}
+
+/// The OPcache sizes new PHP-FPM masters start with; a running account uses them too, since its
+/// unit restarts whenever the panel changes them.
+async fn opcache(state: &AgentAppState) -> Value {
+    let saved = crate::autossl::open_store(state)
+        .get_server_settings()
+        .ok()
+        .flatten()
+        .and_then(|s| s.settings.host_tuning)
+        .unwrap_or_default();
+    let observed = match observed_opcache(state).await {
+        Some(v) => v,
+        None => return Value::Null,
+    };
+    json!({
+        "memoryMib": saved.opcache_memory_mib.or(observed.0),
+        "files": saved.opcache_files.or(observed.1),
+    })
+}
+
+async fn observed_opcache(state: &AgentAppState) -> Option<(Option<u64>, Option<u64>)> {
+    let profile = xpanel_os::profile_for_supported_os(&state.os).ok()?;
+    let version = crate::phpmyadmin::php_versions(&profile).pop()?;
+    let binary = profile.php_fpm_binary(&version).ok()?;
+    let info = state
+        .executor
+        .run_command(&[binary, "-i".into()])
+        .await
+        .ok()
+        .filter(|r| r.ok)?
+        .stdout;
+    Some((
+        parse_php_value(&info, "opcache.memory_consumption"),
+        parse_php_value(&info, "opcache.max_accelerated_files"),
+    ))
 }
 
 /// `1` from lsblk means a spinning disk, `0` a solid-state one.
@@ -186,11 +232,13 @@ pub async fn profile(state: &AgentAppState) -> Result<Value> {
         sysctl.insert(name.to_owned(), json!(v));
     }
 
-    let (root, home, services, db, nginx_v, apache_v, redis_v) = tokio::join!(
+    let (root, home, services, db, opcache, redis, nginx_v, apache_v, redis_v) = tokio::join!(
         disk(state, "/"),
         disk(state, "/home"),
         crate::host_info::read_host_services(ex),
         crate::db_tuning::read(state),
+        opcache(state),
+        crate::db_redis::memory(state),
         version_of(state, &[&["/usr/sbin/nginx", "-v"]]),
         version_of(
             state,
@@ -238,6 +286,8 @@ pub async fn profile(state: &AgentAppState) -> Result<Value> {
             "read": journal.is_some(),
             "systemMaxUse": journal.as_deref().and_then(parse_journal_max_use),
         },
+        "opcache": opcache,
+        "redis": redis,
         "database": database,
     }))
 }
@@ -269,6 +319,12 @@ mod tests {
             Some("500M")
         );
         assert_eq!(parse_journal_max_use("[Journal]\n#SystemMaxUse=\n"), None);
+        let info = "opcache.max_accelerated_files => 10000 => 20000\nopcache.memory_consumption => 128 => 128\n";
+        assert_eq!(
+            parse_php_value(info, "opcache.max_accelerated_files"),
+            Some(20_000)
+        );
+        assert_eq!(parse_php_value(info, "opcache.memory"), None);
         assert_eq!(whole("60\n"), Some(60));
         assert_eq!(whole("abc"), None);
     }

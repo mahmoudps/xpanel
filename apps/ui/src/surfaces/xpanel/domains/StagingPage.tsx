@@ -31,6 +31,13 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 
+/** What the server observed after the change; anything but the finished outcome needs a look. */
+interface StagingOutcome {
+  readonly outcome: 'copied' | 'promoted' | 'discarded' | 'incomplete' | 'unknown'
+  readonly counts?: { readonly applied?: number }
+  readonly results?: readonly unknown[]
+}
+
 interface StagingRow {
   readonly domainId: string
   readonly domain: string
@@ -84,11 +91,12 @@ export function StagingPage(props: WorkspacePageProps) {
     if (!workspace) return
     setBusyDomainId(row.domainId)
     try {
-      await apiPost(`/api/account/staging/${row.domainId}/copy`, {
+      const done = await apiPost<StagingOutcome>(`/api/account/staging/${row.domainId}/copy`, {
         expectedRecordsRevision: workspace.revision,
       })
       await loadWorkspace()
-      pushToast({ title: copy.staging.copyStarted, description: row.domain, tone: 'ok' })
+      if (done.outcome === 'copied') pushToast({ title: copy.staging.copyStarted, description: row.domain, tone: 'ok' })
+      else pushToast({ title: copy.staging.copyUnfinished, description: row.domain, tone: 'warn' })
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
       pushToast({ title: parsed.message, tone: parsed.unknownOutcome ? 'warn' : 'bad' })
@@ -119,13 +127,20 @@ export function StagingPage(props: WorkspacePageProps) {
     setPromoting(true)
     setReviewError(null)
     try {
-      await apiPost(`/api/account/staging/${reviewTarget.domainId}/promote`, {
+      const done = await apiPost<StagingOutcome>(`/api/account/staging/${reviewTarget.domainId}/promote`, {
         expectedRecordsRevision: reviewRecordsRevision,
         expectedRevision: reviewData.revision,
       })
       await loadWorkspace()
-      pushToast({ title: copy.staging.promotedSuccess, description: reviewTarget.domain, tone: 'ok' })
-      setReviewTarget(null)
+      if (done.outcome === 'promoted') {
+        pushToast({ title: copy.staging.promotedSuccess, description: reviewTarget.domain, tone: 'ok' })
+        setReviewTarget(null)
+        return
+      }
+      const applied = done.counts?.applied ?? 0
+      setPromoteAck(false)
+      setReviewData(null)
+      setReviewError(copy.staging.promoteUnfinished(formatNumber(applied, locale), formatNumber(done.results?.length ?? applied, locale)))
     } catch (err) {
       const parsed = parseApiError(err, copy.common.saveFailed)
       setReviewError(parsed.message)
@@ -137,11 +152,12 @@ export function StagingPage(props: WorkspacePageProps) {
 
   const handleDiscard = async () => {
     if (!discardTarget || !workspace) return
-    await apiPost(`/api/account/staging/${discardTarget.domainId}/discard`, {
+    const done = await apiPost<StagingOutcome>(`/api/account/staging/${discardTarget.domainId}/discard`, {
       expectedRecordsRevision: workspace.revision,
     })
     await loadWorkspace()
-    pushToast({ title: copy.staging.discardedSuccess, description: discardTarget.domain, tone: 'ok' })
+    if (done.outcome === 'discarded') pushToast({ title: copy.staging.discardedSuccess, description: discardTarget.domain, tone: 'ok' })
+    else pushToast({ title: copy.staging.discardUnfinished, description: discardTarget.domain, tone: 'warn' })
   }
 
   const renderStateBadge = useCallback((record: StagingRecord | null) => {

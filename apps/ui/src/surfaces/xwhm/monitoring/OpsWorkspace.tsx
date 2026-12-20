@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card } from '../../../components/Card.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable } from '../../../components/DataTable.tsx'
+import { Field } from '../../../components/Field.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
@@ -12,10 +14,11 @@ import { ApiError, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime, formatDeadline } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import {
-  blocked, payload, permitted, previousPolicy, recommendation, reportPath, unresolved,
+  blocked, enabled, payload, permitted, policyScope, previousPolicy, recommendation, redundantProfile, reportPath, unresolved,
   type Entry, type Impact, type Mode, type Operations, type Policy, type Request, type Review,
 } from './ops-actions.ts'
 import { operationLabels } from './ops-labels.ts'
+import { OpsLogReview } from './OpsLogReview.tsx'
 
 interface Prompt {
   request: Request
@@ -37,10 +40,13 @@ function identifier(id: string) {
 
 export function OpsWorkspace({ report, reload, children }: Props) {
   const { locale } = useI18n()
-  const { text, modules, modes, triggers, decisions, effect, metrics, statuses, networkChange, firewallStep } = operationLabels(locale)
+  const { text, modules, modes, profiles, profileNotes, triggers, decisions, engines, fallbacks, effect, metrics, statuses, networkChange, firewallStep } = operationLabels(locale)
   const workspace = useRef<HTMLDivElement>(null)
   const [tab, selectTab] = useState('summary')
   const [module, selectModule] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const detailsId = useId()
+  const scopeId = useId()
   const [prompt, setPrompt] = useState<Prompt | null>(null)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -57,6 +63,17 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   const historyTitle = text('History', 'السجل')
   const policyTitle = text('Modules and policies', 'الوحدات والسياسات')
   const typed = text('Type the exact action to confirm.', 'اكتب معرّف الإجراء كما يظهر للتأكيد.')
+  const pendingReviews = report.pending.filter(r => enabled(report, r.action))
+  const scope = policyScope(report)
+  const grants = report.policies.filter(p => p.granted)
+  const mixed = text('Mixed', 'إعدادات مختلطة')
+  const autonomy = text('Autonomy', 'مستوى التحكم')
+  const currentProfile = scope && scope.profile !== 'custom' ? scope.profile : ''
+  const suggestionRule = (action: string) => action === 'hermes-review'
+    ? text('Reviews are off. Hermes will not read measurements or call the model.',
+      'المراجعات متوقفة. لن يقرأ Hermes القياسات أو يستدعي النموذج.')
+    : text('Hermes can recommend this action. It cannot be previewed, queued or run.',
+      'يمكن أن يقترح Hermes هذا الإجراء فقط. لا يمكن معاينته أو طلب الموافقة عليه أو تنفيذه.')
 
   // Keep the queue current even when a background rule produces no host event.
   useEffect(() => {
@@ -90,10 +107,10 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       if (typeof n !== 'boolean' && !Number.isFinite(n)) return []
       const unit = key.endsWith('Percent') ? '%' : /Mi?B$/i.test(key) ? ' MiB' : ''
       let value = String(n) + unit
-      if (typeof n === 'boolean' || ['enabled', 'archive', 'removePrevious'].includes(key)) value = n ? text('Yes', 'نعم') : text('No', 'لا')
-      else if (n === 0 && ['webConnections', 'previousWebConnections', 'retentionDays'].includes(key)) value = text('Unlimited', 'بلا حد')
+      if (typeof n === 'boolean' || key.endsWith('Sustained') || ['enabled', 'archive', 'removePrevious'].includes(key)) value = n ? text('Yes', 'نعم') : text('No', 'لا')
+      else if (n === 0 && (key.endsWith('Limit') || ['webConnections', 'previousWebConnections', 'retentionDays'].includes(key))) value = text('Unlimited', 'بلا حد')
       else if (n === 0 && ['pingPerSecond', 'newConnectionsPerSecond', 'newConnectionsBurst'].includes(key)) value = text('No new limit', 'بلا حد جديد')
-      else if (key === 'expiresAt') value = time(n)
+      else if (key === 'expiresAt' || key === 'trafficAt' || key === 'performanceAt') value = time(n)
       else if (key === 'listeners') value = ['xPanel', 'xWHM', 'xMail'].filter((_, i) => n & (1 << i)).join(', ')
       return [{ key, label: metrics[key] ?? key, value }]
     })
@@ -109,22 +126,40 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       <p className="font-medium">{text('Model recommendation', 'توصية النموذج')}</p>
       {advice?.text ? <p dir="auto">{advice.text}</p> : <p>{text('Recommendation unavailable.', 'التوصية غير متاحة.')}</p>}
       {advice && <p className="text-text-2">{advice.action && <>{identifier(advice.action)} · </>}{decisions[advice.decision]}</p>}
+      {advice && <p className="text-text-2">{text('Written by', 'كتبها')} <Bdi>{engines[advice.engine]}</Bdi>
+        {advice.fallback && <> · {fallbacks[advice.fallback]}</>}</p>}
     </div>
   }
   function navigate(tab: 'policies' | 'approvals', module = '') {
-    if (tab === 'policies') selectModule(module)
+    if (tab === 'policies') {
+      selectModule(module)
+      setExpanded(true)
+    }
     selectTab(tab)
     setMessage('')
     requestAnimationFrame(() => workspace.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus())
   }
+  function runButton(p: Policy, title?: string) {
+    const review = p.mode === 'approval'
+    const request: Request = { kind: review ? 'preview' : 'run', policy: p }
+    const label = title ?? (review ? text('Request approval', 'طلب الموافقة')
+      : p.trigger === 'condition' ? text('Run if eligible', 'تشغيل عند تحقق الشرط') : text('Run now', 'تشغيل الآن'))
+    return <Button disabled={inactive(request)} onClick={() => review ? void submit(request) : setPrompt({
+      request, title: label, description: effect(p.action) + ' ' + typed, target: p.action,
+    })}>{label}</Button>
+  }
   function hermesPanel() {
     const policy = report.policies.find(p => p.action === 'hermes-review')
-    const active = policy?.granted && policy.mode !== 'denied' && report.actions.includes(policy.action)
+    const active = policy && enabled(report, policy.action)
     const last = active && report.history.find(e => e.action === policy.action && e.status !== 'policy')
     const advice = last && last.status === 'completed' ? recommendation(last, report.policies) : null
     const suggested = report.policies.find(p => p.action === advice?.action)
-    const pending = active && report.pending.some(r => r.expiresAt > now && (r.action === policy.action || r.action === suggested?.action))
+    const pending = active && pendingReviews.some(r => r.expiresAt > now && (r.action === policy.action || r.action === suggested?.action))
     const outcome = last && last.status !== 'completed' && statuses[last.status]
+    const runtime = active ? report.hermes : undefined
+    const ready = runtime?.state === 'ready'
+    const sources = runtime?.sources
+    const next = runtime?.eligibleAt
     const label = !policy ? text('Unknown', 'غير معروف') : !active ? text('Disabled', 'معطّل')
       : outcome ? outcome[1] : modes[policy.mode]
     return <Card role="region" aria-label="Hermes Agent" className="space-y-4">
@@ -133,12 +168,38 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         <StatusBadge label={label} tone={outcome ? outcome[0] : active ? 'info' : 'neutral'} />
         {last && <span className="text-sm text-text-2">{text('Last review', 'آخر مراجعة')} <Bdi>{time(last.at)}</Bdi></span>}
       </div>
+      {policy?.granted && policy.mode === 'suggestion' &&
+        <p className="text-sm">{modes.suggestion} · {suggestionRule(policy.action)}</p>}
+      {policy && active && <div className="space-y-2 text-sm text-text-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge tone={ready ? 'ok' : 'warn'} label={
+            ready ? runtime.engine ? text('AI provider configured', 'مزوّد الذكاء مُهيّأ') : text('Local model ready', 'النموذج المحلي جاهز')
+              : runtime?.state === 'blocked' ? text('Check the current review', 'تحقّق من المراجعة الحالية')
+              : runtime?.state === 'revoked' ? text('Authorization unavailable', 'التفويض غير متاح')
+              : text('Model readiness unconfirmed', 'لم تتأكد جاهزية النموذج')
+          } />
+          {ready && runtime.engine && <span>{text('Asks first', 'يسأل أولًا')} <Bdi>{runtime.engine.model}</Bdi></span>}
+          {typeof sources === 'number' && Number.isSafeInteger(sources) && sources >= 0 &&
+            <span>{text('Recent data sources', 'عدد مصادر البيانات الحديثة')} <Bdi>{sources}</Bdi></span>}
+        </div>
+        {ready ? <p>{policy.mode === 'automatic'
+          ? text('Reviews run on schedule. Each action keeps its own policy.', 'تعمل المراجعات حسب الجدول. يخضع كل إجراء لسياسته.')
+          : text('Approve each review. A permitted automatic action can run immediately.',
+            'تحتاج كل مراجعة إلى موافقتك. قد يُنفَّذ إجراء تلقائي مسموح به فورًا.')}</p>
+          : <p>{runtime?.state === 'revoked'
+            ? text('Check the granting administrator and the policy.', 'تحقّق من حساب المسؤول الذي منح التفويض ومن السياسة.')
+            : text('Local rules remain available. Check the service and refresh.', 'تبقى القواعد المحلية متاحة. تحقّق من الخدمة ثم حدّث الصفحة.')}</p>}
+        {ready && policy.mode === 'automatic' && typeof next === 'number' && Number.isSafeInteger(next) &&
+          next > now && next <= now + 86400 && <p>{text('Eligible after', 'تُتاح المراجعة بعد')} <Bdi>{time(next)}</Bdi></p>}
+      </div>}
       {last && last.status === 'completed' ? adviceText(advice)
         : <p className="text-sm text-text-2">
           {active && !last && text('No review recorded yet.', 'لم تُسجّل أي مراجعة حتى الآن.')}
           {' '}{text('Local monitoring works independently of this add-on.', 'تعمل المراقبة المحلية بشكل مستقل عن هذه الإضافة.')}
         </p>}
       {policy && <div className="flex flex-wrap gap-2">
+        {ready && !pending && permitted(report, policy.action) && runButton(policy, policy.mode === 'approval'
+          ? text('Request a review', 'طلب مراجعة') : text('Review now', 'مراجعة الآن'))}
         <Button onClick={() => navigate('policies', policy.module)}>{text('Hermes policy', 'سياسة Hermes')}</Button>
         {suggested && <Button onClick={() => navigate('policies', suggested.module)}>{text('Review action policy', 'مراجعة سياسة الإجراء')}</Button>}
         {pending && <Button onClick={() => navigate('approvals')}>{text('View approvals', 'عرض الموافقات')}</Button>}
@@ -148,6 +209,23 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   const proposalLabel = (enable: boolean) => enable
     ? text('Schedule proposals', 'جدولة الاقتراحات')
     : text('Pause proposals', 'إيقاف جدولة الاقتراحات')
+  function openProfile(mode: Mode) {
+    if (!scope || locked || mode === scope.profile || redundantProfile(scope, mode)) return
+    setPrompt({
+      request: { kind: 'policy', scope, mode },
+      title: text('Apply to all', 'تطبيق على الكل'),
+      description: [
+        text(`Change from ${currentProfile ? profiles[currentProfile] : mixed} to ${profiles[mode]}.`,
+          `تغيير مستوى التحكم من «${currentProfile ? profiles[currentProfile] : mixed}» إلى «${profiles[mode]}».`),
+        profileNotes[mode],
+        text(`This replaces individual exceptions across all granted actions (${grants.length}), including actions outside the current filter. It cancels affected approvals and pending Hermes reviews.`,
+          `سيُطبّق التغيير على كل الإجراءات الممنوحة (${grants.length}) حتى لو لم تظهر في نتائج البحث. سيستبدل الاستثناءات الفردية ويُلغي طلبات الموافقة المتأثرة ومراجعات Hermes المعلّقة.`),
+        text('Type the word below to confirm.', 'اكتب الكلمة أدناه للتأكيد.'),
+      ].join(' '),
+      target: 'all',
+      destructive: mode === 'automatic',
+    })
+  }
   function openPolicy(policy: Policy, mode: Mode, scheduleProposals?: boolean) {
     const proposalsOnly = mode === policy.mode && scheduleProposals !== undefined
     const proposalNote = scheduleProposals
@@ -156,6 +234,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       : text('Scheduled checks will no longer queue this action. You can still request a review.',
         'لن تضيف الفحوص الدورية هذا الإجراء إلى قائمة الموافقات. يمكنك طلب مراجعته يدويًا.')
     const rule = mode === 'denied' ? text('This blocks further runs.', 'يمنع هذا أي تشغيل جديد.')
+      : mode === 'suggestion' ? suggestionRule(policy.action)
       : mode === 'approval' && policy.trigger === 'condition' ? proposalNote
       : mode === 'approval' ? text('Execution requires approval.', 'يتطلب التنفيذ موافقة.')
       : policy.trigger === 'request' ? text('Requests run without a queued approval.', 'تُنفّذ الطلبات دون انتظار موافقة.')
@@ -165,8 +244,9 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       title: proposalsOnly ? proposalLabel(scheduleProposals) : text('Change policy', 'تغيير السياسة'),
       description: [
         proposalsOnly ? '' : text(`From ${modes[policy.mode]} to ${modes[mode]}.`, `من «${modes[policy.mode]}» إلى «${modes[mode]}».`),
-        effect(policy.action), rule,
-        text('Changing the policy cancels related pending reviews.', 'يُلغي تغيير السياسة طلبات الموافقة المرتبطة بها.'),
+        mode === 'suggestion' ? '' : effect(policy.action), rule,
+        text('Changing the policy cancels related approvals and all pending Hermes reviews.',
+          'يُلغي تغيير السياسة طلبات الموافقة المرتبطة بها وكل مراجعات Hermes المعلّقة.'),
         typed,
       ].filter(Boolean).join(' '),
       target: policy.action,
@@ -184,6 +264,13 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       const result = await apiPost<Record<string, unknown>>(reportPath + '/' + request.kind, body)
       switch (request.kind) {
         case 'policy':
+          if ('scope' in request) {
+            const { updated } = result
+            if (result.mode !== request.mode || typeof updated !== 'number' || !Number.isSafeInteger(updated) ||
+              updated < 1 || updated > Object.keys(request.scope.revisions).length) throw new Error()
+            setMessage(text(`Policies updated · ${updated}`, `عدد السياسات التي حُدّثت · ${updated}`))
+            break
+          }
           if (result.action !== request.policy.action || result.mode !== request.mode ||
             result.revision !== request.policy.revision + 1 ||
             (request.mode === 'approval' && request.policy.trigger === 'condition' &&
@@ -215,6 +302,8 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         case 'execute': {
           const action = request.kind === 'run' ? request.policy.action : request.review.action
           setMessage(result.status === 'completed' ? action === 'rebuild-index' ? text('Index rebuilt.', 'أُعيد بناء الفهرس.')
+            : action === 'analyze-logs' ? text('Review log coverage and alerts in History.',
+              'راجع مدى تغطية السجلات والتنبيهات في سجل الإجراءات.')
             : action === 'hermes-review' ? text('Hermes review complete. Check approvals and history for the outcome of any delegated action.',
               'اكتملت مراجعة Hermes. راجع الموافقات والسجل لمعرفة نتيجة أي إجراء مفوّض.')
             : text('Operation completed.', 'اكتمل الإجراء.')
@@ -239,62 +328,91 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     .sort((a, b) => Number(b.granted) - Number(a.granted))
   const evaluate = text('Evaluate rules', 'تقييم القواعد')
   const policyTable = <div className="space-y-4">
-    {!report.policies.some(p => p.granted) &&
-      <p>{text('No operations granted on this server.', 'لم تُمنح أي صلاحيات تنفيذ على هذا الخادم.')}</p>}
-    <DataTable<Policy> rows={policies} getRowId={p => p.action} scrollRegionLabel={policyTitle}
-      getRowLabel={p => [modules[p.module], effect(p.action)].join(' ')}
-      toolbarExtra={<>
-        <Select value={module} onValueChange={selectModule} ariaLabel={text('Module', 'الوحدة')} className="sm:max-w-56"
-          options={[{ value: '', label: text('All modules', 'كل الوحدات') },
-            ...Object.entries(modules).map(([value, label]) => ({ value, label }))]} />
+    <Card className="space-y-4">
+      <div className="grid min-w-0 items-start gap-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
+        <Field label={autonomy}>{({ id }) =>
+          <Select id={id} ariaLabel={autonomy} ariaDescribedBy={scopeId} value={currentProfile}
+            placeholder={scope ? mixed : grants.length ? text('Unknown', 'غير معروف') : text('No grants', 'لا توجد صلاحيات')}
+            disabled={locked || !scope} onValueChange={value => openProfile(value as Mode)}
+            options={Object.entries(profiles).map(([value, label]) => ({
+              value, label, disabled: !!scope && redundantProfile(scope, value),
+            }))} />
+        }</Field>
+        <div id={scopeId} className="min-w-0 space-y-2 wrap-anywhere text-sm text-text-2">
+          {grants.length ? <>
+            <p className="font-medium text-text">{text('Granted actions', 'عدد الإجراءات الممنوحة')} <Bdi>{grants.length}</Bdi></p>
+            <p>{scope ? profileNotes[scope.profile] :
+              text('Refresh to check the current level before changing it.', 'حدّث الصفحة للتحقّق من المستوى الحالي قبل تغييره.')}</p>
+            {scope?.scheduledOnly && <p>{text(
+              'Only scheduled checks are granted. Approval and suggestions would run the same checks as full autonomy.',
+              'تقتصر الصلاحيات على الفحوص المجدولة. يعمل وضعا الموافقة والاقتراح هنا مثل القيادة الذاتية الكاملة.',
+            )}</p>}
+          </> : <p>{text('No operations granted on this server.', 'لم تُمنح أي صلاحيات تنفيذ على هذا الخادم.')}</p>}
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
         <Button disabled={inactive({ kind: 'cycle' })} onClick={() => setPrompt({
           title: evaluate, request: { kind: 'cycle' }, description: text(
             'Evaluate rules across all modules. Eligible automatic actions can run immediately. Other matches can enter the approval queue.',
             'يقيّم القواعد في جميع الوحدات. قد تُنفّذ الإجراءات التلقائية المستوفية للشروط فورًا، وقد تنتظر إجراءات أخرى موافقتك.'),
         })}>{evaluate}</Button>
-      </>}
-      columns={[
-        { id: 'action', header: text('Module and action', 'الوحدة والإجراء'), mobileRole: 'primary', className: 'md:min-w-44',
-          cell: p => <><div className="font-medium">{modules[p.module]}</div>{identifier(p.action)}</> },
-        { id: 'effect', header: text('Effect and timing', 'الأثر والتوقيت'), mobileRole: 'secondary',
-          cell: p => <>{effect(p.action)}<div className="text-sm text-text-2">
-            {p.trigger === 'condition' && p.mode === 'approval' && typeof p.proposalsScheduled === 'boolean'
-              ? p.proposalsScheduled
-                ? text('Proposals scheduled · Approval required', 'الاقتراحات مجدولة والتنفيذ بموافقتك')
-                : text('Proposals on request', 'الاقتراحات عند الطلب')
-              : triggers[p.trigger === 'scheduled' && p.mode === 'approval' ? 'request' : p.trigger]}
-          </div></> },
-        { id: 'policy', header: text('Policy', 'السياسة'), mobileRole: 'metric',
-          cell: p => p.granted ? <div className="w-32"><Select value={p.mode} ariaLabel={text('Policy for ', 'سياسة ') + p.action}
-            disabled={locked || !effect(p.action)} onValueChange={value => openPolicy(p, value as Mode)}
-            options={Object.entries(modes).map(([value, label]) => ({ value, label }))} /></div>
-          : <StatusBadge label={text('Not granted', 'غير مخوّل')} /> },
-        { id: 'run', header: text('Execution', 'التنفيذ'), mobileRole: 'actions', cell: p => {
-          if (blocked(report, p.action)) return <Button onClick={() => selectTab('history')}>{text('Review history', 'مراجعة السجل')}</Button>
-          if (!permitted(report, p.action) || !effect(p.action)) return null
-          const review = p.mode === 'approval'
-          const request: Request = { kind: review ? 'preview' : 'run', policy: p }
-          const label = review ? text('Request approval', 'طلب الموافقة')
-            : p.trigger === 'condition' ? text('Run if eligible', 'تشغيل عند تحقق الشرط') : text('Run now', 'تشغيل الآن')
-          return <div className="flex flex-wrap gap-2">
-            <Button className="lg:whitespace-nowrap" disabled={inactive(request)} onClick={() => review ? void submit(request) : setPrompt({
-              request, title: label, description: effect(p.action) + ' ' + typed, target: p.action,
-            })}>{label}</Button>
-            {review && p.trigger === 'condition' && typeof p.proposalsScheduled === 'boolean' &&
-              <Button variant="ghost" disabled={locked} onClick={() => openPolicy(p, 'approval', !p.proposalsScheduled)}>
-                {proposalLabel(!p.proposalsScheduled)}
-              </Button>}
-          </div>
-        } },
-      ]} />
-    <p className="text-sm text-text-2">{text('Only actions granted in server configuration can be enabled here.',
-      'يمكنك تفعيل الإجراءات المسموح بها في إعدادات الخادم فقط.')}</p>
+        <Button aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(open => !open)}
+          trailingIcon={expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}>
+          {text('Individual policies', 'سياسات الإجراءات')}
+        </Button>
+      </div>
+    </Card>
+    <div id={detailsId} hidden={!expanded} className="space-y-4">
+      <DataTable<Policy> rows={policies} getRowId={p => p.action} scrollRegionLabel={policyTitle}
+        getRowLabel={p => [modules[p.module], effect(p.action), modes[p.mode]].join(' ')}
+        toolbarExtra={
+          <Select value={module} onValueChange={selectModule} ariaLabel={text('Module', 'الوحدة')} className="sm:max-w-56"
+            options={[{ value: '', label: text('All modules', 'كل الوحدات') },
+              ...Object.entries(modules).map(([value, label]) => ({ value, label }))]} />
+        }
+        columns={[
+          { id: 'action', header: text('Module and action', 'الوحدة والإجراء'), mobileRole: 'primary', className: 'md:min-w-44',
+            cell: p => <><div className="font-medium">{modules[p.module]}</div>{identifier(p.action)}</> },
+          { id: 'effect', header: text('Effect and timing', 'الأثر والتوقيت'), mobileRole: 'secondary',
+            cell: p => <>{p.mode === 'suggestion' && p.action === 'hermes-review' ? null : effect(p.action)}<div className="text-sm text-text-2">
+              {p.mode === 'suggestion' ? suggestionRule(p.action)
+                : p.mode === 'denied' ? null
+                : p.trigger === 'condition' && p.mode === 'approval' && typeof p.proposalsScheduled === 'boolean'
+                ? p.proposalsScheduled
+                  ? text('Proposals scheduled · Approval required', 'الاقتراحات مجدولة والتنفيذ بموافقتك')
+                  : text('Proposals on request', 'الاقتراحات عند الطلب')
+                : triggers[p.trigger === 'scheduled' && p.mode === 'approval' ? 'request' : p.trigger]}
+            </div></> },
+          { id: 'policy', header: text('Policy', 'السياسة'), mobileRole: 'metric',
+            cell: p => p.granted ? <div className="w-32"><Select value={p.mode} ariaLabel={text('Policy for ', 'سياسة ') + p.action}
+              className="[&>span]:whitespace-normal!"
+              disabled={locked || !effect(p.action)} onValueChange={value => openPolicy(p, value as Mode)}
+              options={Object.entries(modes).map(([value, label]) => ({ value, label }))} /></div>
+            : <StatusBadge label={text('Not granted', 'غير مخوّل')} /> },
+          { id: 'run', header: text('Execution', 'التنفيذ'), mobileRole: 'actions', cell: p => {
+            if (blocked(report, p.action)) return <Button onClick={() => selectTab('history')}>{text('Review history', 'مراجعة السجل')}</Button>
+            if (!permitted(report, p.action) || !effect(p.action)) return null
+            const review = p.mode === 'approval'
+            return <div className="flex flex-wrap gap-2">
+              {runButton(p)}
+              {review && p.trigger === 'condition' && typeof p.proposalsScheduled === 'boolean' &&
+                <Button variant="ghost" disabled={locked} onClick={() => openPolicy(p, 'approval', !p.proposalsScheduled)}>
+                  {proposalLabel(!p.proposalsScheduled)}
+                </Button>}
+            </div>
+          } },
+        ]} />
+      <p className="text-sm text-text-2">{text('Only actions granted in server configuration can be enabled here.',
+        'يمكنك تفعيل الإجراءات المسموح بها في إعدادات الخادم فقط.')}</p>
+    </div>
   </div>
 
   function impactText(r: Review) {
     if (!r.rollbackOf) return effect(r.action)
     if (r.action === 'flood-protect') return text('Restores the previous web limit. Zero means no limit.',
       'يستعيد حدّ اتصالات الويب السابق. تعني القيمة صفر عدم وجود حدّ.') + ' ' + firewallStep
+    if (networkChange(r.action)) return text('Restores the previous rates only if the policy still matches this change.',
+      'يستعيد المعدّلات السابقة فقط إذا كانت السياسة ما زالت مطابقة لهذا التغيير.') + ' ' + firewallStep
     if (r.action === 'quarantine-temp') return text('Returns the file from the trash to the original staging directory.',
       'يعيد الملف من سلة المهملات إلى مجلده المؤقت الأصلي.')
     if (r.action === 'archive-logs') return text(
@@ -302,8 +420,8 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       'يستعيد سياسة الأرشفة السابقة. قد تعود مدة الاحتفاظ إلى السريان وتُحذف أرشيفات موجودة عند التدوير التالي.')
     return text('Restores the previous state of this setting.', 'يستعيد الحالة السابقة لهذا الإعداد.')
   }
-  const approvals = <DataTable<Review> rows={report.pending} getRowId={r => r.preview} getRowLabel={r => r.action}
-    scrollRegionLabel={queueTitle} searchable={report.pending.length > 10}
+  const approvals = <DataTable<Review> rows={pendingReviews} getRowId={r => r.preview} getRowLabel={r => r.action}
+    scrollRegionLabel={queueTitle} searchable={pendingReviews.length > 10}
     emptyTitle={text('No pending approvals', 'لا توجد طلبات بانتظار الموافقة')}
     emptyDescription={text('New requests appear here until they expire.', 'تظهر الطلبات الجديدة هنا حتى انتهاء مهلتها.')}
     columns={[
@@ -347,11 +465,22 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         {e.rollbackOf && rollbackNote(e.rollbackOf)}
       </> },
       { id: 'metrics', header: text('Details', 'التفاصيل'), mobileRole: 'secondary', cell: e => <>
-        <span>{modes[e.mode as Mode]}</span>{evidence(e.metrics)}
+        <span>{modes[e.mode as Mode]}</span>
+        {e.action === 'analyze-logs' && (e.status === 'unavailable' || (e.status === 'completed' && e.metrics.windowMinutes === 60))
+          ? <OpsLogReview locale={locale} entry={e} />
+          : evidence(e.metrics)}
         {e.action === 'hermes-review' && e.status === 'completed' && adviceText(recommendation(e, report.policies))}
         {networkChange(e.action) && unresolved(e) && <p className="text-sm">{firewallStep}</p>}
       </> },
       { id: 'status', header: text('Outcome', 'النتيجة'), mobileRole: 'metric', cell: e => {
+        if (e.action === 'analyze-logs' && e.status === 'completed' && e.metrics.windowMinutes === 60) {
+          if (typeof e.metrics.alerts === 'number' && e.metrics.alerts > 0) {
+            return <StatusBadge label={text('Needs review', 'يحتاج إلى مراجعة')} tone="warn" />
+          }
+          if (e.metrics.sourcesComplete !== 3) {
+            return <StatusBadge label={text('Partial results', 'نتائج جزئية')} tone="warn" />
+          }
+        }
         const [tone, label] = statuses[e.status] ?? ['warn', text('Unknown', 'غير معروف')]
         return <StatusBadge label={label} tone={tone} />
       } },
@@ -392,7 +521,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
       value={tab} onValueChange={value => { selectTab(value); setMessage('') }} items={[
       { value: 'summary', label: text('Summary', 'الملخص'), content: children(hermesPanel()) },
       { value: 'policies', label: policyTitle, content: policyTable },
-      { value: 'approvals', label: queueTitle + (report.pending.length ? ' (' + report.pending.length + ')' : ''), content: approvals },
+      { value: 'approvals', label: queueTitle + (pendingReviews.length ? ' (' + pendingReviews.length + ')' : ''), content: approvals },
       { value: 'history', label: historyTitle, content: history },
     ]} />
     {prompt && <ConfirmDialog open onOpenChange={open => { if (!open) setPrompt(null) }}

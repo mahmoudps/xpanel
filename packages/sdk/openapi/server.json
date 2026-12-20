@@ -3066,12 +3066,60 @@
           "module": "accounts"
         },
         "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
-          "root",
-          "reseller"
+          "root"
         ],
+        "x-xpanel-root-only": true,
         "x-xpanel-scope": "accounts:write"
+      },
+      "get": {
+        "operationId": "accounts_rearrange_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "accounts:read"
+            ]
+          }
+        ],
+        "summary": "Accounts: rearrange get",
+        "tags": [
+          "accounts"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "rearrange_get",
+          "module": "accounts"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "accounts:read"
       },
       "post": {
         "operationId": "accounts_rearrange",
@@ -3126,11 +3174,10 @@
           "module": "accounts"
         },
         "x-xpanel-idempotent": false,
-        "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
-          "root",
-          "reseller"
+          "root"
         ],
+        "x-xpanel-root-only": true,
         "x-xpanel-scope": "accounts:write"
       }
     },
@@ -3706,347 +3753,6 @@
           "reseller"
         ],
         "x-xpanel-scope": "analytics:read"
-      }
-    },
-    "/api/apps/{account}": {
-      "get": {
-        "operationId": "apps_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "account",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "apps:read"
-            ]
-          }
-        ],
-        "summary": "Apps: get",
-        "tags": [
-          "apps"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-features": [
-          "web-apps"
-        ],
-        "x-xpanel-function": {
-          "fn": "get",
-          "module": "apps"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "root",
-          "reseller"
-        ],
-        "x-xpanel-scope": "apps:read"
-      },
-      "post": {
-        "operationId": "apps_create",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "account",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "apps:write"
-            ]
-          }
-        ],
-        "summary": "Apps: create",
-        "tags": [
-          "apps"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-features": [
-          "web-apps"
-        ],
-        "x-xpanel-function": {
-          "fn": "create",
-          "module": "apps"
-        },
-        "x-xpanel-idempotent": false,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "root",
-          "reseller"
-        ],
-        "x-xpanel-scope": "apps:write"
-      }
-    },
-    "/api/apps/{account}/{appId}": {
-      "delete": {
-        "description": "Destructive: it removes, replaces or stops something.",
-        "operationId": "apps_delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "account",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "appId",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "apps:write"
-            ]
-          }
-        ],
-        "summary": "Apps: delete",
-        "tags": [
-          "apps"
-        ],
-        "x-xpanel-effect": "destructive",
-        "x-xpanel-features": [
-          "web-apps"
-        ],
-        "x-xpanel-function": {
-          "fn": "delete",
-          "module": "apps"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "root",
-          "reseller"
-        ],
-        "x-xpanel-scope": "apps:write"
-      }
-    },
-    "/api/apps/{account}/{appId}/staging-clone": {
-      "post": {
-        "operationId": "apps_staging_clone",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "account",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "appId",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "apps:write"
-            ]
-          }
-        ],
-        "summary": "Apps: staging clone",
-        "tags": [
-          "apps"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-features": [
-          "web-apps"
-        ],
-        "x-xpanel-function": {
-          "fn": "staging_clone",
-          "module": "apps"
-        },
-        "x-xpanel-idempotent": false,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "root",
-          "reseller"
-        ],
-        "x-xpanel-scope": "apps:write"
-      }
-    },
-    "/api/apps/{account}/{appId}/staging-push": {
-      "post": {
-        "operationId": "apps_staging_push",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "account",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "appId",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "apps:write"
-            ]
-          }
-        ],
-        "summary": "Apps: staging push",
-        "tags": [
-          "apps"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-features": [
-          "web-apps"
-        ],
-        "x-xpanel-function": {
-          "fn": "staging_push",
-          "module": "apps"
-        },
-        "x-xpanel-idempotent": false,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "root",
-          "reseller"
-        ],
-        "x-xpanel-scope": "apps:write"
       }
     },
     "/api/audit": {
@@ -31734,6 +31440,117 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "server:read"
+      },
+      "post": {
+        "operationId": "server_registered_apps_save",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: registered apps save",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "registered_apps_save",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/registered-apps/{name}": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "server_registered_apps_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: registered apps delete",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-function": {
+          "fn": "registered_apps_delete",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
       }
     },
     "/api/server/remote-service-ips": {
@@ -34080,9 +33897,9 @@
         "x-xpanel-scope": "server:write"
       }
     },
-    "/api/server/sec/php-fpm-defaults": {
+    "/api/server/sec/php-functions": {
       "get": {
-        "operationId": "server_sec_php_fpm_defaults_get",
+        "operationId": "server_sec_php_functions_get",
         "parameters": [],
         "responses": {
           "200": {
@@ -34104,13 +33921,13 @@
             ]
           }
         ],
-        "summary": "Server: sec php fpm defaults get",
+        "summary": "Server: sec php functions get",
         "tags": [
           "server"
         ],
         "x-xpanel-effect": "read",
         "x-xpanel-function": {
-          "fn": "sec_php_fpm_defaults_get",
+          "fn": "sec_php_functions_get",
           "module": "server"
         },
         "x-xpanel-idempotent": true,
@@ -34121,7 +33938,7 @@
         "x-xpanel-scope": "server:read"
       },
       "put": {
-        "operationId": "server_sec_php_fpm_defaults_update",
+        "operationId": "server_sec_php_functions_update",
         "parameters": [],
         "requestBody": {
           "content": {
@@ -34153,13 +33970,13 @@
             ]
           }
         ],
-        "summary": "Server: sec php fpm defaults update",
+        "summary": "Server: sec php functions update",
         "tags": [
           "server"
         ],
         "x-xpanel-effect": "write",
         "x-xpanel-function": {
-          "fn": "sec_php_fpm_defaults_update",
+          "fn": "sec_php_functions_update",
           "module": "server"
         },
         "x-xpanel-idempotent": true,
@@ -35429,6 +35246,47 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/security-tools/isolation": {
+      "get": {
+        "operationId": "server_isolation_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Server: isolation get",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "isolation_get",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
       }
     },
     "/api/server/security-tools/isolation/policy": {

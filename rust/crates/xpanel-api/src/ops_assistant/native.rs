@@ -7,6 +7,7 @@ mod flood;
 use super::actions::{request, revision, unavailable, unverified};
 use super::dispatch::{Actor, host};
 use crate::AppState;
+use crate::firewall_workspace::traffic;
 use crate::routes::{ApiError, is_valid_username};
 use crate::session::{RequestMeta, parse_iso_ms, sha256_hex};
 use axum::http::HeaderMap;
@@ -22,6 +23,9 @@ pub(super) const ACTIONS: &[&str] = &[
     "flood-protect",
     "network-protect",
     "network-disable",
+    traffic::ECHO,
+    traffic::TRANSPORT,
+    traffic::WEB,
     "performance-check",
     "cache-purge",
     "accounts-check",
@@ -36,9 +40,8 @@ fn source(action: &str) -> Option<(&'static str, &'static str)> {
         "mail-check" | "mail-retry" => ("mail", "/api/server/mail-queue"),
         "tls-check" | "autossl" => ("tls-dns", "/api/certificate-workspace"),
         "dns-check" => ("tls-dns", "/api/server/dns/nameserver-report"),
-        "flood-check" | "flood-protect" | "network-protect" | "network-disable" => {
-            ("security", flood::PATH)
-        }
+        "flood-check" | "network-protect" | "network-disable" => ("security", flood::PATH),
+        name if reversible_traffic(name) => ("security", flood::PATH),
         "performance-check" => ("performance", "/api/server/monitoring/performance"),
         "cache-purge" => ("performance", "/api/server/nginx-proxy"),
         "accounts-check" => ("accounts", "/api/accounts/health"),
@@ -53,6 +56,10 @@ fn source(action: &str) -> Option<(&'static str, &'static str)> {
 
 pub(super) fn module(action: &str) -> Option<&'static str> {
     source(action).map(|(module, _)| module)
+}
+
+pub(super) fn reversible_traffic(action: &str) -> bool {
+    action == "flood-protect" || traffic::ACTIONS.contains(&action)
 }
 
 struct Review {
@@ -246,6 +253,7 @@ async fn review(
         }
         "cache-purge" => cache_purge(&view),
         "flood-protect" => flood::review(&view, restore),
+        name if traffic::ACTIONS.contains(&name) => flood::adapt(&view, name, restore),
         "network-protect" | "network-disable" => {
             let firewall = request(state, headers, Some(meta), "/api/firewall", None).await?;
             flood::network(&view, &firewall, action == "network-protect")
@@ -278,13 +286,12 @@ pub(super) async fn prepare_restore(
     state: &AppState,
     headers: &HeaderMap,
     meta: &RequestMeta,
+    action: &str,
     original: &Value,
 ) -> Result<(Value, Value), ApiError> {
-    Ok(
-        review(state, headers, meta, "flood-protect", Some(original))
-            .await?
-            .preview(),
-    )
+    Ok(review(state, headers, meta, action, Some(original))
+        .await?
+        .preview())
 }
 
 fn outcome(action: &str, body: &Value, reply: &Value) -> Result<&'static str, ApiError> {
@@ -368,10 +375,9 @@ pub(super) async fn acknowledge_traffic(
     index: usize,
 ) -> Result<(), ApiError> {
     let entry = &history[index];
-    if matches!(
-        entry.action.as_str(),
-        "flood-protect" | "network-protect" | "network-disable"
-    ) {
+    if reversible_traffic(&entry.action)
+        || matches!(entry.action.as_str(), "network-protect" | "network-disable")
+    {
         let view = request(state, headers, Some(meta), flood::PATH, None).await?;
         let source = entry.undo_of.unwrap_or(entry.id);
         let reversing = entry.undo_of.is_some() && entry.status == "verify";
@@ -402,6 +408,10 @@ async fn worker_review(
 ) -> Result<Review, ApiError> {
     if actor.web.is_some() {
         return Err(unavailable());
+    }
+    if action == "flood-check" {
+        let view = crate::firewall_workspace::flood_observation(state).await?;
+        return observed(action, &view);
     }
     let path = worker_source(action).ok_or_else(unavailable)?;
     let view = host(state, actor, path, None).await?;

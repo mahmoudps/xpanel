@@ -34,6 +34,16 @@ pub struct Journal {
     pub groups: BTreeMap<Source, Errors>,
 }
 
+pub const JOURNAL_LIMIT: usize = 2048;
+
+/// Exclusive end of both windows in Unix seconds, fixed before the agent reads the journal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalSnapshot {
+    pub observed_at: i64,
+    pub journal: Journal,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Check {

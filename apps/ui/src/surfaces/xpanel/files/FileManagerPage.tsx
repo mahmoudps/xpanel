@@ -53,6 +53,9 @@ import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import type { LocaleCode } from '../../../lib/types.ts'
+import { ImageToolsDialog, isImageName } from './ImageToolsDialog.tsx'
+import { FolderPathField, folderAccepted, type FolderCheck } from './FolderPathField.tsx'
 import {
   ARCHIVE_FILE_RE,
   base64ToBytes,
@@ -81,6 +84,22 @@ import {
   type AccountContextPayload,
   type WorkspacePageProps,
 } from './shared.tsx'
+
+/** Why the chosen folder cannot take these items, or null. The server never replaces an existing item. */
+export function relocateProblem(
+  locale: LocaleCode,
+  mode: 'move' | 'copy',
+  entries: readonly FileEntry[],
+  check: FolderCheck,
+): string | null {
+  if (mode === 'move' && entries.some(item => item.kind === 'directory' && `${check.path}/`.startsWith(`${item.path}/`))) {
+    return bi(locale, 'A folder cannot move into itself', 'لا يمكن نقل المجلد إلى داخل نفسه')
+  }
+  const taken = entries.filter(item => check.children.some(child => child.name === item.name)).map(item => item.name)
+  if (taken.length === 0) return null
+  const names = taken.slice(0, 3).join(', ') + (taken.length > 3 ? ` +${taken.length - 3}` : '')
+  return bi(locale, `Already in this folder: ${names}`, `موجود في هذا المجلد: ${names}`)
+}
 
 export interface FileEntry {
   readonly name: string
@@ -204,7 +223,8 @@ function sortEntries(entries: readonly FileEntry[]): FileEntry[] {
 
 export function FileManagerPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, sectionTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
-  const { principal } = useAuth()
+  const { principal, me } = useAuth()
+  const imagesVisible = me?.disabledFeatures?.includes('images') === false
   const { pushToast } = useToast()
 
   const username = principal?.username ?? ''
@@ -221,6 +241,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const diskLimitMb: number | 'unlimited' | null = accountContext?.plan?.resources?.diskMb ?? null
 
   const [currentDir, setCurrentDir] = useState<string>('')
+  const [imageTarget, setImageTarget] = useState<FileEntry | null>(null)
   const [navHistory, setNavHistory] = useState<readonly string[]>([''])
   const [historyIndex, setHistoryIndex] = useState(0)
   const [showHidden, setShowHidden] = useState(true)
@@ -240,6 +261,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
   const [inputValue, setInputValue] = useState('')
   const [secondaryValue, setSecondaryValue] = useState('')
+  const [folderCheck, setFolderCheck] = useState<FolderCheck | null>(null)
   const [archiveFormat, setArchiveFormat] = useState('.tar.gz')
   const [chmodMode, setChmodMode] = useState(0o640)
   const [chmodCeiling, setChmodCeiling] = useState(DIR_MAX_MODE)
@@ -579,6 +601,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
   const openModal = useCallback((next: ModalState) => {
     setModalError(null)
+    setFolderCheck(null)
     setShareResultUrl(null)
     if (next.kind === 'new-file') {
       setInputValue('')
@@ -608,6 +631,13 @@ export function FileManagerPage(props: WorkspacePageProps) {
     }
     setModal(next)
   }, [currentDir])
+
+  const folderProblem = modal.kind === 'relocate' && folderCheck
+    ? relocateProblem(locale, modal.mode, modal.entries, folderCheck)
+    : null
+  const folderRefused = (modal.kind === 'go-path' || modal.kind === 'relocate' || modal.kind === 'extract')
+    && folderCheck !== null
+    && (folderProblem !== null || !folderAccepted(folderCheck.state, modal.kind === 'extract' ? 'any' : 'folder'))
 
   const handleModalSubmit = async () => {
     if (modal.kind === 'none' || modalBusy) return
@@ -869,6 +899,15 @@ export function FileManagerPage(props: WorkspacePageProps) {
       })
     }
 
+    if (imagesVisible && (entry.kind === 'directory' || (entry.kind === 'file' && isImageName(entry.name)))) {
+      items.push({
+        id: 'images',
+        label: bi(locale, 'Image tools', 'أدوات الصور'),
+        icon: <FileImage className="size-4" />,
+        onSelect: () => setImageTarget(entry),
+      })
+    }
+
     items.push(
       {
         id: 'rename',
@@ -909,7 +948,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       },
     )
     return items
-  }, [locale, navigateTo, openCodeEditor, handleDownloadEntry, openModal])
+  }, [locale, navigateTo, openCodeEditor, handleDownloadEntry, openModal, imagesVisible])
 
   const columns = useMemo<DataTableColumn<FileEntry>[]>(() => [
     {
@@ -1404,7 +1443,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
               <Button variant="secondary" onClick={() => setModal({ kind: 'none' })} disabled={modalBusy}>
                 {t('common.cancel')}
               </Button>
-              <Button variant="primary" loading={modalBusy} onClick={() => { void handleModalSubmit() }}>
+              <Button variant="primary" loading={modalBusy} disabled={folderRefused} onClick={() => { void handleModalSubmit() }}>
                 {modal.kind === 'go-path'
                   ? bi(locale, 'Open', 'فتح')
                   : modal.kind === 'compress'
@@ -1448,22 +1487,18 @@ export function FileManagerPage(props: WorkspacePageProps) {
           )}
 
           {(modal.kind === 'go-path' || modal.kind === 'relocate' || modal.kind === 'extract') && (
-            <Field
+            <FolderPathField
+              key={modal.kind}
               label={bi(locale, 'Account-relative folder path', 'المسار النسبي داخل الحساب')}
-              hint={bi(locale, 'Leave empty for account home root.', 'اتركه فارغاً للمجلد الرئيسي للحساب.')}
-            >
-              {({ id, describedBy }) => (
-                <Input
-                  id={id}
-                  value={inputValue}
-                  onChange={e => setInputValue(e.target.value)}
-                  aria-describedby={describedBy}
-                  placeholder="public_html"
-                  technicalLtr
-                  autoFocus
-                />
-              )}
-            </Field>
+              value={inputValue}
+              onChange={setInputValue}
+              home={accountHome}
+              expect={modal.kind === 'extract' ? 'any' : 'folder'}
+              problem={folderProblem}
+              onCheck={setFolderCheck}
+              browsing
+              autoFocus
+            />
           )}
 
           {modal.kind === 'compress' && (
@@ -1974,6 +2009,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
         destructive
         onConfirm={() => { if (discardChange) return changeEditor(discardChange, true) }}
       />
+      {imageTarget && (
+        <ImageToolsDialog entry={imageTarget} onClose={() => setImageTarget(null)} onChanged={() => loadDirectory()} />
+      )}
     </div>
   )
 }

@@ -34,6 +34,7 @@ import {
   formatTimestamp,
   type WorkspacePageProps,
 } from './shared.tsx';
+import { SmtpRestrictionCard } from '../security/AccessPolicies.tsx';
 import { stateLabel } from '../../../lib/state-labels.ts'
 
 type OutboundScope = 'plan' | 'account' | 'domain' | 'mailbox';
@@ -629,6 +630,11 @@ export function OutboundSpamPage({ surface, section, page }: WorkspacePageProps)
                   </CardBody>
                 </Card>
               ),
+            },
+            {
+              value: 'direct-smtp',
+              label: bi(locale, 'Direct SMTP', 'SMTP المباشر'),
+              content: <SmtpRestrictionCard />,
             },
           ]}
         />

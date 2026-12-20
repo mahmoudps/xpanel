@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use xpanel_core::{Account, Limit, OsFamily, ResourceLimits, Result, ShellAccess};
 
 use crate::RenderedFile;
+use crate::account_config;
 use crate::crypto::{hex_lower, sha256};
 use crate::types::{
     AccountRef, ConfigTest, FirewallProtocol, FirewallRule, FirewallRuleKind, HostAction,
@@ -712,20 +713,87 @@ pub fn cron_unit_names(username: &str, job_id: &str) -> Result<CronUnitNames> {
     })
 }
 
-pub fn render_cron_notify_template(unit_dir: Option<&str>) -> Result<RenderedFile> {
-    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
-    let content = "# Managed by xPanel — cron failure notification template\n\
+/// When a finished run is mailed to the address the account saved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CronMail {
+    #[default]
+    Never,
+    Failures,
+    Always,
+}
+
+pub const CRON_NOTIFY_SCRIPT: &str = "/etc/xpanel/runtime/cron-notify.sh";
+
+/// The unit and the script that mail one finished run. The instance is `<username>:<job id>`; the
+/// address is in the account's runtime folder, which only root reads. The account itself submits
+/// the message, so its sending limits and holds apply.
+pub fn render_cron_notify() -> Vec<RenderedFile> {
+    let unit = format!(
+        "# Managed by xPanel: mails the output of a cron run\n\
 [Unit]\n\
-Description=xPanel cron failure mailer for %i\n\n\
+Description=xPanel cron output mail for %i\n\n\
 [Service]\n\
 Type=oneshot\n\
-ExecStart=/usr/local/libexec/xpanel/cron-notify.sh %i\n"
-        .to_string();
-    Ok(RenderedFile {
-        path: format!("{dir}/xpanel-cron-notify@.service"),
-        content,
-        mode: 0o644,
-    })
+ExecStart=/bin/sh {CRON_NOTIFY_SCRIPT} %i\n\
+PrivateTmp=yes\n\
+ProtectHome=tmpfs\n\
+TimeoutStartSec=60s\n"
+    );
+    let script = r#"# Managed by xPanel: mails the output of a cron run.
+set -u
+user=${1%%:*}
+job=${1#*:}
+unit="xpanel-cron-$user-$job.service"
+conf="{CONF}"
+[ -f "$conf" ] || exit 0
+mailto=$(sed -n 's/^MAILTO=//p' "$conf")
+[ -n "$mailto" ] || exit 0
+if [ ! -x /usr/sbin/sendmail ]; then
+  echo "this server has no sendmail: the output of $unit was not mailed" >&2
+  exit 1
+fi
+result=$(systemctl show --property=Result --value -- "$unit")
+code=$(systemctl show --property=ExecMainStatus --value -- "$unit")
+run=$(systemctl show --property=InvocationID --value -- "$unit")
+body=
+if [ -n "$run" ]; then
+  journalctl --sync
+  body=$(journalctl "_SYSTEMD_INVOCATION_ID=$run" --no-pager -o cat -n 200 | head -c 65536)
+fi
+[ "$result" != success ] || [ -n "$body" ] || exit 0
+{
+  printf 'To: %s
+Subject: Cron <%s@%s> %s (%s)
+' "$mailto" "$user" "$(uname -n)" "$job" "$result"
+  printf 'MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+'
+  printf 'Auto-Submitted: auto-generated
+
+Result: %s (exit %s)
+
+%s
+' "$result" "$code" "$body"
+} | setpriv --reuid "$user" --regid "$(id -g -- "$user")" --init-groups /usr/sbin/sendmail -i -- "$mailto"
+"#
+    .replace(
+        "{CONF}",
+        &account_config::runtime_file("$user", "cron-mail.conf"),
+    );
+    vec![
+        RenderedFile {
+            path: format!("{UNIT_DIR}/xpanel-cron-notify@.service"),
+            content: unit,
+            mode: 0o644,
+        },
+        RenderedFile {
+            path: CRON_NOTIFY_SCRIPT.to_string(),
+            content: script,
+            mode: 0o644,
+        },
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -741,33 +809,29 @@ pub struct CronJobInput {
     /// Longest run of one start in seconds (1 to 7 days); none leaves the job unbounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runtime_sec: Option<u64>,
+    #[serde(default)]
+    pub mail: CronMail,
 }
 
 fn default_cron_enabled() -> bool {
     true
 }
 
+/// The service, the timer and the command file of one job. `isolation` holds the unit lines every
+/// process of the account runs under and `guard` the command prefix that goes with them. The
+/// command stays out of the unit: any user can read a unit, and systemd would expand its `%` and
+/// `$`.
 pub fn render_cron_units(
     account: &Account,
     job: &CronJobInput,
-    unit_dir: Option<&str>,
+    isolation: &str,
+    guard: &[String],
 ) -> Result<Vec<RenderedFile>> {
     assert_account(account)?;
     let names = cron_unit_names(&account.username, &job.id)?;
     let cal = cron_to_on_calendar(&job.schedule)?;
     assert_line("cron command", &job.command, 4096)?;
-    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
-    let iso = isolation(
-        &account.username,
-        &UnitIsolationOptions {
-            home: account.home.clone(),
-            writable_paths: vec![account.home.clone()],
-            read_only_paths: Vec::new(),
-            protect_home_tmpfs: false,
-            allow_execmem: true,
-        },
-    )?;
-    let q_cmd = sh_quote(&job.command, "cron command")?;
+    let command_file = account_config::cron_command(&account.username, &job.id);
     // A oneshot service is bounded by its start timeout: RuntimeMaxSec does not apply to it.
     let timeout = match job.max_runtime_sec {
         None => String::new(),
@@ -780,21 +844,26 @@ pub fn render_cron_units(
             ));
         }
     };
+    let notify = format!("xpanel-cron-notify@{}:{}.service", account.username, job.id);
+    let mail = match job.mail {
+        CronMail::Never => String::new(),
+        CronMail::Failures => format!("OnFailure={notify}\n"),
+        CronMail::Always => format!("OnFailure={notify}\nOnSuccess={notify}\n"),
+    };
     let service = format!(
-        "# Managed by xPanel — isolated cron service for {}\n\
+        "# Managed by xPanel — isolated cron service for {user}\n\
 [Unit]\n\
-Description=xPanel cron {} ({})\n\
-OnFailure=xpanel-cron-notify@%N.service\n\n\
+Description=xPanel cron {id} ({user})\n\
+{mail}\n\
 [Service]\n\
 Type=oneshot\n\
-WorkingDirectory={}\n\
-ExecStart=/bin/sh -lc {q_cmd}\n\
-{timeout}{}\n",
-        account.username,
-        job.id,
-        account.username,
-        account.home,
-        iso.join("\n")
+WorkingDirectory={home}\n\
+ExecStart={guard} /bin/sh -l {command_file}\n\
+{timeout}{isolation}\n",
+        user = account.username,
+        id = job.id,
+        home = account.home,
+        guard = guard.join(" "),
     );
     let timer = format!(
         "# Managed by xPanel — cron timer for {}\n\
@@ -810,14 +879,19 @@ WantedBy=timers.target\n",
     );
     Ok(vec![
         RenderedFile {
-            path: format!("{dir}/{}", names.service),
+            path: format!("{UNIT_DIR}/{}", names.service),
             content: service,
             mode: 0o644,
         },
         RenderedFile {
-            path: format!("{dir}/{}", names.timer),
+            path: format!("{UNIT_DIR}/{}", names.timer),
             content: timer,
             mode: 0o644,
+        },
+        RenderedFile {
+            path: command_file,
+            content: format!("{}\n", job.command),
+            mode: 0o640,
         },
     ])
 }
@@ -1917,20 +1991,18 @@ pub struct HostTaskSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostTasksRenderInput {
-    pub program: String,
     pub family: OsFamily,
     pub domains: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostTasksRenderBundle {
     pub files: Vec<RenderedFile>,
-    pub pre_actions: Vec<HostAction>,
-    pub post_actions: Vec<HostAction>,
+    /// Every timer unit, and whether it is on.
+    pub timers: Vec<(String, bool)>,
 }
 
-fn assert_host_command_argv(command: &str) -> Result<Vec<String>> {
+pub fn assert_host_command_argv(command: &str) -> Result<Vec<String>> {
     let lines: Vec<String> = command
         .split('\n')
         .map(|line| line.trim_end_matches('\r').trim().to_string())
@@ -1948,7 +2020,7 @@ fn assert_host_command_argv(command: &str) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-fn assert_task_directory_path(path: &str) -> Result<String> {
+pub fn assert_task_directory_path(path: &str) -> Result<String> {
     let p = assert_abs_path("host task target directory", path)?;
     let first = p[1..].split('/').next().unwrap_or("");
     if matches!(first, "proc" | "sys" | "dev" | "run") {
@@ -2268,16 +2340,9 @@ pub fn render_host_tasks(
     if total_units == 0 {
         return Ok(HostTasksRenderBundle::default());
     }
-    if input.program.is_empty() {
-        return Err(validation_err("host task program is required"));
-    }
 
-    let mut files = vec![RenderedFile {
-        path: HOST_TASK_PROGRAM.to_string(),
-        content: input.program.clone(),
-        mode: 0o755,
-    }];
-    let mut post_actions = vec![HostAction::SystemdDaemonReload];
+    let mut files = Vec::new();
+    let mut timers = Vec::new();
 
     let mut scripts_by_id: BTreeMap<String, &HostScript> = BTreeMap::new();
     let mut script_argvs: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2398,40 +2463,12 @@ pub fn render_host_tasks(
         files.push(render_host_task_service(id, None)?);
 
         if task.cycle != HostTaskCycle::Manual {
-            let timer = host_task_timer(id)?;
             files.push(render_host_task_timer(task, None)?);
-            if task.enabled {
-                post_actions.push(HostAction::Systemd {
-                    verb: SystemdVerb::Enable,
-                    unit: timer.clone(),
-                });
-                post_actions.push(HostAction::Systemd {
-                    verb: SystemdVerb::Start,
-                    unit: timer,
-                });
-            } else {
-                post_actions.push(HostAction::Systemd {
-                    verb: SystemdVerb::Stop,
-                    unit: timer.clone(),
-                });
-                post_actions.push(HostAction::Systemd {
-                    verb: SystemdVerb::Disable,
-                    unit: timer,
-                });
-            }
+            timers.push((host_task_timer(id)?, task.enabled));
         }
     }
 
-    Ok(HostTasksRenderBundle {
-        files,
-        pre_actions: vec![HostAction::EnsureDir {
-            path: HOST_TASK_DIR.to_string(),
-            mode: 0o700,
-            owner: "root".to_string(),
-            group: "root".to_string(),
-        }],
-        post_actions,
-    })
+    Ok(HostTasksRenderBundle { files, timers })
 }
 
 #[cfg(test)]
@@ -2573,7 +2610,6 @@ mod tests {
         let bundle = render_host_tasks(
             &scheduler,
             &HostTasksRenderInput {
-                program: "#!/bin/sh\nexit 0\n".to_string(),
                 family: OsFamily::Debian,
                 domains,
             },
@@ -2616,6 +2652,11 @@ mod tests {
                 .contains("Unit=xpanel-task-task00000001.service")
         );
 
+        assert_eq!(
+            bundle.timers,
+            [("xpanel-task-task00000001.timer".to_string(), true)]
+        );
+
         // Manual task has no timer
         assert!(
             !bundle
@@ -2646,7 +2687,6 @@ mod tests {
                 ..HostScheduler::default()
             },
             &HostTasksRenderInput {
-                program: "#!/bin/sh\nexit 0\n".to_string(),
                 family: OsFamily::Debian,
                 domains: BTreeMap::new(),
             },

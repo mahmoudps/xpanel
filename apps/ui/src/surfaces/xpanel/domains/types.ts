@@ -140,8 +140,10 @@ export interface DomainCustomConfig {
 
 export interface SiteSettingsResponse {
   readonly quota: {
-    readonly state: string
-    readonly reason?: string
+    readonly state: 'ready' | 'unsupported' | 'unavailable'
+    readonly reason?: 'filesystem' | 'mount_option' | 'tool'
+    readonly limitMb?: number | null
+    readonly usedBytes?: number | null
   }
   readonly customConfigView?: DomainCustomConfig
 }

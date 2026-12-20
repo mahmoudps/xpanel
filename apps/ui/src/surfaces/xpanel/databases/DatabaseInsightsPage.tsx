@@ -23,13 +23,25 @@ import type {
   WorkspacePageProps,
 } from './types.ts'
 
+const ENGINE_LABELS = { mariadb: 'MariaDB', postgresql: 'PostgreSQL' } as const
+
+/** A MariaDB and a PostgreSQL database can have the same name. */
+const rowKey = (row: DatabaseInsightsDatabaseRow | DatabaseInsightsUserRow) => `${row.engine}:${row.name}`
+
+const engineColumn = <Row extends DatabaseInsightsDatabaseRow | DatabaseInsightsUserRow>(header: string): DataTableColumn<Row> => ({
+  id: 'engine',
+  header,
+  sortValue: row => row.engine,
+  cell: row => <Bdi>{ENGINE_LABELS[row.engine]}</Bdi>,
+})
+
 export function DatabaseInsightsPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection, td } = useDbI18n()
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
 
   const [activeTab, setActiveTab] = useState<'tables' | 'databases' | 'users'>('tables')
-  const [pickedDbName, setSelectedDbName] = useState('')
+  const [pickedDb, setPickedDb] = useState('')
 
   const { data: insights, loading, error: loadError, reload: loadInsights } = useLiveResource(
     () => fetchDatabaseInsights(),
@@ -57,13 +69,9 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
     [insights],
   )
 
-  const selectedDbName = presentDatabases.some(d => d.name === pickedDbName)
-    ? pickedDbName
-    : (presentDatabases[0]?.name ?? '')
-
   const selectedDatabase = useMemo(
-    () => presentDatabases.find(d => d.name === selectedDbName) ?? null,
-    [presentDatabases, selectedDbName],
+    () => presentDatabases.find(d => rowKey(d) === pickedDb) ?? presentDatabases[0] ?? null,
+    [presentDatabases, pickedDb],
   )
 
   const stats = useMemo<StatItem[]>(() => {
@@ -229,6 +237,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         </span>
       ),
     },
+    engineColumn(td('common.engine')),
     {
       id: 'server',
       header: td('common.status'),
@@ -287,6 +296,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         </span>
       ),
     },
+    engineColumn(td('common.engine')),
     {
       id: 'server',
       header: td('common.status'),
@@ -320,13 +330,13 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
           toolbarExtra={
             <div className="min-w-[220px]">
               <Select
-                value={selectedDbName || '__none__'}
-                onValueChange={val => setSelectedDbName(val === '__none__' ? '' : val)}
+                value={selectedDatabase ? rowKey(selectedDatabase) : '__none__'}
+                onValueChange={setPickedDb}
                 ariaLabel={td('insights.selectDatabase')}
                 disabled={presentDatabases.length === 0}
                 options={
                   presentDatabases.length > 0
-                    ? presentDatabases.map(db => ({ value: db.name, label: db.name }))
+                    ? presentDatabases.map(db => ({ value: rowKey(db), label: `${db.name} (${ENGINE_LABELS[db.engine]})` }))
                     : [{ value: '__none__', label: td('insights.noPresentDbs') }]
                 }
               />
@@ -348,7 +358,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         <DataTable
           rows={insights?.databases ?? []}
           columns={databaseColumns}
-          getRowId={row => row.name}
+          getRowId={rowKey}
           getRowLabel={row => row.name}
           searchPlaceholder={td('common.searchDatabases')}
           searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
@@ -364,7 +374,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         <DataTable
           rows={insights?.users ?? []}
           columns={userColumns}
-          getRowId={row => row.name}
+          getRowId={rowKey}
           getRowLabel={row => row.name}
           searchPlaceholder={td('common.searchUsers')}
           searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}

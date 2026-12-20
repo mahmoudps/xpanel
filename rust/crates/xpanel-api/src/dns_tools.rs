@@ -10,10 +10,10 @@ use xpanel_os::dns::{
     MAX_TTL, parse_bind_zone, published_zone_records, render_bind_zone, validate_record,
 };
 use xpanel_os::{RecordInput, ZoneRecord, ZoneRecordType};
+use xpanel_state::paths::RESOLVERS_FILE;
 use xpanel_state::server_settings::revision_of;
 use xpanel_state::{DnsRecord, DnsZoneState, MutationOptions, StateStore};
 
-pub(crate) const RESOLVERS_FILE: &str = "ops-resolvers.json";
 const TTL_ZONES_MAX: usize = 32;
 const ZONE_TEXT_MAX: usize = 512 * 1024;
 /// Resolver caches keep the old DNSKEY set for its TTL; the server's key cache adds up to 60 s.
