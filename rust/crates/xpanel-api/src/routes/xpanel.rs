@@ -9071,6 +9071,58 @@ async fn resolve_owned_boxtrapper_mailbox(
     Ok((acct.id, normalized))
 }
 
+/// Runs a mailbox's BoxTrapper call; every change to settings, lists or held mail is audited.
+pub(super) async fn boxtrapper_op(
+    state: &AppState,
+    caller: &CallerContext,
+    op: &str,
+    payload: Value,
+) -> Result<Value, ApiError> {
+    let call = &payload["body"];
+    let queue_op = call["op"].as_str().unwrap_or_default();
+    let action = match (op, queue_op) {
+        ("webmail.boxtrapper.update", _) => Some("mail.boxtrapper.settings".to_owned()),
+        ("webmail.boxtrapper.queue", "act") => Some(format!(
+            "mail.boxtrapper.{}",
+            call["args"]["action"]
+                .as_str()
+                .filter(|a| ["deliver", "allow", "delete", "ignore", "deny"].contains(a))
+                .unwrap_or("act")
+        )),
+        ("webmail.boxtrapper.queue", "lists-set") => Some("mail.boxtrapper.lists".to_owned()),
+        ("webmail.boxtrapper.queue", "lists") if call["args"].get("lists").is_some() => {
+            Some("mail.boxtrapper.lists".to_owned())
+        }
+        _ => None,
+    };
+    let mailbox = payload["mailbox"].as_str().unwrap_or_default().to_owned();
+    let messages = call["args"]["ids"].as_array().map(Vec::len);
+    let res = state.mailbox_op(Some(caller), op, payload).await;
+    let Some(action) = action else { return res };
+    state
+        .emit_audit(
+            NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action,
+                target: format!("mailbox:{mailbox}"),
+                detail: messages
+                    .map(|n| ("messages".to_owned(), json!(n)))
+                    .into_iter()
+                    .collect(),
+                outcome: if res.is_ok() {
+                    xpanel_core::AuditOutcome::Ok
+                } else {
+                    xpanel_core::AuditOutcome::Failed
+                },
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: None,
+            },
+            None,
+        )
+        .await?;
+    res
+}
+
 async fn mail_boxtrapper_get(
     State(state): State<AppState>,
     Path(mailbox): Path<String>,
@@ -9123,13 +9175,13 @@ async fn mail_boxtrapper_put(
     let (account_id, mbx) =
         resolve_owned_boxtrapper_mailbox(&state, &caller, &mailbox, "mail.boxtrapper.write")
             .await?;
-    let res = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.boxtrapper.update",
-            json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
-        )
-        .await?;
+    let res = boxtrapper_op(
+        &state,
+        &caller,
+        "webmail.boxtrapper.update",
+        json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
+    )
+    .await?;
     Ok(json_response(res))
 }
 
@@ -9156,13 +9208,13 @@ async fn mail_boxtrapper_queue(
     let (account_id, mbx) =
         resolve_owned_boxtrapper_mailbox(&state, &caller, &mailbox, "mail.boxtrapper.write")
             .await?;
-    let res = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.boxtrapper.queue",
-            json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
-        )
-        .await?;
+    let res = boxtrapper_op(
+        &state,
+        &caller,
+        "webmail.boxtrapper.queue",
+        json!({ "accountId": account_id, "mailbox": mbx, "body": parsed }),
+    )
+    .await?;
     Ok(json_response(res))
 }
 

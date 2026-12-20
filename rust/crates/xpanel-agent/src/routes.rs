@@ -5828,27 +5828,18 @@ async fn host_account_rearrange_handler(
         return Ok(fenced);
     }
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    let acc = resolve_account_by_username(&state, &username, &uri)?;
-    let _ = parse_json_value(&body, &uri)?;
-    let outcome = state
-        .reconciler
-        .reconcile_async(
-            false,
-            &caller.actor,
-            LiveEventScope {
-                account_id: Some(acc.account.id),
-                reseller_id: acc.account.owner_id,
-            },
-        )
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    if outcome.status == "failed" {
-        return Err(RouteError::from_err(apply_failure(&outcome), &uri));
-    }
-    Ok(json_response(
-        StatusCode::OK,
-        &serde_json::json!({ "method": method.as_str(), "username": username, "reconcile": outcome }),
-    ))
+    let _ = resolve_account_by_username(&state, &username, &uri)?;
+    let result = match method {
+        Method::GET => crate::home_move::view(&state, &username).await,
+        Method::DELETE => crate::home_move::recover(&state, &username, &caller.actor).await,
+        _ => {
+            let request = parse_json_value(&body, &uri)?;
+            crate::home_move::start(&state, &username, &request, &caller.actor).await
+        }
+    };
+    result
+        .map(|view| json_no_store(StatusCode::OK, &view))
+        .map_err(|e| RouteError::from_err(e, &uri))
 }
 
 fn validate_cleanup_id(id: u32, kind: &str) -> xpanel_core::Result<()> {
@@ -10322,11 +10313,71 @@ async fn mail_op_handler(
             &payload,
         )
         .await
+    } else if op == "webmail.boxtrapper.update" {
+        if let Some(fenced) = check_lifecycle_fence(&state) {
+            return Ok(fenced);
+        }
+        save_boxtrapper(&state, &payload).await
     } else {
         dispatch_mailbox_op(&state.executor, &state.store, &op, &payload).await
     }
     .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
+}
+
+/// Saves a mailbox's BoxTrapper settings and applies them; settings the host does not take go back.
+async fn save_boxtrapper(
+    state: &AgentAppState,
+    payload: &serde_json::Value,
+) -> xpanel_core::Result<serde_json::Value> {
+    let (record, account) = crate::mail_ops::boxtrapper_record(&state.store, payload)?;
+    let previous = match std::fs::read(&record) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => {
+            return Err(xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the saved BoxTrapper settings could not be read",
+            ));
+        }
+    };
+    let op = "webmail.boxtrapper.update";
+    let saved = dispatch_mailbox_op(&state.executor, &state.store, op, payload).await?;
+    if saved["stateChanged"] != true {
+        return Ok(saved);
+    }
+    let apply = || {
+        state.reconciler.reconcile_async(
+            false,
+            &account.account.username,
+            LiveEventScope {
+                account_id: Some(account.account.id.clone()),
+                reseller_id: account.account.owner_id.clone(),
+            },
+        )
+    };
+    let failure = match apply().await {
+        Ok(outcome) if outcome.status != "failed" => {
+            let op = "webmail.boxtrapper.read";
+            let mut view = dispatch_mailbox_op(&state.executor, &state.store, op, payload).await?;
+            view["stateChanged"] = serde_json::json!(true);
+            return Ok(view);
+        }
+        Ok(outcome) => apply_failure(&outcome),
+        Err(e) => e,
+    };
+    let restored = match previous {
+        Some(bytes) => crate::state_store::atomic_write_bytes(&record, &bytes, 0o640).is_ok(),
+        None => std::fs::remove_file(&record).is_ok(),
+    };
+    if !restored {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "the earlier BoxTrapper settings could not be restored",
+        ));
+    }
+    apply().await?;
+    Err(failure)
 }
 
 async fn whmcs_module_handler(

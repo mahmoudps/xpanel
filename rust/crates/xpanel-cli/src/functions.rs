@@ -309,13 +309,7 @@ pub const XMAIL_FUNCTIONS: &[CliApiFunction] = &[
     f("webmail", "boxtrapper_put", PUT, "/api/webmail/boxtrapper"),
     f(
         "webmail",
-        "boxtrapper_queue_get",
-        GET,
-        "/api/webmail/boxtrapper/queue",
-    ),
-    f(
-        "webmail",
-        "boxtrapper_queue_post",
+        "boxtrapper_queue",
         POST,
         "/api/webmail/boxtrapper/queue",
     ),

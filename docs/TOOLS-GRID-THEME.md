@@ -229,7 +229,7 @@ page. Site health and Resources & quotas move from General to Metrics, where sit
 | Email | Address Importer | Not provided |
 | Email | Spam Filters | Spam filters |
 | Email | Encryption | Email encryption |
-| Email | BoxTrapper | Not provided as a page; Spam quarantine is the nearest tool |
+| Email | BoxTrapper | Spam filters → BoxTrapper; per mailbox in xMail Spam |
 | Email | Calendars and Contacts (Configuration, Sharing, Management) | Calendars and contacts; xMail Calendars & address books |
 | Email | Email Disk Usage | Email accounts (mailbox usage); xMail Disk usage |
 | Files | File Manager | File manager |
