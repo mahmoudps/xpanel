@@ -138,10 +138,24 @@ for await (const page of api.pages('audit.get', { query: { limit: 100 } })) cons
 - Operation ids and path parameters are checked by the compiler (`src/operations.ts`, generated from the OpenAPI
   files by `scripts/generate.mjs`).
 - Errors are `XpanelApiError` (`status`, `code`, `fields`, `stateChanged`, `unknownOutcome`).
-- Only idempotent calls (`GET`, `PUT`, `DELETE`) are retried, after 429, 502, 503, 504 or a network failure,
-  honouring `Retry-After`. A `POST` or `PATCH` is never repeated: after an unknown outcome, read the state first.
+- Idempotent calls (`GET`, `PUT`, `DELETE`) are retried, after 429, 502, 503, 504 or a network failure,
+  honouring `Retry-After`. A `POST` or `PATCH` is repeated only with an `idempotencyKey`; without one, read the state
+  after an unknown outcome.
 - `pages()` follows `nextCursor`. Bodies are typed `unknown`: the contract has no field schemas yet.
 - `pnpm --filter @xpanel/sdk typecheck` and `pnpm --filter @xpanel/sdk test` run in the fast lane.
+
+The Python client (`packages/sdk-python`, standard library only) has the same operation ids, errors, retries and pages:
+`Client("server", base_url, token).call("accounts.list")`. The same generator writes its `operations.json`.
+
+### Repeating a change, and call limits
+
+- A `POST` or `PATCH` by an API token may carry `Idempotency-Key` (1 to 128 visible ASCII characters, kept 24 hours per
+  token). The same request again answers the first reply with `Idempotency-Replayed: true` and does not run. The key with
+  a different request is a `409`. A refused change gives its key back.
+- Which keys were used is stored, so a restart never lets a change run twice. Replies may hold a new secret and stay in
+  memory only: after a restart, or above 64 KiB, the repeat is a `409` with `firstStatus`. When the first call did not
+  finish, it is a `409` with `unknownOutcome: true`.
+- One token may make 600 calls a minute; above that the answer is `429 RATE_LIMITED` with `Retry-After`.
 
 ## 5. MCP server (`rust/crates/xpanel-mcp`)
 
@@ -227,13 +241,11 @@ direction checks on local fixtures.
 | cPanel UAPI and WHM API 1 | `Module::function` catalogs; tokens per user; WHM tokens with ACL subsets, expiry and IP lists | the module/function catalog, role-bound tokens with ACL subsets, expiry and IP lists |
 | Plesk | REST and XML APIs, API keys bound to an administrator and an address | keys bound to a person, address limits |
 | DirectAdmin | login keys with a command allow-list, expiry and address limits | narrowing by allow-list (here: scopes and accounts) |
-| Stripe | idempotency keys, cursor pagination, typed errors, a published OpenAPI, signed webhooks | cursor pagination, typed errors, published OpenAPI; idempotency keys and webhooks left (below) |
+| Stripe | idempotency keys, cursor pagination, typed errors, a published OpenAPI, signed webhooks | idempotency keys, cursor pagination, typed errors, published OpenAPI, signed webhooks |
 | GitHub | fine-grained tokens scoped to resources with required expiry; OpenAPI published; HMAC webhooks | required expiry, resource scopes, published OpenAPI |
 | Hosting MCP servers | most expose dozens of hand-written tools, a few expose search-then-call | both shapes, generated from the contract; confirmation for destructive tools |
 
 ## 8. Left for later
 
-- Field schemas for request and response bodies, so the SDK and MCP can type bodies.
-- `Idempotency-Key` for `POST` and signed outbound webhooks.
-- Per-token rate limits (the command-line socket and sign-in have limits; bearer calls use the route's own).
-- A Python SDK, and a published npm package of the SDK (it is a workspace package today).
+- Field schemas for request and response bodies, so the SDKs and MCP can type bodies.
+- Published npm and PyPI packages of the SDKs (both live in the repository today).

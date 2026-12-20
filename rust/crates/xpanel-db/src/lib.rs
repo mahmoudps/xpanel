@@ -43,6 +43,7 @@ pub const OPERATIONAL_MIGRATION_NAMES: &[&str] = &[
     "0009_moved_password_hashes.sql",
     "0010_api_token_accounts.sql",
     "0011_api_token_subject.sql",
+    "0012_idempotency_keys.sql",
 ];
 
 pub const OPERATIONAL_TABLES: &[&str] = &[
@@ -63,6 +64,7 @@ pub const OPERATIONAL_TABLES: &[&str] = &[
     "security_verified_ips",
     "external_identities",
     "moved_password_hashes",
+    "idempotency_keys",
     "config_generations",
     "upgrades",
     "jobs",
