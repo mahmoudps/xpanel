@@ -169,6 +169,9 @@ def model_command(executable, model):
         "--host", "127.0.0.1", "--port", "8080", "--offline", "--no-webui",
         "--parallel", "1", "--threads", "2", "--threads-batch", "2",
         "--ctx-size", "65536", "--n-predict", "384", "--temp", "0.1",
+        # Old prompts are never asked again. llama.cpp keeps up to 8 GiB of them by default, past
+        # this unit's MemoryMax.
+        "--cache-ram", "0",
         "--reasoning", "off", "--log-disable",
     ]
 

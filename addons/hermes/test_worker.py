@@ -98,6 +98,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(command[command.index("--host") + 1], "127.0.0.1")
         self.assertEqual(command[command.index("--port") + 1], "8080")
         self.assertIn("--offline", command)
+        self.assertEqual(command[command.index("--cache-ram") + 1], "0")
         self.assertEqual(worker.LOCAL, "http://127.0.0.1:8080")
         unit = (Path(__file__).parent / "xpanel-hermes.service").read_text().splitlines()
         for setting in ("PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX AF_INET",

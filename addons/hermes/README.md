@@ -98,6 +98,8 @@ and model used about 1.09 GiB of disk. This excludes the operating system,
 system Python, build caches and xPanel itself. In a short isolated trial the
 worker and model together used 1.74 GiB of proportional memory while idle after
 startup and peaked at 1.89 GiB during a review. They retained 1.88 GiB afterwards.
+The model server keeps no finished prompts: in ten different reviews its private memory
+stayed at 1.2 GiB, against 2.1 GiB and rising with the llama.cpp default cache.
 Allow about 3 GiB of available RAM and 2 GiB of free disk for a similar trial.
 Measure again for a different model, context size or workload. Check decision
 quality independently before authorizing unattended changes.
