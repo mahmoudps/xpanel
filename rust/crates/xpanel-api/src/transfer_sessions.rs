@@ -1523,6 +1523,12 @@ pub(crate) fn read_inventory_reply(reply: &Value) -> Result<Value> {
     Ok(raw)
 }
 
+/// A live transfer may suspend an account between packages. A retained account
+/// in the trash must never appear in inventory or supply another package.
+pub(crate) fn source_available(account: &xpanel_state::StoredAccount) -> bool {
+    account.trash.is_none() && account.status != AccountStatus::Terminating
+}
+
 /// `transfers.source.inventory`: what this server can hand to another xPanel destination,
 /// observed facts only. `disk` is the host's account disk usage reading.
 pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value> {
@@ -1555,7 +1561,7 @@ pub(crate) fn source_inventory(store: &StateStore, disk: &Value) -> Result<Value
     let mut accounts: Vec<_> = snap
         .accounts
         .iter()
-        .filter(|a| a.status != AccountStatus::Terminating)
+        .filter(|a| source_available(a))
         .collect();
     accounts.sort_by(|a, b| a.username.cmp(&b.username));
     let mut out = Vec::new();

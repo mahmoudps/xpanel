@@ -376,6 +376,7 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     || head.starts_with("GET /host/security/ssh?")
                     || head.starts_with("GET /host/security/ssh/counters ")
                     || head.starts_with("GET /host/ops/health ")
+                    || head.starts_with("GET /host/ops/logs ")
                     || head.starts_with("GET /host/mail/queue ")
                     || head.starts_with("POST /host/mail/queue/action ")
                     || head.starts_with("GET /host/mail/log?")
@@ -642,6 +643,10 @@ fn spawn_state_apply_stub(sock: PathBuf) {
                     } else if head.starts_with("GET /host/ops/health ") {
                         linux_sample=json!({"observedAt":xpanel_api::session::now_iso_utc(),"logicalCpus":4,
                             "load1":1.5,"uptimeSeconds":300,"failedServices":1,"private":"fixture-omitted"}).to_string();
+                        &linux_sample
+                    } else if head.starts_with("GET /host/ops/logs ") {
+                        linux_sample = json!({"observedAt":xpanel_api::session::now_ms()/1000,
+                            "journal":{"partial":false,"groups":{"mail":{"previous":1,"current":4,"critical":1}}}}).to_string();
                         &linux_sample
                     } else if head.starts_with("GET /host/mail/queue ") {
                         queue_sample = r#"{"state":"read","observedAt":"2026-12-16T00:00:00.000Z","revision":"3333333333333333333333333333333333333333333333333333333333333333","truncated":false,"counts":{"maildrop":0,"incoming":0,"active":0,"deferred":1,"hold":0},"messages":[{"queueId":"3F2A1B4C5D","queue":"deferred","arrivalTime":"2026-12-16T00:00:00.000Z","sizeBytes":2048,"sender":"info@alice.example.test","recipients":[{"address":"x@remote.example","delayReason":"connect refused"}],"recipientCount":1,"forcedExpire":false}]}"#.replacen("2026-12-16T00:00:00.000Z", &xpanel_api::session::now_iso_utc(), 1);
@@ -14418,7 +14423,7 @@ async fn announcement_email_is_reviewed_then_sent_by_the_host_for_root_only() {
     assert_eq!(st, StatusCode::CONFLICT, "{res}");
     assert_eq!(res["details"]["reason"], "review_stale");
 
-    let mut send = message;
+    let mut send = message.clone();
     send["confirm"] = review["review"].clone();
     let (st, res) = authed_request(
         &router,
@@ -14439,6 +14444,33 @@ async fn announcement_email_is_reviewed_then_sent_by_the_host_for_root_only() {
         log.contains(r#""email":"bob@example.test""#)
             && log.contains(r#""fromName":"Hosting Team""#),
         "{log}"
+    );
+    let store = test_store(&fix);
+    let account = store.get_account("alice").unwrap().unwrap();
+    store
+        .set_account_trash(
+            &account.id,
+            &account.username,
+            false,
+            &MutationOptions {
+                expected_revision: Some(store.authority().unwrap().revision),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let root = whm_root(&fix).await;
+    let path = "/api/server/announcements/email";
+    let (st, revised) = root(Method::POST, path.into(), Some(message.clone())).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(revised["recipients"], 1);
+    assert_eq!(revised["sample"][0]["username"], "bob");
+    let mut stale = message;
+    stale["confirm"] = review["review"].clone();
+    let (st, _) = root(Method::POST, path.into(), Some(stale)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(
+        agent_log(&fix) == log,
+        "no additional mail went to the host"
     );
 }
 
@@ -24839,6 +24871,39 @@ async fn transfer_source_packages_need_a_scoped_root_token_and_sign_their_manife
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
+    // Trash blocks a previously issued package as well as future exports.
+    // Disposal of the artifact still requires the original token scope.
+    let store = test_store(&fix);
+    let account = store.get_account("alice").unwrap().unwrap();
+    let (st, _) = root(
+        Method::POST,
+        "/api/server/account-trash".into(),
+        Some(
+            json!({"action":"trash", "accountId":account.id, "confirmUsername":account.username,
+            "expectedRevision":store.authority().unwrap().revision}),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, inventory) = root(Method::GET, "/api/transfers/source/inventory".into(), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let names = inventory["accounts"].as_array().unwrap();
+    assert!(!names.iter().any(|a| a["username"] == "alice"));
+    assert!(names.iter().any(|a| a["username"] == "bob"));
+    let before = agent_log(&fix);
+    for (method, path, body) in [
+        (Method::POST, package.to_owned(), Some(json!({}))),
+        (Method::GET, format!("{package}/{id}"), None),
+        (Method::GET, format!("{package}/{id}/account.tar.gz"), None),
+    ] {
+        let (st, _, _) = bearer_request(&whm, method, &path, token, body).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+    assert!(
+        agent_log(&fix) == before,
+        "no package request reached the host"
+    );
+
     let (st, body, _) = bearer_request(
         &whm,
         Method::DELETE,
@@ -29681,6 +29746,22 @@ async fn server_assistant_is_opt_in_scoped_and_waits_for_a_single_decision() {
 async fn ops_assistant_policy_revisions_survive_reopening_and_revoke_pending_reviews() {
     use StatusCode as Status;
     let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    // Include a pre-existing audit event before the journal's whole-second boundary.
+    fix.base_state
+        .require_db()
+        .unwrap()
+        .with_conn(|conn| {
+            use xpanel_db::errors::SqliteResultExt;
+            conn.execute(
+                "INSERT INTO audit_log(at, actor, action, target, outcome)
+            VALUES (?1,'fixture','fixture.private','fixture','failed')",
+                [xpanel_api::session::format_ms_iso(
+                    xpanel_api::session::now_ms() - 60_000,
+                )],
+            )
+            .map_db()
+        })
+        .unwrap();
     let root = OpsClient::root(&fix, &["analyze-logs"]);
     let policy = |mode: &str, revision: u64| json!({"action":"analyze-logs","mode":mode,"revision":revision,"confirm":"analyze-logs"});
     let run = |revision: u64| json!({"action":"analyze-logs","revision":revision});
@@ -29739,10 +29820,18 @@ async fn ops_assistant_policy_revisions_survive_reopening_and_revoke_pending_rev
     );
     reopened.post("preview", select, Status::FORBIDDEN).await;
     reopened.post("run", run(1), Status::CONFLICT).await;
+    assert!(!agent_log(&fix).contains("/host/ops/logs"));
     let result = reopened.post("run", run(2), Status::OK).await;
     reopened.post("run", run(2), Status::CONFLICT).await;
+    assert_eq!(agent_log(&fix).matches("GET /host/ops/logs ").count(), 1);
     assert_eq!(result["status"], "completed");
     assert!(result["metrics"]["events"].as_u64().unwrap() > 0);
+    assert_eq!(result["metrics"]["mailErrors"], 4);
+    assert_eq!(result["metrics"]["criticalErrors"], 1);
+    assert_eq!(result["metrics"]["previousJournalErrors"], 1);
+    assert_eq!(result["metrics"]["journalRising"], 1);
+    assert_eq!(result["metrics"]["journalCoverage"], 2);
+    assert!(!result["metrics"].to_string().contains("fixture"));
     assert!(
         result["metrics"]
             .as_object()

@@ -8501,6 +8501,36 @@ async fn source_package_task(
     Ok(task)
 }
 
+fn require_source_account(state: &AppState, username: &str) -> Result<(), ApiError> {
+    if is_valid_username(username)
+        && state
+            .store
+            .get_account(username)
+            .map_err(ApiError::from_xpanel)?
+            .is_some_and(|a| crate::transfer_sessions::source_available(&a))
+    {
+        return Ok(());
+    }
+    Err(ApiError::unchanged(
+        ErrorCode::NotFound,
+        "account not found",
+    ))
+}
+
+/// Recheck after the agent read. Disposal of an earlier package can still use
+/// the task identity check alone, even after the source is no longer available.
+async fn readable_source_package(
+    state: &AppState,
+    caller: &CallerContext,
+    username: &str,
+    id: &str,
+) -> Result<Value, ApiError> {
+    require_source_account(state, username)?;
+    let task = source_package_task(state, caller, username, id).await?;
+    require_source_account(state, username)?;
+    Ok(task)
+}
+
 async fn transfers_source_package_create(
     State(state): State<AppState>,
     Path(username): Path<String>,
@@ -8531,18 +8561,7 @@ async fn transfers_source_package_create(
             ));
         }
     }
-    let known = is_valid_username(&username)
-        && state
-            .store
-            .get_account(&username)
-            .map_err(ApiError::from_xpanel)?
-            .is_some_and(|a| a.status != xpanel_core::AccountStatus::Terminating);
-    if !known {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "account not found",
-        ));
-    }
+    require_source_account(&state, &username)?;
     let res = state
         .forward_agent_json(Some(&caller), Method::POST, "/transfers/tasks", Some(task))
         .await?;
@@ -8561,7 +8580,7 @@ async fn transfers_source_package_get(
     let path = format!("/api/transfers/source/accounts/{username}/package/{id}");
     let (caller, token) =
         require_source_caller(&state, &headers, meta.as_deref(), &Method::GET, &path).await?;
-    let task = source_package_task(&state, &caller, &username, &id).await?;
+    let task = readable_source_package(&state, &caller, &username, &id).await?;
     let res = match task["state"].as_str() {
         Some("queued" | "running") => json!({ "state": "running" }),
         Some("succeeded") => {
@@ -8609,7 +8628,7 @@ async fn transfers_source_package_artifact(
     let path = format!("/api/transfers/source/accounts/{username}/package/{id}/{artifact}");
     let (caller, _) =
         require_source_caller(&state, &headers, meta.as_deref(), &Method::GET, &path).await?;
-    source_package_task(&state, &caller, &username, &id).await?;
+    readable_source_package(&state, &caller, &username, &id).await?;
     if artifact != crate::transfer_runs::ARCHIVE {
         return Err(ApiError::unchanged(
             ErrorCode::NotFound,
@@ -14881,7 +14900,9 @@ async fn server_announcements_email(
         .list_stored_accounts(None)
         .map_err(ApiError::from_xpanel)?
     {
-        if a.status == xpanel_core::AccountStatus::Terminating || !(include || a.owner_id.is_none())
+        if a.trash.is_some()
+            || a.status == xpanel_core::AccountStatus::Terminating
+            || !(include || a.owner_id.is_none())
         {
             continue;
         }

@@ -1,11 +1,15 @@
-//! Passive analysis of the operational database. Only numeric aggregates leave this module.
+//! Passive analysis of local evidence. Only numeric aggregates leave this module.
+mod logs;
+
+use super::dispatch;
 use crate::{
     routes::ApiError,
     session::{now_ms, parse_iso_ms},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 use tokio::sync::Semaphore;
+use xpanel_assistant::review::JournalSnapshot;
 use xpanel_core::ErrorCode;
 use xpanel_db::{Db, errors::SqliteResultExt, repos::metrics::HostMetricsObservation};
 
@@ -51,23 +55,48 @@ fn error(reason: &'static str) -> ApiError {
     err
 }
 
-pub(super) async fn run(state: &crate::AppState, action: &str) -> Result<Value, ApiError> {
+pub(super) async fn run(
+    state: &crate::AppState,
+    actor: &dispatch::Actor<'_>,
+    action: &str,
+) -> Result<Value, ApiError> {
     let action = analysis(action).ok_or_else(|| error("unknown_action"))?;
-    let db = state
-        .require_db()
-        .map_err(|_| error("evidence_unavailable"))?;
     // A timed-out SQLite reader keeps its permit until it really exits.
     let permit = READERS
         .try_acquire()
         .map_err(|_| error("evidence_unavailable"))?;
+    let snapshot = if matches!(action, Analysis::Logs) {
+        let start = now_ms();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            dispatch::host(state, actor, "/host/ops/logs", None),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|value| logs::snapshot(value, start, now_ms()))
+    } else {
+        None
+    };
+    let db = state
+        .require_db()
+        .map_err(|_| error("evidence_unavailable"));
+    let journal = snapshot.clone();
     let read = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        analyze(&db, action, now_ms())
+        analyze(db?.as_ref(), action, now_ms(), journal.as_ref())
     });
-    tokio::time::timeout(Duration::from_secs(2), read)
+    let result = tokio::time::timeout(Duration::from_secs(2), read)
         .await
-        .map_err(|_| error("evidence_unavailable"))?
-        .map_err(|_| error("evidence_unavailable"))?
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| Err(error("evidence_unavailable")));
+    if result.is_err()
+        && let Some(snapshot) = snapshot
+    {
+        return logs::report(None, now_ms(), Some(&snapshot));
+    }
+    result
 }
 
 fn timestamp(at: &str, now: i64) -> Result<i64, ApiError> {
@@ -84,44 +113,43 @@ fn fresh(latest: Option<i64>, now: i64, max_age: i64) -> Result<i64, ApiError> {
     Ok(at)
 }
 
-fn analyze(db: &Db, action: Analysis, now: i64) -> Result<Value, ApiError> {
+fn audit_rows(db: &Db) -> Result<Vec<(String, String, String)>, ApiError> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT at, action, outcome FROM audit_log ORDER BY id DESC LIMIT 256")
+            .map_db()?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_db()?
+            .collect::<Result<Vec<_>, _>>()
+            .map_db()
+    })
+    .map_err(|_| error("evidence_unavailable"))
+}
+
+fn login_rows(db: &Db) -> Result<Vec<(String, bool)>, ApiError> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT at, success FROM login_attempts ORDER BY id DESC LIMIT 256")
+            .map_db()?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_db()?
+            .collect::<Result<Vec<_>, _>>()
+            .map_db()
+    })
+    .map_err(|_| error("evidence_unavailable"))
+}
+
+fn analyze(
+    db: &Db,
+    action: Analysis,
+    now: i64,
+    journal: Option<&JournalSnapshot>,
+) -> Result<Value, ApiError> {
     match action {
-        Analysis::Logs | Analysis::Changes => {
-            let rows = db
-                .with_conn(|conn| {
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT at, action, outcome FROM audit_log ORDER BY id DESC LIMIT 256",
-                        )
-                        .map_db()?;
-                    stmt.query_map([], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                        ))
-                    })
-                    .map_db()?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_db()
-                })
-                .map_err(|_| error("evidence_unavailable"))?;
-            audit(&rows, matches!(action, Analysis::Changes), now)
-        }
+        Analysis::Logs => logs::report(Some(db), now, journal),
+        Analysis::Changes => changes(&audit_rows(db)?, now),
         Analysis::Security => {
-            let rows = db
-                .with_conn(|conn| {
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT at, success FROM login_attempts ORDER BY id DESC LIMIT 256",
-                        )
-                        .map_db()?;
-                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))
-                        .map_db()?
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_db()
-                })
-                .map_err(|_| error("evidence_unavailable"))?;
+            let rows = login_rows(db)?;
             let (mut attempts, mut failed) = (0, 0);
             for (at, success) in &rows {
                 if now - timestamp(at, now)? <= 24 * HOUR {
@@ -146,21 +174,14 @@ fn analyze(db: &Db, action: Analysis, now: i64) -> Result<Value, ApiError> {
     }
 }
 
-fn audit(rows: &[(String, String, String)], changes: bool, now: i64) -> Result<Value, ApiError> {
-    let (mut events, mut failed, mut denied) = (0, 0, 0);
+fn changes(rows: &[(String, String, String)], now: i64) -> Result<Value, ApiError> {
+    let mut events = 0;
     let (mut applied, mut failed_changes, mut security, mut approvals) = (0, 0, 0, 0);
-    let mut groups = BTreeMap::new();
     for (at, action, outcome) in rows {
         if now - timestamp(at, now)? > 24 * HOUR {
             continue;
         }
         events += 1;
-        if outcome == "failed" {
-            failed += 1;
-            *groups.entry(action).or_insert(0) += 1;
-        } else if outcome == "denied" {
-            denied += 1;
-        }
         // Count only known change events. Requests, reads and approvals are not applied changes.
         let protected = matches!(
             action.as_str(),
@@ -206,17 +227,10 @@ fn audit(rows: &[(String, String, String)], changes: bool, now: i64) -> Result<V
             "stale_evidence"
         }));
     }
-    if changes {
-        Ok(
-            json!({"events":events,"changes":applied,"failedChanges":failed_changes,
-            "securityChanges":security,"approvals":approvals}),
-        )
-    } else {
-        Ok(
-            json!({"events":events,"failed":failed,"denied":denied,"failingActions":groups.len(),
-            "largestFailureGroup":groups.values().max().copied().unwrap_or(0)}),
-        )
-    }
+    Ok(
+        json!({"events":events,"changes":applied,"failedChanges":failed_changes,
+        "securityChanges":security,"approvals":approvals}),
+    )
 }
 
 fn accounts(db: &Db, now: i64) -> Result<Value, ApiError> {
@@ -383,7 +397,7 @@ mod tests {
     ];
 
     fn report(db: &Db, action: &str, now: i64) -> Result<Value, ApiError> {
-        analyze(db, analysis(action).unwrap(), now)
+        analyze(db, analysis(action).unwrap(), now, None)
     }
 
     fn assert_missing(result: Result<Value, ApiError>, reason: &str) {
@@ -436,10 +450,18 @@ mod tests {
             }
             Ok(())
         }).unwrap();
-        assert_eq!(
-            report(&db, "analyze-logs", NOW).unwrap(),
-            json!({"events":9,"failed":3,"denied":1,"failingActions":2,"largestFailureGroup":2})
-        );
+        let logs = report(&db, "analyze-logs", NOW).unwrap();
+        assert_eq!(logs["events"], 9);
+        assert_eq!(logs["failed"], 3);
+        assert_eq!(logs["denied"], 1);
+        assert_eq!(logs["failingActions"], 2);
+        assert_eq!(logs["largestFailureGroup"], 2);
+        assert_eq!(logs["failedLogins"], 2);
+        assert_eq!(logs["sourcesComplete"], 2);
+        assert_eq!(logs["sourcesAvailable"], 2);
+        assert_eq!(logs["journalCoverage"], 0);
+        assert!(logs.get("journalErrors").is_none());
+        assert!(!logs.to_string().contains("private"));
         assert_eq!(
             report(&db, "audit-changes", NOW).unwrap(),
             json!({"events":9,"changes":3,"failedChanges":1,"securityChanges":2,"approvals":1})
@@ -467,6 +489,9 @@ mod tests {
         let data = report(&db, "analyze-logs", NOW).unwrap();
         assert_eq!(data["events"], 256);
         assert_eq!(data["failed"], 0);
+        assert_eq!(data["auditCoverage"], 1);
+        assert!(data.get("previousFailed").is_none());
+        assert!(data.get("auditRising").is_none());
     }
 
     #[test]
