@@ -1903,7 +1903,28 @@ async fn account_trash_reserves_data_blocks_edits_and_restores_the_prior_status(
         })
     };
     let first = change(&alice, "trash");
+    let (status, token) = make_token(
+        &fix,
+        EntryPoint::Xwhm,
+        "root",
+        json!({"name":"retention","scopes":["*"],"expiresInDays":1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let bearer = token["secret"].as_str().unwrap();
     for method in [Method::GET, Method::POST] {
+        let body = (method == Method::POST).then(|| first.clone());
+        let (st, denied) = token_request(
+            &router,
+            EntryPoint::Xwhm,
+            method.clone(),
+            PATH,
+            bearer,
+            body,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert!(denied.get("accounts").is_none());
         let (st, _) = authed_request(
             &router,
             EntryPoint::Xwhm,
