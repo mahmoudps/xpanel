@@ -1295,20 +1295,19 @@ async fn build_isolation_report(state: &AgentAppState, username: &str) -> Result
         }),
     };
     checks.push(home_check);
-    let slice_unit = format!("user-{}.slice", acc.account.uid);
-    let slice_active = run_if_present(
+    let slice_unit = format!("xpanel-{}.slice", acc.account.uid);
+    let shown = run_if_present(
         state,
         &["/usr/bin/systemctl", "/bin/systemctl"],
-        &["show", &slice_unit, "--property=Id"],
+        &[
+            "show",
+            &slice_unit,
+            "--property=FragmentPath",
+            "--property=ActiveState",
+        ],
     )
-    .await
-    .is_some();
-    checks.push(json!({
-        "id": "systemd-slice",
-        "state": if slice_active { "ok" } else { "unavailable" },
-        "expected": slice_unit,
-        "observed": if slice_active { "tracked" } else { "inactive" },
-    }));
+    .await;
+    checks.push(slice_check(&slice_unit, shown.as_deref()));
     let abi = run_if_present(state, &[crate::compiler::BIND_GUARD], &["--abi"])
         .await
         .and_then(|out| out.trim().parse::<i64>().ok());
@@ -1340,6 +1339,25 @@ async fn build_isolation_report(state: &AgentAppState, username: &str) -> Result
         "counts": { "ok": ok_count, "drift": drift_count, "unavailable": unavail_count },
         "checks": checks,
     }))
+}
+
+/// The slice that holds the plan limits of every account process. systemd answers for any slice
+/// name, so only a slice with a unit file counts; it is inactive while no process runs in it.
+fn slice_check(unit: &str, shown: Option<&str>) -> Value {
+    let value = |key: &str| {
+        shown?
+            .lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+    };
+    let active = value("ActiveState").unwrap_or("");
+    let (state, observed) = match value("FragmentPath") {
+        _ if active.is_empty() => ("unavailable", "systemd did not answer"),
+        None | Some("") => ("drift", "no limits are loaded for this slice"),
+        Some(_) if active == "active" => ("ok", "active"),
+        Some(_) if active == "inactive" => ("ok", "limits loaded, no process is running"),
+        Some(_) => ("drift", active),
+    };
+    json!({ "id": "systemd-slice", "state": state, "expected": unit, "observed": observed })
 }
 
 /// The TCP bind guard every account process starts under, from the installed guard's own report
@@ -1615,6 +1633,20 @@ fn handle_waf_vendors(state: &AgentAppState, method: &str, body: &Value) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slice_check_needs_a_loaded_unit_file() {
+        let state = |shown: Option<&str>| slice_check("xpanel-20001.slice", shown)["state"].clone();
+        assert_eq!(state(None), "unavailable");
+        assert_eq!(
+            state(Some("FragmentPath=\nActiveState=inactive\n")),
+            "drift"
+        );
+        let file = "FragmentPath=/etc/systemd/system/xpanel-20001.slice\nActiveState=";
+        for (active, expected) in [("active", "ok"), ("inactive", "ok"), ("failed", "drift")] {
+            assert_eq!(state(Some(&format!("{file}{active}\n"))), expected);
+        }
+    }
 
     #[test]
     fn fail2ban_distinguishes_absence_from_an_unreadable_or_empty_service() {

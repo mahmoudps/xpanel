@@ -71,7 +71,7 @@ pub fn build_account_live_resources(
         "account": {
             "username": acc.account.username,
             "primaryDomain": acc.account.primary_domain,
-            "configuredSlice": format!("xpanel-acct-{}.slice", acc.account.uid),
+            "configuredSlice": format!("xpanel-{}.slice", acc.account.uid),
         },
         "plan": plan_obj,
         "usage": usage,
