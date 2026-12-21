@@ -1645,7 +1645,7 @@ impl StateStore {
         }
         Err(XpanelError::new(
             ErrorCode::LimitExceeded,
-            "UID allocator exhausted 20000..=59999",
+            "UID allocator exhausted 20000..=60000",
         ))
     }
 
