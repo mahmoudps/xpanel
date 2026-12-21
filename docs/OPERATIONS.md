@@ -353,7 +353,8 @@ ModSecurity runs in nginx, in front of every hosted website. Requests to the pan
 the status pages never pass the rules.
 
 1. Install **ModSecurity** in xWHM → Software → Packages. The panel writes its settings and reloads
-   nginx when the package job ends.
+   nginx when the package job ends. Ubuntu 22.04 lists it as unavailable: its archive builds no nginx
+   connector.
 2. Open xWHM → Security → Web application firewall. Start with **Detect only**, read the detections,
    then choose **Block requests**. A website can be left out, or a single rule switched off.
 3. On Debian and Ubuntu the OWASP Core Rule Set comes with the package. On Enterprise Linux add a rule
