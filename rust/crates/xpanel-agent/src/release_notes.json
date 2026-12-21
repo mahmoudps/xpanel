@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.222",
+    "notes": [
+      "Reseller privileges shows the saved privilege lists again, and Create control snapshot is available as soon as the snapshot list has loaded.",
+      "The security advisor reads the SSH password and root sign-in rows from the SSH settings the panel applies, instead of always reporting them unavailable.",
+      "Delivery reports keep a message refused before it was queued as its own row, and the PHP page reads its pool defaults from one source.",
+      "The account API no longer lists the server backup operations it never served; they stay in the server API, its SDK and its OpenAPI document."
+    ]
+  },
+  {
     "version": "0.1.221",
     "notes": [
       "Web Disk works: an account signs in with its own password or a Web Disk user, each lands in its own folder, and a login of another account is refused. Calendar sign-in is held to the account too.",
