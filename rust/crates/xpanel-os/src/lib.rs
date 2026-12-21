@@ -116,7 +116,12 @@ pub use os_release::{
     supported_os_matrix,
 };
 pub use profiles::{
-    access_probe_argv, acme_dir_action, acme_traverse_acl_argv, acme_traverse_probe_argv, apache_mpm_actions, apache_mpm_files, apache_userdir_file, apt_profile, apt_profile_for_os, assert_modsecurity_packaged, detect_os, dnf_profile, dnf_profile_for_os, install_bundle, install_configuration, install_files, install_plan, install_warnings, itk_available, php_install_plan, profile_for_raw, profile_for_release, profile_for_supported_os, release_features, resolve_install_options, stock_awstats_files,
+    access_probe_argv, acme_dir_action, acme_traverse_acl_argv, acme_traverse_probe_argv,
+    apache_mpm_actions, apache_mpm_files, apache_userdir_file, apt_profile, apt_profile_for_os,
+    assert_modsecurity_packaged, detect_os, dnf_profile, dnf_profile_for_os, install_bundle,
+    install_configuration, install_files, install_plan, install_warnings, itk_available,
+    php_install_plan, profile_for_raw, profile_for_release, profile_for_supported_os,
+    release_features, resolve_install_options, stock_awstats_files,
 };
 pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,

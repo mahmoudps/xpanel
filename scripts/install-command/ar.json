@@ -30,7 +30,6 @@
   "services": {
     "legend": "الخدمات",
     "mail": "البريد: Postfix وDovecot وOpenDKIM",
-    "mailHint": "لا يتوفر بعد على Ubuntu 26.04 ولا Debian 13.",
     "ftp": "نقل الملفات FTP: Pure-FTPd",
     "mariadb": "MariaDB",
     "modsecurity": "جدار حماية تطبيقات الويب ModSecurity",

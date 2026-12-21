@@ -95,7 +95,7 @@ test('install.sh installs each PHP version the page offers on the systems the pa
   }
 })
 
-test('install.sh refuses mail on the systems the page names as having none yet', linux, (t) => {
+test('install.sh takes mail on every system the page offers', linux, (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'install-command-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const mail = (id, version) => {
@@ -103,10 +103,9 @@ test('install.sh refuses mail on the systems the page names as having none yet',
     writeFileSync(file, `ID=${id}\nVERSION_ID="${version}"\n`)
     return spawnSync('bash', [installer, '--dry-run', `--os-release=${file}`, '--with-mail']).status
   }
-  assert.notEqual(mail('ubuntu', '26.04'), 0)
-  assert.notEqual(mail('debian', '13'), 0)
-  assert.equal(mail('ubuntu', '24.04'), 0)
-  assert.equal(mail('debian', '12'), 0)
+  for (const [id, version] of [['ubuntu', '22.04'], ['ubuntu', '24.04'], ['ubuntu', '26.04'], ['debian', '12'], ['debian', '13'], ['rocky', '9.5']]) {
+    assert.equal(mail(id, version), 0, `${id} ${version}`)
+  }
 })
 
 test('the options of a built command pass xpanel-install.sh and the dry run of install.sh', linux, (t) => {

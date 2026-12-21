@@ -30,7 +30,6 @@
   "services": {
     "legend": "Services",
     "mail": "Mail: Postfix, Dovecot and OpenDKIM",
-    "mailHint": "Not yet on Ubuntu 26.04 or Debian 13.",
     "ftp": "FTP: Pure-FTPd",
     "mariadb": "MariaDB",
     "modsecurity": "ModSecurity web application firewall",
