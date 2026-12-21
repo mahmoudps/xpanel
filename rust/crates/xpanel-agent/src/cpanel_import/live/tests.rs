@@ -361,7 +361,11 @@ fn cpanel_server() -> Server {
             "FROM mysql.user",
             format!("bob_wpuser\tlocalhost\tmysql_native_password\t*{}\n", "A".repeat(40)),
         ),
-        ("SHOW GRANTS FOR 'bob_wpuser'@'localhost'", GRANTS.replace(";\n", "\n")),
+        // `mysql --batch` doubles each backslash of what it prints.
+        (
+            "SHOW GRANTS FOR 'bob_wpuser'@'localhost'",
+            GRANTS.replace(";\n", "\n").replace('\\', "\\\\"),
+        ),
         (
             "SCHEMA_NAME = 'bob_wp'",
             "schema\tbob_wp\tutf8mb4\tutf8mb4_uca1400_ai_ci\t\ntable\tposts\t10\t16384\tutf8mb4_general_ci\nview\trecent\tbob_wpuser@localhost\t\t\n".into(),
@@ -1040,4 +1044,12 @@ fn a_directadmin_account_reads_live_from_the_records_its_documentation_names() {
     );
     // The sites and the rest of the home stay where DirectAdmin put them.
     assert_eq!(actions(adopt, "rename"), []);
+}
+
+#[test]
+fn a_batch_field_is_read_back_as_the_server_holds_it() {
+    assert_eq!(unbatch("bob\\\\_wp"), "bob\\_wp");
+    assert_eq!(unbatch("a\\tb\\nc\\0d"), "a\tb\nc\0d");
+    assert_eq!(unbatch("plain"), "plain");
+    assert_eq!(unbatch("end\\"), "end\\");
 }

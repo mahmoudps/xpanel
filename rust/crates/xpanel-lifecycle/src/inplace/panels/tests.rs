@@ -810,6 +810,9 @@ fn each_panel_lists_its_accounts_and_packages_from_its_own_records() {
         {
             ok("site.test\n")
         } else {
+            // MariaDB reserves DATABASES: the column is named only in backticks (lab CyberPanel 3.0).
+            let statement = arg_after(args, "-e").unwrap_or("");
+            assert!(statement.contains("`dataBases`"), "{statement}");
             ok("Default\t1000\t10000\t10\t5\t2\t1\n")
         }
     });

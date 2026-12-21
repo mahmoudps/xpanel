@@ -113,7 +113,7 @@ const PACKAGE_FIELDS: [&str; 6] = [
 pub(super) fn packages(host: &dyn Host) -> Result<Vec<HostingPackage>> {
     let rows = cyberpanel_db(
         host,
-        "SELECT packageName, diskSpace, bandwidth, emailAccounts, dataBases, ftpAccounts, allowedDomains FROM packages_package ORDER BY packageName",
+        "SELECT `packageName`, `diskSpace`, `bandwidth`, `emailAccounts`, `dataBases`, `ftpAccounts`, `allowedDomains` FROM `packages_package` ORDER BY `packageName`",
     )?;
     Ok(rows
         .into_iter()

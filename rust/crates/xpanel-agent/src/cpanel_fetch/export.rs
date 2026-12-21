@@ -492,8 +492,11 @@ settings) members=() ;;
 esac
 # tar exits 1 when a file changed while it was read: the copy is still whole.
 status=0
+# GNU tar refuses a `--directory` that no member follows: the settings part alone has none.
+root=()
+[ "${#members[@]}" -eq 0 ] || root=(--directory=/ "${members[@]}")
 tar --create --gzip --one-file-system --numeric-owner "${options[@]}" "--directory=$s" . \
-    --directory=/ "${members[@]}" >&3 || status=$?
+    "${root[@]}" >&3 || status=$?
 [ "$status" -le 1 ] || fail "the archive was not written"
 }
 main "$@" </dev/null
@@ -685,6 +688,52 @@ mod tests {
         }
         // The description is written once, after the key is taken out of it.
         assert_eq!(PANEL_STREAM.matches("/meta.xml'").count(), 1);
+    }
+
+    /// The archive step itself, run by bash and the system's GNU tar, with and without members.
+    #[test]
+    fn the_archive_step_writes_the_settings_alone_and_with_the_members() {
+        let start = PANEL_STREAM
+            .find("# tar exits 1 when")
+            .expect("archive step");
+        let end = start + PANEL_STREAM[start..].find("\n}\n").expect("end of main");
+        let step = &PANEL_STREAM[start..end];
+        let dir = crate::test_dir::TestDir::new("xpanel-stream-tar");
+        let (s, home) = (dir.join("s"), dir.join("home"));
+        std::fs::create_dir_all(&s).expect("settings");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::write(s.join("user.conf"), "x\n").expect("settings file");
+        std::fs::write(home.join("index.html"), "y\n").expect("home file");
+        let member = home
+            .to_str()
+            .expect("utf8")
+            .trim_start_matches('/')
+            .to_owned();
+        for members in [String::new(), member] {
+            let out = dir.join("out.tgz");
+            let script = format!(
+                "set -eu\nfail() {{ echo \"$1\" >&2; exit 1; }}\nexec 3>\"$1\"\ns=\"$2\"\noptions=()\nmembers=({members})\n{step}\n"
+            );
+            let ran = std::process::Command::new("bash")
+                .args(["-c", &script, "step"])
+                .args([&out, &s])
+                .output()
+                .expect("bash");
+            assert!(
+                ran.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            let listed = std::process::Command::new("tar")
+                .args(["--list", "--gzip", "--file"])
+                .arg(&out)
+                .output()
+                .expect("tar");
+            let names = String::from_utf8_lossy(&listed.stdout).into_owned();
+            assert!(names.lines().any(|n| n == "./user.conf"), "{names}");
+            let with_home = names.lines().any(|n| n.ends_with("home/index.html"));
+            assert_eq!(with_home, !members.is_empty(), "{names}");
+        }
     }
 
     #[test]

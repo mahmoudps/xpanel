@@ -564,8 +564,29 @@ pub(super) fn sql(host: &dyn Host, client: &[String], statement: &str) -> Result
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter(|l| !l.is_empty())
-        .map(|l| l.split('\t').map(str::to_owned).collect())
+        .map(|l| l.split('\t').map(unbatch).collect())
         .collect())
+}
+
+/// One field as `mysql --batch` prints it, which escapes a backslash, tab, newline and NUL
+/// (`csrc1\_shop` of `SHOW GRANTS` arrives as `csrc1\\_shop`).
+fn unbatch(field: &str) -> String {
+    let mut out = String::with_capacity(field.len());
+    let mut it = field.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('0') => out.push('\0'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// `name` in an SQL string literal; every name this read puts in one is checked to need no
