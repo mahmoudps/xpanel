@@ -11688,6 +11688,40 @@
                       },
                       "type": "object"
                     },
+                    "phpVersions": {
+                      "items": {
+                        "properties": {
+                          "lifecycle": {
+                            "properties": {
+                              "activeUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "securityUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "type": "string"
+                              }
+                            },
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "removals": {
                       "items": {
                         "properties": {
@@ -12008,6 +12042,40 @@
                         "subdomains": {}
                       },
                       "type": "object"
+                    },
+                    "phpVersions": {
+                      "items": {
+                        "properties": {
+                          "lifecycle": {
+                            "properties": {
+                              "activeUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "securityUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "type": "string"
+                              }
+                            },
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "removals": {
                       "items": {
@@ -12458,6 +12526,40 @@
                         "subdomains": {}
                       },
                       "type": "object"
+                    },
+                    "phpVersions": {
+                      "items": {
+                        "properties": {
+                          "lifecycle": {
+                            "properties": {
+                              "activeUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "securityUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "type": "string"
+                              }
+                            },
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "removals": {
                       "items": {
@@ -13135,6 +13237,40 @@
                       },
                       "type": "object"
                     },
+                    "phpVersions": {
+                      "items": {
+                        "properties": {
+                          "lifecycle": {
+                            "properties": {
+                              "activeUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "securityUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "type": "string"
+                              }
+                            },
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "removals": {
                       "items": {
                         "properties": {
@@ -13549,6 +13685,40 @@
                         "subdomains": {}
                       },
                       "type": "object"
+                    },
+                    "phpVersions": {
+                      "items": {
+                        "properties": {
+                          "lifecycle": {
+                            "properties": {
+                              "activeUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "securityUntil": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "type": "string"
+                              }
+                            },
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "removals": {
                       "items": {
@@ -78482,6 +78652,7 @@
                           "method": {
                             "examples": [
                               "panel",
+                              "panelStream",
                               "pkgacct",
                               "rsync",
                               "site",
@@ -80200,6 +80371,12 @@
                                   "object",
                                   "null"
                                 ]
+                              },
+                              "log": {
+                                "items": {
+                                  "type": "object"
+                                },
+                                "type": "array"
                               },
                               "progress": {
                                 "type": "object"
