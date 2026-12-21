@@ -788,6 +788,16 @@ The same plan fields carry these for every panel; a reader fills them from what 
   listed as unsupported. A `conf` part that holds files is named with its site (`web-config-not-imported`). The
   `key` part is the domain's DKIM private key: the domain keeps signing under its selector and its published
   record stays.
+- **Plesk error pages.** Plesk keeps a subscription's error pages in `error_docs/`, beside the document root, and
+  serves them as `/error_docs/<page>.html`. A page there that does not link Plesk's `styles.css` is the site's own.
+  It moves to `error_docs/` in the main site's document root, so its address stays the same. Plesk names each page
+  after its status (`not_found.html` is 404, `maintenance.html` is 503). For a status Error Pages sets here (400,
+  401, 403, 404, 500, 502, 503), the main site's `.htaccess` gets the Error Pages block with
+  `ErrorDocument <status> /error_docs/<page>.html`. A status the file's own lines already answer keeps those lines.
+  A page for another status keeps its address and is named in the review (`error-page-not-set`). The pages that
+  link `styles.css` are Plesk's own; they stay in `error_docs`, which the review offers to remove. The `.htaccess`
+  is written after the walk, so the order of the archive does not matter. A sync that brings a changed `.htaccess`
+  without the pages writes it without the block.
 - **PHP settings in `.htaccess`.** Apache has no PHP module here, so an unguarded `php_value`, `php_flag`,
   `php_admin_value` or `php_admin_flag` line answers 500. Every `.htaccess` of the home (up to 64 KiB, outside the
   mail store) is read: such lines outside an `<IfModule>` that tests a PHP or LiteSpeed module are wrapped, run by

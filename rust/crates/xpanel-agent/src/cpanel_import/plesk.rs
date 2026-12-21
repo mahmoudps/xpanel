@@ -156,6 +156,11 @@ struct Plesk {
     passwords: RefCell<BTreeMap<(String, String), String>>,
     /// The protected folders whose `.htaccess` the home held and now carries the block.
     blocked: RefCell<BTreeSet<String>>,
+    /// The site's own error pages that moved to the main site's document root, by status.
+    pages: RefCell<Vec<(u16, String)>>,
+    /// The `.htaccess` of the main site's document root, held until the walk has met every
+    /// error page; its text is None when it passed as it was.
+    site_htaccess: RefCell<Option<(Entry, Option<String>)>>,
 }
 
 fn kids<'a>(n: Node<'a, 'a>, name: &str) -> impl Iterator<Item = Node<'a, 'a>> {
@@ -572,8 +577,29 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Result<Plesk> {
     }
 }
 
-/// The most of an `.htaccess` or a password file that is read.
+/// The most of an `.htaccess`, a password file or the start of an error page that is read.
 const HTACCESS_MAX: u64 = 64 * 1024;
+
+/// Plesk's error pages, `error_docs/<page>.html`, and the status each one answers.
+const PLESK_PAGES: [(&str, u16); 14] = [
+    ("bad_request", 400),
+    ("unauthorized", 401),
+    ("forbidden", 403),
+    ("not_found", 404),
+    ("method_not_allowed", 405),
+    ("not_acceptable", 406),
+    ("proxy_authentication_required", 407),
+    ("precondition_failed", 412),
+    ("request_uri_too_long", 414),
+    ("unsupported_media_type", 415),
+    ("internal_server_error", 500),
+    ("not_implemented", 501),
+    ("bad_gateway", 502),
+    ("maintenance", 503),
+];
+
+/// The stylesheet every page of Plesk's own `error_docs` links.
+const PLESK_STYLESHEET: &[u8] = b"styles.css";
 
 /// A mailbox content archive is a maildir, at its top or below `Maildir/`.
 fn maildir_inner(path: &str) -> Option<&str> {
@@ -654,6 +680,10 @@ struct Places<'a> {
     protected: Vec<(String, &'a Site, &'a Pdir)>,
     /// The maildir folder of each mailbox by domain, as a domain's mail folder holds them.
     boxes: BTreeMap<&'a str, BTreeMap<String, String>>,
+    /// The main site's document root.
+    root: String,
+    /// The `.htaccess` of that root, which [`error_pages`] writes.
+    htaccess: String,
 }
 
 impl<'a> Places<'a> {
@@ -666,9 +696,12 @@ impl<'a> Places<'a> {
                 (site.name.as_str(), folders.collect())
             })
             .collect();
+        let root = doc_root(&p.sub.site.name, p.sub.site.www_root.as_ref(), "httpdocs");
         Self {
             protected: p.protected(),
             boxes,
+            htaccess: join(&root, ".htaccess"),
+            root,
         }
     }
 }
@@ -681,7 +714,8 @@ fn mail_place(domain: &str, boxes: &BTreeMap<String, String>, path: &str) -> Opt
 }
 
 /// Puts one entry of the subscription's folder at `rel` in the new home. The old server's web
-/// logs stay behind, and the `.htaccess` of a protected folder gets this server's block.
+/// logs stay behind, the `.htaccess` of a protected folder gets this server's block, and the
+/// main site's `.htaccess` waits for [`error_pages`].
 fn home_entry(
     p: &Plesk,
     places: &Places<'_>,
@@ -694,14 +728,22 @@ fn home_entry(
     if rel == "logs" || rel.starts_with("logs/") {
         return Ok(());
     }
+    if e.kind == Kind::File
+        && rel
+            .strip_prefix("error_docs/")
+            .is_some_and(|page| !page.contains('/') && page.ends_with(".html"))
+    {
+        return error_page(p, places, w, rel, e, body, link);
+    }
+    let site = e.kind == Kind::File && rel == places.htaccess;
     let block = rel
         .strip_suffix("/.htaccess")
         .filter(|_| e.kind == Kind::File)
         .and_then(|folder| places.protected.iter().find(|(f, ..)| f == folder))
         .and_then(|(folder, _, d)| Some((folder, privacy_block(&w.s.target, folder, &d.title)?)));
-    let Some((folder, block)) = block else {
+    if block.is_none() && !site {
         return w.home(rel, e, body, link);
-    };
+    }
     let mut head = Vec::new();
     (&mut *body)
         .take(HTACCESS_MAX + 1)
@@ -709,21 +751,88 @@ fn home_entry(
         .map_err(super::unreadable)?;
     let text = match String::from_utf8(head) {
         Ok(t) if t.len() as u64 <= HTACCESS_MAX => t,
-        // Not a file to edit: it passes as it is and `protect` names the folder.
+        // Not a file to edit: it passes as it is, and `protect` and `error_pages` say so.
         other => {
             let head = other.map_or_else(|e| e.into_bytes(), String::into_bytes);
-            p.blocked.borrow_mut().insert(format!("{folder}/"));
+            if let Some((folder, _)) = block {
+                p.blocked.borrow_mut().insert(format!("{folder}/"));
+            }
+            if site {
+                p.site_htaccess
+                    .borrow_mut()
+                    .get_or_insert((e.clone(), None));
+            }
             return w.home(rel, e, &mut Cursor::new(head).chain(body), link);
         }
     };
-    let text = crate::htaccess_blocks::Htaccess::parse(&text)
-        .with_block(crate::directory_privacy::BLOCK, &block);
-    p.blocked.borrow_mut().insert(folder.clone());
+    let text = match block {
+        Some((folder, block)) => {
+            p.blocked.borrow_mut().insert(folder.clone());
+            crate::htaccess_blocks::Htaccess::parse(&text)
+                .with_block(crate::directory_privacy::BLOCK, &block)
+        }
+        None => text,
+    };
+    if site {
+        p.site_htaccess
+            .borrow_mut()
+            .get_or_insert((e.clone(), Some(text)));
+        return Ok(());
+    }
     let e = Entry {
         size: text.len() as u64,
         ..e.clone()
     };
     w.home(rel, &e, &mut text.as_bytes(), link)
+}
+
+/// A page of `error_docs` that does not link Plesk's stylesheet is the site's own. It moves to
+/// the main site's document root, where its address stays `/error_docs/<page>`, and is shown for
+/// its status when Error Pages here sets one for that status. Plesk's own pages stay in
+/// `error_docs`, which the review offers to remove.
+fn error_page(
+    p: &Plesk,
+    places: &Places<'_>,
+    w: &mut Walk<'_>,
+    rel: &str,
+    e: &Entry,
+    body: &mut dyn Read,
+    link: &dyn Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let mut head = Vec::new();
+    (&mut *body)
+        .take(HTACCESS_MAX)
+        .read_to_end(&mut head)
+        .map_err(super::unreadable)?;
+    let plesk_own = head
+        .windows(PLESK_STYLESHEET.len())
+        .any(|b| b == PLESK_STYLESHEET);
+    let mut body = Cursor::new(head).chain(body);
+    if plesk_own {
+        return w.home(rel, e, &mut body, link);
+    }
+    let path = format!("/{rel}");
+    let page = rel
+        .strip_prefix("error_docs/")
+        .and_then(|n| n.strip_suffix(".html"));
+    let code = PLESK_PAGES
+        .iter()
+        .find(|(name, _)| Some(*name) == page)
+        .map(|(_, code)| *code);
+    match code {
+        Some(code) if crate::web_directives::ERROR_PAGE_CODES.contains(&code) => {
+            p.pages.borrow_mut().push((code, path));
+        }
+        Some(code) => w.s.warn(
+            "error-page-not-set",
+            format!(
+                "the site's own page for error {code} is kept at {path}; Error Pages here cannot show a page for that error, so this server shows its own"
+            ),
+            Some(&e.path),
+        ),
+        None => {}
+    }
+    w.home(&join(&places.root, rel), e, &mut body, link)
 }
 
 fn on_content(
@@ -891,26 +1000,31 @@ pub(super) fn read(
     name_account(&mut w.s, "plesk", &source, target, &vhost)?;
     let places = Places::of(&p);
     w.tar(src, &mut |w, e, body| on_entry(&p, &places, w, e, body))?;
-    protect(&p, &mut w)?;
+    protect(&p, &places, &mut w)?;
+    error_pages(&p, &places, &mut w)?;
     finish(p, w, now_iso)
 }
 
-/// Writes what the walk could not: the block of a protected folder that had no `.htaccess`,
-/// and each folder's users. A folder that cannot be protected here is named in the review.
-fn protect(p: &Plesk, w: &mut Walk<'_>) -> Result<()> {
-    use crate::directory_privacy as privacy;
-    let (passwords, blocked) = (p.passwords.borrow(), p.blocked.borrow());
-    // A sync holds only what changed: the import wrote the block of a folder whose `.htaccess`
-    // is not in it, and writing a bare block again would replace that file.
-    let delta = w.sink.as_ref().is_some_and(|s| s.cleanup.delta);
-    let file = |path: String, text: &str, mode: u32| Entry {
+/// A file this reader writes into the new home.
+fn file(path: String, text: &str, mode: u32) -> Entry {
+    Entry {
         path,
         kind: Kind::File,
         mode,
         mtime: 0,
         size: text.len() as u64,
         link: None,
-    };
+    }
+}
+
+/// Writes what the walk could not: the block of a protected folder that had no `.htaccess`,
+/// and each folder's users. A folder that cannot be protected here is named in the review.
+fn protect(p: &Plesk, places: &Places<'_>, w: &mut Walk<'_>) -> Result<()> {
+    use crate::directory_privacy as privacy;
+    let (passwords, blocked) = (p.passwords.borrow(), p.blocked.borrow());
+    // A sync holds only what changed: the import wrote the block of a folder whose `.htaccess`
+    // is not in it, and writing a bare block again would replace that file.
+    let delta = w.sink.as_ref().is_some_and(|s| s.cleanup.delta);
     for (folder, site, d) in p.protected() {
         let block = privacy_block(&w.s.target, &folder, &d.title)
             .filter(|_| !blocked.contains(&format!("{folder}/")));
@@ -926,7 +1040,12 @@ fn protect(p: &Plesk, w: &mut Walk<'_>) -> Result<()> {
             let text =
                 crate::htaccess_blocks::Htaccess::parse("").with_block(privacy::BLOCK, &block);
             let e = file(format!("{folder}/.htaccess"), &text, 0o644);
-            w.home(&e.path, &e, &mut text.as_bytes(), &|_| None)?;
+            if e.path == places.htaccess {
+                // `error_pages` writes it, with the site's own error pages.
+                p.site_htaccess.borrow_mut().get_or_insert((e, Some(text)));
+            } else {
+                w.home(&e.path, &e, &mut text.as_bytes(), &|_| None)?;
+            }
         }
         let users: Vec<(String, String)> = passwords
             .get(&(site.name.clone(), d.dir.clone()))
@@ -952,6 +1071,55 @@ fn protect(p: &Plesk, w: &mut Walk<'_>) -> Result<()> {
         w.home(&e.path, &e, &mut text.as_bytes(), &|_| None)?;
     }
     Ok(())
+}
+
+/// Writes the main site's `.htaccess` the walk held, with the Error Pages block that shows each
+/// of the site's own pages for its status. A status the file's own lines answer keeps them.
+fn error_pages(p: &Plesk, places: &Places<'_>, w: &mut Walk<'_>) -> Result<()> {
+    use crate::web_directives::{Model, render};
+    let mut pages = p.pages.take();
+    let (e, text) = match p.site_htaccess.take() {
+        Some((e, Some(text))) => (e, text),
+        Some((_, None)) => {
+            if !pages.is_empty() {
+                let folder = join(&places.root, "error_docs");
+                w.s.warn(
+                    "error-page-not-set",
+                    format!(
+                        "the site's own error pages are in {folder}, but {} could not be edited to show them; set them in Error Pages",
+                        places.htaccess
+                    ),
+                    None,
+                );
+            }
+            return Ok(());
+        }
+        // A sync holds only what changed: the site's own `.htaccess` may be one it left out.
+        None if pages.is_empty() || w.sink.as_ref().is_some_and(|s| s.cleanup.delta) => {
+            return Ok(());
+        }
+        None => (file(places.htaccess.clone(), "", 0o644), String::new()),
+    };
+    let own: BTreeSet<u16> = text
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let named = words
+                .next()
+                .is_some_and(|d| d.eq_ignore_ascii_case("ErrorDocument"));
+            words.next().filter(|_| named)?.parse().ok()
+        })
+        .collect();
+    pages.retain(|(code, _)| !own.contains(code));
+    pages.sort();
+    pages.dedup();
+    let text = crate::htaccess_blocks::Htaccess::parse(&text)
+        .with_block("error-pages", &render(&Model::ErrorPages(pages)));
+    let e = Entry {
+        size: text.len() as u64,
+        ..e
+    };
+    w.home(&places.htaccess, &e, &mut text.as_bytes(), &|_| None)
 }
 
 fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
@@ -1420,12 +1588,12 @@ fn tasks(s: &mut ReadState, tasks: &[Task]) {
     }
 }
 
-/// Plesk's own items in the home.
+/// Plesk's own items in the home; [`error_page`] moved the site's own pages out of `error_docs`.
 fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
     (rel == "error_docs" || rel.starts_with("error_docs/")).then(|| {
         (
             "error_docs".to_owned(),
-            "Plesk's default error pages; this server shows its own",
+            "the error pages that link Plesk's stylesheet were taken as Plesk's own; this server shows its own",
         )
     })
 }
@@ -1501,7 +1669,7 @@ mod tests {
             Item::File("httpdocs/index.php", b"<?php echo 1;"),
             Item::File("blog.site.example/index.html", b"blog"),
             Item::File("logs/access_log", b"old"),
-            Item::File("error_docs/not_found.html", b"x"),
+            Item::File("error_docs/not_found.html", br#"<link href="styles.css">"#),
         ]));
         let mailbox = zst(&tar_of(&[Item::File("Maildir/cur/1", b"Subject: hi\n")]));
         let sqldump = zst(&tar_of(&[Item::File(
@@ -1980,6 +2148,133 @@ mod tests {
         assert!(home.contains_key(".htpasswds/httpdocs/open/passwd"));
         // The same archive as a first import protects both folders.
         assert!(staged(&delta).1.contains_key("httpdocs/open/.htaccess"));
+    }
+
+    #[test]
+    fn the_site_s_own_error_pages_reach_its_document_root_and_its_htaccess() {
+        use crate::htaccess_blocks::Htaccess;
+        use crate::web_directives::{Model, read};
+        use std::collections::BTreeMap;
+        let stock = br#"<html><head><link rel="stylesheet" href="styles.css"></head></html>"#;
+        let own = b"<html><body>Nothing here</body></html>";
+        // The site's `.htaccess` passes before the pages, after them, or not at all.
+        let stream = |htaccess: Option<(bool, &[u8])>, not_found: &[u8]| {
+            let (pd, bare) = (passwords(), described(false));
+            let file =
+                htaccess.map(|(first, text)| (first, Item::File("home/httpdocs/.htaccess", text)));
+            let mut items = vec![
+                Item::File("./backup_pd_1.tzst", &pd),
+                Item::File("./backup_info_1.xml", bare.as_bytes()),
+                Item::Dir("home/httpdocs"),
+            ];
+            items.extend(file.filter(|(first, _)| *first).map(|(_, f)| f));
+            items.extend([
+                Item::Dir("home/error_docs"),
+                Item::File("home/error_docs/styles.css", b"body {}"),
+                Item::File("home/error_docs/forbidden.html", stock),
+                Item::File("home/error_docs/not_found.html", not_found),
+                Item::File("home/error_docs/maintenance.html", b"Back soon"),
+                Item::File("home/error_docs/method_not_allowed.html", b"Not allowed"),
+            ]);
+            items.extend(file.filter(|(first, _)| !*first).map(|(_, f)| f));
+            staged(&gz(&tar_of(&items)))
+        };
+        let text = |home: &BTreeMap<String, Vec<u8>>| {
+            String::from_utf8(home["httpdocs/.htaccess"].clone()).unwrap()
+        };
+        let block = |lines: &[&str]| {
+            let lines: Vec<String> = lines
+                .iter()
+                .map(|l| format!("ErrorDocument {l}\n"))
+                .collect();
+            format!(
+                "# BEGIN xPanel error-pages\n{}# END xPanel error-pages\n",
+                lines.concat()
+            )
+        };
+        let (e404, e503) = (
+            "404 /error_docs/not_found.html",
+            "503 /error_docs/maintenance.html",
+        );
+        let rules = b"Options -Indexes\nErrorDocument 503 /busy.html\n";
+        let (read_before, before) = stream(Some((true, rules)), own);
+        // The site's own line for 503 stays, and 503 is not answered twice.
+        assert_eq!(
+            text(&before),
+            format!(
+                "{}Options -Indexes\nErrorDocument 503 /busy.html\n",
+                block(&[e404])
+            )
+        );
+        let (_, after) = stream(Some((false, b"Options -Indexes\n")), own);
+        assert_eq!(
+            text(&after),
+            format!("{}Options -Indexes\n", block(&[e404, e503]))
+        );
+        let (_, none) = stream(None, own);
+        let made = text(&none);
+        assert_eq!(made, block(&[e404, e503]));
+        // Error Pages reads the block as its own.
+        assert_eq!(
+            read(&Htaccess::parse(&made), "error-pages", "shop.example"),
+            (
+                Model::ErrorPages(vec![
+                    (404, "/error_docs/not_found.html".to_owned()),
+                    (503, "/error_docs/maintenance.html".to_owned()),
+                ]),
+                true,
+                None
+            )
+        );
+        // The content tells the pages apart, not the name: Plesk's `not_found.html` stays.
+        let (_, kept) = stream(None, stock);
+        assert_eq!(text(&kept), block(&[e503]));
+        assert_eq!(kept["error_docs/not_found.html"], stock);
+        assert!(!kept.contains_key("httpdocs/error_docs/not_found.html"));
+        for home in [&before, &after, &none] {
+            assert_eq!(home["httpdocs/error_docs/not_found.html"], own);
+            assert!(!home.contains_key("error_docs/not_found.html"));
+        }
+        for home in [&before, &after, &none, &kept] {
+            assert_eq!(home["httpdocs/error_docs/maintenance.html"], b"Back soon");
+            assert_eq!(
+                home["httpdocs/error_docs/method_not_allowed.html"],
+                b"Not allowed"
+            );
+            assert_eq!(home["error_docs/forbidden.html"], stock);
+            assert!(home.contains_key("error_docs/styles.css"));
+            assert!(!home.keys().any(|k| k.starts_with("httpdocs/error_docs/")
+                && (k.ends_with("forbidden.html") || k.ends_with("styles.css"))));
+        }
+
+        let plan = &read_before.plan;
+        let files: Vec<(&str, &str)> = plan["cleanup"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["kind"] == "file")
+            .map(|c| (c["target"].as_str().unwrap(), c["reason"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            files,
+            [(
+                "error_docs",
+                "the error pages that link Plesk's stylesheet were taken as Plesk's own; this server shows its own"
+            )]
+        );
+        let not_set: Vec<&str> = plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "error-page-not-set")
+            .map(|w| w["message"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            not_set,
+            [
+                "the site's own page for error 405 is kept at /error_docs/method_not_allowed.html; Error Pages here cannot show a page for that error, so this server shows its own"
+            ]
+        );
     }
 
     /// What Plesk 18 writes that the first lab round lost: the plain passwords of the system
