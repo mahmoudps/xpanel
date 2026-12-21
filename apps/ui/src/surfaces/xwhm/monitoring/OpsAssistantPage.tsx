@@ -109,7 +109,6 @@ export default function OpsAssistantPage() {
             : overall === 'attention' ? text('Review needed', 'يحتاج إلى مراجعة') : text('Incomplete data', 'بيانات ناقصة')
         } />
         <span className="text-sm text-text-2">
-          {report.simulation && <strong>{text('Offline simulation', 'محاكاة محلية')} · </strong>}
           {text('Last measurement', 'آخر قياس')} <Bdi>{formatDateTime(new Date(report.summary.measuredAt * 1000), locale)}</Bdi>
         </span>
       </>} />

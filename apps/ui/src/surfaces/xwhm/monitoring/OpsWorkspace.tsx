@@ -55,11 +55,10 @@ export function OpsWorkspace({ report, reload, children }: Props) {
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000))
-  const now = report.simulation ? report.summary.measuredAt : Math.max(report.summary.measuredAt, clock)
-  const locked = report.simulation || busy
+  const now = Math.max(report.summary.measuredAt, clock)
   const time = (at: number) => formatDateTime(new Date(at * 1000), locale)
   const deadline = (at: number) => formatDeadline(new Date(at * 1000))
-  const inactive = (request: Request) => locked || !payload(report, request, now)
+  const inactive = (request: Request) => busy || !payload(report, request, now)
   const uncertain = text('Outcome unconfirmed. Check the history and jobs before retrying.', 'النتيجة غير مؤكدة. راجع السجل والمهام قبل المحاولة مجددًا.')
   const changed = text('The action is no longer available. Review the current policy and approvals.', 'لم يعد الإجراء متاحًا. راجع السياسة الحالية والموافقات.')
   const queueTitle = text('Approvals', 'الموافقات')
@@ -79,7 +78,6 @@ export function OpsWorkspace({ report, reload, children }: Props) {
 
   // Keep the queue current even when a background rule produces no host event.
   useEffect(() => {
-    if (report.simulation) return
     const next = Math.min(report.pending.length ? 15_000 : 30_000,
       ...report.pending.filter(row => row.expiresAt > now).map(row => row.expiresAt * 1000 - Date.now()))
     const timer = window.setTimeout(() => {
@@ -221,7 +219,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
     ? text('Schedule proposals', 'جدولة الاقتراحات')
     : text('Pause proposals', 'إيقاف جدولة الاقتراحات')
   function openProfile(mode: Mode) {
-    if (!scope || locked || mode === scope.profile || redundantProfile(scope, mode)) return
+    if (!scope || busy || mode === scope.profile || redundantProfile(scope, mode)) return
     setPrompt({
       request: { kind: 'policy', scope, mode },
       title: text('Apply to all', 'تطبيق على الكل'),
@@ -342,7 +340,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
         <Field label={autonomy}>{({ id }) =>
           <Select id={id} ariaLabel={autonomy} ariaDescribedBy={scopeId} value={currentProfile}
             placeholder={scope ? mixed : grants.length ? text('Unknown', 'غير معروف') : text('No grants', 'لا توجد صلاحيات')}
-            disabled={locked || !scope} onValueChange={value => openProfile(value as Mode)}
+            disabled={busy || !scope} onValueChange={value => openProfile(value as Mode)}
             options={Object.entries(profiles).map(([value, label]) => ({
               value, label, disabled: !!scope && redundantProfile(scope, value),
             }))} />
@@ -395,7 +393,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           { id: 'policy', header: text('Policy', 'السياسة'), mobileRole: 'metric',
             cell: p => p.granted ? <div className="w-32"><Select value={p.mode} ariaLabel={text('Policy for ', 'سياسة ') + p.action}
               className="[&>span]:whitespace-normal!"
-              disabled={locked || !effect(p.action)} onValueChange={value => openPolicy(p, value as Mode)}
+              disabled={busy || !effect(p.action)} onValueChange={value => openPolicy(p, value as Mode)}
               options={Object.entries(modes).map(([value, label]) => ({ value, label }))} /></div>
             : <StatusBadge label={text('Not granted', 'غير مخوّل')} /> },
           { id: 'run', header: text('Execution', 'التنفيذ'), mobileRole: 'actions', cell: p => {
@@ -405,7 +403,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
             return <div className="flex flex-wrap gap-2">
               {runButton(p)}
               {review && p.trigger === 'condition' && typeof p.proposalsScheduled === 'boolean' &&
-                <Button variant="ghost" disabled={locked} onClick={() => openPolicy(p, 'approval', !p.proposalsScheduled)}>
+                <Button variant="ghost" disabled={busy} onClick={() => openPolicy(p, 'approval', !p.proposalsScheduled)}>
                   {proposalLabel(!p.proposalsScheduled)}
                 </Button>}
             </div>
@@ -495,7 +493,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           const request: Request = { kind: 'acknowledge', entry }
           const title = text('Acknowledge outcome', 'الإقرار بمراجعة النتيجة')
           return <div className="space-y-2">
-            {networkChange(entry.action) && !report.simulation &&
+            {networkChange(entry.action) &&
               <Link to="/whm/security/flood" className="inline-flex min-h-11 items-center font-medium text-accent underline underline-offset-2">
                 {text('Review in Flood Protection', 'المراجعة في صفحة الحماية من الإغراق')}
               </Link>}
@@ -512,7 +510,7 @@ export function OpsWorkspace({ report, reload, children }: Props) {
           </div>
         }
         const previous = previousPolicy(report, entry)
-        if (previous) return <Button disabled={locked} onClick={() => openPolicy(previous.policy, previous.mode, previous.scheduleProposals)}>
+        if (previous) return <Button disabled={busy} onClick={() => openPolicy(previous.policy, previous.mode, previous.scheduleProposals)}>
           {text('Restore policy', 'استعادة السياسة')}</Button>
         return entry.rollback && entry.rollback !== 'policy' &&
           <Button disabled={inactive({ kind: 'rollback', entry })} onClick={() => void submit({ kind: 'rollback', entry })}>

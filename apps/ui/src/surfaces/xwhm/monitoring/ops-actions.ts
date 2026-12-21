@@ -48,7 +48,6 @@ export interface Entry {
 }
 
 export interface Operations {
-  simulation?: boolean
   profile?: Mode | 'custom'
   hermes?: {
     state: 'ready' | 'disabled' | 'unavailable' | 'blocked' | 'revoked'
@@ -151,7 +150,6 @@ export function previousPolicy(ops: Operations, entry: Entry) {
 
 // Keep a confirmation bound to the exact revision or approval the operator saw.
 export function payload(ops: Operations, request: Request, now: number) {
-  if (ops.simulation) return null
   switch (request.kind) {
     case 'policy':
     case 'preview':
