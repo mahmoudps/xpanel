@@ -82,9 +82,9 @@ impl Parts for Live {
         &self,
         host: &dyn Host,
         detection: &Detection,
-        _installer_args: &[String],
+        installer_args: &[String],
     ) -> Result<Plan> {
-        panels::plan(host, detection)
+        panels::plan(host, detection, installer_args)
     }
 
     fn facts(&self, panel: Panel) -> Result<&'static PanelFacts> {
@@ -224,7 +224,7 @@ mod tests {
             "inventory": { "accounts": [], "packages": [], "settingsFiles": [] },
             "adopted": [], "converted": [], "retired": {
                 "units": [], "packages": [], "packageSources": [], "paths": [], "systemUsers": [],
-                "databases": [], "cronMark": null
+                "databases": [], "cronMarks": [], "deferred": []
             },
             "notices": [], "refusals": [], "neededBytes": 0
         }))

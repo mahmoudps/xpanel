@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::machine::{Engine, Planner};
-use super::model::Pass;
-use super::model::{Host, Mapping, MappingState, Phase, RunState, Undo};
+use super::model::{Host, Mapping, MappingState, Pass, Phase, Retired, RunState, Undo};
 use super::parts::RunCtx;
 use super::snapshot::PACKAGES;
 use super::system::{
@@ -108,16 +107,6 @@ fn unit_files(host: &dyn Host, unit: &str) -> Vec<PathBuf> {
     files
 }
 
-fn crontab_mark(planner: &Planner<'_>) -> Result<Option<String>> {
-    Ok(planner
-        .plan
-        .retired
-        .cron_mark
-        .clone()
-        .or_else(|| planner.facts().ok()?.cron_mark.map(str::to_owned))
-        .filter(|m| !m.trim().is_empty()))
-}
-
 /// Whether a mail store still holds a message: a file in a Maildir's `cur` or `new` folder.
 fn holds_mail(host: &dyn Host, root: &Path) -> Result<bool> {
     let real = host.path(root);
@@ -190,14 +179,12 @@ pub fn removals(
             });
         }
     }
-    if let Some(mark) = crontab_mark(planner)? {
-        for tab in ROOT_CRONTABS {
-            let path = Path::new(tab);
-            if fs::read_to_string(host.path(path))
-                .is_ok_and(|t| t.lines().any(|l| l.contains(&mark)))
-            {
-                list.push(Removal::path("cron-lines", path.to_path_buf()));
-            }
+    for tab in ROOT_CRONTABS {
+        let path = Path::new(tab);
+        if fs::read_to_string(host.path(path))
+            .is_ok_and(|t| t.lines().any(|l| plan.retired.panel_cron(l)))
+        {
+            list.push(Removal::path("cron-lines", path.to_path_buf()));
         }
     }
     let mut sources = Vec::new();
@@ -368,13 +355,13 @@ fn remove_tree(host: &dyn Host, path: &Path) -> Result<()> {
 }
 
 /// Takes the lines that hold the mark out of a crontab, keeping its mode and owner.
-fn remove_cron_lines(host: &dyn Host, path: &Path, mark: &str) -> Result<()> {
+fn remove_cron_lines(host: &dyn Host, path: &Path, retired: &Retired) -> Result<()> {
     let real = host.path(path);
     let text = fs::read_to_string(&real)
         .map_err(LifecycleError::io_with(format!("read {}", path.display())))?;
     let kept: String = text
         .lines()
-        .filter(|l| !l.contains(mark))
+        .filter(|l| !retired.panel_cron(l))
         .map(|l| format!("{l}\n"))
         .collect();
     if kept == text {
@@ -413,10 +400,9 @@ fn remove(engine: &Engine<'_>, r: &Removal) -> Result<()> {
             }
             run_ok(host, &["systemctl", "daemon-reload"]).map(|_| ())
         }
-        ("cron-lines", Some(path), _, _) => match crontab_mark(&engine.planner())? {
-            Some(mark) => remove_cron_lines(host, path, &mark),
-            None => Ok(()),
-        },
+        ("cron-lines", Some(path), _, _) => {
+            remove_cron_lines(host, path, &engine.planner().plan.retired)
+        }
         ("database", _, _, Some(db)) => {
             sql(host, &format!("DROP DATABASE IF EXISTS {};\n", ident(db))).map(|_| ())
         }

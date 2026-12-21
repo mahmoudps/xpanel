@@ -22,9 +22,10 @@ pub const FACTS: PanelFacts = PanelFacts {
     mail_roots: &[],
     backups: &[],
     logs: &[],
+    webmail: &[],
     unmount: None,
     settings: &[],
-    cron_mark: None,
+    cron_marks: &[],
     measured: None,
 };
 

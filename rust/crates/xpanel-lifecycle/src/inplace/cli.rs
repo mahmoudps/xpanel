@@ -22,7 +22,8 @@ Turns this server, running another control panel or none, into an xPanel server 
 
 Commands:
   detect [--json]                      What the server runs (changes nothing)
-  plan [--json]                        The read-only preflight and the whole plan
+  plan [--json] [-- <installer options>]
+                                       The read-only preflight and the whole plan
   apply [--run-id ID] [--dry-run] [--cleanup-after-verify] [--no-auto-rollback] [-- <installer options>]
                                        Snapshot, stage, cut over and verify; --run-id goes on with a run
   status [ID] [--json]                 Every run, or one run with its steps and checks

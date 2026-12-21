@@ -1,7 +1,7 @@
 //! Plesk: what it installs and owns, read on a lab server (section 14.7), and its subscriptions
 //! from its own database through `plesk db`.
 
-use super::{read_text, run, valid_package};
+use super::{exists, list_dir, read_text, run, valid_package};
 use crate::error::{LifecycleError, Result};
 use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts};
 
@@ -92,7 +92,8 @@ pub const FACTS: PanelFacts = PanelFacts {
     databases: &["psa", "apsc"],
     mail_roots: &["/var/qmail/mailnames"],
     backups: &["/var/lib/psa/dumps"],
-    logs: &["/var/www/vhosts/system"],
+    logs: &["/var/www/vhosts/system/{domain}/logs"],
+    webmail: &["/usr/share/psa-roundcube"],
     unmount: None,
     settings: &[
         "/etc/psa/psa.conf",
@@ -103,9 +104,28 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/fail2ban/jail.local",
     ],
     // Plesk's jobs run below /opt/psa on Debian and Ubuntu and below /usr/local/psa elsewhere.
-    cron_mark: Some("/psa/"),
+    cron_marks: &["/opt/psa/", "/usr/local/psa/", "imunify"],
     measured: Some("Plesk Obsidian 18.0.83 on Ubuntu 24.04"),
 };
+
+/// The PHP versions Plesk installs, each in `/opt/plesk/php/<version>/` with its `bin/php`
+/// (packages `plesk-php83`, units `plesk-php83-fpm`).
+pub(super) fn php_versions(host: &dyn Host) -> Vec<String> {
+    let version = |v: &str| {
+        v.split_once('.').is_some_and(|(major, minor)| {
+            [major, minor]
+                .iter()
+                .all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        })
+    };
+    list_dir(host, "/opt/plesk/php")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(v, folder)| *folder && version(v))
+        .filter(|(v, _)| exists(host, &format!("/opt/plesk/php/{v}/bin/php")))
+        .map(|(v, _)| v)
+        .collect()
+}
 
 /// The first word of `/usr/local/psa/version` (`18.0.83`).
 pub(super) fn version(host: &dyn Host) -> Option<String> {

@@ -354,11 +354,12 @@ static FACTS: PanelFacts = PanelFacts {
     system_users: &[],
     databases: &[],
     settings: &["/etc/cpanel*"],
-    cron_mark: Some("/usr/local/cpanel/"),
+    cron_marks: &["/usr/local/cpanel/"],
     measured: None,
     mail_roots: &[],
     backups: &[],
     logs: &[],
+    webmail: &[],
     unmount: None,
 };
 
@@ -409,6 +410,7 @@ fn plan() -> Plan {
         xpanel_user: None,
         home_base: None,
         backups: Vec::new(),
+        logs: Vec::new(),
     };
     Plan {
         detection: Detection {
@@ -452,7 +454,8 @@ fn plan() -> Plan {
             system_users: Vec::new(),
             databases: vec!["cphulkd".into(), "roundcube".into(), "horde".into()],
             customer_databases: vec!["roundcube".into(), "horde".into()],
-            cron_mark: Some("/usr/local/cpanel/".into()),
+            cron_marks: vec!["/usr/local/cpanel/".into()],
+            deferred: Vec::new(),
         },
         notices: Vec::new(),
         refusals: Vec::new(),

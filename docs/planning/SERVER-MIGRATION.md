@@ -1219,12 +1219,14 @@ are removed in the change that lands the engine; until then section 15 describes
 ### 18.1 Commands
 
 `xpanel-ctl inplace <command>` from the extracted release, as root. `scripts/install.sh --migrate-in-place` runs
-`plan`, prints it and then `apply`, passing `--dry-run`, `--cleanup-after-verify` and `--no-auto-rollback` through.
+`plan`, prints it and then `apply`, passing `--dry-run`, `--cleanup-after-verify` and `--no-auto-rollback` through,
+and its installer options to both after `--`: the plan reads them (`--engine=openlitespeed` keeps OpenLiteSpeed's
+packages, units, user, folders and package source, which a CyberPanel server already runs).
 
 | Command | Changes the server |
 |---|---|
 | `detect [--json]` | no |
-| `plan [--json]` | no: the read-only preflight and the whole plan |
+| `plan [--json] [-- <installer options>]` | no: the read-only preflight and the whole plan |
 | `apply [--run-id ID] [--dry-run] [--cleanup-after-verify] [--no-auto-rollback] -- <installer options>` | yes |
 | `status [ID] [--json]` | no |
 | `verify ID [--json]` | no: runs the checks again and records them |
@@ -1284,8 +1286,15 @@ once. `status`, `plan` and `detect` take no lock.
    CyberPanel), the rendered settings are checked by it in a staging folder (`nginx -t -c`, `apachectl -t -f`,
    `postfix check`, `doveconf -n -c`, `named-checkzone`) before anything live changes; elsewhere the same checks run
    in phase 3 after the packages are in place and before any service starts, and a failure there is a rollback.
-   Every pair a rename will join (homes, mail roots, log folders, backup archives) is checked to be on one
-   filesystem; one that is not is a refusal in the plan, since a rename across filesystems is a copy.
+   Every pair a rename will join is checked to be on one filesystem, since a rename across filesystems is a copy. A
+   home or a mail root that is not is a refusal in the plan. A backup archive outside its home and a site's web log
+   outside the home (cPanel's `domlogs/<domain>`, Plesk's `system/<domain>/logs`, HestiaCP's and DirectAdmin's
+   `domains/<domain>.log`) on another filesystem than their target stay where they lie: the plan lists them under
+   `adopted` as kept where they are and names each with a notice (`backup-kept-in-place`, `log-kept-in-place`).
+   A panel folder that holds a log to rename, and the panel's webmail (`/etc/roundcube`, Plesk's
+   `/usr/share/psa-roundcube`, DirectAdmin's `/var/www/html/roundcube`), are not in `retired.paths` but in
+   `retired.deferred`, each with the step it waits for: `log` (the account's logs are renamed into it first) or
+   `webmail` (the mapping shows the mailboxes' contacts carried). Until then they are listed as kept.
 3. **Cutover**, the only phase that stops a site. Every site, mailbox and database is probed (the `before` pass).
    The panel's monitor, its daemons and its web, mail, FTP and scheduler units stop and are disabled. The panel's own
    folders move into `/var/lib/xpanel-inplace/quarantine/<run>/` (a rename; on another filesystem a folder
@@ -1303,13 +1312,21 @@ once. `status`, `plan` and `detect` take no lock.
    shell access, every limit (the panel's name and value and the plan limit it became), every feature or
    permission, each domain with its kind and document root, each mailbox with its quota, message count and
    autoresponder, each forwarder, each database with its users, their plugins and their grants, FTP users,
-   scheduled jobs, zones and certificates, and how each links to the account. Each row is `same`, `converted` (with
+   scheduled jobs, zones and certificates, and how each links to the account. Webmail contacts are counted in every
+   store the old panel keeps them in: Roundcube's databases (`<database>.contacts`), CyberPanel's
+   `cyberpanel.wm_contacts` (by the one text column whose values are the plan's mailboxes; otherwise `not probed`
+   with the reason), a cPanel mailbox's `~/etc/<domain>/<local>.rcube.db` (opened read-only) and, before the
+   cutover, its cPanel address book in `~/.caldav`. Each store is one mapping row whose source starts with the store,
+   which the cleanup reads. A `dav` check counts each account's events and cards: before, in `~/.caldav` (links not
+   followed) plus its webmail contacts; after, in Radicale's `~/.caldav/collection-root`. Each row is `same`, `converted` (with
    how: a renamed database, a limit in other units) or `not-carried` (with the reason and the review's code). A
    mailbox, database, database user, grant, domain or limit not carried is critical. A
    critical failure rolls back (18.5) unless `--no-auto-rollback`, and the report names each failure.
 5. **Cleanup**, on request or with `--cleanup-after-verify` once phase 4 passed. Removes the quarantine folders, the
    cached packages, the old panel's package sources (never MariaDB's: HestiaCP, CyberPanel and cPanel run a MariaDB
-   newer than the system's, from its own source, and the server keeps it), cron lines and units, and its own
+   newer than the system's, from its own source, and the server keeps it), cron lines (those holding one of the
+   panel's marks as the converter matched them: `/scripts/` only as a whole path, `acme.sh` on CyberPanel) and units,
+   and its own
    databases (a webmail database only once its contacts, identities and settings are carried; each database is
    checked against the accounts' databases first). It never removes a backup archive (they are listed) and never a
    source mail root before verification passed. It never touches a
