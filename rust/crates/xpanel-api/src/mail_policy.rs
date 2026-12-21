@@ -337,15 +337,8 @@ pub fn preview(store: &StateStore, params: &Value) -> Result<Value> {
     let mut after = before.clone();
     after.sections.insert(section.to_string(), parsed);
     let empty = Default::default();
-    let render = |p: &MailPolicy| {
-        policy::render(
-            p,
-            "/etc/postfix/xpanel/mailx",
-            "/etc/dovecot/conf.d",
-            None,
-            &empty,
-        )
-    };
+    let render =
+        |p: &MailPolicy| policy::render(p, "/etc/postfix/xpanel/mailx", None, None, &empty);
     let routing = |p: &MailPolicy| p.sections.get("routing").cloned().unwrap_or(Value::Null);
     let changes = policy::preview(
         &render(&before),

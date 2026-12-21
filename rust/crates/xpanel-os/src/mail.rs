@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use xpanel_core::Result;
 
 use crate::RenderedFile;
-use crate::types::{Certificate, ConfigTest, XpanelOsProfile};
+use crate::types::{Certificate, ConfigTest, DovecotSyntax, XpanelOsProfile};
 use crate::validate::{
     assert_abs_path, assert_line, canonical_ipv4, canonical_ipv6, normalize_hosted_email,
     normalize_hostname,
@@ -32,6 +32,38 @@ fn root_conf(path: String, content: String) -> RenderedFile {
         path,
         content,
         mode: 0o644,
+    }
+}
+
+/// The lowercased login, its domain and its local part in the variables of `syntax`.
+fn login_variables(syntax: DovecotSyntax) -> [&'static str; 3] {
+    match syntax {
+        DovecotSyntax::Unnamed => ["%Lu", "%Ld", "%Ln"],
+        DovecotSyntax::Named => [
+            "%{user | lower}",
+            "%{user | domain | lower}",
+            "%{user | username | lower}",
+        ],
+    }
+}
+
+/// The userdb fields of one mailbox passwd-file line: its maildir, then its quota in MiB or no
+/// limit.
+pub fn dovecot_userdb_fields(os: &XpanelOsProfile, maildir: &str, quota_mb: Option<u64>) -> String {
+    match os.dovecot_syntax() {
+        DovecotSyntax::Unnamed => {
+            let quota =
+                quota_mb.map_or_else(|| "bytes=0".to_string(), |mb| format!("storage={mb}M"));
+            format!("userdb_mail=maildir:{maildir} userdb_quota_rule=*:{quota}")
+        }
+        // The INBOX path is the maildir itself, as in 2.3: the distribution's /var/mail INBOX
+        // would otherwise stay, and an empty one puts INBOX in a .INBOX folder.
+        DovecotSyntax::Named => {
+            let quota = quota_mb.map_or_else(|| "unlimited".to_string(), |mb| format!("{mb}M"));
+            format!(
+                "userdb_mail_driver=maildir userdb_mail_path={maildir} userdb_mail_inbox_path={maildir} userdb_quota_storage_size={quota}"
+            )
+        }
     }
 }
 
@@ -63,15 +95,22 @@ pub fn moved_domain_transport(domain: &str, ipv4: &str) -> String {
 }
 
 pub fn render_dovecot_auth_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
+    let syntax = os.dovecot_syntax();
+    let cleartext = match syntax {
+        DovecotSyntax::Unnamed => "disable_plaintext_auth = yes",
+        DovecotSyntax::Named => "auth_allow_cleartext = no",
+    };
+    let [user, _, _] = login_variables(syntax);
     Ok(root_conf(
         format!("{}/10-auth.conf", dovecot_conf_d(os)?),
-        "# managed by xPanel: disable the distribution PAM passdb
+        format!(
+            "# managed by xPanel: disable the distribution PAM passdb
 # Mailbox passdb and userdb are owned by conf.d/11-xpanel-mailboxes.conf.
-disable_plaintext_auth = yes
+{cleartext}
 auth_mechanisms = plain login
-auth_username_format = %Lu
+auth_username_format = {user}
 auth_username_chars = abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890.-_@\n"
-            .to_string(),
+        ),
     ))
 }
 
@@ -84,13 +123,55 @@ pub fn render_dovecot_mailbox_conf(
 ) -> Result<RenderedFile> {
     let dovecot_dir = assert_abs_path("dovecot dir", &os.paths.dovecot_dir)?;
     let postmaster = assert_line("postmaster address", postmaster, 254)?;
+    let syntax = os.dovecot_syntax();
     let tls = match tls {
-        Some(t) => format!(
-            "ssl = required\nssl_cert = <{}\nssl_key = <{}\n\n",
-            assert_abs_path("TLS certificate", &t.cert_file)?,
-            assert_abs_path("TLS key", &t.key_file)?
-        ),
+        Some(t) => {
+            let (cert, key) = (
+                assert_abs_path("TLS certificate", &t.cert_file)?,
+                assert_abs_path("TLS key", &t.key_file)?,
+            );
+            match syntax {
+                DovecotSyntax::Unnamed => {
+                    format!("ssl = required\nssl_cert = <{cert}\nssl_key = <{key}\n\n")
+                }
+                DovecotSyntax::Named => format!(
+                    "ssl = required\nssl_server_cert_file = {cert}\nssl_server_key_file = {key}\n\n"
+                ),
+            }
+        }
         None => String::new(),
+    };
+    let [user, domain, _] = login_variables(syntax);
+    let passwd = format!("{dovecot_dir}/xpanel/domains/{domain}.passwd");
+    let (databases, vsz_limit) = match syntax {
+        DovecotSyntax::Unnamed => (
+            format!(
+                "passdb {{
+  driver = passwd-file
+  args = username_format={user} {passwd}
+  result_success = return-ok
+}}
+
+userdb {{
+  driver = passwd-file
+  args = username_format={user} {passwd}
+}}"
+            ),
+            "0",
+        ),
+        DovecotSyntax::Named => (
+            format!(
+                "passdb passwd-file {{
+  passwd_file_path = {passwd}
+  result_success = return-ok
+}}
+
+userdb passwd-file {{
+  passwd_file_path = {passwd}
+}}"
+            ),
+            "unlimited",
+        ),
     };
     Ok(root_conf(
         format!("{dovecot_dir}/conf.d/11-xpanel-mailboxes.conf"),
@@ -102,16 +183,7 @@ first_valid_gid = 1000
 last_valid_gid = 60000
 recipient_delimiter = +
 
-{tls}passdb {{
-  driver = passwd-file
-  args = username_format=%Lu {dovecot_dir}/xpanel/domains/%Ld.passwd
-  result_success = return-ok
-}}
-
-userdb {{
-  driver = passwd-file
-  args = username_format=%Lu {dovecot_dir}/xpanel/domains/%Ld.passwd
-}}
+{tls}{databases}
 
 service auth {{
   unix_listener /var/spool/postfix/private/auth {{
@@ -122,7 +194,7 @@ service auth {{
 }}
 
 service lmtp {{
-  vsz_limit = 0
+  vsz_limit = {vsz_limit}
   unix_listener /var/spool/postfix/private/dovecot-lmtp {{
     mode = 0600
     user = postfix
@@ -169,32 +241,82 @@ pub fn mailbox_policy_sieve_dir(os: &XpanelOsProfile) -> Result<String> {
 }
 
 // Global only: a mailbox's own script cannot name these programs.
-const SIEVE_EXECUTE_SETTINGS: &str = "  sieve_plugins = sieve_extprograms
-  sieve_global_extensions = +vnd.dovecot.execute
-  sieve_execute_bin_dir = /usr/local/sbin/xpanel-sieve-execute
-  sieve_execute_input_eol = lf
-  sieve_execute_exec_timeout = 30s\n";
+const SIEVE_EXECUTE_SETTINGS: &str = "sieve_execute_bin_dir = /usr/local/sbin/xpanel-sieve-execute
+sieve_execute_input_eol = lf
+sieve_execute_exec_timeout = 30s\n";
 
 /// Pigeonhole settings for LMTP delivery: the mailbox spam policy and BoxTrapper run before the
 /// mailbox's own script. `execute` adds the external programs BoxTrapper and list gates call.
 /// The sieve plugin itself is loaded for LMTP by conf.d/99-xpanel-quota.conf.
 pub fn render_dovecot_sieve_conf(os: &XpanelOsProfile, execute: bool) -> Result<RenderedFile> {
     let sieve_dir = mailbox_policy_sieve_dir(os)?;
-    let extra = if execute { SIEVE_EXECUTE_SETTINGS } else { "" };
+    let syntax = os.dovecot_syntax();
+    let [_, d, n] = login_variables(syntax);
+    let limits = format!(
+        "sieve_max_script_size = 1M
+sieve_max_actions = 32
+sieve_max_redirects = {MAX_SIEVE_REDIRECTS}
+sieve_vacation_min_period = 1h\n"
+    );
+    let content = match syntax {
+        DovecotSyntax::Unnamed => {
+            let indent =
+                |text: &str| -> String { text.lines().map(|l| format!("  {l}\n")).collect() };
+            let extra = if execute {
+                indent(&format!(
+                    "sieve_plugins = sieve_extprograms\nsieve_global_extensions = +vnd.dovecot.execute\n{SIEVE_EXECUTE_SETTINGS}"
+                ))
+            } else {
+                String::new()
+            };
+            format!(
+                "plugin {{
+  sieve = file:~/mail/{d}/{n}/sieve;active=~/mail/{d}/{n}/.dovecot.sieve
+  sieve_before = {sieve_dir}/{d}/{n}.sieve
+  sieve_before2 = {sieve_dir}/{d}/{n}.boxtrapper.sieve
+  sieve_extensions = +vacation-seconds
+{}{extra}}}\n",
+                indent(&limits)
+            )
+        }
+        // Before scripts of one type run in precedence order, lowest first.
+        DovecotSyntax::Named => {
+            let extra = if execute {
+                format!(
+                    "sieve_plugins {{\n  sieve_extprograms = yes\n}}\nsieve_global_extensions {{\n  vnd.dovecot.execute = yes\n}}\n{SIEVE_EXECUTE_SETTINGS}"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "sieve_script personal {{
+  path = ~/mail/{d}/{n}/sieve
+  active_path = ~/mail/{d}/{n}/.dovecot.sieve
+}}
+
+sieve_script xpanel-policy {{
+  type = before
+  path = {sieve_dir}/{d}/{n}.sieve
+  precedence = 1
+}}
+
+sieve_script xpanel-boxtrapper {{
+  type = before
+  path = {sieve_dir}/{d}/{n}.boxtrapper.sieve
+  precedence = 2
+}}
+
+sieve_extensions {{
+  vacation-seconds = yes
+}}
+{limits}{extra}"
+            )
+        }
+    };
     Ok(root_conf(
         format!("{}/95-xpanel-sieve.conf", dovecot_conf_d(os)?),
         format!(
-            "# managed by xPanel: Sieve during delivery, mailbox spam policy before the mailbox's own filters
-plugin {{
-  sieve = file:~/mail/%Ld/%Ln/sieve;active=~/mail/%Ld/%Ln/.dovecot.sieve
-  sieve_before = {sieve_dir}/%Ld/%Ln.sieve
-  sieve_before2 = {sieve_dir}/%Ld/%Ln.boxtrapper.sieve
-  sieve_extensions = +vacation-seconds
-  sieve_max_script_size = 1M
-  sieve_max_actions = 32
-  sieve_max_redirects = {MAX_SIEVE_REDIRECTS}
-  sieve_vacation_min_period = 1h
-{extra}}}\n"
+            "# managed by xPanel: Sieve during delivery, mailbox spam policy before the mailbox's own filters\n{content}"
         ),
     ))
 }
@@ -208,27 +330,48 @@ pub const FTS_XAPIAN_PLUGINS: [&str; 2] = [
 
 /// Full text search through fts-xapian, indexed when a search needs it and never during delivery.
 pub fn render_dovecot_fts_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
-    Ok(root_conf(
-        format!("{}/96-xpanel-fts.conf", dovecot_conf_d(os)?),
-        "# managed by xPanel: full text search
-mail_plugins = $mail_plugins fts fts_xapian
+    let content = match os.dovecot_syntax() {
+        DovecotSyntax::Unnamed => {
+            "mail_plugins = $mail_plugins fts fts_xapian
 
 plugin {
   fts = xapian
   fts_xapian = partial=3 full=20
   fts_autoindex = no
 }\n"
-        .to_string(),
+        }
+        // Dovecot 2.4 searches only with a language; the one default language skips detection.
+        DovecotSyntax::Named => {
+            "mail_plugins {
+  fts = yes
+  fts_xapian = yes
+}
+
+fts xapian {
+}
+fts_xapian_partial = 3
+fts_autoindex = no
+
+language en {
+  default = yes
+}\n"
+        }
+    };
+    Ok(root_conf(
+        format!("{}/96-xpanel-fts.conf", dovecot_conf_d(os)?),
+        format!("# managed by xPanel: full text search\n{content}"),
     ))
 }
 
-/// The count quota, then the per-protocol plugin lists. Dovecot expands `$mail_plugins` inside a
+/// The count quota, then the per-protocol settings. Dovecot 2.3 expands `$mail_plugins` inside a
 /// protocol filter when it reads that line, so both filters live in this last conf.d file, after
 /// every global `mail_plugins` line (quota here, fts in 96): LMTP delivery loads quota and sieve.
+/// Debian's Dovecot 2.4 strips the domain from LMTP logins in its 20-lmtp.conf, for its
+/// /etc/passwd userdb; the mailbox passwd files hold full addresses, so LMTP keeps it here.
 pub fn render_dovecot_quota_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
-    Ok(root_conf(
-        format!("{}/99-xpanel-quota.conf", dovecot_conf_d(os)?),
-        "# managed by xPanel: count quota with virtual sizes, then the plugins of each protocol
+    let content = match os.dovecot_syntax() {
+        DovecotSyntax::Unnamed => {
+            "# managed by xPanel: count quota with virtual sizes, then the plugins of each protocol
 mail_plugins = $mail_plugins quota
 
 protocol imap {
@@ -243,7 +386,34 @@ plugin {
   quota = count:User quota
   quota_vsizes = yes
 }\n"
-        .to_string(),
+        }
+        DovecotSyntax::Named => {
+            "# managed by xPanel: count quota with virtual sizes, then the settings of each protocol
+mail_plugins {
+  quota = yes
+}
+
+protocol imap {
+  mail_plugins {
+    imap_quota = yes
+  }
+}
+
+protocol lmtp {
+  auth_username_format = %{user | lower}
+  mail_plugins {
+    sieve = yes
+  }
+}
+
+quota \"User quota\" {
+  driver = count
+}\n"
+        }
+    };
+    Ok(root_conf(
+        format!("{}/99-xpanel-quota.conf", dovecot_conf_d(os)?),
+        content.to_string(),
     ))
 }
 
@@ -843,6 +1013,107 @@ mod tests {
         for f in [auth, special, quota, mailbox, fts] {
             assert_eq!(f.mode, 0o644);
         }
+    }
+
+    fn trixie_os() -> XpanelOsProfile {
+        profile_for_supported_os(&SupportedOs {
+            family: OsFamily::Debian,
+            id: SupportedOsId::Debian,
+            version_id: "13".to_string(),
+            major: 13,
+            codename: "trixie".to_string(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn dovecot_files_take_the_named_syntax_where_the_system_ships_it() {
+        let os = trixie_os();
+        let tls = MailTls {
+            cert_file: "/etc/xpanel/ssl/c/fullchain.pem".to_string(),
+            key_file: "/etc/xpanel/ssl/c/privkey.pem".to_string(),
+        };
+        let auth = render_dovecot_auth_conf(&os).unwrap();
+        assert!(auth.content.contains("auth_allow_cleartext = no\n"));
+        assert!(
+            auth.content
+                .contains("auth_username_format = %{user | lower}\n")
+        );
+        let mailbox =
+            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", Some(&tls)).unwrap();
+        assert_eq!(mailbox.path, "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf");
+        assert!(mailbox.content.contains(
+            "ssl = required\nssl_server_cert_file = /etc/xpanel/ssl/c/fullchain.pem\nssl_server_key_file = /etc/xpanel/ssl/c/privkey.pem\n\npassdb passwd-file {\n  passwd_file_path = /etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd\n  result_success = return-ok\n}\n\nuserdb passwd-file {\n  passwd_file_path = /etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd\n}\n"
+        ));
+        assert!(mailbox.content.contains("  vsz_limit = unlimited\n"));
+        let sieve = render_dovecot_sieve_conf(&os, false).unwrap();
+        assert!(sieve.content.contains(
+            "sieve_script personal {\n  path = ~/mail/%{user | domain | lower}/%{user | username | lower}/sieve\n  active_path = ~/mail/%{user | domain | lower}/%{user | username | lower}/.dovecot.sieve\n}\n"
+        ));
+        let policy = sieve.content.find("  path = /etc/dovecot/xpanel/sieve/%{user | domain | lower}/%{user | username | lower}.sieve\n  precedence = 1\n").unwrap();
+        let boxtrapper = sieve.content.find("  path = /etc/dovecot/xpanel/sieve/%{user | domain | lower}/%{user | username | lower}.boxtrapper.sieve\n  precedence = 2\n").unwrap();
+        assert!(policy < boxtrapper);
+        assert!(
+            sieve
+                .content
+                .contains("sieve_extensions {\n  vacation-seconds = yes\n}\n")
+        );
+        assert!(!sieve.content.contains("sieve_execute_bin_dir"));
+        let exec = render_dovecot_sieve_conf(&os, true).unwrap();
+        assert!(exec.content.contains(
+            "sieve_plugins {\n  sieve_extprograms = yes\n}\nsieve_global_extensions {\n  vnd.dovecot.execute = yes\n}\nsieve_execute_bin_dir = /usr/local/sbin/xpanel-sieve-execute\n"
+        ));
+        let fts = render_dovecot_fts_conf(&os).unwrap();
+        assert!(
+            fts.content
+                .contains("fts xapian {\n}\nfts_xapian_partial = 3\nfts_autoindex = no\n")
+        );
+        assert!(fts.content.contains("language en {\n  default = yes\n}\n"));
+        let quota = render_dovecot_quota_conf(&os).unwrap();
+        assert!(quota.content.contains(
+            "protocol lmtp {\n  auth_username_format = %{user | lower}\n  mail_plugins {\n    sieve = yes\n  }\n}\n"
+        ));
+        assert!(
+            quota
+                .content
+                .contains("quota \"User quota\" {\n  driver = count\n}\n")
+        );
+        // the special-use folders read the same in both syntaxes
+        assert_eq!(
+            render_dovecot_special_use_conf(&os).unwrap(),
+            render_dovecot_special_use_conf(&sample_os()).unwrap()
+        );
+        for f in [auth, mailbox, sieve, exec, fts, quota] {
+            for unnamed in [
+                "plugin {",
+                "%L",
+                "$mail_plugins",
+                "args =",
+                "driver = passwd-file",
+            ] {
+                assert!(!f.content.contains(unnamed), "{}: {unnamed}", f.path);
+            }
+        }
+    }
+
+    #[test]
+    fn userdb_fields_name_the_maildir_and_quota_in_the_host_syntax() {
+        assert_eq!(
+            dovecot_userdb_fields(&sample_os(), "~/mail/a.test/info", Some(256)),
+            "userdb_mail=maildir:~/mail/a.test/info userdb_quota_rule=*:storage=256M"
+        );
+        assert_eq!(
+            dovecot_userdb_fields(&sample_os(), "~/mail/a.test/info", None),
+            "userdb_mail=maildir:~/mail/a.test/info userdb_quota_rule=*:bytes=0"
+        );
+        assert_eq!(
+            dovecot_userdb_fields(&trixie_os(), "~/mail/a.test/info", Some(256)),
+            "userdb_mail_driver=maildir userdb_mail_path=~/mail/a.test/info userdb_mail_inbox_path=~/mail/a.test/info userdb_quota_storage_size=256M"
+        );
+        assert!(
+            dovecot_userdb_fields(&trixie_os(), "~/mail/a.test/info", None)
+                .ends_with(" userdb_quota_storage_size=unlimited")
+        );
     }
 
     #[test]

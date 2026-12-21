@@ -126,16 +126,16 @@ pub use profiles::{
 pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,
     Certificate, CertificateSource, ConfigTest, DefaultSitePolicy, DefaultSiteResponse, Domain,
-    EdgeExtras, FirewallAction, FirewallProtocol, FirewallRule, FirewallRuleKind, FpmSettings,
-    GzipSettings, HostAction, HostHeaderMode, HostTuning, InstallWarning, InstallWarningCode,
-    ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers, OsBinaries, OsPaths,
-    PackageManager, PackageRole, PassivePorts, PhpFunctionException, PhpSettings, ProxyHeader,
-    ProxyOptions, RatePer, RecordInput, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions,
-    ServerFtpSettings, ServerSettings, ServerSshSettings, ServerWebSettings, ServiceRole,
-    ShellJailException, ShellJailPolicy, SiteDenyRule, SiteExpiryReminder, SiteOptions,
-    SiteTraffic, SqlEngine, SupportedOsEntry, SystemdVerb, TlsProtocol, VendorRuleFile,
-    WafGlobalPolicy, WafRateLimit, WafSitePolicy, WebIncludes, WorkerProcesses, XpanelOsProfile,
-    ZoneRecord, ZoneRecordType,
+    DovecotSyntax, EdgeExtras, FirewallAction, FirewallProtocol, FirewallRule, FirewallRuleKind,
+    FpmSettings, GzipSettings, HostAction, HostHeaderMode, HostTuning, InstallWarning,
+    InstallWarningCode, ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers,
+    OsBinaries, OsPaths, PackageManager, PackageRole, PassivePorts, PhpFunctionException,
+    PhpSettings, ProxyHeader, ProxyOptions, RatePer, RecordInput, ReleaseFeature,
+    ReleaseSourceBuild, ResolvedInstallOptions, ServerFtpSettings, ServerSettings,
+    ServerSshSettings, ServerWebSettings, ServiceRole, ShellJailException, ShellJailPolicy,
+    SiteDenyRule, SiteExpiryReminder, SiteOptions, SiteTraffic, SqlEngine, SupportedOsEntry,
+    SystemdVerb, TlsProtocol, VendorRuleFile, WafGlobalPolicy, WafRateLimit, WafSitePolicy,
+    WebIncludes, WorkerProcesses, XpanelOsProfile, ZoneRecord, ZoneRecordType,
 };
 pub use validate::CoreNameValidator;
 pub use web_backend::XpanelServiceConfigRenderer;
@@ -351,34 +351,34 @@ mod tests {
     }
 
     #[test]
-    fn mail_is_refused_where_the_system_ships_dovecot_2_4() {
-        let opts = |with_mail| InstallOptions {
+    fn mail_installs_on_every_apt_system_in_the_dovecot_syntax_it_ships() {
+        let opts = InstallOptions {
             engine: Engine::Apache,
             php_versions: vec!["8.5".to_string()],
-            with_mail,
+            with_mail: true,
             with_dns: true,
             with_ftp: true,
             apache_mpm: None,
             with_mod_security: None,
         };
-        let has_mail =
-            |p: &XpanelOsProfile| release_features(p).unwrap().iter().any(|f| f.id == "mail");
-        for raw in [
-            "ID=ubuntu\nVERSION_ID=\"26.04\"\n",
-            "ID=debian\nVERSION_ID=\"13\"\n",
+        for (raw, syntax) in [
+            ("ID=ubuntu\nVERSION_ID=\"24.04\"\n", DovecotSyntax::Unnamed),
+            ("ID=ubuntu\nVERSION_ID=\"26.04\"\n", DovecotSyntax::Named),
+            ("ID=debian\nVERSION_ID=\"12\"\n", DovecotSyntax::Unnamed),
+            ("ID=debian\nVERSION_ID=\"13\"\n", DovecotSyntax::Named),
         ] {
             let p = release_profile(raw);
-            assert!(p.role_packages(PackageRole::Dovecot).is_empty(), "{raw}");
-            assert!(p.role_packages(PackageRole::Postfix).is_empty(), "{raw}");
-            assert!(!has_mail(&p), "{raw}");
-            let err = install_plan(&p, &opts(true), None).unwrap_err();
-            assert_eq!(err.code, ErrorCode::EngineUnavailable, "{raw}");
-            assert!(err.message.contains("Dovecot 2.4"), "{}", err.message);
-            assert!(install_plan(&p, &opts(false), None).is_ok(), "{raw}");
+            assert_eq!(p.dovecot_syntax(), syntax, "{raw}");
+            assert!(
+                p.role_packages(PackageRole::Dovecot)
+                    .contains(&"dovecot-fts-xapian".to_string()),
+                "{raw}"
+            );
+            assert_eq!(p.role_packages(PackageRole::Postfix), ["postfix"], "{raw}");
+            let features = release_features(&p).unwrap();
+            assert!(features.iter().any(|f| f.id == "mail"), "{raw}");
+            assert!(install_plan(&p, &opts, None).is_ok(), "{raw}");
         }
-        let bookworm = release_profile("ID=debian\nVERSION_ID=\"12\"\n");
-        assert!(has_mail(&bookworm));
-        assert!(install_plan(&bookworm, &opts(true), None).is_ok());
     }
 
     fn profile_of(

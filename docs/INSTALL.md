@@ -39,7 +39,6 @@ Steps 3 to 5 below describe the same installation by hand, from release files yo
 | Requirement | Detail |
 |---|---|
 | Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, AlmaLinux 9, Rocky Linux 9 or CentOS Stream 9. These are the five qualification profiles. The installer also accepts Ubuntu 26.04 LTS, Debian 12, Debian 13 and the Enterprise Linux 10 package plans. They are not qualification profiles until a real install on a lab guest proves them. Their package names were checked against each release's package index on 2026-12-21. |
-| Mail on newer systems | Ubuntu 26.04 and Debian 13 ship Dovecot 2.4. Its configuration language differs from Dovecot 2.3, and xPanel writes only the 2.3 form. The installer therefore refuses `--with-mail` on these two systems, and the panel offers no mail feature there. |
 | Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP or CyberPanel is converted with [CONVERT.md](CONVERT.md) instead. |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
@@ -186,7 +185,7 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 | `--new-install` | Required for live provisioning: an authenticated, versioned release under `/opt/xpanel/releases/<version>` with the `/opt/xpanel/current` link |
 | `--artifact`, `--artifact-sha256`, `--release-trust-file`, `--release-keys-file` | The authenticated release inputs from [step 3](#3-prepare-the-release-inputs) |
 | `--php=8.3` | PHP version for the default pool (default `8.3`, on Ubuntu 26.04 `8.5`): any version this system builds, see [PHP versions](#php-versions); another is refused before anything is installed |
-| `--with-mail` | Postfix, Dovecot with LMTP, Sieve and full-text search, and OpenDKIM. Refused on Ubuntu 26.04 and Debian 13, which ship Dovecot 2.4 |
+| `--with-mail` | Postfix, Dovecot with LMTP, Sieve and full-text search, and OpenDKIM. Ubuntu 26.04 and Debian 13 ship Dovecot 2.4, and xPanel writes its configuration form there; the other systems ship Dovecot 2.3 |
 | `--with-dns --dns-address=IP` | PowerDNS with the BIND backend on an address assigned to this host |
 | `--with-ftp` | Pure-FTPd |
 | `--with-mariadb` | MariaDB with protected local administrator access |

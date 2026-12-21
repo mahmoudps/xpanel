@@ -177,7 +177,7 @@ pub fn archive_view(store: &StateStore, aid: &str) -> Result<Value> {
     let mut render_policy = saved_policy(store)?;
     render_policy.archives = BTreeMap::from([(aid.to_string(), archive.clone())]);
     let conflicts =
-        policy::render(&render_policy, "/m", "/d", None, &BTreeMap::new()).archive_conflicts;
+        policy::render(&render_policy, "/m", None, None, &BTreeMap::new()).archive_conflicts;
     let rows: Vec<Value> = archive["domains"]
         .as_array()
         .into_iter()

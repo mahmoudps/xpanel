@@ -76,8 +76,8 @@ test('the installer refuses a PHP version the system cannot build', linux, (t) =
   assert.equal(dryRun(t, 'trixie').php, '8.3')
 })
 
-// Mirrors `apt_profile_for_os` in rust/crates/xpanel-os: where PHP comes from, which systems ship a
-// Dovecot xPanel configures and a Webalizer, and the dig package every release still has.
+// Mirrors `apt_profile_for_os` in rust/crates/xpanel-os: where PHP comes from, the mail packages
+// every release installs, which systems still ship Webalizer, and the dig package every release has.
 test('each Debian-family system takes PHP, mail and statistics from its own archives', linux, (t) => {
   const noble = dryRun(t, 'ubuntu', '', '--with-mail', '--with-dns')
   assert.equal(noble.status, 0, noble.stderr)
@@ -100,9 +100,30 @@ test('each Debian-family system takes PHP, mail and statistics from its own arch
     assert.equal(run.sources, sources)
     assert.ok(!run.all.includes('webalizer'), `${system} ships no webalizer`)
     const mail = dryRun(t, system, '', '--with-mail')
-    assert.equal(mail.status, 1)
-    assert.match(mail.stderr, /--with-mail is not available on .+: it ships Dovecot 2\.4, whose configuration xPanel does not write yet\./)
+    assert.equal(mail.status, 0, mail.stderr)
+    for (const name of ['postfix', 'dovecot-core', 'dovecot-sieve', 'dovecot-fts-xapian']) {
+      assert.ok(mail.all.includes(name), `${name} is missing on ${system}`)
+    }
   }
+})
+
+// Mirrors `render_dovecot_auth_conf` and `render_dovecot_mailbox_conf`: the Dovecot 2.4 of Ubuntu
+// 26.04 and Debian 13 reads named databases and %{...} variables.
+test('the installer writes Dovecot settings in the syntax each system reads', linux, () => {
+  const render = (syntax, fn) => {
+    // the function's lines up to the next function: its Dovecot blocks close at column one
+    const body = `awk -v f='${fn}() {' '$0 == f { p = 1 } p && $0 != f && /^[a-z_]+\\(\\) \\{$/ { exit } p' "$1"`
+    const run = spawnSync('bash', ['-c', `eval "$(${body})"; DOVECOT_SYNTAX=${syntax} ${fn}`, 'render', script], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr)
+    return run.stdout
+  }
+  assert.match(render('unnamed', 'render_dovecot_mailboxes'), /\n  args = username_format=%Lu \/etc\/dovecot\/xpanel\/domains\/%Ld\.passwd\n[^]*vsz_limit = 0\n/)
+  assert.match(render('unnamed', 'render_dovecot_auth'), /\ndisable_plaintext_auth = yes\n[^]*auth_username_format = %Lu\n/)
+  const named = render('named', 'render_dovecot_mailboxes')
+  assert.match(named, /\npassdb passwd-file \{\n  passwd_file_path = \/etc\/dovecot\/xpanel\/domains\/%\{user \| domain \| lower\}\.passwd\n/)
+  assert.match(named, /\n  vsz_limit = unlimited\n/)
+  assert.doesNotMatch(named, /%L|driver =|args =/)
+  assert.match(render('named', 'render_dovecot_auth'), /\nauth_allow_cleartext = no\nauth_mechanisms = plain login\nauth_username_format = %\{user \| lower\}\n/)
 })
 
 test('the installer refuses Debian and Ubuntu releases it does not install on', linux, (t) => {
