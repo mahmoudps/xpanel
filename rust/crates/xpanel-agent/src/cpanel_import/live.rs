@@ -449,15 +449,22 @@ pub(super) fn names(host: &dyn Host, server: &str) -> Vec<String> {
 pub(super) struct Login {
     pub(super) home: PathBuf,
     pub(super) shell: String,
+    pub(super) uid: u32,
+    pub(super) gid: u32,
 }
 
 pub(super) fn login(host: &dyn Host, user: &str) -> Result<Option<Login>> {
     let text = record_text(host, "/etc/passwd")?.unwrap_or_default();
     Ok(text.lines().find_map(|line| {
         let f: Vec<&str> = line.split(':').collect();
-        (f.len() >= 7 && f[0] == user).then(|| Login {
+        if f.len() < 7 || f[0] != user {
+            return None;
+        }
+        Some(Login {
             home: PathBuf::from(f[5]),
             shell: f[6].trim().to_owned(),
+            uid: f[2].parse().ok()?,
+            gid: f[3].parse().ok()?,
         })
     }))
 }
@@ -1375,6 +1382,9 @@ pub(super) struct Recorder {
     /// The archive path of each folder of the tree and the folder, longest first.
     places: Vec<(String, PathBuf)>,
     sidecars: PathBuf,
+    /// The uid and gid of the account's login when it lives in the home; HestiaCP's homes are
+    /// root's, so the home's own owner is not the account.
+    login: Option<(u32, u32)>,
     written: usize,
     touched: Arc<AtomicBool>,
     current: Option<(Seen, bool)>,
@@ -1446,6 +1456,7 @@ impl Recorder {
         home: &Path,
         places: Vec<(String, PathBuf)>,
         sidecars: PathBuf,
+        login: Option<(u32, u32)>,
         touched: Arc<AtomicBool>,
     ) -> Self {
         let mut places = places;
@@ -1455,6 +1466,7 @@ impl Recorder {
             home: home.to_owned(),
             places,
             sidecars,
+            login,
             written: 0,
             touched,
             current: None,
@@ -1813,7 +1825,7 @@ impl Recorder {
         utf8.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
         let (home_owner, others) = {
             let home = std::fs::symlink_metadata(host_path(&self.root, &self.home)).ok();
-            let owner = home.map(|m| (m.uid(), m.gid()));
+            let owner = self.login.or(home.map(|m| (m.uid(), m.gid())));
             let mut others: Vec<((u32, u32), u64)> = self
                 .owners
                 .iter()
@@ -1937,18 +1949,24 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
         .iter()
         .map(|r| (r.prefix.clone(), r.server.clone()))
         .collect();
+    let account_login = login(host, &req.account)?;
+    let ids = account_login
+        .as_ref()
+        .filter(|l| l.home == layout.home)
+        .map(|l| (l.uid, l.gid));
     let recording: Recording = Arc::new(Mutex::new(Recorder::new(
         host.root(),
         &layout.home,
         places,
         sidecars,
+        ids,
         tree.touched.clone(),
     )));
     let mut s = ReadState {
         recorder: Some(recording.clone()),
         old_homes: vec![layout.home.to_string_lossy().into_owned()],
         home_base: (base != Path::new("/home")).then(|| base.to_string_lossy().into_owned()),
-        shell: login(host, &req.account)?.map(|l| l.shell),
+        shell: account_login.map(|l| l.shell),
         ..ReadState::default()
     };
     for (code, message) in &layout.notices {
@@ -1974,6 +1992,12 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
     let new_home = base.join(&username);
     lock(&recording).user_ini(&read.user_ini)?;
     let mut adopt = lock(&recording).finish(&read.plan, &new_home);
+    if adopt["owners"]["uid"] == 0 {
+        return Err(invalid(format!(
+            "the home of {} belongs to root and no login of that name lives in it",
+            clip(&req.account, 80)
+        )));
+    }
     adopt["home"] = json!(layout.home.to_string_lossy());
     adopt["homeTarget"] = json!(new_home.to_string_lossy());
     adopt["databases"] = json!(

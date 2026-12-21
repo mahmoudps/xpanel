@@ -280,6 +280,16 @@ fn names(list: &Value, keys: &[&str]) -> Vec<Value> {
 }
 
 const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\n";
+
+/// `/etc/passwd` with bob as the user the tests run as, who owns the files a fixture writes.
+fn passwd_of_runner() -> String {
+    let m = std::fs::metadata("/proc/self").unwrap();
+    format!(
+        "root:x:0:0:root:/root:/bin/bash\nbob:x:{}:{}::/home/bob:/bin/bash\n",
+        m.uid(),
+        m.gid()
+    )
+}
 const CP: &str = "USER=bob\nDNS=bob.example\nDNS1=shop.example\nPLAN=basic\nOWNER=resel\nMAXSQL=5\nMAXPOP=unlimited\nMAXADDON=2\nBWLIMIT=1073741824\nHASCGI=1\nHASSHELL=1\nMAX_EMAIL_PER_HOUR=200\n";
 const MAIN: &str = "---\naddon_domains:\n  shop.example: shop.bob.example\nmain_domain: bob.example\nparked_domains:\n  - bob.net\nsub_domains:\n  - shop.bob.example\n  - blog.bob.example\n";
 const UD: &str = "---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\nphpversion: ea-php82\nserveralias: www.bob.example\nservername: bob.example\n";
@@ -323,7 +333,7 @@ fn auth() -> String {
 fn cpanel_server() -> Server {
     let mut server = Server::new();
     server
-        .file("/etc/passwd", PASSWD.as_bytes())
+        .file("/etc/passwd", passwd_of_runner().as_bytes())
         .file("/etc/shadow", b"bob:$6$secret:20000::::::\n")
         .file("/etc/hostname", b"host.example.test\n")
         .file(
@@ -705,6 +715,11 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
         adopt["maildirs"][0]["path"],
         "/home/bob/mail/bob.example/info"
     );
+    // HestiaCP's home is root's: the account's ids are its login's, and the home's owner is
+    // another owner, whose entries stay theirs.
+    assert_eq!(adopt["owners"]["uid"], 1001);
+    assert_eq!(adopt["owners"]["gid"], 1001);
+    assert!(!adopt["owners"]["others"].as_array().unwrap().is_empty());
     // The stream script's scratch folder goes with the read.
     let folder = server.path(Path::new(READER));
     let left: Vec<String> = std::fs::read_dir(folder)
@@ -712,6 +727,31 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(!left.iter().any(|n| n.starts_with("stream-")), "{left:?}");
+}
+
+#[test]
+fn an_account_whose_owner_would_be_root_is_refused() {
+    let server = Server::new();
+    server
+        .file("/etc/passwd", b"site:x:0:0::/srv/site:/bin/bash\n")
+        .file(
+            "/etc/nginx/sites-enabled/site.conf",
+            b"server {\n  listen 80;\n  server_name site.example;\n  root /srv/site/public;\n}\n",
+        )
+        .file("/srv/site/public/index.html", b"site");
+    let out = server.path(Path::new(READER)).join("plan.json");
+    let err = read(
+        &server,
+        &Request {
+            panel: Panel::Generic,
+            account: "site".into(),
+            out: out.clone(),
+        },
+        NOW,
+    )
+    .unwrap_err();
+    assert!(err.message.contains("belongs to root"), "{}", err.message);
+    assert!(!out.exists(), "no plan file is written");
 }
 
 #[test]

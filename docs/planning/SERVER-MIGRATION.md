@@ -1425,7 +1425,7 @@ output names counts only, never a hash.
   name it maps to), its login `shell`, its reseller `owner`, `cronMailto`, and each certificate's `issuer` and `acme`.
 
 `adopt` holds: `home` and `homeTarget` (below `/home` when that is the same filesystem, else beside the home);
-`owners` (the home's uid and gid, and every other owner with its count); `maildirs` (`address`, `path` as the Maildir
+`owners` (the account's uid and gid, its login's when the login lives in the home since HestiaCP's homes are root's, or else the home's owner, and every other owner with its count; root as the account is a refusal); `maildirs` (`address`, `path` as the Maildir
 lies now, `target`, and for cPanel's default inbox the `entries` that move); `utf8Folders` (`path`, `to`, deepest
 first); `dovecotFiles` (to the quarantine); `databases` (`name`, `engine`); `certificates` (paths); `edits` in the
 order they apply: `rewrite` (`sidecar` with the new bytes, or `link` with a link's new target; `reason` `created`
