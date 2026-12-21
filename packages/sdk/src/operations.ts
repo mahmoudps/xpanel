@@ -315,7 +315,7 @@ export const accountOperations = {
   "website_backups.run": {"method":"POST","path":"/api/account/website-backups","scope":"website-backups:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Website backups: run"},
 } as const;
 
-/** Operations of the xWHM server API (831). */
+/** Operations of the xWHM server API (836). */
 export const serverOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Access: get"},
   "accounts.admin_get": {"method":"GET","path":"/api/accounts/admin","scope":"accounts:read","effect":"read","idempotent":true,"roles":["root","reseller"],"summary":"Accounts: admin get"},
@@ -761,7 +761,8 @@ export const serverOperations = {
   "server.host_triggers_log": {"method":"GET","path":"/api/server/host-tools/triggers/{id}/log","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: host triggers log"},
   "server.host_triggers_update": {"method":"PUT","path":"/api/server/host-tools/triggers/{id}","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: host triggers update"},
   "server.host_watchdog_get": {"method":"GET","path":"/api/server/host-tools/watchdog","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: host watchdog get"},
-  "server.host_watchdog_update": {"method":"PUT","path":"/api/server/host-tools/watchdog/{service}","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: host watchdog update"},
+  "server.host_watchdog_service_update": {"method":"PUT","path":"/api/server/host-tools/watchdog/{service}","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: host watchdog service update"},
+  "server.host_watchdog_update": {"method":"PUT","path":"/api/server/host-tools/watchdog","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: host watchdog update"},
   "server.hostname": {"method":"POST","path":"/api/server/hostname","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: hostname"},
   "server.hostname_a_record": {"method":"POST","path":"/api/server/dns-ops/hostname-a-record","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: hostname a record"},
   "server.info_list": {"method":"GET","path":"/api/server/info","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: info list"},
@@ -1116,7 +1117,11 @@ export const serverOperations = {
   "transfers.convert_addon": {"method":"GET","path":"/api/transfers/convert-addon","scope":"lifecycle:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Transfers: convert addon"},
   "transfers.convert_addon_apply": {"method":"POST","path":"/api/transfers/convert-addon/apply","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: convert addon apply"},
   "transfers.convert_addon_preview": {"method":"POST","path":"/api/transfers/convert-addon/preview","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: convert addon preview"},
+  "transfers.cpanel_imports_account_certificate_review": {"method":"POST","path":"/api/transfers/cpanel-imports/account/certificate","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports account certificate review"},
+  "transfers.cpanel_imports_account_create": {"method":"POST","path":"/api/transfers/cpanel-imports/account","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports account create"},
+  "transfers.cpanel_imports_account_inventory_review": {"method":"POST","path":"/api/transfers/cpanel-imports/account/inventory","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports account inventory review"},
   "transfers.cpanel_imports_create": {"method":"POST","path":"/api/transfers/cpanel-imports","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports create"},
+  "transfers.cpanel_imports_inbox_get": {"method":"GET","path":"/api/transfers/cpanel-imports/inbox","scope":"lifecycle:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Transfers: cpanel imports inbox get"},
   "transfers.cpanel_imports_replace": {"method":"PUT","path":"/api/transfers/cpanel-imports/{id}","scope":"lifecycle:write","effect":"destructive","idempotent":true,"roles":["root"],"summary":"Transfers: cpanel imports replace"},
   "transfers.cpanel_imports_ssh": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh"},
   "transfers.cpanel_imports_ssh_accounts_create": {"method":"POST","path":"/api/transfers/cpanel-imports/ssh/accounts","scope":"lifecycle:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Transfers: cpanel imports ssh accounts create"},

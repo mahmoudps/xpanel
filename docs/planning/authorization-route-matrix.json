@@ -9926,6 +9926,78 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + helpers.assertRoot"
     },
     {
+      "method": "GET",
+      "path": "/api/transfers/cpanel-imports/inbox",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/inbox",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/account",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/account",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/account/certificate",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/account/certificate",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transfers/cpanel-imports/account/inventory",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/account/inventory",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/transfers/cpanel-imports/ssh/accounts",
       "surface": "api",

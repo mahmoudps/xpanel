@@ -40864,11 +40864,76 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "server:read"
+      },
+      "put": {
+        "operationId": "server_host_watchdog_update",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "budgetPerHour": {
+                    "type": "number"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "services": {
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "budgetPerHour",
+                  "expectedRevision",
+                  "services"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: host watchdog update",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "host_watchdog_update",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
       }
     },
     "/api/server/host-tools/watchdog/{service}": {
       "put": {
-        "operationId": "server_host_watchdog_update",
+        "operationId": "server_host_watchdog_service_update",
         "parameters": [
           {
             "in": "path",
@@ -40910,13 +40975,13 @@
             ]
           }
         ],
-        "summary": "Server: host watchdog update",
+        "summary": "Server: host watchdog service update",
         "tags": [
           "server"
         ],
         "x-xpanel-effect": "write",
         "x-xpanel-function": {
-          "fn": "host_watchdog_update",
+          "fn": "host_watchdog_service_update",
           "module": "server"
         },
         "x-xpanel-idempotent": true,
@@ -77618,13 +77683,15 @@
                   "filename": {
                     "type": "string"
                   },
+                  "inbox": {
+                    "type": "boolean"
+                  },
                   "targetUsername": {
                     "type": "string"
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "bytes",
                   "filename"
                 ]
               }
@@ -77643,6 +77710,30 @@
                     },
                     "cpanelImport": {
                       "properties": {
+                        "account": {
+                          "properties": {
+                            "cpanelUser": {
+                              "type": "string"
+                            },
+                            "host": {
+                              "type": "string"
+                            },
+                            "mode": {
+                              "examples": [
+                                "backup",
+                                "stream"
+                              ],
+                              "type": "string"
+                            },
+                            "port": {
+                              "type": "number"
+                            },
+                            "tlsFingerprint": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
                         "bytes": {
                           "type": [
                             "number",
@@ -77695,6 +77786,8 @@
                         },
                         "origin": {
                           "examples": [
+                            "account",
+                            "inbox",
                             "ssh",
                             "upload"
                           ],
@@ -77805,6 +77898,12 @@
                             "null"
                           ]
                         },
+                        "sourceLeftover": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "state": {
                           "examples": [
                             "failed",
@@ -77891,6 +77990,416 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "lifecycle:write"
+      }
+    },
+    "/api/transfers/cpanel-imports/account": {
+      "post": {
+        "operationId": "transfers_cpanel_imports_account_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "cpanelImport": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "examples": [
+                            "failed",
+                            "fetching",
+                            "imported",
+                            "importing",
+                            "inspecting",
+                            "queued",
+                            "review",
+                            "syncing",
+                            "uploading"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "cpanelImport"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:write"
+            ]
+          }
+        ],
+        "summary": "Transfers: cpanel imports account create",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_account_create",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:write"
+      }
+    },
+    "/api/transfers/cpanel-imports/account/certificate": {
+      "post": {
+        "operationId": "transfers_cpanel_imports_account_certificate_review",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "host": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "host",
+                  "port"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "certificate": {
+                      "properties": {
+                        "fingerprint": {
+                          "type": "string"
+                        },
+                        "host": {
+                          "type": "string"
+                        },
+                        "issuer": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "notAfter": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "port": {
+                          "type": "number"
+                        },
+                        "subject": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:write"
+            ]
+          }
+        ],
+        "summary": "Transfers: cpanel imports account certificate review",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_account_certificate_review",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:write"
+      }
+    },
+    "/api/transfers/cpanel-imports/account/inventory": {
+      "post": {
+        "operationId": "transfers_cpanel_imports_account_inventory_review",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "cpanelUser": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "number"
+                  },
+                  "tlsFingerprint": {
+                    "type": "string"
+                  },
+                  "token": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "cpanelUser",
+                  "host",
+                  "port",
+                  "tlsFingerprint"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "account": {
+                      "properties": {
+                        "addonDomains": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "cpanelUser": {
+                          "type": "string"
+                        },
+                        "databases": {
+                          "items": {
+                            "properties": {
+                              "bytes": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "diskUsedBytes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "mailboxes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "mainDomain": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "parkedDomains": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "quotaFreeBytes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "subDomains": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "method": {
+                      "examples": [
+                        "backup",
+                        "stream"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "method"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:write"
+            ]
+          }
+        ],
+        "summary": "Transfers: cpanel imports account inventory review",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_account_inventory_review",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:write"
+      }
+    },
+    "/api/transfers/cpanel-imports/inbox": {
+      "get": {
+        "operationId": "transfers_cpanel_imports_inbox_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "files": {
+                      "items": {
+                        "properties": {
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "modifiedAt": {
+                            "type": "number"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "folder": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "folder"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:read"
+            ]
+          }
+        ],
+        "summary": "Transfers: cpanel imports inbox get",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_inbox_get",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:read"
       }
     },
     "/api/transfers/cpanel-imports/ssh": {
@@ -78748,6 +79257,9 @@
                   "importMailRouting": {
                     "type": "boolean"
                   },
+                  "password": {
+                    "type": "string"
+                  },
                   "planFromSource": {
                     "type": "boolean"
                   },
@@ -78756,6 +79268,9 @@
                   },
                   "reviewedPartial": {
                     "type": "boolean"
+                  },
+                  "token": {
+                    "type": "string"
                   }
                 },
                 "type": "object",
@@ -79410,6 +79925,30 @@
                     "cpanelImports": {
                       "items": {
                         "properties": {
+                          "account": {
+                            "properties": {
+                              "cpanelUser": {
+                                "type": "string"
+                              },
+                              "host": {
+                                "type": "string"
+                              },
+                              "mode": {
+                                "examples": [
+                                  "backup",
+                                  "stream"
+                                ],
+                                "type": "string"
+                              },
+                              "port": {
+                                "type": "number"
+                              },
+                              "tlsFingerprint": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
                           "bytes": {
                             "type": [
                               "number",
@@ -79462,6 +80001,8 @@
                           },
                           "origin": {
                             "examples": [
+                              "account",
+                              "inbox",
                               "ssh",
                               "upload"
                             ],
@@ -79528,6 +80069,12 @@
                           "sourceFetchedAt": {
                             "type": [
                               "number",
+                              "null"
+                            ]
+                          },
+                          "sourceLeftover": {
+                            "type": [
+                              "string",
                               "null"
                             ]
                           },
