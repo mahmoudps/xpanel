@@ -732,6 +732,12 @@ The same plan fields carry these for every panel; a reader fills them from what 
   `<Files>` or another section; `php-settings-not-carried`), a file above every site's folder, where PHP-FPM reads
   no `.user.ini` (`php-settings-above-site`), and a file whose sections do not pair up, which is left as it is
   (`htaccess-php-unread`). A sync writes no new `.user.ini`.
+- **Hard links in the first walk.** The walk that surveys an archive before it is read (`Walk::tar`) took a hard
+  link's size for data, as the `tar` crate does: the lab's cPanel account (1.4 GB, two linked mails) stopped there
+  with "numeric field was not a number". It reads a hard link as the entry without data that
+  `cpanel_import/tar_links.rs` already gave the other passes; the same archive now reads into a plan.
+- **A mixed-case HestiaCP account's FTP logins** lose the account's prefix whatever its capitals: HestiaCP writes
+  the prefix as the account is spelled, and the list is read in lowercase.
 
 Open after this round: a zone cannot hold a wildcard record and the server adds none for a wildcard domain; a
 redirect cannot keep the path; cron jobs have one notification address per account, not one per job.

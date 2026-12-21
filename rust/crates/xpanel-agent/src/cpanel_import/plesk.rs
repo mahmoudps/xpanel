@@ -221,7 +221,9 @@ fn login_hash(n: Option<Node<'_, '_>>) -> Option<String> {
 fn base64_text(raw: &str) -> Option<String> {
     use base64::Engine;
     let packed: String = raw.split_whitespace().collect();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(packed).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(packed)
+        .ok()?;
     String::from_utf8(bytes).ok()
 }
 
@@ -268,7 +270,8 @@ fn read_task(t: Node<'_, '_>) -> Task {
         kind: field("type"),
         schedule,
         command,
-        mailed: attr(t, "email").filter(|_| !matches!(t.attribute("notify"), None | Some("ignore"))),
+        mailed: attr(t, "email")
+            .filter(|_| !matches!(t.attribute("notify"), None | Some("ignore"))),
     }
 }
 
@@ -330,11 +333,16 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
         www_root: kid(n, &["phosting"]).and_then(|p| attr(p, "www-root")),
         php: kid(n, &["phosting", "limits-and-permissions", "scripting"])
             .and_then(|s| attr(s, "php_handler_id")),
-        suspended: kid(n, &["properties", "status"])
-            .is_some_and(|st| st.children().any(|c| c.is_element() && !c.has_tag_name("enabled"))),
+        suspended: kid(n, &["properties", "status"]).is_some_and(|st| {
+            st.children()
+                .any(|c| c.is_element() && !c.has_tag_name("enabled"))
+        }),
         forward: kid(n, &["shosting"]).and_then(|h| {
             let code = kid(h, &["httpcode"]).and_then(body_text);
-            Some((kid(h, &["url"]).and_then(body_text)?, code.unwrap_or_default()))
+            Some((
+                kid(h, &["url"]).and_then(body_text)?,
+                code.unwrap_or_default(),
+            ))
         }),
         framed: kid(n, &["fhosting"]).is_some(),
         ..Site::default()
@@ -844,7 +852,10 @@ fn on_entry(
     }
     // The backup's own lists of what it holds.
     if e.path.starts_with(".discovered/")
-        || matches!(e.path.as_str(), "dump-header" | "dump-index" | "archive-index")
+        || matches!(
+            e.path.as_str(),
+            "dump-header" | "dump-index" | "archive-index"
+        )
     {
         return Ok(());
     }
@@ -1165,7 +1176,11 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         for u in &site.mail {
             let address = format!("{}@{}", u.name, site.name);
             // Plesk writes a switched-off one with no text for a mailbox that never had any.
-            for r in u.replies.iter().filter(|r| r.on || !r.text.trim().is_empty()) {
+            for r in u
+                .replies
+                .iter()
+                .filter(|r| r.on || !r.text.trim().is_empty())
+            {
                 reply(s, &own, &address, r);
             }
             if u.mailbox {
@@ -1224,9 +1239,8 @@ fn finish(p: Plesk, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             .iter()
             .filter(|d| d.kind != "alias")
             .filter(|d| {
-                rel.as_deref().is_some_and(|r| {
-                    r == d.doc_root || r.starts_with(&format!("{}/", d.doc_root))
-                })
+                rel.as_deref()
+                    .is_some_and(|r| r == d.doc_root || r.starts_with(&format!("{}/", d.doc_root)))
             })
             .max_by_key(|d| d.doc_root.len())
             .map_or(primary.as_str(), |d| d.name.as_str());
@@ -2080,7 +2094,12 @@ mod tests {
 
         // Only hashes leave the reader.
         let whole = plan.to_string();
-        for secret in ["mail-secret-1", "mail-secret-2", "system-secret", "ftp-secret"] {
+        for secret in [
+            "mail-secret-1",
+            "mail-secret-2",
+            "system-secret",
+            "ftp-secret",
+        ] {
             assert!(!whole.contains(secret), "{secret}");
         }
         let kept = |login: &serde_json::Value| {
@@ -2098,7 +2117,10 @@ mod tests {
         assert_eq!(ftp.len(), 1, "{ftp:?}");
         assert_eq!(
             (&ftp[0]["login"], &ftp[0]["ftpDir"]),
-            (&json!("deploy@blog.wp1.example"), &json!("blog.wp1.example/up"))
+            (
+                &json!("deploy@blog.wp1.example"),
+                &json!("blog.wp1.example/up")
+            )
         );
         assert!(kept(&ftp[0]));
 
@@ -2126,7 +2148,10 @@ mod tests {
         );
         assert!(domain("frame.wp1.example")["redirect"].is_null());
         let alias = domain("wp1-alias.example");
-        assert_eq!((&alias["kind"], &alias["redirect"]), (&json!("alias"), &json!(null)));
+        assert_eq!(
+            (&alias["kind"], &alias["redirect"]),
+            (&json!("alias"), &json!(null))
+        );
         assert_eq!(plan["account"]["suspended"], false);
 
         assert_eq!(
@@ -2146,13 +2171,11 @@ mod tests {
         );
         // The key came along: the domain signs under its selector and its record stays.
         assert_eq!(read.dkim["wp1.example"].0, "default");
-        assert!(
-            !plan["cleanup"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|c| c["target"].as_str().is_some_and(|t| t.contains("_domainkey")))
-        );
+        assert!(!plan["cleanup"].as_array().unwrap().iter().any(|c| {
+            c["target"]
+                .as_str()
+                .is_some_and(|t| t.contains("_domainkey"))
+        }));
 
         let notes: Vec<(&str, &str)> = plan["warnings"]
             .as_array()
@@ -2160,31 +2183,54 @@ mod tests {
             .iter()
             .map(|w| (w["code"].as_str().unwrap(), w["message"].as_str().unwrap()))
             .collect();
-        let said = |code: &str, part: &str| notes.iter().any(|(c, m)| *c == code && m.contains(part));
+        let said =
+            |code: &str, part: &str| notes.iter().any(|(c, m)| *c == code && m.contains(part));
         for (code, part) in [
             ("account-password-kept", "Plesk system user wpuser"),
             ("alias-redirect-not-kept", "wp1-alias.example"),
-            ("redirect-path-not-kept", "go.wp1.example sends every request to https://wp1.example/landing"),
-            ("redirect-not-imported", "frame.wp1.example showed another address inside a frame"),
+            (
+                "redirect-path-not-kept",
+                "go.wp1.example sends every request to https://wp1.example/landing",
+            ),
+            (
+                "redirect-not-imported",
+                "frame.wp1.example showed another address inside a frame",
+            ),
             ("site-suspended", "susp.wp1.example"),
-            ("wildcard-docroot", "*.wp1.example had its own document root; it now serves httpdocs"),
+            (
+                "wildcard-docroot",
+                "*.wp1.example had its own document root; it now serves httpdocs",
+            ),
             ("dns-wildcard-not-imported", "*.wp1.example."),
             ("autoresponder-subject-changed", "info@wp1.example"),
-            ("ftp-account-renamed", "FTP account Deploy signs in as deploy@blog.wp1.example here"),
+            (
+                "ftp-account-renamed",
+                "FTP account Deploy signs in as deploy@blog.wp1.example here",
+            ),
             ("cron-source-program", "/opt/plesk/php/8.3/bin/php"),
             ("cron-off-at-source", "/home/wpuser/bin/run.sh"),
             ("cron-notify-not-imported", "ops@other.example"),
-            ("scheduled-task-not-imported", "\"https://wp1.example/ping\" of type http"),
+            (
+                "scheduled-task-not-imported",
+                "\"https://wp1.example/ping\" of type http",
+            ),
             ("web-config-not-imported", "blog.wp1.example"),
             ("cron-paused", ""),
         ] {
             assert!(said(code, part), "{code}: {part} in {notes:#?}");
         }
-        for code in ["unsupported-item", "password-not-kept", "autoresponder-not-imported"] {
+        for code in [
+            "unsupported-item",
+            "password-not-kept",
+            "autoresponder-not-imported",
+        ] {
             assert!(!said(code, ""), "{code} in {notes:#?}");
         }
         assert_eq!(
-            notes.iter().filter(|(c, _)| *c == "web-config-not-imported").count(),
+            notes
+                .iter()
+                .filter(|(c, _)| *c == "web-config-not-imported")
+                .count(),
             1
         );
         let tag = |code: &str| {

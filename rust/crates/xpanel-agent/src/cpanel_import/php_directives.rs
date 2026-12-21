@@ -177,9 +177,7 @@ pub(super) fn guard(bytes: &[u8]) -> Outcome {
     while at < found.len() {
         // A run: PHP lines with only blank and comment lines between them.
         let mut end = at;
-        while end + 1 < found.len()
-            && (found[end].last + 1..found[end + 1].first).all(blank)
-        {
+        while end + 1 < found.len() && (found[end].last + 1..found[end + 1].first).all(blank) {
             end += 1;
         }
         let (first, last) = (found[at].first, found[end].last);
@@ -247,7 +245,9 @@ pub(super) fn merged_user_ini(existing: &[u8], carried: &[(String, String)]) -> 
     if !out.is_empty() && !out.ends_with(b"\n") {
         out.push(b'\n');
     }
-    out.extend_from_slice(b"; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\n");
+    out.extend_from_slice(
+        b"; PHP settings of this folder's .htaccess, kept for PHP-FPM by the import\n",
+    );
     for (key, value) in added {
         out.extend_from_slice(format!("{key} = {value}\n").as_bytes());
     }

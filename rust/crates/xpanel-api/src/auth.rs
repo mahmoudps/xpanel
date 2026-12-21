@@ -2958,8 +2958,6 @@ mod tests {
         );
         assert!(!service_password::movable("{BLF-CRYPT}$2y$05$short"));
         assert!(!service_password::movable("{MD5-CRYPT}$1$salt$hash"));
-        assert!(service_password::movable(&service_password::hash(
-            "x"
-        )));
+        assert!(service_password::movable(&service_password::hash("x")));
     }
 }

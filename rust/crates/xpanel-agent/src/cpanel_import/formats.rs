@@ -24,8 +24,7 @@ use xpanel_os::validate as v;
 use super::{
     HomeEntry, Kind, Limits, PlanDomain, Planned, ReadResult, ReadState, Sink, assemble,
     clean_path, clip, has_control, home_exclusion, invalid, is_hosted_address, note_mail_store,
-    read_archive, read_capped, resolve_link, stage_dump, store_home, text_of,
-    unreadable,
+    read_archive, read_capped, resolve_link, stage_dump, store_home, text_of, unreadable,
 };
 use crate::error::xpanel_err;
 
@@ -820,7 +819,10 @@ pub(super) fn add_wildcard(
     let Some(d) = out.iter_mut().find(|d| d.name == parent) else {
         s.warn(
             "domain-skipped",
-            format!("wildcard {} has no parent domain", clip(&format!("*.{parent}"), 100)),
+            format!(
+                "wildcard {} has no parent domain",
+                clip(&format!("*.{parent}"), 100)
+            ),
             None,
         );
         return;
@@ -851,9 +853,8 @@ pub(super) fn set_redirect(
         "302" => 302,
         _ => 0,
     };
-    let usable = code != 0
-        && v::assert_redirect_url(to, "redirect").is_ok()
-        && !to.contains(['\'', ';']);
+    let usable =
+        code != 0 && v::assert_redirect_url(to, "redirect").is_ok() && !to.contains(['\'', ';']);
     match out.iter_mut().find(|d| d.name == domain) {
         Some(d) if usable => {
             d.redirect = Some((to.to_owned(), code));
@@ -915,7 +916,13 @@ pub(super) fn add_responder(s: &mut ReadState, own: &BTreeSet<String>, r: Respon
     let line = |text: &str| -> String {
         let clean: String = text
             .chars()
-            .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c })
+            .map(|c| {
+                if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                    ' '
+                } else {
+                    c
+                }
+            })
             .collect();
         clean.trim().chars().take(256).collect()
     };
@@ -926,12 +933,18 @@ pub(super) fn add_responder(s: &mut ReadState, own: &BTreeSet<String>, r: Respon
         .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
         .collect();
     let reason = if !is_hosted_address(&address)
-        || !address.split_once('@').is_some_and(|(_, d)| own.contains(d))
+        || !address
+            .split_once('@')
+            .is_some_and(|(_, d)| own.contains(d))
     {
         Some("its address is not on a domain of this account")
     } else if body.len() > 64 * 1024 {
         Some("its message is longer than 64 KiB")
-    } else if s.autoresponders.iter().any(|a| a["address"] == address.as_str()) {
+    } else if s
+        .autoresponders
+        .iter()
+        .any(|a| a["address"] == address.as_str())
+    {
         Some("the address has another one")
     } else if r.enabled && (subject.is_empty() || body.trim().is_empty()) {
         Some("it has no subject or no message")
@@ -950,7 +963,11 @@ pub(super) fn add_responder(s: &mut ReadState, own: &BTreeSet<String>, r: Respon
         return;
     }
     let end = r.end.filter(|e| r.start.is_none_or(|start| *e > start));
-    let (text, html) = if r.html { ("", body.as_str()) } else { (body.as_str(), "") };
+    let (text, html) = if r.html {
+        ("", body.as_str())
+    } else {
+        (body.as_str(), "")
+    };
     s.autoresponders.push(json!({
         "address": address,
         "enabled": r.enabled,
@@ -1074,7 +1091,12 @@ pub(super) fn kept_hash(s: &mut ReadState, login: Login, field: &str) -> Option<
                 "FTP accounts whose password hash ({scheme}) is not one this server checks need new passwords"
             ),
         };
-        s.warn_once(&format!("scheme:{}:{scheme}", login as u8), "password-not-kept", message, None);
+        s.warn_once(
+            &format!("scheme:{}:{scheme}", login as u8),
+            "password-not-kept",
+            message,
+            None,
+        );
     }
     kept
 }
@@ -1356,6 +1378,34 @@ pub(super) mod tests {
         let out = read_path(&path, None, Limits::default(), None, NOW);
         std::fs::remove_dir_all(&dir).unwrap();
         out
+    }
+
+    /// pkgacct writes a hard link with its file's size and no data after the header; the `tar`
+    /// crate takes the size for data and loses its place in the archive.
+    #[test]
+    fn the_first_walk_reads_a_hard_link_that_carries_a_size_and_no_data() {
+        let mut archive = tar_of(&[Item::File("./web/bob.example/a.txt", b"fifteen bytes.\n")]);
+        // Without the two blocks that end a tar: the link and the rest follow.
+        archive.truncate(archive.len() - 1024);
+        let mut link = tar::Header::new_gnu();
+        link.set_path("./web/bob.example/b.txt").unwrap();
+        link.set_entry_type(EntryType::Link);
+        link.set_mode(0o644);
+        link.set_size(15);
+        link.set_link_name("./web/bob.example/a.txt").unwrap();
+        link.set_cksum();
+        archive.extend_from_slice(link.as_bytes());
+        archive.extend(tar_of(&[
+            Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+            Item::File("./hestia/user.conf", b"PACKAGE='default'\n"),
+            Item::File(
+                "./web/bob.example/hestia/web.conf",
+                b"DOMAIN='bob.example' ALIAS='' SUSPENDED='no'\n",
+            ),
+        ]));
+        let read = plan_of(&archive).unwrap();
+        assert_eq!(read.plan["format"], "hestia");
+        assert_eq!(read.plan["domains"][0]["name"], "bob.example");
     }
 
     #[test]
@@ -1759,11 +1809,17 @@ pub(super) mod tests {
         set_redirect(&mut s, &mut out, "gone.test", "https://x.test", "301");
         let codes: Vec<String> = messages(&s).into_iter().map(|(c, _)| c).collect();
         assert_eq!(
-            codes.iter().filter(|c| *c == "redirect-path-not-kept").count(),
+            codes
+                .iter()
+                .filter(|c| *c == "redirect-path-not-kept")
+                .count(),
             2
         );
         assert_eq!(
-            codes.iter().filter(|c| *c == "redirect-not-imported").count(),
+            codes
+                .iter()
+                .filter(|c| *c == "redirect-not-imported")
+                .count(),
             6
         );
     }
@@ -1829,20 +1885,43 @@ pub(super) mod tests {
         );
         let html = &s.autoresponders[1];
         assert_eq!(
-            (&html["body"], &html["htmlBody"], &html["endDate"], &html["replyIntervalHours"]),
+            (
+                &html["body"],
+                &html["htmlBody"],
+                &html["endDate"],
+                &html["replyIntervalHours"]
+            ),
             (&json!(""), &json!("Back\r\nsoon"), &Value::Null, &json!(24))
         );
         // Refused: twice the same address, another account's domain, no message, too long.
         add_responder(&mut s, &own, reply("info@a.test"));
         add_responder(&mut s, &own, reply("info@b.test"));
-        add_responder(&mut s, &own, Responder { body: " \n", ..reply("x@a.test") });
+        add_responder(
+            &mut s,
+            &own,
+            Responder {
+                body: " \n",
+                ..reply("x@a.test")
+            },
+        );
         let long = "x".repeat(64 * 1024 + 1);
-        add_responder(&mut s, &own, Responder { body: &long, ..reply("y@a.test") });
+        add_responder(
+            &mut s,
+            &own,
+            Responder {
+                body: &long,
+                ..reply("y@a.test")
+            },
+        );
         // Switched off, it may lack a message.
         add_responder(
             &mut s,
             &own,
-            Responder { enabled: false, subject: "", ..reply("off@a.test") },
+            Responder {
+                enabled: false,
+                subject: "",
+                ..reply("off@a.test")
+            },
         );
         assert_eq!(s.autoresponders.len(), 3);
         let refused: Vec<String> = messages(&s).into_iter().map(|(_, m)| m).collect();
@@ -1879,7 +1958,11 @@ pub(super) mod tests {
         assert_eq!(zone["records"].as_array().unwrap().len(), 1);
         let notes = messages(&s);
         assert_eq!(notes.len(), 2, "{notes:?}");
-        assert!(notes.iter().all(|(code, _)| code == "dns-wildcard-not-imported"));
+        assert!(
+            notes
+                .iter()
+                .all(|(code, _)| code == "dns-wildcard-not-imported")
+        );
         assert!(notes[1].1.contains("*.shop.a.test."));
     }
 
@@ -1898,6 +1981,10 @@ pub(super) mod tests {
         assert_eq!(kept_hash(&mut s, Login::Ftp, " "), None);
         let notes = messages(&s);
         assert_eq!(notes.len(), 3, "{notes:?}");
-        assert!(notes.iter().all(|(code, m)| code == "password-not-kept" && m.contains("yescrypt")));
+        assert!(
+            notes
+                .iter()
+                .all(|(code, m)| code == "password-not-kept" && m.contains("yescrypt"))
+        );
     }
 }

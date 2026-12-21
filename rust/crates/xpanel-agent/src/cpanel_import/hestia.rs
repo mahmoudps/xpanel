@@ -127,7 +127,12 @@ fn on_entry(h: &mut Hestia, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) ->
             }
         }
         // `BACKEND` names a pool template, not a version: the vhost names the socket it uses.
-        ["web", d, "conf", "apache2.conf" | "apache2.ssl.conf" | "nginx.conf" | "nginx.ssl.conf"] => {
+        [
+            "web",
+            d,
+            "conf",
+            "apache2.conf" | "apache2.ssl.conf" | "nginx.conf" | "nginx.ssl.conf",
+        ] => {
             if let Some(d) = domain_dir(w, d, path)
                 && !h.php.contains_key(&d)
                 && let Some(t) = w.text(body, super::META_CAP, path)?
@@ -326,15 +331,26 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         add_domain(s, &mut domains, d, kind, parent.as_deref(), &root, php);
         // Suspending a HestiaCP account switches each of its sites off as well: here the
         // account's own suspension holds them.
-        let site_off = web.and_then(|w| w.get("SUSPENDED")).is_some_and(|v| v == "yes");
+        let site_off = web
+            .and_then(|w| w.get("SUSPENDED"))
+            .is_some_and(|v| v == "yes");
         if site_off
             && !account_off
             && let Some(planned) = domains.iter_mut().find(|p| p.name == *d)
         {
             planned.suspended = true;
         }
-        if let Some(to) = web.and_then(|w| w.get("REDIRECT")).filter(|r| !r.is_empty()) {
-            redirect(s, &mut domains, d, to, web.and_then(|w| w.get("REDIRECT_CODE")));
+        if let Some(to) = web
+            .and_then(|w| w.get("REDIRECT"))
+            .filter(|r| !r.is_empty())
+        {
+            redirect(
+                s,
+                &mut domains,
+                d,
+                to,
+                web.and_then(|w| w.get("REDIRECT_CODE")),
+            );
         }
         // A site answers `www.` of its name by itself; every other name is a domain of its own.
         for alias in list(web.and_then(|w| w.get("ALIAS")), ',') {
@@ -365,9 +381,7 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
 
     let u = &h.user;
     // The system user's hash: yescrypt on a current Debian or Ubuntu, which nothing here checks.
-    s.account_shadow = u
-        .get("MD5")
-        .and_then(|m| kept_hash(s, Login::Account, m));
+    s.account_shadow = u.get("MD5").and_then(|m| kept_hash(s, Login::Account, m));
     let account = account_json(
         s,
         &primary,
@@ -648,7 +662,9 @@ fn redirect(
     };
     let host = to
         .split_once("://")
-        .map_or("", |(_, rest)| rest.split(['/', '?', '#', ':']).next().unwrap_or(""))
+        .map_or("", |(_, rest)| {
+            rest.split(['/', '?', '#', ':']).next().unwrap_or("")
+        })
         .to_ascii_lowercase();
     if host == d || host.strip_prefix("www.") == Some(d) {
         s.warn(
@@ -1002,7 +1018,10 @@ mod tests {
         let plan = &read.plan;
         assert_eq!(plan["sourceUsername"], "hEdge-Long_Login-0123456789-Zz");
         assert_eq!(plan["account"]["username"], "hedgelonglogin01");
-        assert_eq!(plan["cronJobs"][0]["command"], "/home/hedgelonglogin01/bin/run");
+        assert_eq!(
+            plan["cronJobs"][0]["command"],
+            "/home/hedgelonglogin01/bin/run"
+        );
         // The whole account is off, so no site is marked on its own.
         assert_eq!(plan["account"]["suspended"], true);
         assert_eq!(plan["account"]["passwordResetRequired"], false);
@@ -1037,7 +1056,10 @@ mod tests {
                 .unwrap()["passwordResetRequired"]
                 .clone()
         };
-        assert_eq!((reset("info@edge.example"), reset("desk@edge.example")), (true.into(), true.into()));
+        assert_eq!(
+            (reset("info@edge.example"), reset("desk@edge.example")),
+            (true.into(), true.into())
+        );
         // The FTP login loses the account's name whatever its capitals.
         assert_eq!(plan["ftpAccounts"][0]["login"], "up@shop.example");
         assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], true);
@@ -1047,17 +1069,36 @@ mod tests {
             .iter()
             .map(|w| (w["code"].as_str().unwrap(), w["message"].as_str().unwrap()))
             .collect();
-        let said = |code: &str, part: &str| notes.iter().any(|(c, m)| *c == code && m.contains(part));
+        let said =
+            |code: &str, part: &str| notes.iter().any(|(c, m)| *c == code && m.contains(part));
         assert!(said("account-renamed", "hedgelonglogin01"), "{notes:?}");
         assert!(said("account-suspended", ""), "{notes:?}");
         assert!(!said("site-suspended", ""), "{notes:?}");
-        assert!(said("redirect-not-imported", "edge.example redirected to www.edge.example"));
-        assert!(said("redirect-path-not-kept", "shop.example sends every request to http://edge.example/new"));
+        assert!(said(
+            "redirect-not-imported",
+            "edge.example redirected to www.edge.example"
+        ));
+        assert!(said(
+            "redirect-path-not-kept",
+            "shop.example sends every request to http://edge.example/new"
+        ));
         assert!(said("mailbox-suspended", "info@edge.example"));
-        assert!(said("autoresponder-not-imported", "info@edge.example has no message"));
-        assert!(said("password-not-kept", "mailboxes whose password hash (yescrypt)"));
-        assert!(said("password-not-kept", "FTP accounts whose password hash (yescrypt)"));
-        assert!(!said("password-not-kept", "the account password"), "{notes:?}");
+        assert!(said(
+            "autoresponder-not-imported",
+            "info@edge.example has no message"
+        ));
+        assert!(said(
+            "password-not-kept",
+            "mailboxes whose password hash (yescrypt)"
+        ));
+        assert!(said(
+            "password-not-kept",
+            "FTP accounts whose password hash (yescrypt)"
+        ));
+        assert!(
+            !said("password-not-kept", "the account password"),
+            "{notes:?}"
+        );
         let tagged = |tag: &str, code: &str| {
             read.unmapped
                 .iter()
@@ -1117,9 +1158,7 @@ mod tests {
             text("web/bob.example/public_html/.htaccess"),
             "<IfModule mod_php.c>\nphp_value memory_limit 256M\n</IfModule>\n"
         );
-        assert!(
-            text("web/bob.example/public_html/.user.ini").ends_with("\nmemory_limit = 256M\n")
-        );
+        assert!(text("web/bob.example/public_html/.user.ini").ends_with("\nmemory_limit = 256M\n"));
         let c = codes(&read.plan);
         assert!(c.contains(&"htaccess-php-settings".to_owned()), "{c:?}");
         assert!(!c.contains(&"php-settings-above-site".to_owned()), "{c:?}");

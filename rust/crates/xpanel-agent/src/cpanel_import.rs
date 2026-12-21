@@ -57,7 +57,8 @@ const MAX_WARNINGS: usize = 1000;
 const MAX_CRON_JOBS: usize = 200;
 const LEECH_MAX_FOLDERS: usize = 100;
 const MB: u64 = 1024 * 1024;
-const PASSWORDS_NOT_KEPT: &str = "mailboxes and FTP accounts without a password this server can keep need new passwords";
+const PASSWORDS_NOT_KEPT: &str =
+    "mailboxes and FTP accounts without a password this server can keep need new passwords";
 
 /// Top-level pkgacct items that carry nothing an xPanel account uses.
 const IGNORED_TOP: &[&str] = &[
@@ -2122,10 +2123,7 @@ fn build_account(s: &mut ReadState, primary: &str) -> Value {
     }
     let ips = source_ips(s);
     s.suspended = cp.get("SUSPENDED").is_some_and(|v| v.trim() == "1");
-    let kept = s
-        .account_shadow
-        .as_deref()
-        .and_then(service_password::kept);
+    let kept = s.account_shadow.as_deref().and_then(service_password::kept);
     if kept.is_none() {
         s.warn(
             "password-not-kept",
@@ -3016,7 +3014,8 @@ fn cpanel_responder(s: &mut ReadState, own: &BTreeSet<String>, address: &str) {
             enabled: true,
             subject: &header("Subject").unwrap_or_default(),
             body,
-            html: header("Content-type").is_some_and(|c| c.to_ascii_lowercase().contains("text/html")),
+            html: header("Content-type")
+                .is_some_and(|c| c.to_ascii_lowercase().contains("text/html")),
             start: time("start"),
             end: time("stop"),
             interval_hours: schedule["interval"].as_i64(),
@@ -3194,7 +3193,8 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             .map(|c| {
                 (
                     c[1].split_whitespace().collect::<Vec<_>>().join(" "),
-                    formats::rehome(&c[2], &s.old_homes, &new_home).unwrap_or_else(|| c[2].to_owned()),
+                    formats::rehome(&c[2], &s.old_homes, &new_home)
+                        .unwrap_or_else(|| c[2].to_owned()),
                 )
             });
         let ok = parsed.as_ref().is_some_and(|(sched, cmd)| {
@@ -3466,7 +3466,10 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         .iter()
         .map(|w| {
             let tag = match w["code"].as_str().unwrap_or("") {
-                "cron-paused" | "cron-off-at-source" | "cron-source-program" | "account-suspended"
+                "cron-paused"
+                | "cron-off-at-source"
+                | "cron-source-program"
+                | "account-suspended"
                 | "site-suspended" => "paused",
                 "password-not-kept" | "protected-directory-users" => "reset",
                 "filters-not-imported" => "partial",
@@ -3556,7 +3559,9 @@ fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
         };
         if ini.unmerged {
             if !ini.carried.is_empty() {
-                not_carried.push(format!("every setting of {folder}/.htaccess ({rel} is too large to add to)"));
+                not_carried.push(format!(
+                    "every setting of {folder}/.htaccess ({rel} is too large to add to)"
+                ));
             }
             continue;
         }
@@ -5377,7 +5382,8 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
                 read.unmapped
             );
         }
-        let live = read_archive(sample(&[]).as_slice(), None, Limits::default(), None, NOW).unwrap();
+        let live =
+            read_archive(sample(&[]).as_slice(), None, Limits::default(), None, NOW).unwrap();
         assert_eq!(live.plan["account"]["suspended"], false);
         assert!(!codes(&live.plan).contains(&"account-suspended".to_owned()));
     }
